@@ -1,0 +1,8 @@
+# What the VIper marketplace needs to know about this mod. The version is the one in Cargo.toml.
+id = "crime-syndicate"
+dll = "viper_crime_syndicate.dll"
+name = "Crime Syndicate"
+description = "Run a gang: scan NPCs within 12 m and recruit them as soldiers (Alt+O twice); your crew grows with Rep up to 48. Call up to 3 armed soldiers as backup (Alt+I) who follow you, wait calmly when you stop, fight when you're hurt and ride in your car; send them home with Alt+U. Send 1-10 soldiers on jobs (raids, heists, convoy hits, ransom) to your map waypoint or a district: jobs take in-game hours, longer and richer the further away. Pick a fence for each kind of loot (Tyrone, Yasmani, street fence, broker, collector). Payday puts the whole score in your wallet, then pays each soldier's and manager's cut. Up to 3 Operations Managers run jobs on their own, plus a Recruiter slot; notifications can be bundled into a digest. Gang territories are not in this version."
+license = "GPL-3.0-or-later"
+abi = 2
+ui = "viper_crime_syndicate.ui.html"

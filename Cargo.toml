@@ -1,0 +1,25 @@
+[package]
+name = "viper-crime-syndicate"
+description = "Crime Syndicate: recruit NPCs into your crew (up to 48), call up to 3 armed followers, send squads on game-clock timed jobs, sell each kind of loot to the fence you pick, managers and a recruiter, lethality and alignment."
+version = "0.2.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[lib]
+name = "viper_crime_syndicate"
+crate-type = ["cdylib"]
+
+[dependencies]
+viper = { git = "https://github.com/viper-community/viper", rev = "b73a89d26a4e3c6fd42d8454831df611c56c3fe1" }
+viper-rt = { git = "https://github.com/viper-community/viper", rev = "b73a89d26a4e3c6fd42d8454831df611c56c3fe1" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true
