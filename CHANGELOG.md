@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.5
+
+- **Controller menus work alongside every other mod**: **L3 + R3** opens the newest mod's "VIper Mods" picker even when older mods are installed, and while any mod menu is open the game gets no controller or menu-key input at all (B no longer punches, D-pad up no longer opens the phone) until you let go of the buttons. Native DualSense under every runtime, LARP included (VIper 707533a1).
+
 ## v0.3.4
 
 - **Ride to Waypoint follows the roads**: the driver used the game's "go to" task, which drives
