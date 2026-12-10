@@ -1,4 +1,4 @@
-//! Crime Syndicate (`viper_crime_syndicate` v0.2.0) for GTA VI (VIper).
+//! Crime Syndicate (`viper_crime_syndicate` v0.3.0) for GTA VI (VIper).
 //!
 //! Run a gang from the mod menu. What is real in the game and what is bookkeeping:
 //!
@@ -34,7 +34,14 @@
 //! - Lethality and kidnapping (VIP Ransom) move your Alignment toward Ruthless; Non-Lethal moves
 //!   it toward Professional. The Ops Log is the crew group chat.
 //!
-//! Not in this version: gang territories, real on-map missions, and texting crew from the
+//!
+//! v0.3.0 (see `empire.rs`): spend the gang's money on Investments (Armory, Intel Network, Front
+//! Businesses) and a Garage (cars, a speedboat, a helicopter, a plane) that shorten jobs and
+//! raise scores; owned cars and the boat are driven to you by a gang driver; a gang colour paints
+//! gang vehicles; "Lead It Yourself" turns a job into a real fight at the target; crews up to 96
+//! and up to 6 job managers plus 2 Recruiters.
+//!
+//! Not in this version: gang territories, gang colours on clothing, and texting crew from the
 //! in-game phone. Which story fences the player has unlocked is not readable by mods yet, so
 //! every fence is offered.
 #![cfg_attr(not(test), no_std)]
@@ -66,7 +73,10 @@ use viper_rt::sys;
 #[cfg(not(test))]
 viper::register!(register);
 
-const MOD_VERSION: &str = "0.2.0";
+mod empire;
+use empire::*;
+
+const MOD_VERSION: &str = "0.3.0";
 const DEFAULT_KEY_SYNDICATE_SCAN: &str = "Alt+O";
 const DEFAULT_KEY_SYNDICATE_BACKUP: &str = "Alt+I";
 const DEFAULT_KEY_SYNDICATE_DISMISS: &str = "Alt+U";
@@ -88,6 +98,9 @@ const STORE_TOTAL_OPS: &str = "syndicate.total_ops";
 const STORE_SOLDIERS: &str = "syndicate.soldiers";
 const STORE_MANAGERS: &str = "syndicate.managers";
 const STORE_OPS_LOG: &str = "syndicate.ops_log";
+const STORE_UPGRADES: &str = "syndicate.upgrades";
+const STORE_GARAGE: &str = "syndicate.garage";
+const STORE_COLOUR: &str = "syndicate.colour";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -143,7 +156,7 @@ const DEFEND_FIGHT_MS: u64 = 15_000;
 const REP_ELITE_SOLDIER: u32 = 150;
 const REP_MANAGER_UNLOCK: u32 = 250;
 /// Rep at which every crew/manager cap tier is unlocked (see `max_soldiers_for_rep`).
-const REP_MAX_TIER: u32 = 1600;
+const REP_MAX_TIER: u32 = 3000;
 
 // Menu page IDs.
 const PAGE_MAIN: u32 = 0;
@@ -155,6 +168,9 @@ const PAGE_OPS_LOG: u32 = 5;
 const PAGE_SOLDIER: u32 = 6;
 const PAGE_DEBUG: u32 = 7;
 const PAGE_FENCES: u32 = 8;
+const PAGE_INVEST: u32 = 9;
+const PAGE_GARAGE: u32 = 10;
+const PAGE_COLOURS: u32 = 11;
 
 // Main page row indices.
 const ROW_MAIN_STATUS: usize = 0;
@@ -169,9 +185,12 @@ const ROW_MAIN_STANCE: usize = 8;
 const ROW_MAIN_LETHALITY: usize = 9;
 const ROW_MAIN_FENCES: usize = 10;
 const ROW_MAIN_SAFE: usize = 11;
-const ROW_MAIN_NOTIFY: usize = 12;
-const ROW_MAIN_OPS_LOG: usize = 13;
-const ROW_MAIN_DEBUG: usize = 14;
+const ROW_MAIN_INVEST: usize = 12;
+const ROW_MAIN_GARAGE: usize = 13;
+const ROW_MAIN_COLOURS: usize = 14;
+const ROW_MAIN_NOTIFY: usize = 15;
+const ROW_MAIN_OPS_LOG: usize = 16;
+const ROW_MAIN_DEBUG: usize = 17;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -182,6 +201,9 @@ const ROW_DBG_UNLOCK_TIERS: usize = 4;
 const ROW_DBG_FINISH_JOBS: usize = 5;
 const ROW_DBG_RELEASE_JAILED: usize = 6;
 const ROW_DBG_SKIP_HOURS: usize = 7;
+const ROW_DBG_SAFE_CASH: usize = 8;
+const ROW_DBG_CHECK_MODELS: usize = 9;
+const ROW_DBG_ADD_SOLDIERS: usize = 10;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -194,8 +216,9 @@ const ROW_SOL_REMOVE: usize = 4;
 const ROW_DISP_MISSION: usize = 0;
 const ROW_DISP_TARGET: usize = 1;
 const ROW_DISP_SIZE: usize = 2;
-const ROW_DISP_PREVIEW: usize = 3;
-const ROW_DISP_LAUNCH: usize = 4;
+const ROW_DISP_LEAD: usize = 3;
+const ROW_DISP_PREVIEW: usize = 4;
+const ROW_DISP_LAUNCH: usize = 5;
 
 // Verified GTA VI 1.0.2.1 protagonist model hashes.
 const JASON_MODEL: Model = Model::from_hash(0xFBF1_DAE4_1545_B75D);
@@ -262,9 +285,12 @@ fn is_leo_or_security_model(model_hash: u64) -> bool {
     LEO_SECURITY_MODEL_HASHES.contains(&model_hash)
 }
 
-/// Max soldiers scales with Reputation: 6 at 0 Rep -> up to 48 at 1600+ Rep.
+/// Max soldiers scales with Reputation: 6 at 0 Rep -> up to 96 at 3000+ Rep.
 fn max_soldiers_for_rep(rep: u32) -> usize {
     match rep {
+        3000.. => 96,
+        2500.. => 80,
+        2000.. => 64,
         1600.. => 48,
         1200.. => 40,
         800.. => 32,
@@ -275,27 +301,32 @@ fn max_soldiers_for_rep(rep: u32) -> usize {
     }
 }
 
-/// Job managers (who run squad jobs) scale with Reputation: 0 (<250), 1 (250+), 2 (500+), 3 (800+).
+/// Job managers (who run squad jobs) scale with Reputation: 0 (<250), 1 (250+), 2 (500+),
+/// 3 (800+), 4 (1200+), 5 (2000+), 6 (3000+).
 fn max_managers_for_rep(rep: u32) -> usize {
-    if rep >= 800 {
-        3
-    } else if rep >= 500 {
-        2
-    } else if rep >= REP_MANAGER_UNLOCK {
-        1
-    } else {
-        0
+    match rep {
+        3000.. => 6,
+        2000.. => 5,
+        1200.. => 4,
+        800.. => 3,
+        500.. => 2,
+        REP_MANAGER_UNLOCK.. => 1,
+        _ => 0,
     }
 }
 
-/// All manager slots: the job managers plus one Recruiter slot once managers are unlocked.
-fn total_manager_slots_for_rep(rep: u32) -> usize {
-    let jobs = max_managers_for_rep(rep);
-    if jobs > 0 {
-        jobs + 1
-    } else {
-        0
+/// Recruiter slots: 1 once managers are unlocked, 2 from 1200 Rep.
+fn max_recruiters_for_rep(rep: u32) -> usize {
+    match rep {
+        1200.. => 2,
+        REP_MANAGER_UNLOCK.. => 1,
+        _ => 0,
     }
+}
+
+/// All manager slots: the job managers plus the Recruiter slots.
+fn total_manager_slots_for_rep(rep: u32) -> usize {
+    max_managers_for_rep(rep) + max_recruiters_for_rep(rep)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -894,6 +925,18 @@ impl MissionTarget {
         }
     }
 
+    /// A short name that fits the menu's detail column.
+    fn short_label(self) -> &'static str {
+        match self {
+            Self::MapWaypoint => "Waypoint",
+            Self::ViceBeachStrip => "Vice Beach",
+            Self::PortGellhorn => "Port Gellhorn",
+            Self::StarfishIsland => "Starfish Isl.",
+            Self::LeonidaKeys => "Leonida Keys",
+            Self::LittleCubaWarehouse => "Little Cuba",
+        }
+    }
+
     /// Map position (x, y) of a named target; `None` for the waypoint.
     fn position(self) -> Option<(f32, f32)> {
         match self {
@@ -919,14 +962,11 @@ impl MissionTarget {
 const DEFAULT_TRIP_M: u32 = 2_000;
 
 /// Game minutes a job takes: time on site plus the round trip (about 20 game minutes per km of
-/// distance, there and back with a detour), times the player's `time_pct` setting.
+/// distance, there and back with a detour), times the player's `time_pct` setting; no
+/// investments (see `mission_minutes_with`).
+#[cfg(test)]
 fn mission_minutes(kind: MissionKind, distance_m: u32, time_pct: u32, by_manager: bool) -> u64 {
-    let travel = (distance_m as u64) * 20 / 1000;
-    let mut total = kind.base_minutes() + travel;
-    if by_manager {
-        total = total * MANAGER_DURATION_PCT / 100;
-    }
-    (total * time_pct.max(1) as u64 / 100).max(10)
+    mission_minutes_with(kind, distance_m, time_pct, by_manager, 0, 0)
 }
 
 /// Bigger trips pay more: +4% per km, at most +40%.
@@ -1060,8 +1100,8 @@ impl ManagerOrder {
 }
 
 /// The next standing order for manager `idx` that the slots allow: at most `job_slots`
-/// managers run jobs and at most one recruits; Idle is always allowed.
-fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usize) -> ManagerOrder {
+/// managers run jobs and at most `recruit_slots` recruit; Idle is always allowed.
+fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usize, recruit_slots: usize) -> ManagerOrder {
     let cur = managers[idx].order;
     let others = |pred: &dyn Fn(ManagerOrder) -> bool| {
         managers
@@ -1077,7 +1117,7 @@ fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usi
         let o = ManagerOrder::CYCLE[(start + step) % ManagerOrder::CYCLE.len()];
         let ok = match o {
             ManagerOrder::Idle => true,
-            ManagerOrder::Recruiting => recruiting == 0,
+            ManagerOrder::Recruiting => recruiting < recruit_slots,
             _ => job_busy < job_slots,
         };
         if ok {
@@ -1098,12 +1138,14 @@ struct OperationsManager {
     ops_managed: u16,
 }
 
-/// Computes squad success probability (15..=95%) for a mission given soldiers and directives.
+/// Computes squad success probability (15..=95%) for a mission given soldiers and directives;
+/// `bonus` is the Armory's (percentage points).
 fn compute_success_chance_pct(
     kind: MissionKind,
     squad: &[&Soldier],
     lethality: LethalityDirective,
     fence: FenceDirective,
+    bonus: i32,
 ) -> u8 {
     if squad.is_empty() {
         return 0;
@@ -1111,8 +1153,19 @@ fn compute_success_chance_pct(
     let total_power: i32 = squad.iter().map(|s| kind.soldier_score(s)).sum();
     // Base 52% + 2% per point above difficulty (or -2% below), plus directive modifiers.
     let diff_delta = (total_power - kind.difficulty()) * 2;
-    let raw = 52 + diff_delta + lethality.success_mod() + fence.success_mod();
+    let raw = 52 + diff_delta + lethality.success_mod() + fence.success_mod() + bonus;
     raw.clamp(15, 95) as u8
+}
+
+/// What the investments, the garage and leading in person add to a job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct JobMods {
+    /// Odds bonus, percentage points.
+    odds_bonus: i32,
+    /// Extra score, percent.
+    score_bonus_pct: u32,
+    /// The job was won in a real fight (the boss led it): no roll.
+    force_success: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1169,13 +1222,14 @@ fn resolve_squad_mission(
     manager_cut_pct: u8,
     distance_m: u32,
     roll_seed: u64,
+    mods: JobMods,
 ) -> MissionResolution {
-    let chance = compute_success_chance_pct(kind, squad, lethality, fence);
+    let chance = if mods.force_success { 100 } else { compute_success_chance_pct(kind, squad, lethality, fence, mods.odds_bonus) };
     let h1 = mix64(roll_seed ^ 0xA1B2_C3D4_E5F6_0718);
     let h2 = mix64(h1.wrapping_add(0x9E37_79B9_7F4A_7C15));
 
     let roll = (h1 % 100) as u8;
-    let succeeded = roll < chance;
+    let succeeded = mods.force_success || roll < chance;
     // Kidnapping (VIP Ransom) always leans Ruthless on top of the lethality setting.
     let alignment_delta = lethality.alignment_shift() + kind.alignment_extra();
 
@@ -1183,7 +1237,7 @@ fn resolve_squad_mission(
         let (min_pay, max_pay) = kind.base_payout_range();
         let span = max_pay.saturating_sub(min_pay).max(1);
         let n = squad.len().clamp(1, MAX_SQUAD_DISPATCH) as u32;
-        let bonus_pct = (n - 1) * SQUAD_LOOT_BONUS_PCT + distance_bonus_pct(distance_m);
+        let bonus_pct = (n - 1) * SQUAD_LOOT_BONUS_PCT + distance_bonus_pct(distance_m) + mods.score_bonus_pct;
         let raw_loot = min_pay + ((h2 as u32) % (span + 1));
         let gross_loot = ((raw_loot as u64) * (100 + bonus_pct as u64) / 100) as u32;
 
@@ -1404,7 +1458,8 @@ fn decode_managers(raw: &str) -> Vec<OperationsManager> {
     out
 }
 
-/// Running jobs: `kind|target|id,id|manager id (0 none)|manager cut|lethality|fence|distance|start|end`.
+/// Running jobs: `kind|target|id,id|manager id (0 none)|manager cut|lethality|fence|distance|start|end|led|x|y`
+/// (the last three from v0.3.0).
 fn encode_active_missions(missions: &[ActiveMission]) -> String {
     let mut out = String::new();
     for (i, m) in missions.iter().enumerate() {
@@ -1412,8 +1467,9 @@ fn encode_active_missions(missions: &[ActiveMission]) -> String {
             out.push(';');
         }
         let ids: Vec<String> = m.soldier_ids.iter().map(|id| format!("{id}")).collect();
+        let (tx, ty) = m.target_xy.unwrap_or((0.0, 0.0));
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:.1}|{:.1}",
             m.kind.to_u8(),
             sanitize_field(&m.target_label).replace(',', " "),
             ids.join(","),
@@ -1423,7 +1479,10 @@ fn encode_active_missions(missions: &[ActiveMission]) -> String {
             m.fence.to_u8(),
             m.distance_m,
             m.started_min,
-            m.complete_at_min
+            m.complete_at_min,
+            if m.led { 1 } else { 0 },
+            tx,
+            ty
         ));
     }
     out
@@ -1445,6 +1504,11 @@ fn decode_active_missions(raw: &str) -> Vec<ActiveMission> {
         }
         let kind = MissionKind::from_u8(parts[0].parse().unwrap_or(0));
         let manager_id = parts[3].parse::<u32>().ok().filter(|id| *id != 0);
+        let led = parts.get(10).is_some_and(|v| *v == "1");
+        let target_xy = match (parts.get(11).and_then(|v| v.parse::<f32>().ok()), parts.get(12).and_then(|v| v.parse::<f32>().ok())) {
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() && (x != 0.0 || y != 0.0) => Some((x, y)),
+            _ => None,
+        };
         out.push(ActiveMission {
             kind,
             target_label: String::from(parts[1]),
@@ -1456,6 +1520,9 @@ fn decode_active_missions(raw: &str) -> Vec<ActiveMission> {
             distance_m: parts[7].parse().unwrap_or(DEFAULT_TRIP_M),
             started_min,
             complete_at_min,
+            led: led && target_xy.is_some(),
+            target_xy,
+            target_blip: None,
         });
     }
     out
@@ -1592,6 +1659,11 @@ struct ActiveMission {
     /// Game minutes (the mod's own count, see `GameClock`).
     started_min: u64,
     complete_at_min: u64,
+    /// The boss leads it: a real fight when they reach `target_xy` (v0.3.0).
+    led: bool,
+    target_xy: Option<(f32, f32)>,
+    /// Runtime only: the target's blip while a led job waits for the boss.
+    target_blip: Option<Blip>,
 }
 
 /// What a follower is doing (the mod drives followers itself, see `drive_followers`).
@@ -1773,8 +1845,17 @@ struct ModState {
     ops_log: Vec<String>,
     active_missions: Vec<ActiveMission>,
     clock: GameClock,
+    /// v0.3.0: investments, owned vehicles (bit per `GARAGE` item), gang colour (`GANG_COLOURS`).
+    upgrades: Upgrades,
+    garage: u32,
+    colour: u8,
 
     // Runtime-only state.
+    deliveries: Vec<Delivery>,
+    garage_models: Vec<Option<(Model, String)>>,
+    lead_scene: Option<LeadScene>,
+    lead_crew_blips: Vec<Blip>,
+    selected_lead: bool,
     scanned: Vec<ScannedProspect>,
     last_quick_scan_handle: Option<ScriptHandle>,
     last_quick_scan_ms: u64,
@@ -1817,6 +1898,14 @@ impl Default for ModState {
             ops_log: Vec::new(),
             active_missions: Vec::new(),
             clock: GameClock::default(),
+            upgrades: Upgrades::default(),
+            garage: 0,
+            colour: 0,
+            deliveries: Vec::new(),
+            garage_models: Vec::new(),
+            lead_scene: None,
+            lead_crew_blips: Vec::new(),
+            selected_lead: false,
             scanned: Vec::new(),
             last_quick_scan_handle: None,
             last_quick_scan_ms: 0,
@@ -1956,24 +2045,6 @@ fn resolve_ground_z(g: &Game<'_>, x: f32, y: f32, fallback_z: f32) -> f32 {
     fallback_z
 }
 
-fn pick_backup_weapon(g: &Game<'_>, combat: u8) -> Option<Weapon> {
-    let weapons = g.weapons();
-    let preferred = if combat >= 8 {
-        "rifle"
-    } else if combat >= 5 {
-        "smg"
-    } else {
-        "pistol"
-    };
-    let in_group = |group: &str, want: &str| group.to_ascii_lowercase().contains(want);
-    weapons
-        .iter()
-        .find(|w| in_group(&w.group, preferred))
-        .or_else(|| weapons.iter().find(|w| in_group(&w.group, "pistol")))
-        .or_else(|| weapons.first())
-        .map(|w| w.weapon)
-}
-
 fn pick_human_spawn_model(g: &Game<'_>, near: Vec3, preferred_hash: u64, idx: usize) -> Model {
     if preferred_hash != 0 && !is_leo_or_security_model(preferred_hash) {
         // Check if this model is already loaded on a nearby ped to avoid streaming stalls.
@@ -2064,6 +2135,15 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(raw) = store.get(STORE_ACTIVE_OPS) {
         st.active_missions = decode_active_missions(&raw);
     }
+    if let Some(raw) = store.get(STORE_UPGRADES) {
+        st.upgrades = Upgrades::decode(&raw);
+    }
+    if let Some(v) = store.get_i64(STORE_GARAGE) {
+        st.garage = (v.max(0) as u64 & ((1u64 << GARAGE.len()) - 1)) as u32;
+    }
+    if let Some(v) = store.get_i64(STORE_COLOUR) {
+        st.colour = (v.max(0) as u8).min(GANG_COLOURS.len() as u8 - 1);
+    }
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -2095,6 +2175,9 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_SOLDIERS, encode_soldiers(&st.soldiers));
     let _ = store.set(STORE_MANAGERS, encode_managers(&st.managers));
     let _ = store.set(STORE_OPS_LOG, encode_ops_log(&st.ops_log));
+    let _ = store.set(STORE_UPGRADES, st.upgrades.encode());
+    let _ = store.set(STORE_GARAGE, st.garage);
+    let _ = store.set(STORE_COLOUR, st.colour);
     let _ = store.save();
 }
 
@@ -2332,9 +2415,17 @@ fn start_mission(
     distance_m: u32,
     ids: Vec<u32>,
     manager: Option<(u32, u8)>,
+    lead_at: Option<(f32, f32)>,
 ) -> u64 {
     let now_min = st.clock.minutes;
-    let minutes = mission_minutes(kind, distance_m, st.mission_time_pct, manager.is_some());
+    let minutes = mission_minutes_with(
+        kind,
+        distance_m,
+        st.mission_time_pct,
+        manager.is_some(),
+        st.upgrades.site_cut_pct(),
+        garage_travel_cut_pct(st.garage),
+    );
     let complete_at_min = now_min + minutes;
     for s in &mut st.soldiers {
         if ids.contains(&s.id) {
@@ -2355,6 +2446,9 @@ fn start_mission(
         distance_m,
         started_min: now_min,
         complete_at_min,
+        led: lead_at.is_some(),
+        target_xy: lead_at,
+        target_blip: None,
     });
     minutes
 }
@@ -2393,8 +2487,29 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
     };
     let distance_m = st.trip_distance_m(target);
     let count = chosen_ids.len();
-    let minutes = start_mission(&mut st, kind, target_label.clone(), distance_m, chosen_ids, None);
+    let target_xy = match target {
+        MissionTarget::MapWaypoint => waypoint,
+        other => other.position(),
+    };
+    let lead_at = if st.selected_lead { target_xy } else { None };
+    if st.selected_lead && lead_at.is_none() {
+        drop(st);
+        return g.notify("Set a map waypoint (or pick a district) to lead the job yourself.");
+    }
+    let minutes = start_mission(&mut st, kind, target_label.clone(), distance_m, chosen_ids, None, lead_at);
     let fence = st.fences.get(kind.loot_kind());
+    if let Some((x, y)) = lead_at {
+        let pz = g.player().ok().and_then(|p| p.position().ok()).map_or(0.0, |p| p.z);
+        let at = Vec3::new(x, y, pz);
+        if let Some(m) = st.active_missions.last_mut() {
+            if let Ok(b) = g.add_blip(BlipType::OBJECTIVE, at) {
+                let _ = g.set_blip_style(b, BlipType::RED, true);
+                let _ = g.set_blip_name(b, kind.label());
+                m.target_blip = Some(b);
+            }
+        }
+        let _ = g.set_waypoint(at);
+    }
 
     let log_entry = format!(
         "[DISPATCH] {} ({} crew) -> {} [{:.1} km, {}]",
@@ -2408,15 +2523,27 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
     save_store(g, &st);
     drop(st);
 
-    let msg = format!(
-        "Syndicate: {} soldier(s) off to {} @ {} ({:.1} km). Back in about {} game time; loot goes to {}.",
-        count,
-        kind.label(),
-        target_label,
-        distance_m as f32 / 1000.0,
-        fmt_game_span(minutes),
-        fence.name(kind.loot_kind())
-    );
+    let msg = if lead_at.is_some() {
+        format!(
+            "Syndicate: {} soldier(s) wait for you at {} ({:.1} km, red blip). Get there and lead the {}; \
+             if you don't show within {} game time, they go in without you.",
+            count,
+            target_label,
+            distance_m as f32 / 1000.0,
+            kind.label(),
+            fmt_game_span(minutes)
+        )
+    } else {
+        format!(
+            "Syndicate: {} soldier(s) off to {} @ {} ({:.1} km). Back in about {} game time; loot goes to {}.",
+            count,
+            kind.label(),
+            target_label,
+            distance_m as f32 / 1000.0,
+            fmt_game_span(minutes),
+            fence.name(kind.loot_kind())
+        )
+    };
     let _ = g.subtitle(&msg, 6000);
     viper::log!("crime-syndicate: {}", msg);
     Ok(())
@@ -2432,7 +2559,7 @@ fn enlist_backup(g: &Game<'_>, st: &mut ModState, ped: &Ped<'_>, sid: u32) -> bo
     let Ok(h) = ped.handle() else { return false };
     let _ = ped.clear_tasks();
     let _ = ped.set_relationship_group(RelationshipGroup::PLAYER);
-    if let Some(w) = pick_backup_weapon(g, combat) {
+    if let Some(w) = backup_weapon(g, combat, st.upgrades.armory) {
         let _ = g.give_weapon(ped, w, BACKUP_AMMO);
     }
     let blip = g.add_blip_on_ped(BlipType::LOCATION, ped).ok();
@@ -2826,6 +2953,35 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             st.clock.minutes += 180;
             String::from("[Debug] Syndicate clock +3 game hours (jobs, managers, recruiter).")
         }
+        ROW_DBG_SAFE_CASH => {
+            st.safe += 250_000;
+            format!("[Debug] +$250,000 to the Safe (now {}).", fmt_money(st.safe))
+        }
+        ROW_DBG_CHECK_MODELS => debug_check_models(g, &mut st),
+        ROW_DBG_ADD_SOLDIERS => {
+            let cap = max_soldiers_for_rep(st.rep);
+            let mut added = 0;
+            while added < 4 && st.soldiers.len() < cap {
+                let seed = mix64(g.now_ms() ^ ((st.next_id as u64) << 20));
+                let p = roll_recruiter_find(seed, st.rep, 0);
+                let id = st.next_id;
+                st.next_id += 1;
+                st.soldiers.push(Soldier {
+                    id,
+                    codename: p.codename.clone(),
+                    elite: p.disposition == Disposition::EliteSoldier,
+                    combat: p.combat,
+                    stealth: p.stealth,
+                    driving: p.driving,
+                    cut_pct: p.cut_pct,
+                    model_hash: 0,
+                    missions_done: 0,
+                    status: SoldierStatus::Available,
+                });
+                added += 1;
+            }
+            format!("[Debug] +{} soldier(s) (crew {}/{}).", added, st.soldiers.len(), cap)
+        }
         _ => return Ok(()),
     };
     st.push_log(msg.clone());
@@ -2853,17 +3009,47 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         }
     }
 
-    // 1. One finished job per tick (each payout needs the wallet to have caught up).
+    // 1. One finished job per tick (each payout needs the wallet to have caught up). A job the
+    //    boss is fighting in person ends with the fight (`tick_lead`), not the clock.
     let done = {
         let mut st = state.borrow_mut();
         let now_min = st.clock.minutes;
+        let fighting = st.lead_scene.as_ref().map(|sc| (sc.started_min, sc.first_id));
         st.active_missions
             .iter()
-            .position(|m| now_min >= m.complete_at_min)
+            .position(|m| {
+                now_min >= m.complete_at_min && fighting != Some((m.started_min, m.soldier_ids.first().copied().unwrap_or(0)))
+            })
             .map(|i| st.active_missions.remove(i))
     };
-    if let Some(mission) = done {
+    if let Some(mut mission) = done {
+        if let Some(b) = mission.target_blip.take() {
+            let _ = g.remove_blip(b);
+        }
+        if mission.led {
+            let _ = g.notify(&format!("You didn't make it to the {}: your crew went in without you.", mission.kind.label()));
+        }
         finish_mission(g, state, mission);
+    }
+
+    // 1b. Led jobs (the boss in the fight) and vehicle deliveries.
+    {
+        let mut st = state.borrow_mut();
+        let pz = g.player().ok().and_then(|p| p.position().ok()).map_or(0.0, |p| p.z);
+        for m in st.active_missions.iter_mut() {
+            if let (true, None, Some((x, y))) = (m.led, m.target_blip, m.target_xy) {
+                if let Ok(b) = g.add_blip(BlipType::OBJECTIVE, Vec3::new(x, y, pz)) {
+                    let _ = g.set_blip_style(b, BlipType::RED, true);
+                    let _ = g.set_blip_name(b, m.kind.label());
+                    m.target_blip = Some(b);
+                }
+            }
+        }
+    }
+    tick_lead(g, state, now);
+    {
+        let mut st = state.borrow_mut();
+        tick_deliveries(g, &mut st, now);
     }
 
     // 2. Managers (jobs and recruiting).
@@ -3021,6 +3207,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
         mission.manager_cut_pct,
         mission.distance_m,
         seed,
+        job_mods(&st, false),
     );
 
     st.alignment = apply_alignment_shift(st.alignment, res.alignment_delta);
@@ -3256,6 +3443,7 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 distance_m,
                 ids,
                 Some((mgr.id, mgr.cut_pct)),
+                None,
             );
             st.push_log(format!(
                 "[AUTO {}] {} crew -> {} @ {} ({})",
@@ -3312,23 +3500,17 @@ impl SyndicateMenu {
         let st = self.state.borrow();
         let avail = st.available_soldier_count();
         let cap_s = max_soldiers_for_rep(st.rep);
-        let status = format!(
-            "Rep {} | {} ({:+}) | Crew {}/{}/{} | Ops {}",
-            st.rep,
-            alignment_label(st.alignment),
-            st.alignment,
-            avail,
-            st.soldiers.len(),
-            cap_s,
-            st.active_missions.len()
-        );
+        let status = format!("Rep {} | Crew {}/{}", st.rep, st.soldiers.len(), cap_s);
         let backup_detail = format!("{}/{}", st.backup_members.len(), st.max_backup);
         let prospects_detail = format!("{} found", st.scanned.len());
         let managers_detail = format!("{}/{}", st.managers.len(), total_manager_slots_for_rep(st.rep));
 
         vec![
-            Row::action(status).description(format!(
-                "Lifetime Syndicate Earnings: {} ({} ops completed)",
+            Row::action(status).detail(format!("{} jobs out", st.active_missions.len())).description(format!(
+                "{} ({:+}) | {} available | Lifetime earnings {} ({} ops)",
+                alignment_label(st.alignment),
+                st.alignment,
+                avail,
                 fmt_money(st.total_earned),
                 st.total_ops
             )),
@@ -3340,13 +3522,13 @@ impl SyndicateMenu {
                 .description("Inspect scanned dossiers and recruit willing soldiers or managers."),
             Row::submenu("Dispatch Squad Mission")
                 .detail(format!("{} active", st.active_missions.len()))
-                .description("Send 1-10 soldiers to your waypoint or a district. Jobs take in-game hours."),
+                .description("Send 1-10 soldiers to your waypoint or a district, or lead the job yourself. Jobs take in-game hours."),
             Row::submenu("Crew Roster & Bailouts")
                 .detail(format!("{}/{}", st.soldiers.len(), cap_s))
                 .description("Each soldier's page: call them, send them home, pay bail or cut them loose."),
             Row::submenu("Operations Managers")
                 .detail(managers_detail)
-                .description("Up to 3 job managers plus a 4th slot for a Recruiter who keeps bringing in soldiers."),
+                .description("Up to 6 job managers plus up to 2 Recruiters who keep bringing in soldiers (by Rep)."),
             Row::action("Call Backup (Alt+I)")
                 .detail(backup_detail)
                 .description("Spawns Available soldiers next to you, armed; they follow you and ride along."),
@@ -3363,7 +3545,16 @@ impl SyndicateMenu {
                 .description("Pick who buys each kind of loot: Tyrone, Yasmani, a street fence, a broker or a collector."),
             Row::action("Syndicate Safe")
                 .detail(if st.safe > 0 { format!("{} - Collect", fmt_money(st.safe)) } else { String::from("Empty") })
-                .description("Your share that did not fit in the $20,000 wallet. Select to take what fits."),
+                .description("Your share that did not fit in the $20,000 wallet. Select to take what fits. Purchases pay from here first."),
+            Row::submenu("Gang Investments")
+                .detail(format!("{}/{} tiers", st.upgrades.armory + st.upgrades.intel + st.upgrades.fronts, UPGRADE_MAX * 3))
+                .description("Armory (better odds and guns), Intel Network (shorter jobs), Front Businesses (bigger scores)."),
+            Row::submenu("Garage")
+                .detail(format!("{}/{} owned", (0..GARAGE.len()).filter(|i| garage_owned(st.garage, *i)).count(), GARAGE.len()))
+                .description("Buy cars, a boat and aircraft: shorter trips, bigger scores. Owned ones are brought to you."),
+            Row::submenu("Gang Colour")
+                .detail(gang_colour_name(st.colour))
+                .description("The colour gang vehicles are painted in."),
             Row::action("Notifications")
                 .detail(st.notify.label())
                 .description("Everything / Digest (manager news bundled every few minutes) / Quiet (own jobs only)."),
@@ -3391,7 +3582,7 @@ impl SyndicateMenu {
             Row::action("Set Rep to 0").detail(rep).description("Reset Rep to 0 (crew you already have stays)."),
             Row::action("Unlock All Tiers")
                 .detail(format!("{} Rep", REP_MAX_TIER))
-                .description("Raise Rep to the top tier: elite soldiers, 48 crew, 3 job managers + Recruiter."),
+                .description("Raise Rep to the top tier: elite soldiers, 96 crew, 6 job managers + 2 Recruiters."),
             Row::action("Finish Running Jobs Now")
                 .detail(format!("{} active", st.active_missions.len()))
                 .description("Bring every running job back now (normal success/fail rolls, one per second)."),
@@ -3401,7 +3592,99 @@ impl SyndicateMenu {
             Row::action("Skip 3 Game Hours (jobs)")
                 .detail(format!("clock {}", fmt_game_span(st.clock.minutes % 1440)))
                 .description("Moves the syndicate's job clock 3 game hours ahead (not the world clock)."),
+            Row::action("+$250,000 to the Safe")
+                .detail(fmt_money(st.safe))
+                .description("Test money for investments and the garage."),
+            Row::action("Check Garage Models")
+                .description("Looks up the game model for each garage vehicle and writes it to the mod log."),
+            Row::action("+4 Soldiers")
+                .detail(format!("{} crew", st.soldiers.len()))
+                .description("Adds 4 test soldiers to the roster (up to the crew cap)."),
         ]
+    }
+
+    fn build_invest_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let mut rows: Vec<Row> = UpgradeKind::ALL
+            .iter()
+            .map(|k| {
+                let tier = st.upgrades.get(*k);
+                let (detail, desc) = match k.next_price(tier) {
+                    Some(price) => (
+                        format!("Buy {}", fmt_money(price as u64)),
+                        format!(
+                            "Now: {} ({}). Next: {} ({}). Select to buy.",
+                            k.tier_name(tier),
+                            k.effect(tier),
+                            k.tier_name(tier + 1),
+                            k.effect(tier + 1)
+                        ),
+                    ),
+                    None => (String::from("Max"), format!("Fully upgraded: {} ({}).", k.tier_name(tier), k.effect(tier))),
+                };
+                Row::action(k.label()).detail(detail).description(desc)
+            })
+            .collect();
+        rows.push(Row::action(format!("Funds: {}", fmt_money(st.safe))).description(
+            "Purchases are paid from the Syndicate Safe first, then your wallet.",
+        ));
+        rows
+    }
+
+    fn build_garage_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let mut rows: Vec<Row> = GARAGE
+            .iter()
+            .enumerate()
+            .map(|(i, it)| {
+                let owned = garage_owned(st.garage, i);
+                let on_way = st.deliveries.iter().find(|d| d.item == i).map(|d| d.stage);
+                let detail = match (owned, on_way) {
+                    (false, _) => format!("Buy {}", fmt_money(it.price as u64)),
+                    (true, Some(DeliveryStage::Loading | DeliveryStage::Seating | DeliveryStage::Driving)) => String::from("On its way"),
+                    (true, Some(DeliveryStage::AtAirstrip)) => String::from("At airstrip"),
+                    (true, Some(_)) => String::from("Parked"),
+                    (true, None) => String::from("Call"),
+                };
+                let how = match it.class {
+                    VehicleClass::Car => "A gang driver drops it off near you and walks off.",
+                    VehicleClass::Boat => "Dropped off on the water near you (stand on a shore or dock).",
+                    VehicleClass::Heli => "Dropped off on open, flat ground near you.",
+                    VehicleClass::Plane => "Waits on the Ambrosia airstrip (waypoint set when called).",
+                };
+                let model = st.garage_models.get(i).and_then(|m| m.as_ref()).map(|m| format!(" ({})", m.1)).unwrap_or_default();
+                let what = if owned { "Owned. Select to call it." } else { "Select to buy." };
+                Row::action(it.label).detail(detail).description(format!("{}{}: {} {}", it.label, model, how, what))
+            })
+            .collect();
+        rows.push(Row::action(format!(
+            "Trips -{}% | Score +{}%",
+            garage_travel_cut_pct(st.garage),
+            garage_score_bonus_pct(st.garage)
+        ))
+        .description("Any car or the boat cuts job trips 25%, an aircraft 50%. Each vehicle adds 3% to every score (max 15%)."));
+        rows
+    }
+
+    fn build_colour_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let mut rows: Vec<Row> = GANG_COLOURS
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| {
+                Row::action(*name)
+                    .detail(if i as u8 == st.colour { "Current" } else { "" })
+                    .description("Select to make it the gang colour. Gang vehicles you call get it as their tint (experimental: how it looks varies by vehicle).")
+            })
+            .collect();
+        rows.push(
+            Row::action("Paint the car I'm in")
+                .description("Paints the vehicle you are sitting in with the gang colour."),
+        );
+        rows.push(Row::action("Clothes: not yet").description(
+            "Mods can't recolour NPC clothing yet (the game's outfit items have no colour we can set), so only vehicles take the gang colour.",
+        ));
+        rows
     }
 
     fn build_fence_rows(&self) -> Vec<Row> {
@@ -3419,15 +3702,15 @@ impl SyndicateMenu {
             row(LootKind::Jewelry, "Jewelry Heists"),
             row(LootKind::MarkedBills, "Convoy Hits"),
             row(LootKind::Ransom, "VIP Ransom"),
-            Row::action("Tyrone: drugs 130% | Yasmani: jewelry 130%")
-                .description("Mods can't read which fences your save has unlocked yet, so every fence is offered."),
+            Row::action("Best fences pay 130%")
+                .description("Tyrone pays 130% for drugs, Yasmani 130% for jewelry. Mods can't read which fences your save has unlocked yet, so every fence is offered."),
         ]
     }
 
     fn build_prospect_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         if st.scanned.is_empty() {
-            return vec![Row::action("No prospects scanned - press Alt+O near NPCs.")];
+            return vec![Row::action("No prospects - press Alt+O")];
         }
         st.scanned
             .iter()
@@ -3461,21 +3744,29 @@ impl SyndicateMenu {
             .filter(|s| matches!(s.status, SoldierStatus::Available))
             .take(st.selected_squad_size.clamp(1, MAX_SQUAD_DISPATCH))
             .collect();
-        let odds = compute_success_chance_pct(kind, &avail_refs, st.lethality, fence);
+        let mods = job_mods(&st, false);
+        let odds = compute_success_chance_pct(kind, &avail_refs, st.lethality, fence, mods.odds_bonus);
         let (min_p, max_p) = kind.base_payout_range();
         let target_detail = match st.selected_target {
             MissionTarget::MapWaypoint => match st.last_waypoint {
-                Some((wx, wy)) => format!("WP ({:.0}, {:.0})", wx, wy),
-                None => String::from("Map Waypoint (Unset)"),
+                Some(_) => String::from("Waypoint"),
+                None => String::from("No waypoint"),
             },
-            other => String::from(other.label()),
+            other => String::from(other.short_label()),
         };
         let distance_m = st.trip_distance_m(st.selected_target);
-        let minutes = mission_minutes(kind, distance_m, st.mission_time_pct, false);
+        let minutes = mission_minutes_with(
+            kind,
+            distance_m,
+            st.mission_time_pct,
+            false,
+            st.upgrades.site_cut_pct(),
+            garage_travel_cut_pct(st.garage),
+        );
         // Expected score for the middle of the range, and the boss's share after cuts.
         let n = avail_refs.len().max(1) as u32;
         let mid = (min_p + max_p) / 2;
-        let bonus = (n - 1) * SQUAD_LOOT_BONUS_PCT + distance_bonus_pct(distance_m);
+        let bonus = (n - 1) * SQUAD_LOOT_BONUS_PCT + distance_bonus_pct(distance_m) + mods.score_bonus_pct;
         let score = ((mid as u64) * (100 + bonus as u64) / 100 * fence.payout_pct(loot) as u64 / 100) as u32;
         let (cuts, _, crew_pct) = split_cuts(score, &avail_refs, 0);
         let crew: u32 = cuts.iter().map(|(_, c)| *c).sum();
@@ -3493,25 +3784,43 @@ impl SyndicateMenu {
             Row::action("Target Location")
                 .detail(target_detail)
                 .description(format!(
-                    "{:.1} km away: further jobs take longer and pay more (+{}%).",
+                    "{}: {:.1} km away. Further jobs take longer and pay more (+{}%).",
+                    match st.selected_target {
+                        MissionTarget::MapWaypoint => match st.last_waypoint {
+                            Some((wx, wy)) => format!("Map waypoint ({:.0}, {:.0})", wx, wy),
+                            None => String::from("Map waypoint (none set)"),
+                        },
+                        other => String::from(other.label()),
+                    },
                     distance_m as f32 / 1000.0,
                     distance_bonus_pct(distance_m)
                 )),
             Row::action(format!("Squad Size (1-{MAX_SQUAD_DISPATCH})"))
                 .detail(format!("{} (Avail: {})", st.selected_squad_size, st.available_soldier_count()))
                 .description("More soldiers: better odds and a bigger haul, but each takes a cut."),
-            Row::action(format!("Odds {}% | ~{} game time", odds, fmt_game_span(minutes)))
+            Row::action("Lead It Yourself")
+                .detail(if st.selected_lead { "Yes" } else { "No" })
+                .description(format!(
+                    "Yes: the crew waits at the target (red blip). Go there: armed guards, your crew fights beside you, +{}% score if you win.",
+                    LEAD_SCORE_BONUS_PCT
+                )),
+            Row::action(format!("Odds {}% | ~{}", odds, fmt_game_span(minutes)))
                 .detail(format!("~{} score", fmt_money(score as u64)))
                 .description(format!(
-                    "Fence: {} | crew ~{} ({}%), you ~{} | Lethality: {}",
+                    "~{} game time | Fence: {} | crew ~{} ({}%), you ~{} | Lethality: {}",
+                    fmt_game_span(minutes),
                     fence.label(loot),
                     fmt_money(crew as u64),
                     crew_pct,
                     fmt_money(score.saturating_sub(crew) as u64),
                     st.lethality.label()
                 )),
-            Row::action(">> DISPATCH SQUAD NOW <<")
-                .description("Sends the squad out now (an off-screen job on the game clock)."),
+            Row::action(">> DISPATCH NOW <<")
+                .description(if st.selected_lead {
+                    "Sends the squad to the target to wait for you."
+                } else {
+                    "Sends the squad out now (an off-screen job on the game clock)."
+                }),
         ]
     }
 
@@ -3519,7 +3828,7 @@ impl SyndicateMenu {
         let st = self.state.borrow();
         let now_min = st.clock.minutes;
         if st.soldiers.is_empty() {
-            return vec![Row::action("No soldiers recruited yet - scan NPCs with Alt+O!")];
+            return vec![Row::action("No soldiers - press Alt+O")];
         }
         st.soldiers
             .iter()
@@ -3556,7 +3865,7 @@ impl SyndicateMenu {
         let st = self.state.borrow();
         let now_min = st.clock.minutes;
         let Some(s) = st.selected_soldier.and_then(|id| st.soldiers.iter().find(|s| s.id == id)) else {
-            return vec![Row::action("This soldier is no longer in your crew.")];
+            return vec![Row::action("Soldier has left the crew")];
         };
         let status = match s.status {
             SoldierStatus::Available => String::from("Available"),
@@ -3634,7 +3943,7 @@ impl SyndicateMenu {
                     ))
             })
             .collect();
-        rows.push(Row::action(format!("Slots: {} job manager(s) + 1 Recruiter", job_slots)).description(
+        rows.push(Row::action(format!("Slots: {} jobs + {} recruit", job_slots, max_recruiters_for_rep(st.rep))).description(
             "Job managers run one job at a time and rest between jobs; the Recruiter brings in a soldier every few game hours.",
         ));
         rows
@@ -3669,6 +3978,9 @@ impl SyndicateMenu {
             PAGE_OPS_LOG => self.build_ops_log_rows(),
             PAGE_DEBUG => self.build_debug_rows(),
             PAGE_FENCES => self.build_fence_rows(),
+            PAGE_INVEST => self.build_invest_rows(),
+            PAGE_GARAGE => self.build_garage_rows(),
+            PAGE_COLOURS => self.build_colour_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -3683,7 +3995,7 @@ impl MenuHandler for SyndicateMenu {
         self.state.borrow_mut().last_waypoint = g.waypoint();
         Ok(Page::new(
             PAGE_MAIN,
-            format!("Crime Syndicate v{MOD_VERSION}"),
+            "Crime Syndicate",
             self.build_main_rows(),
         ))
     }
@@ -3705,15 +4017,15 @@ impl MenuHandler for SyndicateMenu {
                 }
                 ROW_MAIN_DISPATCH => {
                     self.state.borrow_mut().last_waypoint = g.waypoint();
-                    m.push(Page::new(PAGE_DISPATCH, "Dispatch Squad Mission", self.build_dispatch_rows()));
+                    m.push(Page::new(PAGE_DISPATCH, "Dispatch Job", self.build_dispatch_rows()));
                     return Ok(());
                 }
                 ROW_MAIN_ROSTER => {
-                    m.push(Page::new(PAGE_ROSTER, "Crew Roster & Bailouts", self.build_roster_rows()));
+                    m.push(Page::new(PAGE_ROSTER, "Crew Roster", self.build_roster_rows()));
                     return Ok(());
                 }
                 ROW_MAIN_MANAGERS => {
-                    m.push(Page::new(PAGE_MANAGERS, "Operations Managers", self.build_manager_rows()));
+                    m.push(Page::new(PAGE_MANAGERS, "Managers", self.build_manager_rows()));
                     return Ok(());
                 }
                 ROW_MAIN_BACKUP_CALL => {
@@ -3738,13 +4050,25 @@ impl MenuHandler for SyndicateMenu {
                     return Ok(());
                 }
                 ROW_MAIN_SAFE => action_collect_safe(g, &self.state)?,
+                ROW_MAIN_INVEST => {
+                    m.push(Page::new(PAGE_INVEST, "Investments", self.build_invest_rows()));
+                    return Ok(());
+                }
+                ROW_MAIN_GARAGE => {
+                    m.push(Page::new(PAGE_GARAGE, "Garage", self.build_garage_rows()));
+                    return Ok(());
+                }
+                ROW_MAIN_COLOURS => {
+                    m.push(Page::new(PAGE_COLOURS, "Gang Colour", self.build_colour_rows()));
+                    return Ok(());
+                }
                 ROW_MAIN_NOTIFY => {
                     let mut st = self.state.borrow_mut();
                     st.notify = st.notify.cycle();
                     save_store(g, &st);
                 }
                 ROW_MAIN_OPS_LOG => {
-                    m.push(Page::new(PAGE_OPS_LOG, "Crew Group Chat (Ops Log)", self.build_ops_log_rows()));
+                    m.push(Page::new(PAGE_OPS_LOG, "Ops Log", self.build_ops_log_rows()));
                     return Ok(());
                 }
                 ROW_MAIN_DEBUG => {
@@ -3754,6 +4078,27 @@ impl MenuHandler for SyndicateMenu {
                 _ => {}
             },
             PAGE_DEBUG => debug_action(g, &self.state, row)?,
+            PAGE_INVEST => {
+                if let Some(k) = UpgradeKind::ALL.get(row).copied() {
+                    action_buy_upgrade(g, &self.state, k)?;
+                }
+            }
+            PAGE_GARAGE => {
+                if row < GARAGE.len() {
+                    action_garage_row(g, &self.state, row)?;
+                }
+            }
+            PAGE_COLOURS => {
+                if row < GANG_COLOURS.len() {
+                    let mut st = self.state.borrow_mut();
+                    st.colour = row as u8;
+                    let name = gang_colour_name(st.colour);
+                    st.push_log(format!("[COLOUR] {name}"));
+                    save_store(g, &st);
+                } else if row == GANG_COLOURS.len() {
+                    action_paint_current(g, &self.state)?;
+                }
+            }
             PAGE_FENCES => {
                 if let Some(loot) = LootKind::ALL.get(row).copied() {
                     let mut st = self.state.borrow_mut();
@@ -3778,6 +4123,10 @@ impl MenuHandler for SyndicateMenu {
                 ROW_DISP_SIZE => {
                     let mut st = self.state.borrow_mut();
                     st.selected_squad_size = (st.selected_squad_size % MAX_SQUAD_DISPATCH) + 1;
+                }
+                ROW_DISP_LEAD => {
+                    let mut st = self.state.borrow_mut();
+                    st.selected_lead = !st.selected_lead;
                 }
                 ROW_DISP_PREVIEW => {}
                 ROW_DISP_LAUNCH => {
@@ -3814,7 +4163,7 @@ impl MenuHandler for SyndicateMenu {
                 let mut st = self.state.borrow_mut();
                 if row < st.managers.len() {
                     let job_slots = max_managers_for_rep(st.rep);
-                    let order = next_manager_order(&st.managers, row, job_slots);
+                    let order = next_manager_order(&st.managers, row, job_slots, max_recruiters_for_rep(st.rep));
                     let now_min = st.clock.minutes;
                     let mgr = &mut st.managers[row];
                     mgr.order = order;
@@ -3922,6 +4271,21 @@ fn register(m: &mut Mod) {
                 g.cancel(id);
             }
             dismiss_street_backup(g, &st, None, true);
+            {
+                let mut s = st.borrow_mut();
+                if let Some(scene) = s.lead_scene.take() {
+                    end_scene(g, &mut s, scene, true);
+                }
+                let mine = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
+                for d in core::mem::take(&mut s.deliveries) {
+                    forget_delivery(g, &d, mine);
+                }
+                for m in s.active_missions.iter_mut() {
+                    if let Some(b) = m.target_blip.take() {
+                        let _ = g.remove_blip(b);
+                    }
+                }
+            }
             save_store(g, &st.borrow());
             viper::log!("crime-syndicate v{MOD_VERSION} unloaded cleanly");
             Ok(())
@@ -3973,10 +4337,21 @@ mod tests {
         assert_eq!(max_soldiers_for_rep(800), 32);
         assert_eq!(max_soldiers_for_rep(1200), 40);
         assert_eq!(max_soldiers_for_rep(1600), 48);
-        assert_eq!(max_soldiers_for_rep(5000), 48);
+        assert_eq!(max_soldiers_for_rep(2000), 64);
+        assert_eq!(max_soldiers_for_rep(2500), 80);
+        assert_eq!(max_soldiers_for_rep(3000), 96);
+        assert_eq!(max_soldiers_for_rep(9000), 96);
+        assert_eq!(max_soldiers_for_rep(REP_MAX_TIER), 96);
         assert_eq!(total_manager_slots_for_rep(0), 0);
         assert_eq!(total_manager_slots_for_rep(250), 2);
         assert_eq!(total_manager_slots_for_rep(800), 4);
+        assert_eq!(total_manager_slots_for_rep(1200), 6);
+        assert_eq!(total_manager_slots_for_rep(3000), 8);
+        assert_eq!(max_managers_for_rep(2000), 5);
+        assert_eq!(max_managers_for_rep(REP_MAX_TIER), 6);
+        assert_eq!(max_recruiters_for_rep(249), 0);
+        assert_eq!(max_recruiters_for_rep(250), 1);
+        assert_eq!(max_recruiters_for_rep(1200), 2);
 
         assert_eq!(max_managers_for_rep(0), 0);
         assert_eq!(max_managers_for_rep(249), 0);
@@ -4062,7 +4437,7 @@ mod tests {
         distance_m: u32,
         seed: u64,
     ) -> MissionResolution {
-        resolve_squad_mission(kind, squad, LethalityDirective::Balanced, fence, mgr_cut, distance_m, seed)
+        resolve_squad_mission(kind, squad, LethalityDirective::Balanced, fence, mgr_cut, distance_m, seed, JobMods::default())
     }
 
     #[test]
@@ -4221,14 +4596,14 @@ mod tests {
         };
         // One job slot taken: the second manager can only be Idle or the Recruiter.
         let ms = vec![mk(1, ManagerOrder::AutoGangRaids), mk(2, ManagerOrder::Idle)];
-        assert_eq!(next_manager_order(&ms, 1, 1), ManagerOrder::Recruiting);
+        assert_eq!(next_manager_order(&ms, 1, 1, 1), ManagerOrder::Recruiting);
         let ms = vec![mk(1, ManagerOrder::AutoGangRaids), mk(2, ManagerOrder::Recruiting)];
-        assert_eq!(next_manager_order(&ms, 1, 1), ManagerOrder::Idle);
+        assert_eq!(next_manager_order(&ms, 1, 1, 1), ManagerOrder::Idle);
         // Recruiter taken: a free job slot cycles through the jobs but skips Recruiting.
         let ms = vec![mk(1, ManagerOrder::Recruiting), mk(2, ManagerOrder::AutoRansomOps)];
-        assert_eq!(next_manager_order(&ms, 1, 1), ManagerOrder::Idle);
+        assert_eq!(next_manager_order(&ms, 1, 1, 1), ManagerOrder::Idle);
         let ms = vec![mk(1, ManagerOrder::Recruiting), mk(2, ManagerOrder::Idle)];
-        assert_eq!(next_manager_order(&ms, 1, 1), ManagerOrder::AutoGangRaids);
+        assert_eq!(next_manager_order(&ms, 1, 1, 1), ManagerOrder::AutoGangRaids);
 
         let p = roll_recruiter_find(42, 0, 0xABCD);
         assert_eq!(p.disposition, Disposition::WillingSoldier);
@@ -4278,8 +4653,18 @@ mod tests {
             distance_m: 4_200,
             started_min: 100,
             complete_at_min: 400,
+            led: true,
+            target_xy: Some((-1197.4, 93.7)),
+            target_blip: None,
         };
         let dec = decode_active_missions(&encode_active_missions(&[m.clone()]));
+        assert!(dec[0].led);
+        assert_eq!(dec[0].target_xy, Some((-1197.4, 93.7)));
+        // A v0.2.0 save (10 fields) loads as an off-screen job.
+        let old = decode_active_missions("2|Vice Beach Strip|3,5|0|0|1|1|2000|100|400");
+        assert_eq!(old.len(), 1);
+        assert!(!old[0].led);
+        assert_eq!(old[0].target_xy, None);
         assert_eq!(dec.len(), 1);
         let d = &dec[0];
         assert_eq!(d.kind, MissionKind::ArmoredConvoyHit);
@@ -4315,6 +4700,7 @@ mod tests {
                 0,
                 0,
                 seed,
+                JobMods::default(),
             );
             if !r.succeeded {
                 assert!(!r.casualties.is_empty());
@@ -4421,5 +4807,96 @@ mod tests {
         let (cfg, _) = Config::parse(&filled);
         assert_eq!(cfg.get("keys.syndicate_scan"), Some("Ctrl+O"));
         assert_eq!(cfg.get("keys.syndicate_backup"), Some(DEFAULT_KEY_SYNDICATE_BACKUP));
+    }
+
+    #[test]
+    fn investments_tiers_prices_and_effects() {
+        let mut u = Upgrades::default();
+        assert_eq!((u.odds_bonus(), u.site_cut_pct(), u.score_bonus_pct()), (0, 0, 0));
+        assert_eq!(UpgradeKind::Armory.next_price(0), Some(40_000));
+        assert_eq!(UpgradeKind::Fronts.next_price(2), Some(400_000));
+        assert_eq!(UpgradeKind::Intel.next_price(3), None);
+        u = u.with(UpgradeKind::Armory, 2).with(UpgradeKind::Intel, 3).with(UpgradeKind::Fronts, 9);
+        assert_eq!((u.odds_bonus(), u.site_cut_pct(), u.score_bonus_pct()), (10, 30, 35));
+        assert_eq!(Upgrades::decode(&u.encode()), u);
+        assert_eq!(Upgrades::decode(""), Upgrades::default());
+        assert_eq!(Upgrades::decode("7|x|1"), Upgrades { armory: 3, intel: 0, fronts: 1 });
+        assert!(UpgradeKind::Intel.effect(2).contains("-20%"));
+    }
+
+    #[test]
+    fn investments_and_garage_shorten_jobs_and_raise_scores() {
+        let base = mission_minutes_with(MissionKind::GangBaseRaid, 5_000, 100, false, 0, 0);
+        assert_eq!(base, 120 + 100);
+        let intel = mission_minutes_with(MissionKind::GangBaseRaid, 5_000, 100, false, 30, 0);
+        assert_eq!(intel, 84 + 100);
+        let air = mission_minutes_with(MissionKind::GangBaseRaid, 5_000, 100, false, 30, 50);
+        assert_eq!(air, 84 + 50);
+
+        assert_eq!(garage_travel_cut_pct(0), 0);
+        assert_eq!(garage_travel_cut_pct(1 << 0), 25);
+        assert_eq!(garage_travel_cut_pct(1 << 4), 25);
+        assert_eq!(garage_travel_cut_pct((1 << 0) | (1 << 5)), 50);
+        assert_eq!(garage_travel_cut_pct(1 << 6), 50);
+        assert_eq!(garage_score_bonus_pct(0), 0);
+        assert_eq!(garage_score_bonus_pct(0b11), 6);
+        assert_eq!(garage_score_bonus_pct(0b111_1111), 15);
+
+        // Odds and score bonuses reach the resolution.
+        let s = sample_soldier(1, 5, 5, 5, 10);
+        let squad = [&s];
+        let plain = compute_success_chance_pct(MissionKind::GangBaseRaid, &squad, LethalityDirective::Balanced, FenceDirective::BlackMarketBroker, 0);
+        let armed = compute_success_chance_pct(MissionKind::GangBaseRaid, &squad, LethalityDirective::Balanced, FenceDirective::BlackMarketBroker, 15);
+        assert_eq!(armed, (plain + 15).min(95));
+        let mods = JobMods { odds_bonus: 0, score_bonus_pct: 50, force_success: true };
+        let won = resolve_squad_mission(MissionKind::GangBaseRaid, &squad, LethalityDirective::Balanced, FenceDirective::BlackMarketBroker, 0, 0, 7, mods);
+        let base = resolve_squad_mission(MissionKind::GangBaseRaid, &squad, LethalityDirective::Balanced, FenceDirective::BlackMarketBroker, 0, 0, 7, JobMods { force_success: true, ..JobMods::default() });
+        assert!(won.succeeded && base.succeeded);
+        assert_eq!(won.gross_loot as u64, base.gross_loot as u64 * 150 / 100);
+        // A forced win never rolls a failure, whatever the seed.
+        for seed in 0..200 {
+            let weak = sample_soldier(2, 1, 1, 1, 10);
+            let r = resolve_squad_mission(MissionKind::ArmoredConvoyHit, &[&weak], LethalityDirective::HighLethality, FenceDirective::HighEndCollector, 0, 0, seed, mods);
+            assert!(r.succeeded);
+        }
+    }
+
+    #[test]
+    fn garage_catalog_matching_and_colours() {
+        assert!(catalog_matches("XLS", "Benefactor XLS", "XLS"));
+        assert!(catalog_matches("Jugular", "Ocelot Jugular", "jugular"));
+        assert!(catalog_matches("S23 CCS", "Bombora S23 CCS", "S23 CCS"));
+        assert!(!catalog_matches("Boat Trailer", "Boat Trailer", "Tao"));
+        assert!(!catalog_matches("Police Maverick", "Police Maverick", "Maverick"));
+        assert!(!catalog_matches("XLS Armored", "Benefactor XLS Armored", "XLS"));
+        assert!(garage_owned(0b100, 2));
+        assert!(!garage_owned(0b100, 1));
+        assert_eq!(gang_colour(0), None);
+        assert_eq!(gang_colour(1), Some((200, 16, 30)));
+        assert_eq!(gang_colour(200), None);
+        assert_eq!(gang_colour_name(2), "Blue");
+        for it in GARAGE.iter() {
+            assert!(!it.names.is_empty() && it.price > 0);
+        }
+    }
+
+    #[test]
+    fn lead_guards_scale_with_job_and_squad() {
+        assert_eq!(lead_guard_count(MissionKind::GangBaseRaid, 1), 5);
+        assert_eq!(lead_guard_count(MissionKind::ArmoredConvoyHit, 6), 9);
+        assert_eq!(lead_guard_count(MissionKind::ArmoredConvoyHit, 10), 10);
+        let h = heading_toward(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0));
+        assert!(h.abs() < 0.01);
+        let w = heading_toward(Vec3::new(0.0, 0.0, 0.0), Vec3::new(-10.0, 0.0, 0.0));
+        assert!((w - core::f32::consts::FRAC_PI_2).abs() < 0.01);
+    }
+
+    #[test]
+    fn two_recruiters_from_1200_rep() {
+        let mk = |id, order| OperationsManager { id, codename: String::from("M"), cut_pct: 10, order, ready_at_min: 0, ops_managed: 0 };
+        let ms = vec![mk(1, ManagerOrder::Recruiting), mk(2, ManagerOrder::AutoRansomOps)];
+        // AutoRansomOps -> next in the cycle is Recruiting: allowed with 2 recruiter slots, not 1.
+        assert_eq!(next_manager_order(&ms, 1, 4, 2), ManagerOrder::Recruiting);
+        assert_eq!(next_manager_order(&ms, 1, 4, 1), ManagerOrder::Idle);
     }
 }
