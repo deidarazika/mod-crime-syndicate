@@ -1,5 +1,51 @@
 # Changelog
 
+## v0.3.4
+
+- **Ride to Waypoint follows the roads**: the driver used the game's "go to" task, which drives
+  in a straight line (through trees). It now uses the game's road driving and goes leg by leg
+  along road nodes towards your waypoint, like the GPS. The driver stays calm: no more "get out,
+  now!" when you climb in. A car that stops where the road ends near you is handed over there.
+- **Your crew rides with you**: followers take every free seat (the front seat stays free for
+  Lucia when she's close). Nearby and the car standing, they walk up and get in; otherwise they
+  are seated at once. Whoever finds no seat catches up when you get out.
+- **Helicopter**: a gang pilot flies it in and lands on a checked spot: flat, open sky, room for
+  the rotor, off the road and away from traffic (no more highway landings). Ride to Waypoint works
+  with it too: the pilot flies you there and lands.
+- **Speedboat**: it starts out on open water that connects to your shore by water all the way, and
+  its driver uses the game's boat task, so it no longer tries to cross the beach. Pressing
+  Triangle / F next to your boat (on foot or swimming) gets you aboard; if the game's own boarding
+  doesn't take within a second, you're put at the wheel.
+- **Jobs fit the place**: a gang raid needs a gang hangout your crew has seen (walk near real gang
+  members and the spot is noted) or a gang district; a jewelry heist needs a jewelry district
+  (Vice Beach Strip, Starfish Island Estates); a convoy hit a road; a ransom op a street. A
+  waypoint in a forest or out at sea is refused with the reason, and nothing is spent. Managers
+  only send jobs to districts that have them.
+- **Leading a raid on a real gang base**: when the gang lives there, no guards are added. Your
+  whole squad (up to 10) shows up, follows you in and fights the real gang once it starts (you
+  shoot, get hurt, or anyone's hurt). Four minutes with nothing happening and they leave: their
+  pay is lost. Arriving by teleport now waits for the crew to load instead of failing.
+- **Soldiers fight properly**: best combat ability, they advance and fire often, and go straight
+  for whoever is shooting at you (nearest attacker first). Your people stay in your group (it's
+  checked every second), so none of them turns on you; on a gang raid they wear street-criminal
+  looks, never the gang you are raiding.
+- **Crew markers**: soldiers, backup and drivers are marked on the map in your gang colour, with
+  their names (Gang Colour page > Crew markers, on by default).
+- **Armory weapons**: soldiers always got the same gun (the game's weapon list has no group names,
+  so the old pick fell back to the first weapon). Now the tiers are pistol, SMG, assault rifle and
+  machine gun (Klose K17, Vom Feuer VF5, Duke 556 / Kozlov KZ-59, Goodwin LMG 6 / Vom Feuer VF-G1).
+  Weapon attachments and tints can't be set by mods yet.
+- **Criminal profile**: your Syndicate alignment (lethality, ransom work) now sets the game's
+  criminal status after each job: Psycho, Violent, Hardened or Professional.
+- **Garage**: models checked against the game: Muscle car is now a Dominator GT (it was a
+  '70 Ganado ute carrying a load), Luxury SUV a Baller ST-D, Sports car an Itali RSX, Plane a
+  Nimbus. New: Hypercar (Emerus), Seaplane (Lapwing Mallard, moored on the water near you) and Sea
+  helicopter (Sea Sparrow). Garage > Vehicles: Upgraded (default) gives called vehicles +30%
+  power, run-flat tyres, the shop's body parts and the gang paint; Street leaves them stock.
+- **Plane**: it spawns above the strip and is set on its wheels, so it no longer clips into the
+  runway and tips over.
+- Skip the Trip still moves you at once: the game's screen fade has no command a mod can call yet.
+
 ## v0.3.3
 
 - **Controller menus**: this mod's menu now works with a controller, a native DualSense included. Press **L3 + R3** to open it (with several mods, pick it in the "VIper Mods" list); the D-pad or left stick moves, A / Cross selects, B / Circle goes back, LB / RB change pages, and L3 + R3 closes it. `[viper] pad_menu = false` in its settings turns this off (VIper aa18256e).

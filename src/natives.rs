@@ -1,0 +1,244 @@
+//! Game commands this mod calls by hash (GTA VI 1.0.2.1 command table). Argument layouts follow
+//! the table: a handle or a vector takes two slots, every other value one. Each wrapper returns
+//! `None` when the game has no handler for the hash, so callers can fall back.
+
+use viper::commands::Args;
+use viper::{Game, Ped, ScriptHandle, Vec3, Vehicle};
+
+/// (ped, vehicle, vec3, speed, int, vehicle model, driving flags, stop range, straight-line
+/// distance): drives along the road network, the way the game's own drivers follow the GPS.
+const TASK_VEHICLE_DRIVE_TO_COORD: u64 = 0x9A62_8858_1D5D_55D0;
+/// (driver, boat, target vehicle, target ped, vec3, mission, max speed, driving flags, reached
+/// distance, boat flags).
+const TASK_BOAT_MISSION: u64 = 0xED83_19C0_EA37_9FEC;
+/// (pilot, heli, target vehicle, target ped, vec3, mission, max speed, radius, heading, min
+/// height, slow-down distance, behaviour flags, vec3, vec3).
+const TASK_HELI_MISSION: u64 = 0x785D_414B_252F_D61E;
+/// (vehicle, bool, int, bool) -> bool: puts the vehicle on its wheels on the ground below.
+const SET_VEHICLE_ON_GROUND_PROPERLY: u64 = 0xFE1F_80AD_8D9C_CCDA;
+/// (vec3, vehicle) -> bool.
+const IS_POINT_ON_ROAD: u64 = 0x03AC_94F6_EDA4_0B54;
+/// (vec3, *vec3 out, *f32 heading out, int node type, f32, bool) -> bool.
+const GET_CLOSEST_VEHICLE_NODE_WITH_HEADING: u64 = 0x34DB_CCAB_DC30_02B3;
+/// (ped, bool).
+const SET_BLOCKING_OF_NON_TEMPORARY_EVENTS: u64 = 0x9268_240B_6075_56B2;
+/// (ped, bool).
+const SET_PED_KEEP_TASK: u64 = 0xF043_FD10_68E2_C789;
+/// (ped, f32 0..1).
+const SET_DRIVER_ABILITY: u64 = 0xFBD0_3A3C_4E6A_0057;
+/// (ped, f32 0..1).
+const SET_DRIVER_AGGRESSIVENESS: u64 = 0x35EF_B1C3_58CE_09F7;
+/// (ped, int 0 poor .. 2 professional).
+const SET_PED_COMBAT_ABILITY: u64 = 0xC94D_0257_389D_D3F2;
+/// (ped, int 0 stationary, 1 defensive, 2 will advance, 3 suicidal).
+const SET_PED_COMBAT_MOVEMENT: u64 = 0x6504_2FA8_B263_5EFF;
+/// (ped, int 0..1000).
+const SET_PED_SHOOT_RATE: u64 = 0x66F8_AD23_9EB2_5FDD;
+/// (ped, ped target) -> bool.
+const IS_PED_IN_COMBAT: u64 = 0x9959_D871_B7A6_0E03;
+/// (ped) -> relationship group hash.
+const GET_PED_RELATIONSHIP_GROUP_HASH: u64 = 0x9D26_A0FB_8242_2FB7;
+/// (ped, group hash): the group the ped goes back to (a gang model's own gang otherwise).
+const SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH: u64 = 0xAE78_6617_524C_0DF9;
+/// () -> bool.
+const IS_SCREEN_FADED_OUT: u64 = 0x20D0_07B8_0AB8_D37F;
+/// The game's screen fade is a timed preset system with no script command found for it yet
+/// (searched 2026-12-10): 0 = none, so `fade_out` reports false and Skip the Trip moves at once.
+const DO_SCREEN_FADE_OUT: u64 = 0;
+const DO_SCREEN_FADE_IN: u64 = 0;
+
+/// The driving flags for a calm driver on the roads: stops for cars, peds and lights, keeps to
+/// its lane and the road network.
+pub(crate) const ROAD_DRIVING: u32 = 0x0010_4083;
+/// The boat mission "go to the coordinate".
+const BOAT_MISSION_GOTO: i32 = 4;
+
+fn call(g: &Game<'_>, hash: u64, a: &Args, results: u32) -> Option<viper::commands::Results> {
+    if hash == 0 {
+        return None;
+    }
+    // SAFETY: every caller builds `a` exactly as the command table lists the command's arguments.
+    unsafe { g.call_by_hash(hash, a, results) }
+}
+
+/// The driver drives `v` to `at` along the roads (not cross-country). `None`: the game has no such
+/// command.
+pub(crate) fn drive_on_roads(g: &Game<'_>, drv: &Ped<'_>, v: &Vehicle<'_>, at: Vec3, speed: f32, stop: f32) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(drv.handle().ok()?)
+        .handle(v.handle().ok()?)
+        .vec3(at)
+        .f32(speed)
+        .i32(1)
+        .u64(v.model().ok()?.hash())
+        .u32(ROAD_DRIVING)
+        .f32(stop)
+        .f32(10.0);
+    call(g, TASK_VEHICLE_DRIVE_TO_COORD, &a, 0).map(|_| ())
+}
+
+/// The boat's driver steers it to `at` over the water.
+pub(crate) fn boat_to(g: &Game<'_>, drv: &Ped<'_>, boat: &Vehicle<'_>, at: Vec3, speed: f32, reached: f32) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(drv.handle().ok()?)
+        .handle(boat.handle().ok()?)
+        .handle(ScriptHandle::NONE)
+        .handle(ScriptHandle::NONE)
+        .vec3(at)
+        .i32(BOAT_MISSION_GOTO)
+        .f32(speed)
+        .u32(ROAD_DRIVING)
+        .f32(reached)
+        .i32(0);
+    call(g, TASK_BOAT_MISSION, &a, 0).map(|_| ())
+}
+
+/// Heli mission "go to the coordinate" (with `HELI_LAND_ON_ARRIVAL` the pilot lands there;
+/// mission 19 flew off instead: headless test 2026-12-10).
+const HELI_GOTO: i32 = 4;
+/// Behaviour flag: land when the destination is reached.
+const HELI_LAND_ON_ARRIVAL: i32 = 32;
+
+/// The pilot flies the helicopter to `at` (and lands there with `HELI_LAND`).
+pub(crate) fn heli_to(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec3, speed: f32) -> Option<()> {
+    let mission = HELI_GOTO;
+    let mut a = Args::new();
+    a.handle(pilot.handle().ok()?)
+        .handle(heli.handle().ok()?)
+        .handle(ScriptHandle::NONE)
+        .handle(ScriptHandle::NONE)
+        .vec3(at)
+        .i32(mission)
+        .f32(speed)
+        .f32(4.0)
+        .f32(-1.0)
+        .i32(15)
+        .f32(-1.0)
+        .i32(HELI_LAND_ON_ARRIVAL)
+        .vec3(Vec3::new(0.0, 0.0, 0.0))
+        .vec3(Vec3::new(0.0, 0.0, 0.0));
+    call(g, TASK_HELI_MISSION, &a, 0).map(|_| ())
+}
+
+/// Sets the vehicle down on its wheels on the ground below it. `None`: no such command.
+pub(crate) fn on_ground_properly(g: &Game<'_>, v: &Vehicle<'_>) -> Option<bool> {
+    let mut a = Args::new();
+    a.handle(v.handle().ok()?).bool(false).i32(0).bool(false);
+    call(g, SET_VEHICLE_ON_GROUND_PROPERLY, &a, 1).map(|r| r.bool())
+}
+
+/// Whether `at` is on a road (`None`: the game has no answer).
+pub(crate) fn on_road(g: &Game<'_>, at: Vec3) -> Option<bool> {
+    let mut a = Args::new();
+    a.vec3(at).handle(ScriptHandle::NONE);
+    call(g, IS_POINT_ON_ROAD, &a, 1).map(|r| r.bool())
+}
+
+/// The road-network node closest to `at` (any road), with its heading.
+pub(crate) fn road_node_near(g: &Game<'_>, at: Vec3) -> Option<(Vec3, f32)> {
+    road_node_near_typed(g, at, 1)
+}
+
+pub(crate) fn road_node_near_typed(g: &Game<'_>, at: Vec3, node_type: i32) -> Option<(Vec3, f32)> {
+    #[repr(C, align(16))]
+    struct Out([f32; 4]);
+    let mut pos = Out([0.0; 4]);
+    let mut heading = 0f32;
+    let mut a = Args::new();
+    a.vec3(at)
+        .ptr(&mut pos as *mut Out)
+        .ptr(&mut heading as *mut f32)
+        .i32(node_type)
+        .f32(3.0)
+        .bool(false);
+    let ok = call(g, GET_CLOSEST_VEHICLE_NODE_WITH_HEADING, &a, 1)?.bool();
+    let p = Vec3::new(pos.0[0], pos.0[1], pos.0[2]);
+    (ok && p.is_finite() && (p.x != 0.0 || p.y != 0.0)).then_some((p, heading))
+}
+
+/// Calm and on task: the ped ignores what goes on around it (no fleeing, no "get out" at the boss)
+/// and keeps the task it was given.
+pub(crate) fn keep_calm(g: &Game<'_>, p: &Ped<'_>) {
+    let Ok(h) = p.handle() else { return };
+    let mut a = Args::new();
+    a.handle(h).bool(true);
+    let _ = call(g, SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &a, 0);
+    let _ = call(g, SET_PED_KEEP_TASK, &a, 0);
+}
+
+/// Lets a calm ped react to the world again (when it is no longer driving the boss).
+pub(crate) fn stop_calm(g: &Game<'_>, p: &Ped<'_>) {
+    let Ok(h) = p.handle() else { return };
+    let mut a = Args::new();
+    a.handle(h).bool(false);
+    let _ = call(g, SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &a, 0);
+}
+
+/// A careful, skilled driver.
+pub(crate) fn good_driver(g: &Game<'_>, p: &Ped<'_>) {
+    let Ok(h) = p.handle() else { return };
+    let mut a = Args::new();
+    a.handle(h).f32(1.0);
+    let _ = call(g, SET_DRIVER_ABILITY, &a, 0);
+    let mut b = Args::new();
+    b.handle(h).f32(0.0);
+    let _ = call(g, SET_DRIVER_AGGRESSIVENESS, &b, 0);
+}
+
+/// A soldier who fights like a professional: best combat ability, advances on the enemy, fires
+/// often.
+pub(crate) fn fighter(g: &Game<'_>, p: &Ped<'_>) {
+    let Ok(h) = p.handle() else { return };
+    let set = |hash: u64, v: i32| {
+        let mut a = Args::new();
+        a.handle(h).i32(v);
+        let _ = call(g, hash, &a, 0);
+    };
+    set(SET_PED_COMBAT_ABILITY, 2);
+    set(SET_PED_COMBAT_MOVEMENT, 2);
+    set(SET_PED_SHOOT_RATE, 100);
+}
+
+/// Whether `p` is fighting `target` (`None`: anyone).
+pub(crate) fn in_combat(g: &Game<'_>, p: &Ped<'_>, target: Option<&Ped<'_>>) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let t = target.and_then(|t| t.handle().ok()).unwrap_or(ScriptHandle::NONE);
+    let mut a = Args::new();
+    a.handle(h).handle(t);
+    call(g, IS_PED_IN_COMBAT, &a, 1).is_some_and(|r| r.bool())
+}
+
+/// The relationship group hash of `p`.
+pub(crate) fn group_of(g: &Game<'_>, p: &Ped<'_>) -> Option<u32> {
+    let h = p.handle().ok()?;
+    let mut a = Args::new();
+    a.handle(h);
+    call(g, GET_PED_RELATIONSHIP_GROUP_HASH, &a, 1).map(|r| r.u32())
+}
+
+/// Makes `group` the group `p` falls back to.
+pub(crate) fn set_default_group(g: &Game<'_>, p: &Ped<'_>, group: u32) {
+    let Ok(h) = p.handle() else { return };
+    let mut a = Args::new();
+    a.handle(h).u32(group);
+    let _ = call(g, SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH, &a, 0);
+}
+
+/// Fades the screen to black over `ms`. `false`: the game has no fade command.
+pub(crate) fn fade_out(g: &Game<'_>, ms: u32) -> bool {
+    let mut a = Args::new();
+    a.i32(ms as i32);
+    call(g, DO_SCREEN_FADE_OUT, &a, 0).is_some()
+}
+
+/// Fades the screen back in over `ms`.
+pub(crate) fn fade_in(g: &Game<'_>, ms: u32) -> bool {
+    let mut a = Args::new();
+    a.i32(ms as i32);
+    call(g, DO_SCREEN_FADE_IN, &a, 0).is_some()
+}
+
+/// Whether the screen is fully faded out.
+pub(crate) fn faded_out(g: &Game<'_>) -> bool {
+    call(g, IS_SCREEN_FADED_OUT, &Args::new(), 1).is_some_and(|r| r.bool())
+}

@@ -77,6 +77,9 @@ viper::register!(register);
 
 mod empire;
 use empire::*;
+mod context;
+use context::*;
+mod natives;
 
 const MOD_VERSION: &str = env!("CARGO_PKG_VERSION");
 // Default hotkeys: plain O / I / U, which neither Keyboard and Mouse Settings nor the game uses (see
@@ -105,6 +108,8 @@ const STORE_OPS_LOG: &str = "syndicate.ops_log";
 const STORE_UPGRADES: &str = "syndicate.upgrades";
 const STORE_GARAGE: &str = "syndicate.garage";
 const STORE_COLOUR: &str = "syndicate.colour";
+const STORE_GARAGE_TUNE: &str = "syndicate.garage_tune";
+const STORE_CREW_MARKERS: &str = "syndicate.crew_markers";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -154,6 +159,13 @@ const FOLLOW_FAR_M: f32 = 35.0;
 const FOLLOW_REORDER_MS: u64 = 4_000;
 /// Car seat attempts per car before a follower gives up on that car.
 const ENTER_TRIES: u8 = 3;
+/// A follower this close to a standing car walks up and gets in; further (up to `SEAT_WARP_M`), or
+/// still out after `SEAT_WALK_MS`, or the car moving: they are put in their seat.
+const SEAT_WALK_M: f32 = 15.0;
+const SEAT_WALK_MS: u64 = 7_000;
+const SEAT_WARP_M: f32 = 80.0;
+/// A follower left without a seat further than this when the boss gets out catches up.
+const CATCH_UP_M: f32 = 45.0;
 /// Health the boss must lose in one second before followers fight back.
 const DEFEND_HURT_HP: i32 = 4;
 const DEFEND_FIGHT_MS: u64 = 15_000;
@@ -182,6 +194,7 @@ const PAGE_COLOURS: u32 = 11;
 const ROW_GARAGE_RIDE: usize = 0;
 const ROW_GARAGE_SKIP: usize = 1;
 const ROW_GARAGE_WHEEL: usize = 2;
+const ROW_GARAGE_TUNE: usize = 3;
 
 // Main page row indices.
 const ROW_MAIN_STATUS: usize = 0;
@@ -1895,6 +1908,8 @@ struct ModState {
     /// v0.3.0: investments, owned vehicles (bit per `GARAGE` item), gang colour (`GANG_COLOURS`).
     upgrades: Upgrades,
     garage: u32,
+    /// v0.3.4: called garage vehicles come mod-shop upgraded (Garage > Street / Upgraded).
+    garage_tuned: bool,
     colour: u8,
 
     // Runtime-only state.
@@ -1930,6 +1945,20 @@ struct ModState {
     selected_squad_size: usize,
     last_waypoint: Option<(f32, f32)>,
     last_player_pos: Option<(f32, f32)>,
+
+    /// v0.3.4: scouted gang hangouts (saved) and the relationship groups gang members were seen in.
+    hangouts: Vec<(f32, f32)>,
+    gang_groups: Vec<u32>,
+    last_scout_ms: u64,
+    /// A gang boat the boss is next to (on foot or swimming): the enter button boards it.
+    boat_near: Option<ScriptHandle>,
+    enter_down_ms: u64,
+    /// When the boss first reached a led job that could not be set up yet (retried a while).
+    lead_arrive_since: Option<u64>,
+    /// The car the "no seat for everyone" note was given for.
+    seat_note_car: Option<usize>,
+    /// Crew markers in the gang colour (saved).
+    crew_markers: bool,
 }
 
 impl Default for ModState {
@@ -1952,6 +1981,7 @@ impl Default for ModState {
             clock: GameClock::default(),
             upgrades: Upgrades::default(),
             garage: 0,
+            garage_tuned: true,
             colour: 0,
             deliveries: Vec::new(),
             garage_models: Vec::new(),
@@ -1979,6 +2009,14 @@ impl Default for ModState {
             selected_squad_size: 2,
             last_waypoint: None,
             last_player_pos: None,
+            hangouts: Vec::new(),
+            gang_groups: Vec::new(),
+            last_scout_ms: 0,
+            boat_near: None,
+            enter_down_ms: 0,
+            lead_arrive_since: None,
+            seat_note_car: None,
+            crew_markers: true,
         }
     }
 }
@@ -2227,6 +2265,15 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_COLOUR) {
         st.colour = (v.max(0) as u8).min(GANG_COLOURS.len() as u8 - 1);
     }
+    if let Some(v) = store.get_i64(STORE_CREW_MARKERS) {
+        st.crew_markers = v != 0;
+    }
+    if let Some(v) = store.get_i64(STORE_GARAGE_TUNE) {
+        st.garage_tuned = v != 0;
+    }
+    if let Some(raw) = store.get(STORE_HANGOUTS) {
+        st.hangouts = decode_hangouts(&raw);
+    }
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -2261,6 +2308,9 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_UPGRADES, st.upgrades.encode());
     let _ = store.set(STORE_GARAGE, st.garage);
     let _ = store.set(STORE_COLOUR, st.colour);
+    let _ = store.set(STORE_HANGOUTS, encode_hangouts(&st.hangouts));
+    let _ = store.set(STORE_GARAGE_TUNE, st.garage_tuned as u8);
+    let _ = store.set(STORE_CREW_MARKERS, st.crew_markers as u8);
     let _ = store.save();
 }
 
@@ -2579,6 +2629,14 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
         drop(st);
         return g.notify("Set a map waypoint (or pick a district) to lead the job yourself.");
     }
+    // The job has to fit the place (v0.3.4): nothing is spent and nobody leaves otherwise.
+    let me_pos = g.player().ok().and_then(|p| p.position().ok());
+    if let Err(why) = site_check(g, &mut st, kind, target, target_xy, me_pos) {
+        viper::log!("crime-syndicate: dispatch refused: {} -> {}: {}", kind.label(), target_label, why);
+        drop(st);
+        let _ = g.subtitle(&why, 6000);
+        return g.notify(&format!("{} not sent. {}", kind.label(), why));
+    }
     let minutes = start_mission(&mut st, kind, target_label.clone(), distance_m, chosen_ids, None, lead_at);
     let fence = st.fences.get(kind.loot_kind());
     if let Some((x, y)) = lead_at {
@@ -2641,21 +2699,89 @@ fn enlist_backup(g: &Game<'_>, st: &mut ModState, ped: &Ped<'_>, sid: u32) -> bo
     let (name, combat) = (sol.codename.clone(), sol.combat);
     let Ok(h) = ped.handle() else { return false };
     let _ = ped.clear_tasks();
-    let _ = ped.set_relationship_group(RelationshipGroup::PLAYER);
+    make_crew(g, ped);
+    natives::fighter(g, ped);
+    let _ = ped.set_accuracy(40 + combat as u32 * 4);
     if let Some(w) = backup_weapon(g, combat, st.upgrades.armory) {
         let _ = g.give_weapon(ped, w, BACKUP_AMMO);
     }
-    let blip = g.add_blip_on_ped(BlipType::LOCATION, ped).ok();
-    if let Some(b) = blip {
-        let _ = g.set_blip_style(b, BlipType::GREEN, true);
-        let _ = g.set_blip_name(b, &name);
-    }
+    let blip = crew_blip(g, st, ped, &name);
     let slot = st.free_follow_slot();
     st.backup_members.push(ActiveBackupMember::new(sid, h, blip, slot));
     if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == sid) {
         s.status = SoldierStatus::StreetBackup;
     }
     true
+}
+
+/// One of the boss's people (backup, a led job's crew, a gang driver): in the player's group, and
+/// back to it whatever the game does (a gang model's own gang is its default otherwise, which is
+/// how a soldier could turn on the boss). v0.3.4.
+pub(crate) fn make_crew(g: &Game<'_>, p: &Ped<'_>) {
+    let _ = p.set_relationship_group(RelationshipGroup::PLAYER);
+    natives::set_default_group(g, p, RelationshipGroup::PLAYER.hash());
+}
+
+/// The blip style for crew markers in the gang colour (the map's own colours).
+pub(crate) fn crew_blip_style(colour: u8) -> BlipType {
+    match gang_colour_name(colour) {
+        "Red" => BlipType::RED,
+        "Blue" | "Teal" => BlipType::BLUE,
+        "Yellow" | "Orange" => BlipType::YELLOW,
+        "Pink" | "Purple" => BlipType::PINK,
+        _ => BlipType::GREEN,
+    }
+}
+
+/// A named crew marker on `p` in the gang colour (None when markers are off).
+pub(crate) fn crew_blip(g: &Game<'_>, st: &ModState, p: &Ped<'_>, name: &str) -> Option<Blip> {
+    if !st.crew_markers {
+        return None;
+    }
+    let b = g.add_blip_on_ped(BlipType::FRIENDLY, p).ok()?;
+    let _ = g.set_blip_style(b, crew_blip_style(st.colour), true);
+    let _ = g.set_blip_name(b, name);
+    Some(b)
+}
+
+/// Redoes the followers' markers (after the colour or the switch changed).
+fn refresh_crew_markers(g: &Game<'_>, st: &mut ModState) {
+    let names: Vec<(usize, String)> = st
+        .backup_members
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (i, st.soldiers.iter().find(|s| s.id == b.soldier_id).map_or(String::from("Crew"), |s| s.codename.clone())))
+        .collect();
+    for (i, name) in names {
+        if let Some(b) = st.backup_members[i].blip.take() {
+            let _ = g.remove_blip(b);
+        }
+        if let Some(p) = g.ped_from_handle(st.backup_members[i].handle) {
+            let blip = crew_blip(g, st, &p, &name);
+            st.backup_members[i].blip = blip;
+        }
+    }
+    for b in &st.lead_crew_blips {
+        let _ = g.set_blip_style(*b, crew_blip_style(st.colour), true);
+    }
+}
+
+/// Every second: the boss's people stay in the player's group (logged when the game had moved one).
+fn keep_crew_loyal(g: &Game<'_>, st: &ModState) {
+    let mut handles: Vec<ScriptHandle> = st.backup_members.iter().map(|b| b.handle).collect();
+    if let Some(sc) = &st.lead_scene {
+        handles.extend(sc.crew.iter().map(|c| c.1));
+    }
+    handles.extend(st.deliveries.iter().filter_map(|d| d.driver));
+    for h in handles {
+        let Some(p) = g.ped_from_handle(h) else { continue };
+        if let Some(grp) = natives::group_of(g, &p) {
+            if grp != RelationshipGroup::PLAYER.hash() {
+                viper::log!("crime-syndicate: crew ped was in group {grp:#x}: back to the player's");
+                make_crew(g, &p);
+            }
+        }
+    }
 }
 
 /// Calls backup (see [`action_call_street_backup`]); while models stream in it tries again from a
@@ -2789,10 +2915,44 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
     if defend && hurt && boss_car.is_none() {
         st.fighting_until_ms = now + DEFEND_FIGHT_MS;
     }
-    let fighting = defend && now < st.fighting_until_ms;
 
-    let seats = boss_car.as_ref().and_then(|c| c.passenger_seats().ok()).unwrap_or(0);
-    let mut seat_order = 0u32;
+    // Free seats in the boss's car, back seats first; the front passenger seat stays free for the
+    // partner while they are close by and not in yet.
+    let mut free_seats: Vec<Seat> = Vec::new();
+    let car_speed = boss_car.as_ref().and_then(|c| c.speed().ok()).unwrap_or(0.0);
+    if let Some(car) = &boss_car {
+        let n = car.passenger_seats().unwrap_or(0);
+        let partner = secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h));
+        let partner_coming = partner.as_ref().is_some_and(|p| {
+            p.vehicle().ok().flatten().is_none() && p.position().is_ok_and(|q| q.distance(boss_pos) < 30.0)
+        });
+        for i in (0..n).rev() {
+            let seat = Seat::Passenger(i as u8);
+            if i == 0 && partner_coming {
+                continue;
+            }
+            if car.is_seat_free(seat).unwrap_or(false) {
+                free_seats.push(seat);
+            }
+        }
+    }
+    let mut overflow = 0usize;
+    // Attackers: peds near the boss in combat with them (the followers go for these first).
+    let attackers: Vec<ScriptHandle> = if boss_car.is_none() && defend {
+        let mine: Vec<ScriptHandle> = st.backup_members.iter().map(|b| b.handle).collect();
+        g.peds_near(boss_pos, BACKUP_DEFEND_RADIUS_M)
+            .into_iter()
+            .filter(|p| is_ped_living(p) && p.handle().is_ok_and(|h| !mine.contains(&h)))
+            .filter(|p| natives::in_combat(g, p, Some(&me)))
+            .filter_map(|p| p.handle().ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !attackers.is_empty() {
+        st.fighting_until_ms = now + DEFEND_FIGHT_MS;
+    }
+    let fighting = defend && now < st.fighting_until_ms;
     for b in st.backup_members.iter_mut() {
         let Some(p) = g.ped_from_handle(b.handle) else { continue };
         if !is_ped_living(&p) {
@@ -2801,33 +2961,63 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         let may_order = now.saturating_sub(b.last_order_ms) >= FOLLOW_REORDER_MS;
         let own_car = p.vehicle().ok().flatten();
 
-        // Boss in a car: get in (back seats first, the partner usually takes the front).
+        // Boss in a car: everyone who fits rides along (back seats first, the partner keeps the
+        // front). Close by and the car standing: they walk up and get in; still out after a try,
+        // or the car already moving, or further off: they are put in their seat. Whoever finds no
+        // seat waits and catches up when the boss gets out.
         if let Some(car) = &boss_car {
             let in_boss_car = own_car.as_ref().is_some_and(|c| c.address() == car.address());
             if b.mode != FollowMode::Riding {
                 b.mode = FollowMode::Riding;
                 b.enter_tries = 0;
+                b.last_order_ms = 0;
             }
             if in_boss_car {
-                seat_order += 1;
                 continue;
             }
+            let Some(seat) = (!free_seats.is_empty()).then(|| free_seats.remove(0)) else {
+                overflow += 1;
+                continue;
+            };
+            let dist = p.position().map(|q| q.distance(boss_pos)).unwrap_or(999.0);
             let entering = p
                 .task_of(TaskKind::ENTER_VEHICLE)
                 .map(|t| t.status(g).is_active())
                 .unwrap_or(false);
-            if !entering && may_order && b.enter_tries < ENTER_TRIES && seat_order < seats {
-                let seat = seats - 1 - seat_order;
-                if p.enter_vehicle(car, Seat::Passenger(seat as u8), Gait::Run, Some(20_000)).is_ok() {
+            let walk_up = dist <= SEAT_WALK_M && car_speed < 2.0;
+            if walk_up && b.enter_tries == 0 {
+                if p.enter_vehicle(car, seat, Gait::Run, Some(SEAT_WALK_MS as u32)).is_ok() {
+                    b.enter_tries = 1;
+                    b.last_order_ms = now;
+                }
+            } else if dist <= SEAT_WARP_M && (!walk_up || !entering || now.saturating_sub(b.last_order_ms) > SEAT_WALK_MS) {
+                if b.enter_tries < ENTER_TRIES + 3 {
+                    let _ = p.clear_tasks();
+                    let r = p.put_in_vehicle(car, seat);
+                    viper::log!("crime-syndicate: follower {} into seat {seat:?}: {r:?}", b.soldier_id);
                     b.enter_tries += 1;
                     b.last_order_ms = now;
                 }
             }
-            seat_order += 1;
             continue;
         }
 
         // Boss on foot: out of any car first.
+        if b.mode == FollowMode::Riding && own_car.is_none() {
+            // Left behind for want of a seat: they catch up (out of sight, behind the boss).
+            if let Ok(q) = p.position() {
+                if q.distance(boss_pos) > CATCH_UP_M {
+                    let h = me.heading().unwrap_or(0.0);
+                    let (ox, oy) = FOLLOW_OFFSETS[b.slot % FOLLOW_OFFSETS.len()];
+                    let back = Vec3::new(
+                        boss_pos.x + approx_cos(h) * ox + approx_sin(h) * (-oy + 2.0),
+                        boss_pos.y + approx_sin(h) * ox - approx_cos(h) * (-oy + 2.0),
+                        boss_pos.z,
+                    );
+                    let _ = p.teleport(Vec3::new(back.x, back.y, resolve_ground_z(g, back.x, back.y, boss_pos.z)));
+                }
+            }
+        }
         if let Some(c) = own_car {
             let leaving = p
                 .task_of(TaskKind::LEAVE_VEHICLE)
@@ -2845,9 +3035,27 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         let dist = pos.distance(boss_pos);
 
         if fighting {
-            if b.mode != FollowMode::Fighting && p.fight_nearby(boss_pos, BACKUP_DEFEND_RADIUS_M).is_ok() {
-                b.mode = FollowMode::Fighting;
-                b.last_order_ms = now;
+            // Go for whoever is attacking the boss (nearest first); with nobody in sight, fight
+            // anyone hostile around them. Re-tasked whenever the soldier is not fighting.
+            let busy = natives::in_combat(g, &p, None);
+            if b.mode != FollowMode::Fighting || !busy {
+                let target = attackers
+                    .iter()
+                    .filter_map(|h| g.ped_from_handle(*h))
+                    .filter(|t| is_ped_living(t))
+                    .min_by(|a, c| {
+                        let da = a.position().map(|q| q.distance(pos)).unwrap_or(999.0);
+                        let dc = c.position().map(|q| q.distance(pos)).unwrap_or(999.0);
+                        da.total_cmp(&dc)
+                    });
+                let ok = match &target {
+                    Some(t) => p.fight(t).is_ok(),
+                    None => p.fight_nearby(boss_pos, BACKUP_DEFEND_RADIUS_M).is_ok(),
+                };
+                if ok {
+                    b.mode = FollowMode::Fighting;
+                    b.last_order_ms = now;
+                }
             }
             continue;
         }
@@ -2885,6 +3093,17 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
             }
         }
+    }
+    let car_addr = boss_car.as_ref().map(|c| c.address());
+    if overflow > 0 && st.seat_note_car != car_addr {
+        st.seat_note_car = car_addr;
+        let _ = g.notify(&format!(
+            "No seat for {} of your soldiers in this car: they'll catch up with you when you get out.",
+            overflow
+        ));
+    }
+    if car_addr.is_none() {
+        st.seat_note_car = None;
     }
 }
 
@@ -3172,6 +3391,18 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         tick_deliveries(g, &mut st, now);
     }
 
+    // 1c. Scouting gang hangouts around the boss.
+    let note = {
+        let mut st = state.borrow_mut();
+        match g.player().ok().and_then(|p| p.position().ok()) {
+            Some(p) => scout(g, &mut st, p, now),
+            None => None,
+        }
+    };
+    if let Some(n) = note {
+        let _ = g.notify(&n);
+    }
+
     // 2. Managers (jobs and recruiting).
     tick_managers(g, state);
 
@@ -3180,6 +3411,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         let mut st = state.borrow_mut();
         prune_backup(g, &mut st);
         drive_followers(g, &mut st, now);
+        keep_crew_loyal(g, &st);
     }
 
     // 4. The Digest notification.
@@ -3331,6 +3563,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
     );
 
     st.alignment = apply_alignment_shift(st.alignment, res.alignment_delta);
+    sync_criminal_profile(g, &st);
     st.total_ops = st.total_ops.saturating_add(1);
 
     let mgr_name = mission
@@ -3552,7 +3785,9 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             let Some((kind, ids)) = plan_manager_dispatch(&mgr, &st.soldiers, now_min, running) else {
                 continue;
             };
-            let target = MissionTarget::NAMED[(mix64(now_min ^ mgr.id as u64) % 5) as usize];
+            // A district that has this kind of job (v0.3.4: no raids on a jewelry strip).
+            let fits = MissionTarget::districts_for(kind);
+            let target = fits[(mix64(now_min ^ mgr.id as u64) % fits.len() as u64) as usize];
             let distance_m = st.trip_distance_m(target);
             let n = ids.len();
             let minutes = start_mission(
@@ -3773,7 +4008,8 @@ impl SyndicateMenu {
                 let how = match it.class {
                     VehicleClass::Car => "A gang driver brings it; walk up and they hand it over, or ride to your waypoint.",
                     VehicleClass::Boat => "A gang driver brings it to the water near you (stand on a shore or dock) and hands it over.",
-                    VehicleClass::Heli => "Dropped off on open, flat ground near you.",
+                    VehicleClass::Heli => "A gang pilot flies it in and lands on flat, open ground near you, off the road, with room for the rotor; walk up and they hand it over, or Ride to Waypoint and they fly you there.",
+                    VehicleClass::Seaplane => "Moored on open water near you (stand on a shore or dock); it takes off and lands on water.",
                     VehicleClass::Plane => "Rolled out at the east end of the Ambrosia airstrip when you get there (green blip, waypoint set).",
                 };
                 let model = st.garage_models.get(i).and_then(|m| m.as_ref()).map(|m| format!(" ({})", m.1)).unwrap_or_default();
@@ -3782,7 +4018,7 @@ impl SyndicateMenu {
             })
             .collect();
         rows.push(Row::action("Ride to Waypoint").description(
-            "With a called car near you and its driver still around: you ride as a passenger, the driver drives to your map waypoint.",
+            "With a called car or the helicopter near you and its driver or pilot still around: you ride as a passenger to your map waypoint (the car follows the roads, the helicopter flies there and lands).",
         ));
         rows.push(Row::action("Skip the Trip").description(
             "Sitting in a gang car you called: it goes straight to your map waypoint.",
@@ -3790,6 +4026,13 @@ impl SyndicateMenu {
         rows.push(Row::action("Take the Wheel").description(
             "Puts you at the wheel of the called vehicle within 30 m (the driver gets out).",
         ));
+        rows.push(
+            Row::action("Vehicles")
+                .detail(if st.garage_tuned { "Upgraded" } else { "Street" })
+                .description(
+                    "Upgraded: called vehicles come out of the gang's shop with more engine power (+30%), run-flat tyres, the shop's body parts and the gang colour. Street: stock.",
+                ),
+        );
         rows.push(Row::action(format!(
             "Trips -{}% | Score +{}%",
             garage_travel_cut_pct(st.garage),
@@ -3813,6 +4056,11 @@ impl SyndicateMenu {
         rows.push(
             Row::action("Paint the car I'm in")
                 .description("Paints the vehicle you are sitting in with the gang colour."),
+        );
+        rows.push(
+            Row::action("Crew markers")
+                .detail(if st.crew_markers { "On" } else { "Off" })
+                .description("Marks your soldiers, backup and drivers on the map and radar in the gang colour (named), so you can tell them from the enemy."),
         );
         rows.push(Row::action("Clothes: not yet").description(
             "Mods can't recolour NPC clothing yet (the game's outfit items have no colour we can set), so only vehicles take the gang colour.",
@@ -4222,6 +4470,18 @@ impl MenuHandler for SyndicateMenu {
                     Some(ROW_GARAGE_RIDE) => action_ride(g, &self.state)?,
                     Some(ROW_GARAGE_SKIP) => action_skip_trip(g, &self.state)?,
                     Some(ROW_GARAGE_WHEEL) => action_take_wheel(g, &self.state)?,
+                    Some(ROW_GARAGE_TUNE) => {
+                        let mut st = self.state.borrow_mut();
+                        st.garage_tuned = !st.garage_tuned;
+                        let on = st.garage_tuned;
+                        save_store(g, &st);
+                        drop(st);
+                        g.notify(if on {
+                            "Garage: Upgraded. Called vehicles come out of the gang's shop: more power, run-flat tyres, the shop's body parts, gang paint."
+                        } else {
+                            "Garage: Street. Called vehicles come stock."
+                        })?;
+                    }
                     _ => {}
                 }
             }
@@ -4229,11 +4489,17 @@ impl MenuHandler for SyndicateMenu {
                 if row < GANG_COLOURS.len() {
                     let mut st = self.state.borrow_mut();
                     st.colour = row as u8;
+                    refresh_crew_markers(g, &mut st);
                     let name = gang_colour_name(st.colour);
                     st.push_log(format!("[COLOUR] {name}"));
                     save_store(g, &st);
                 } else if row == GANG_COLOURS.len() {
                     action_paint_current(g, &self.state)?;
+                } else if row == GANG_COLOURS.len() + 1 {
+                    let mut st = self.state.borrow_mut();
+                    st.crew_markers = !st.crew_markers;
+                    refresh_crew_markers(g, &mut st);
+                    save_store(g, &st);
                 }
             }
             PAGE_FENCES => {
@@ -4356,6 +4622,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             (Some("cash"), _, _) => debug_action(g, state, ROW_DBG_SAFE_CASH),
             (Some("soldiers"), _, _) => debug_action(g, state, ROW_DBG_ADD_SOLDIERS),
             (Some("check"), _, _) => debug_action(g, state, ROW_DBG_CHECK_CALLED),
+            (Some("models"), _, _) => debug_action(g, state, ROW_DBG_CHECK_MODELS),
             (Some("call"), Some(n), _) => match n.parse::<usize>() {
                 Ok(i) => action_garage_row(g, state, i),
                 Err(_) => Ok(()),
@@ -4367,6 +4634,72 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             (Some("dismiss"), _, _) => {
                 let n = dismiss_street_backup(g, state, None, false);
                 g.notify(&format!("Sent {n} soldier(s) home."))
+            }
+            (Some("dispatch"), Some(k), Some(t)) => {
+                // dispatch <kind 0-3> <target 0-5> [lead] [size]
+                let rest: Vec<&str> = w.collect();
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::from_u8(k.parse().unwrap_or(0));
+                let mut tgt = MissionTarget::MapWaypoint;
+                for _ in 0..t.parse::<usize>().unwrap_or(0) {
+                    tgt = tgt.cycle();
+                }
+                st.selected_target = tgt;
+                st.selected_lead = rest.first() == Some(&"lead");
+                st.selected_squad_size = rest.get(1).and_then(|n| n.parse().ok()).unwrap_or(2);
+                drop(st);
+                action_dispatch_selected_mission(g, state)
+            }
+            (Some("node"), _, _) => {
+                if let Ok(p) = g.player().and_then(|p| p.position()) {
+                    for t in [0, 1, 3] {
+                        let r = natives::road_node_near_typed(g, p, t);
+                        viper::log!("crime-syndicate: node type {t} at {:?}: {:?}", (p.x as i32, p.y as i32), r);
+                    }
+                }
+                Ok(())
+            }
+            (Some("probe"), _, _) => {
+                let msg = quick_probe(g, state);
+                viper::log!("crime-syndicate: probe {msg}");
+                Ok(())
+            }
+            (Some("tune"), Some(v), _) => {
+                state.borrow_mut().garage_tuned = v == "1";
+                Ok(())
+            }
+            (Some("align"), Some(v), _) => {
+                let mut st = state.borrow_mut();
+                st.alignment = v.parse::<i32>().unwrap_or(0).clamp(-100, 100);
+                sync_criminal_profile(g, &st);
+                viper::log!("crime-syndicate: criminal status now {:?}", g.criminal_status());
+                Ok(())
+            }
+            (Some("armory"), Some(v), _) => {
+                state.borrow_mut().upgrades.armory = v.parse::<u8>().unwrap_or(0).min(3);
+                for c in [0u8, 5, 9] {
+                    let w = backup_weapon(g, c, state.borrow().upgrades.armory);
+                    let name = g.weapons().into_iter().find(|x| Some(x.weapon) == w).map(|x| x.label());
+                    viper::log!("crime-syndicate: armory {v} combat {c}: {name:?}");
+                }
+                Ok(())
+            }
+            (Some("weapons"), _, _) => {
+                let Ok(me) = g.player() else { return };
+                for w in g.weapons() {
+                    let maxa = me.max_ammo(w.weapon).unwrap_or(0);
+                    viper::log!("crime-syndicate: weapon {} max ammo {}", w.label(), maxa);
+                    let ammo = me.ammo_type(w.weapon).ok().flatten();
+                    let known = AMMO_NAMES.iter().find(|(_, h)| Some(*h) == ammo).map(|(n, _)| *n);
+                    viper::log!("crime-syndicate: weapon {} | {:?} {:?} | {:#x}", w.label(), ammo, known, w.weapon.hash());
+                }
+                Ok(())
+            }
+            (Some("catalog"), _, _) => {
+                for vm in g.vehicle_models() {
+                    viper::log!("crime-syndicate: catalog {} | {} | {:#x}", vm.name, vm.label(), vm.model.hash());
+                }
+                Ok(())
             }
             (Some("wp"), Some(x), Some(y)) => match (x.parse::<f32>(), y.parse::<f32>()) {
                 (Ok(x), Ok(y)) => g.set_waypoint(Vec3::new(x, y, 0.0)),
@@ -4382,6 +4715,110 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
     }
 }
+
+/// Quick test: one log line of what the headless checks read (fade state, the boss's car and
+/// seats, followers, hangouts, the led scene, deliveries).
+fn quick_probe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> String {
+    let st = state.borrow();
+    let me = g.player().ok();
+    let pos = me.as_ref().and_then(|p| p.position().ok());
+    let car = me.as_ref().and_then(|p| p.vehicle().ok().flatten());
+    let seats = car.as_ref().and_then(|c| c.occupants().ok()).map(|o| {
+        o.iter()
+            .map(|(s, p)| format!("{:?}={:#x}", s, p.model().map(|m| m.hash()).unwrap_or(0)))
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    let followers: Vec<String> = st
+        .backup_members
+        .iter()
+        .filter_map(|b| g.ped_from_handle(b.handle))
+        .map(|p| {
+            let inside = p.vehicle().ok().flatten().is_some();
+            let d = match (p.position().ok(), pos) {
+                (Some(a), Some(b)) => a.distance(b),
+                _ => -1.0,
+            };
+            format!("{}{:.0}m", if inside { "in:" } else { "out:" }, d)
+        })
+        .collect();
+    let deliveries: Vec<String> = st
+        .deliveries
+        .iter()
+        .map(|d| {
+            let v = d.vehicle.and_then(|h| g.vehicle_from_handle(h));
+            let vp = v.as_ref().and_then(|v| v.position().ok());
+            let drv = d.driver.and_then(|h| g.ped_from_handle(h));
+            let drv_in = drv.as_ref().and_then(|p| p.vehicle().ok().flatten()).is_some();
+            format!(
+                "{}:{:?}@{:?} drv={} driverseat_free={:?}",
+                GARAGE[d.item].label,
+                d.stage,
+                vp.map(|p| (p.x as i32, p.y as i32, p.z as i32)),
+                if drv.is_none() { "none" } else if drv_in { "in" } else { "out" },
+                v.as_ref().and_then(|v| v.is_seat_free(Seat::Driver).ok())
+            )
+        })
+        .collect();
+    let scene = st.lead_scene.as_ref().map(|s| {
+        format!("real={} engaged={} enemies={} crew={}", s.real_base, s.engaged, s.guards.len(), s.crew.len())
+    });
+    format!(
+        "pos={:?} faded_out={} car={:?} speed={:.1} seats=[{}] followers={:?} hangouts={} groups={} scene={:?} deliveries={:?} jobs={}",
+        pos.map(|p| (p.x as i32, p.y as i32, p.z as i32)),
+        natives::faded_out(g),
+        car.as_ref().and_then(|c| c.model().ok()).map(|m| m.hash()),
+        car.as_ref().and_then(|c| c.speed().ok()).unwrap_or(0.0),
+        seats.unwrap_or_default(),
+        followers,
+        st.hangouts.len(),
+        st.gang_groups.len(),
+        scene,
+        deliveries,
+        st.active_missions.len()
+    )
+}
+
+/// The game's criminal status (the profile the game keeps for the protagonist) that fits the
+/// syndicate's alignment: ruthless, lethal work (and ransom ops) pushes it towards Psycho,
+/// clean professional work towards Professional.
+fn criminal_status_for(alignment: i32) -> viper::CriminalStatus {
+    if alignment >= 60 {
+        viper::CriminalStatus::Psycho
+    } else if alignment >= 20 {
+        viper::CriminalStatus::Violent
+    } else if alignment > -20 {
+        viper::CriminalStatus::Hardened
+    } else {
+        viper::CriminalStatus::Professional
+    }
+}
+
+/// Moves the game's criminal status to the one the alignment calls for (v0.3.4), when it differs.
+fn sync_criminal_profile(g: &Game<'_>, st: &ModState) {
+    let want = criminal_status_for(st.alignment);
+    match g.criminal_status() {
+        Ok(cur) if cur == want => {}
+        cur => match g.set_criminal_status(want) {
+            Ok(()) => {
+                viper::log!("crime-syndicate: criminal status {cur:?} -> {want:?} (alignment {})", st.alignment);
+                let _ = g.notify(&format!("Your criminal profile is now {} (Syndicate alignment {}).", want.label(), st.alignment));
+            }
+            Err(e) => viper::log!("crime-syndicate: criminal status not writable here: {e:?}"),
+        },
+    }
+}
+
+/// Ammo types by name (the game's hashes of these names).
+const AMMO_NAMES: &[(&str, u32)] = &[
+    ("AMMO_PISTOL", viper_rt::hash::joaat("AMMO_PISTOL")),
+    ("AMMO_SMG", viper_rt::hash::joaat("AMMO_SMG")),
+    ("AMMO_RIFLE", viper_rt::hash::joaat("AMMO_RIFLE")),
+    ("AMMO_MG", viper_rt::hash::joaat("AMMO_MG")),
+    ("AMMO_SHOTGUN", viper_rt::hash::joaat("AMMO_SHOTGUN")),
+    ("AMMO_SNIPER", viper_rt::hash::joaat("AMMO_SNIPER")),
+    ("AMMO_REVOLVER", viper_rt::hash::joaat("AMMO_REVOLVER")),
+];
 
 #[cfg(not(test))]
 fn register(m: &mut Mod) {
@@ -4441,6 +4878,11 @@ fn register(m: &mut Mod) {
         m.on_start(move |g| {
             ensure_launcher_keybindings_seeded();
             load_store(g, &st);
+            let board_st = Rc::clone(&st);
+            g.every(100, move |g| {
+                poll_boat_boarding(g, &board_st);
+                Ok(viper::Flow::Continue)
+            });
             let tick_st = Rc::clone(&st);
             let id = g.every(TICK_INTERVAL_MS, move |g| {
                 if quick_test {
@@ -5112,6 +5554,17 @@ mod tests {
         assert!(h.abs() < 0.01);
         let w = heading_toward(Vec3::new(0.0, 0.0, 0.0), Vec3::new(-10.0, 0.0, 0.0));
         assert!((w - core::f32::consts::FRAC_PI_2).abs() < 0.01);
+    }
+
+    #[test]
+    fn armory_tiers_and_criminal_profile() {
+        assert_eq!(loadout_tier(0, 0), 0);
+        assert_eq!(loadout_tier(0, 3), 3);
+        assert_eq!(loadout_tier(9, 1), 2);
+        assert_eq!(criminal_status_for(80), viper::CriminalStatus::Psycho);
+        assert_eq!(criminal_status_for(30), viper::CriminalStatus::Violent);
+        assert_eq!(criminal_status_for(0), viper::CriminalStatus::Hardened);
+        assert_eq!(criminal_status_for(-40), viper::CriminalStatus::Professional);
     }
 
     #[test]
