@@ -1,14 +1,17 @@
-//! v0.3.0: what the gang's money buys, and jobs the boss leads in person.
+//! v0.3.0 (v0.3.2: hand-over, rides): what the gang's money buys, and jobs the boss leads in person.
 //!
 //! - Investments: Armory (better job odds, better guns for backup), Intel Network (shorter jobs)
 //!   and Front Businesses (bigger scores), three tiers each.
 //! - Garage: buy cars, a speedboat, a helicopter and a plane. Owning them shortens every job's
 //!   trip and adds to the score. A called car or boat comes with a gang driver: it spawns a couple
-//!   of hundred metres away and the driver is told to drive it over; when the drive order does
-//!   nothing (as with this game build, 2026-12-10: `drive_to` gives the driver no task) or the
-//!   driver is held up, it is dropped off 20-60 m from the boss and the driver gets out and walks
-//!   off. The helicopter is parked on open ground near the boss; the plane waits on the Ambrosia
-//!   airstrip.
+//!   of hundred metres away and the driver drives it over (dropped off near the boss when the
+//!   drive order does nothing or the driver is held up). The driver waits at the wheel and hands
+//!   it over when the boss walks up (out before the boss reaches the door: a jacked crew member
+//!   fights back), or drives the boss to the waypoint (Ride to Waypoint, in ~150 m legs: the
+//!   game ignores a far drive target). Skip the Trip moves the gang car the boss sits in to the
+//!   waypoint. Every called vehicle is unlocked, not stolen and owned by the player. The
+//!   helicopter is parked on open ground near the boss; the plane is rolled out on the Ambrosia
+//!   airstrip when the boss gets there.
 //! - Gang colour: gang vehicles are painted in it (the vehicle tint).
 //! - Lead it yourself: a job the boss leads is a real fight at the target: armed guards spawn
 //!   there when the boss arrives, the squad fights beside the boss, and the job pays when the
@@ -328,7 +331,14 @@ pub(crate) enum DeliveryStage {
     Seating,
     /// A gang driver is bringing it.
     Driving,
-    /// Here; the driver gets out and walks off.
+    /// Here, the driver still at the wheel: they hand it over when the boss walks up (or after a
+    /// while), or drive the boss to the waypoint (Ride to Waypoint).
+    Waiting,
+    /// The boss rides as a passenger; the driver drives to the waypoint.
+    Taxi,
+    /// Skip the Trip: the vehicle is held above the waypoint until the ground there loads.
+    Skipping,
+    /// Handed over; the driver gets out and walks off.
     Arrived,
     /// The plane waits at the airstrip until the boss is close enough to place it.
     AtAirstrip,
@@ -354,18 +364,143 @@ pub(crate) struct Delivery {
     pub(crate) painted: bool,
     /// Where the drive started (to tell a driver who never moves).
     pub(crate) start_pos: Option<Vec3>,
+    /// Ride to Waypoint: where the driver takes the boss.
+    pub(crate) taxi_to: Option<(f32, f32)>,
+    /// Skip the Trip: (x, y, the height it is held at).
+    pub(crate) skip_to: Option<(f32, f32, f32)>,
+    /// Where the vehicle was placed (the plane: checked once it has settled).
+    pub(crate) placed_at: Option<Vec3>,
+    pub(crate) placed_checked: bool,
+    /// The end of the ride's current leg.
+    pub(crate) last_leg: Option<Vec3>,
+}
+
+impl Delivery {
+    fn new(item: usize, model: Model, stage: DeliveryStage, dest: Vec3, now: u64) -> Self {
+        Self {
+            item,
+            model,
+            stage,
+            vehicle: None,
+            driver: None,
+            blip: None,
+            dest,
+            started_ms: now,
+            stage_ms: now,
+            last_order_ms: 0,
+            stuck_told: false,
+            driver_model: None,
+            painted: false,
+            start_pos: None,
+            taxi_to: None,
+            skip_to: None,
+            placed_at: None,
+            placed_checked: false,
+            last_leg: None,
+        }
+    }
 }
 
 /// Ambrosia airstrip, east end of the runway, facing west down the 470 m strip.
 const AIRSTRIP: (f32, f32, f32) = (-4080.0, 5562.0, 108.1);
 const AIRSTRIP_HEADING: f32 = core::f32::consts::FRAC_PI_2;
 const AIRSTRIP_PLACE_M: f32 = 300.0;
+/// Parked aircraft this close to the plane's spot are moved off the runway first.
+const AIRSTRIP_CLEAR_M: f32 = 16.0;
 const DELIVERY_DRIVE_MPS: f32 = 22.0;
 const DELIVERY_ARRIVE_M: f32 = 18.0;
 const DELIVERY_STUCK_MS: u64 = 120_000;
 /// A driver whose car has not moved 3 m by then never will (the drive order did nothing).
 const DELIVERY_NO_MOVE_MS: u64 = 8_000;
 const DELIVERY_FORGET_MS: u64 = 600_000;
+/// The boss on foot this close to a waiting vehicle: the driver gets out at once (so the boss
+/// never pulls a gang member out of the seat, which makes them fight back).
+const HANDOVER_M: f32 = 15.0;
+/// A waiting driver hands the vehicle over by themselves after this long.
+const HANDOVER_WAIT_MS: u64 = 30_000;
+/// Ride to Waypoint / Take the Wheel reach this far from the boss.
+const RIDE_REACH_M: f32 = 30.0;
+const TAXI_ARRIVE_M: f32 = 30.0;
+/// The ride is driven in legs this long (the game ignores a drive order to a far target).
+const TAXI_LEG_M: f32 = 150.0;
+/// A new leg is ordered once the car is this close to the current one's end.
+const TAXI_LEG_REORDER_M: f32 = 60.0;
+const TAXI_STUCK_MS: u64 = 40_000;
+/// Skip the Trip: held this high over the waypoint until the ground there loads.
+const SKIP_HOLD_ABOVE_M: f32 = 40.0;
+const SKIP_GIVE_UP_MS: u64 = 25_000;
+/// No warp seat-in sooner than this after the boss left a vehicle (the game's seat-in after a
+/// warp-out can crash).
+const SEAT_IN_GAP_MS: u64 = 2_000;
+
+// Vehicle script commands (hashes as the game's command table lists them).
+const CMD_SET_VEHICLE_DOORS_LOCKED: u64 = 0xF8A2_AA26_6908_7595; // (veh, int)
+const CMD_SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS: u64 = 0x56B7_0723_DC7E_6882; // (veh, bool)
+const CMD_SET_DONT_ALLOW_PLAYER_ENTER_IF_LOCKED: u64 = 0x36FC_48F6_9C23_E0DD; // (veh, bool)
+const CMD_GET_VEHICLE_DOOR_LOCK_STATUS: u64 = 0xB0DB_962C_3798_02EB; // (veh) -> int
+const CMD_SET_VEHICLE_IS_STOLEN: u64 = 0x200D_A365_93CD_037E; // (veh, bool)
+const CMD_IS_VEHICLE_STOLEN: u64 = 0x14E9_193C_DDCC_A2CF; // (veh) -> bool
+const CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER: u64 = 0x12C6_863A_44A5_C057; // (veh, bool)
+const CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED: u64 = 0xE0EF_4FFB_6A7C_23C7; // (veh, bool)
+const CMD_SET_VEHICLE_UNDRIVEABLE: u64 = 0x8EC5_D56B_9177_B454; // (veh, bool)
+const CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL: u64 = 0x02AF_E25D_3E7B_D0BF; // (veh, bool)
+const CMD_IS_VEHICLE_DRIVEABLE: u64 = 0xF09D_8C86_4792_D64E; // (veh, bool, bool) -> bool
+const VEHICLE_UNLOCKED: i32 = 1;
+
+/// The vehicle's lock state, stolen flag and whether it is drivable (for the log).
+fn vehicle_access(g: &Game<'_>, v: &Vehicle<'_>) -> Option<(i32, bool, bool)> {
+    let h = v.handle().ok()?;
+    let mut a = viper::commands::Args::new();
+    a.handle(h);
+    // SAFETY: (Vehicle) -> int / bool, as the game's command table describes them.
+    let lock = unsafe { g.call_by_hash(CMD_GET_VEHICLE_DOOR_LOCK_STATUS, &a, 1) }?.i32();
+    let stolen = unsafe { g.call_by_hash(CMD_IS_VEHICLE_STOLEN, &a, 1) }?.bool();
+    let mut b = viper::commands::Args::new();
+    b.handle(h).bool(false).bool(false);
+    // SAFETY: (Vehicle, bool, bool) -> bool.
+    let drivable = unsafe { g.call_by_hash(CMD_IS_VEHICLE_DRIVEABLE, &b, 1) }?.bool();
+    Some((lock, stolen, drivable))
+}
+
+/// Makes a gang vehicle the boss's to take: doors unlocked for the player, not stolen, owned by
+/// the player, no hotwiring, drivable, and taking it raises no wanted level.
+pub(crate) fn secure_vehicle(g: &Game<'_>, v: &Vehicle<'_>, why: &str) {
+    let Ok(h) = v.handle() else { return };
+    let before = vehicle_access(g, v);
+    let call = |hash: u64, f: &dyn Fn(&mut viper::commands::Args)| {
+        let mut a = viper::commands::Args::new();
+        a.handle(h);
+        f(&mut a);
+        // SAFETY: each command takes (Vehicle, int|bool) and returns nothing.
+        let _ = unsafe { g.call_by_hash(hash, &a, 0) };
+    };
+    call(CMD_SET_VEHICLE_DOORS_LOCKED, &|a| {
+        a.i32(VEHICLE_UNLOCKED);
+    });
+    call(CMD_SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS, &|a| {
+        a.bool(false);
+    });
+    call(CMD_SET_DONT_ALLOW_PLAYER_ENTER_IF_LOCKED, &|a| {
+        a.bool(false);
+    });
+    call(CMD_SET_VEHICLE_IS_STOLEN, &|a| {
+        a.bool(false);
+    });
+    call(CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, &|a| {
+        a.bool(true);
+    });
+    call(CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED, &|a| {
+        a.bool(false);
+    });
+    call(CMD_SET_VEHICLE_UNDRIVEABLE, &|a| {
+        a.bool(false);
+    });
+    call(CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL, &|a| {
+        a.bool(false);
+    });
+    let after = vehicle_access(g, v);
+    viper::log!("crime-syndicate: secured gang vehicle ({why}): lock/stolen/drivable {before:?} -> {after:?}");
+}
 
 pub(crate) fn approx_sin(mut x: f32) -> f32 {
     for _ in 0..64 {
@@ -580,7 +715,7 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
     }
     let me = g.player()?;
     let me_pos = me.position()?;
-    if st.deliveries.iter().any(|d| d.item == idx && d.stage != DeliveryStage::Parked) {
+    if st.deliveries.iter().any(|d| d.item == idx && !matches!(d.stage, DeliveryStage::Parked | DeliveryStage::AtAirstrip)) {
         drop(st);
         return g.notify(&format!("Your {} is already on its way.", item.label.to_ascii_lowercase()));
     }
@@ -615,22 +750,7 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
         VehicleClass::Plane => Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2),
     };
     let stage = if item.class == VehicleClass::Plane { DeliveryStage::AtAirstrip } else { DeliveryStage::Loading };
-    let mut d = Delivery {
-        item: idx,
-        model,
-        stage,
-        vehicle: None,
-        driver: None,
-        blip: None,
-        dest,
-        started_ms: now,
-        stage_ms: now,
-        last_order_ms: 0,
-        stuck_told: false,
-        driver_model: None,
-        painted: false,
-        start_pos: None,
-    };
+    let mut d = Delivery::new(idx, model, stage, dest, now);
     let msg = match item.class {
         VehicleClass::Car => format!("A gang driver is bringing your {} ({}).", item.label.to_ascii_lowercase(), label),
         VehicleClass::Boat => format!("Your speedboat ({}) is being brought to the water near you.", label),
@@ -642,14 +762,18 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
                 d.blip = Some(b);
             }
             let _ = g.set_waypoint(dest);
-            format!("Your plane ({}) waits on the Ambrosia airstrip. Waypoint set.", label)
+            let km = me_pos.distance(dest) / 1000.0;
+            format!(
+                "Your plane ({}) is at the Ambrosia airstrip, east end of the runway ({:.1} km, green blip, waypoint set). It is rolled out when you get there.",
+                label, km
+            )
         }
     };
     st.push_log(format!("[GARAGE] Called {}", item.label));
     st.deliveries.push(d);
     drop(st);
-    let _ = g.subtitle(&msg, 5000);
-    Ok(())
+    let _ = g.subtitle(&msg, 6000);
+    g.notify(&msg)
 }
 
 /// Takes a delivery out of the world: its blip goes, the vehicle too unless the boss is in it.
@@ -672,14 +796,14 @@ fn spawn_delivery(g: &Game<'_>, st: &ModState, d: &mut Delivery, at: Vec3, headi
     if !g.request_model(d.model)? {
         return Err(viper::Error::ModelStreaming);
     }
-    let me_pos = g.player()?.position()?;
+    // A gang member drives (a soldier's own face when it's in memory), never a guard or a cop.
     let driver_model = with_driver.then(|| {
         let preferred = st
             .soldiers
             .iter()
             .find(|s| matches!(s.status, SoldierStatus::Available))
             .map_or(0, |s| s.model_hash);
-        pick_human_spawn_model(g, me_pos, preferred, d.item)
+        pick_gang_model(g, preferred, d.item)
     });
     if let Some(m) = driver_model {
         if !g.request_model(m)? {
@@ -689,20 +813,27 @@ fn spawn_delivery(g: &Game<'_>, st: &ModState, d: &mut Delivery, at: Vec3, headi
     // Nothing else touches the vehicle this tick: it finishes its setup first (`seat_driver`).
     let v = g.spawn_vehicle(d.model, at, heading)?;
     d.vehicle = v.handle().ok();
+    d.placed_at = Some(at);
     viper::log!("crime-syndicate: delivery {} spawned at ({:.0}, {:.0}, {:.1})", GARAGE[d.item].label, at.x, at.y, at.z);
     d.driver_model = driver_model;
     let _ = g.release_model(d.model);
     Ok(())
 }
 
-/// A tick after the spawn: repair, blip, paint (when it can) and put the driver in.
+/// Makes `p` a calm gang member: the player's side, no fighting the boss.
+fn make_friendly(p: &Ped<'_>) {
+    let _ = p.set_relationship_group(RelationshipGroup::PLAYER);
+}
+
+/// A tick after the spawn: repair, unlock, blip, paint (when it can) and put the driver in.
 fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
     let _ = v.repair();
     let _ = v.set_engine_on(d.driver_model.is_some(), true, false);
+    secure_vehicle(g, v, "spawned");
     if d.blip.is_none() {
         if let Ok(b) = g.add_blip_on_vehicle(BlipType::CAR, v) {
             let _ = g.set_blip_style(b, BlipType::GREEN, true);
-            let _ = g.set_blip_name(b, GARAGE[d.item].label);
+            let _ = g.set_blip_name(b, &format!("Gang {}", GARAGE[d.item].label.to_ascii_lowercase()));
             d.blip = Some(b);
         }
     }
@@ -711,22 +842,223 @@ fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
     if let Ok(at) = v.position() {
         let h = v.heading().unwrap_or(0.0);
         if let Ok(p) = g.spawn_ped(m, Vec3::new(at.x + approx_cos(h) * 2.6, at.y + approx_sin(h) * 2.6, at.z), h) {
-            let _ = p.set_relationship_group(RelationshipGroup::PLAYER);
+            make_friendly(&p);
             let _ = p.put_in_vehicle(v, Seat::Driver);
             d.driver = p.handle().ok();
+            viper::log!("crime-syndicate: delivery driver model {:#x}", m.hash());
         }
     }
     let _ = g.release_model(m);
 }
 
+/// The driver gets out and the vehicle is the boss's. `now_out`: at once (the boss is close),
+/// else with the normal exit.
+fn hand_over(g: &Game<'_>, d: &mut Delivery, v: &Vehicle<'_>, now_out: bool, now: u64) {
+    secure_vehicle(g, v, "handed over");
+    if let Some(drv) = d.driver.and_then(|h| g.ped_from_handle(h)) {
+        let _ = drv.clear_tasks();
+        make_friendly(&drv);
+        let _ = if now_out { drv.leave_vehicle_warp(v) } else { drv.leave_vehicle(v) };
+    }
+    d.stage = DeliveryStage::Arrived;
+    d.stage_ms = now;
+}
+
+/// The delivery whose vehicle is closest to the boss (within `reach` m), of the classes `ok`.
+fn nearest_delivery(g: &Game<'_>, st: &ModState, me_pos: Vec3, reach: f32, ok: &[VehicleClass]) -> Option<usize> {
+    st.deliveries
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| ok.contains(&GARAGE[d.item].class))
+        .filter_map(|(i, d)| {
+            let v = d.vehicle.and_then(|h| g.vehicle_from_handle(h))?;
+            let dist = v.position().ok()?.distance(me_pos);
+            (dist <= reach).then_some((i, dist))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+/// Garage > Ride to Waypoint: the gang driver drives the boss (a passenger) to the map waypoint.
+pub(crate) fn action_ride(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let Some((wx, wy)) = g.waypoint() else {
+        return g.notify("Set a map waypoint first, then pick Ride to Waypoint.");
+    };
+    let me = g.player()?;
+    if me.vehicle()?.is_some() {
+        return g.notify("Get out first: Ride to Waypoint puts you in the passenger seat of your called car.");
+    }
+    let me_pos = me.position()?;
+    let now = g.now_ms();
+    let mut st = state.borrow_mut();
+    if now.saturating_sub(st.boss_in_car_ms) < SEAT_IN_GAP_MS {
+        drop(st);
+        return g.notify("One moment, then try again.");
+    }
+    let Some(i) = nearest_delivery(g, &st, me_pos, RIDE_REACH_M, &[VehicleClass::Car]) else {
+        drop(st);
+        return g.notify("Call one of your cars first (Garage). Ride to Waypoint works within 30 m of it.");
+    };
+    let d = &mut st.deliveries[i];
+    if matches!(d.stage, DeliveryStage::Loading | DeliveryStage::Seating | DeliveryStage::Driving | DeliveryStage::Taxi | DeliveryStage::Skipping) {
+        drop(st);
+        return g.notify("Wait until your car is here.");
+    }
+    let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { return Ok(()) };
+    let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
+    let Some(drv) = drv else {
+        drop(st);
+        return g.notify("Your driver has gone. Drive it yourself, or call the car again for a driver.");
+    };
+    if v.passenger_seats().unwrap_or(0) == 0 {
+        drop(st);
+        return g.notify("This car has no passenger seat.");
+    }
+    if drv.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
+        let _ = drv.clear_tasks();
+        drv.put_in_vehicle(&v, Seat::Driver)?;
+    }
+    make_friendly(&drv);
+    secure_vehicle(g, &v, "ride");
+    let _ = v.set_engine_on(true, true, false);
+    // A pending walk-in task would take the boss straight back out of the seat.
+    let _ = me.clear_tasks();
+    // In the back, like a taxi: from the front passenger seat the game shuffles the player over
+    // to the wheel, which pulled them back out past the driver (headless test 2026-12-10).
+    let seat = if v.passenger_seats().unwrap_or(0) >= 2 { Seat::Passenger(1) } else { Seat::Passenger(0) };
+    let seated = me.put_in_vehicle(&v, seat);
+    viper::log!("crime-syndicate: ride: boss to seat {seat:?}: {seated:?}");
+    seated?;
+    d.stage = DeliveryStage::Taxi;
+    d.stage_ms = now;
+    d.taxi_to = Some((wx, wy));
+    d.start_pos = None;
+    d.last_order_ms = 0;
+    d.last_leg = None;
+    d.stuck_told = false;
+    st.push_log(String::from("[GARAGE] Ride to the waypoint"));
+    drop(st);
+    let km = me_pos.distance(Vec3::new(wx, wy, me_pos.z)) / 1000.0;
+    g.notify(&format!("Riding to your waypoint ({km:.1} km). Garage > Skip the Trip takes you straight there."))
+}
+
+/// Garage > Skip the Trip: the gang vehicle the boss sits in goes straight to the waypoint.
+pub(crate) fn action_skip_trip(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let Some((wx, wy)) = g.waypoint() else {
+        return g.notify("Set a map waypoint first.");
+    };
+    let me = g.player()?;
+    let Some(mine) = me.vehicle()? else {
+        return g.notify("Skip the Trip works while you sit in a gang car you called (Ride to Waypoint, or at the wheel).");
+    };
+    let now = g.now_ms();
+    let mut st = state.borrow_mut();
+    let found = st.deliveries.iter().position(|d| {
+        GARAGE[d.item].class == VehicleClass::Car
+            && d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == mine.address())
+    });
+    let i = match found {
+        Some(i) => i,
+        None => {
+            // A gang car the boss already took over is no longer tracked: track it again.
+            let Some(item) = (0..GARAGE.len()).find(|i| {
+                GARAGE[*i].class == VehicleClass::Car
+                    && st.garage_models.get(*i).and_then(|m| m.as_ref()).is_some_and(|m| Ok(m.0) == mine.model())
+            }) else {
+                drop(st);
+                return g.notify("Skip the Trip works only in a gang car you called from the Garage.");
+            };
+            let mut d = Delivery::new(item, mine.model()?, DeliveryStage::Parked, me.position()?, now);
+            d.vehicle = mine.handle().ok();
+            st.deliveries.push(d);
+            st.deliveries.len() - 1
+        }
+    };
+    let ground = engine::terrain_height(wx, wy).unwrap_or(me.position()?.z);
+    let high = ground + SKIP_HOLD_ABOVE_M;
+    let d = &mut st.deliveries[i];
+    d.skip_to = Some((wx, wy, high));
+    d.stage = DeliveryStage::Skipping;
+    d.stage_ms = now;
+    let _ = mine.set_position(Vec3::new(wx, wy, high));
+    let _ = mine.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+    st.push_log(String::from("[GARAGE] Skipped the trip"));
+    drop(st);
+    viper::log!("crime-syndicate: skip the trip to ({wx:.0}, {wy:.0}), held at {high:.1}");
+    g.subtitle("Skipping the trip...", 3000).map(|_| ())
+}
+
+/// Garage > Take the Wheel: the boss gets in the called car (or boat) at once, the driver out.
+pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let me = g.player()?;
+    if me.vehicle()?.is_some() {
+        return g.notify("You're already in a vehicle.");
+    }
+    let me_pos = me.position()?;
+    let now = g.now_ms();
+    let mut st = state.borrow_mut();
+    if now.saturating_sub(st.boss_in_car_ms) < SEAT_IN_GAP_MS {
+        drop(st);
+        return g.notify("One moment, then try again.");
+    }
+    let Some(i) = nearest_delivery(g, &st, me_pos, RIDE_REACH_M, &[VehicleClass::Car, VehicleClass::Boat, VehicleClass::Heli, VehicleClass::Plane]) else {
+        drop(st);
+        return g.notify("No called gang vehicle within 30 m.");
+    };
+    let d = &mut st.deliveries[i];
+    let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { return Ok(()) };
+    secure_vehicle(g, &v, "take the wheel");
+    if let Some(drv) = d.driver.and_then(|h| g.ped_from_handle(h)) {
+        if drv.vehicle().ok().flatten().map(|x| x.address()) == Some(v.address()) {
+            let _ = drv.clear_tasks();
+            let _ = drv.leave_vehicle_warp(&v);
+        }
+    }
+    if matches!(d.stage, DeliveryStage::Driving | DeliveryStage::Waiting | DeliveryStage::Taxi) {
+        d.stage = DeliveryStage::Arrived;
+        d.stage_ms = now;
+    }
+    drop(st);
+    // A pending walk-in task would take the boss straight back out of the seat.
+    let _ = me.clear_tasks();
+    let Ok(vh) = v.handle() else { return Ok(()) };
+    seat_at_wheel(g, vh, 0)
+}
+
+/// Seats the boss at the wheel of `vh`. The game now and then refuses the seat for a moment
+/// (headless test 2026-12-10: refused, then a seat-in 2 s later held), so it tries again.
+fn seat_at_wheel(g: &Game<'_>, vh: ScriptHandle, attempt: u32) -> Result<()> {
+    let Some(v) = g.vehicle_from_handle(vh) else { return Ok(()) };
+    let me = g.player()?;
+    if me.vehicle()?.is_some_and(|x| x.address() == v.address()) {
+        return Ok(());
+    }
+    let r = me.enter(&v);
+    viper::log!("crime-syndicate: take the wheel (try {}): {r:?}", attempt + 1);
+    match r {
+        Ok(()) => {
+            let _ = v.set_engine_on(true, true, false);
+            Ok(())
+        }
+        Err(_) if attempt < 6 => {
+            g.after(400, move |g| seat_at_wheel(g, vh, attempt + 1));
+            Ok(())
+        }
+        Err(_) => g.notify("Couldn't get you in. Walk up and get in as usual: it's unlocked."),
+    }
+}
+
 /// Moves every delivery on, once a second.
 pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
-    if st.deliveries.is_empty() {
-        return;
-    }
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
     let boss_car = me.vehicle().ok().flatten().map(|v| v.address());
+    if boss_car.is_some() {
+        st.boss_in_car_ms = now;
+    }
+    if st.deliveries.is_empty() {
+        return;
+    }
     let mut deliveries = core::mem::take(&mut st.deliveries);
     let mut notes: Vec<String> = Vec::new();
     deliveries.retain_mut(|d| {
@@ -737,13 +1069,44 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 d.painted = paint(st, v);
             }
         }
-        // The boss got in: it's theirs now.
+        // The boss got in by themselves: it's theirs now (the driver, if any, walks off).
         if let (Some(v), Some(bc)) = (&veh, boss_car) {
-            if v.address() == bc && d.stage != DeliveryStage::Driving {
-                if let Some(b) = d.blip.take() {
-                    let _ = g.remove_blip(b);
+            let tracked = matches!(d.stage, DeliveryStage::Driving | DeliveryStage::Taxi | DeliveryStage::Skipping);
+            if v.address() == bc && !tracked {
+                if let Some(drv) = d.driver.and_then(|h| g.ped_from_handle(h)) {
+                    let driver_in = drv.vehicle().ok().flatten().map(|x| x.address()) == Some(bc);
+                    if driver_in && d.stage == DeliveryStage::Waiting {
+                        // The boss got in beside the driver: a ride to the waypoint if there is
+                        // one, else the driver hands over when the wait is up.
+                        if let Some(wp) = g.waypoint() {
+                            d.stage = DeliveryStage::Taxi;
+                            d.stage_ms = now;
+                            d.taxi_to = Some(wp);
+                            d.start_pos = None;
+                            d.last_order_ms = 0;
+                            d.last_leg = None;
+                            d.stuck_told = false;
+                            notes.push(String::from("Riding to your waypoint. Garage > Skip the Trip takes you straight there."));
+                            return true;
+                        }
+                        // No waypoint: the Waiting stage below hands it over when the wait is up.
+                    } else {
+                        if !driver_in {
+                            let _ = drv.wander();
+                        }
+                        if let Some(b) = d.blip.take() {
+                            let _ = g.remove_blip(b);
+                        }
+                        viper::log!("crime-syndicate: boss took the {}", item.label);
+                        return false;
+                    }
+                } else {
+                    if let Some(b) = d.blip.take() {
+                        let _ = g.remove_blip(b);
+                    }
+                    viper::log!("crime-syndicate: boss took the {}", item.label);
+                    return false;
                 }
-                return false;
             }
         }
         match d.stage {
@@ -782,26 +1145,57 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if dx * dx + dy * dy > AIRSTRIP_PLACE_M * AIRSTRIP_PLACE_M {
                     return true;
                 }
-                let z = resolve_ground_z(g, d.dest.x, d.dest.y, d.dest.z + 1.0);
-                let at = Vec3::new(d.dest.x, d.dest.y, z + 0.6);
-                if let Some(b) = d.blip.take() {
-                    let _ = g.remove_blip(b);
+                // Parked aircraft on the spot would knock the plane off its wheels: move them off.
+                let mut cleared = 0;
+                for other in g.vehicles() {
+                    if Some(other.address()) == boss_car {
+                        continue;
+                    }
+                    let near = other.position().is_ok_and(|p| {
+                        let (ex, ey) = (p.x - d.dest.x, p.y - d.dest.y);
+                        ex * ex + ey * ey < AIRSTRIP_CLEAR_M * AIRSTRIP_CLEAR_M
+                    });
+                    if near && other.is_ambient().unwrap_or(false) && other.driver().ok().flatten().is_none() {
+                        if other.entity().delete().is_ok() {
+                            cleared += 1;
+                        }
+                    }
                 }
+                let z = engine::ground_z(Vec3::new(d.dest.x, d.dest.y, d.dest.z + 30.0))
+                    .filter(|z| (z - d.dest.z).abs() < 3.0)
+                    .unwrap_or(d.dest.z);
+                let at = Vec3::new(d.dest.x, d.dest.y, z + 0.8);
                 match spawn_delivery(g, st, d, at, AIRSTRIP_HEADING, false) {
                     Ok(()) => {
+                        viper::log!("crime-syndicate: plane placed on the airstrip at z {:.1} ({} parked vehicle(s) moved off)", at.z, cleared);
+                        if let Some(b) = d.blip.take() {
+                            let _ = g.remove_blip(b);
+                        }
                         d.stage = DeliveryStage::Seating;
                         d.stage_ms = now;
                     }
-                    Err(viper::Error::ModelStreaming) => {}
+                    Err(viper::Error::ModelStreaming) => {
+                        if now.saturating_sub(d.stage_ms) > 30_000 && !d.stuck_told {
+                            d.stuck_told = true;
+                            viper::log!("crime-syndicate: plane model still streaming after 30 s");
+                        }
+                    }
                     Err(e) => {
                         viper::log!("crime-syndicate: plane spawn failed: {e:?}");
+                        notes.push(String::from("Your plane couldn't be rolled out here. Call it again from the Garage."));
+                        if let Some(b) = d.blip.take() {
+                            let _ = g.remove_blip(b);
+                        }
                         return false;
                     }
                 }
                 true
             }
             DeliveryStage::Seating => {
-                let Some(v) = veh else { return false };
+                let Some(v) = veh else {
+                    viper::log!("crime-syndicate: delivery {} vanished right after spawning", item.label);
+                    return false;
+                };
                 seat_driver(g, st, d, &v);
                 d.stage_ms = now;
                 if d.driver.is_some() {
@@ -809,7 +1203,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 } else {
                     d.stage = DeliveryStage::Parked;
                     notes.push(match item.class {
-                        VehicleClass::Plane => String::from("Your plane is on the runway, facing down the strip."),
+                        VehicleClass::Plane => String::from("Your plane is on the Ambrosia runway, east end, facing down the strip (green blip)."),
                         _ => format!("Your {} is parked near you (green blip).", item.label.to_ascii_lowercase()),
                     });
                 }
@@ -822,6 +1216,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let target = if item.class == VehicleClass::Boat { d.dest } else { me_pos };
                 let dist = vp.distance(target);
                 let Some(drv) = drv else {
+                    secure_vehicle(g, &v, "driver lost");
                     d.stage = DeliveryStage::Parked;
                     d.stage_ms = now;
                     return true;
@@ -831,7 +1226,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let held_up = now.saturating_sub(d.stage_ms) > DELIVERY_STUCK_MS;
                 if dist > DELIVERY_ARRIVE_M && (never_moved || held_up) {
                     // The driver can't get through (or the game didn't take the drive order):
-                    // the car is dropped off near the boss instead and the driver gets out there.
+                    // the car is dropped off near the boss instead, the driver still at the wheel.
                     let drop = if item.class == VehicleClass::Boat {
                         Some((d.dest, heading_toward(d.dest, me_pos)))
                     } else {
@@ -861,35 +1256,152 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             return true;
                         }
                     }
-                    let _ = drv.leave_vehicle(&v);
-                    d.stage = DeliveryStage::Arrived;
-                    d.stage_ms = now;
-                    notes.push(format!("Your {} is here (green blip).", item.label.to_ascii_lowercase()));
+                } else if dist > DELIVERY_ARRIVE_M {
+                    if item.class == VehicleClass::Car && me_pos.distance(d.dest) > 25.0 {
+                        d.dest = me_pos;
+                        d.last_order_ms = 0;
+                    }
+                    if now.saturating_sub(d.last_order_ms) >= 6_000 {
+                        let stop = if item.class == VehicleClass::Boat { 6.0 } else { 10.0 };
+                        let _ = drv.drive_to(&v, target, DELIVERY_DRIVE_MPS, DrivingStyle::NORMAL, stop);
+                        d.last_order_ms = now;
+                    }
                     return true;
-                }
-                if dist <= DELIVERY_ARRIVE_M {
+                } else {
                     viper::log!("crime-syndicate: delivery {} drove up to the boss", item.label);
-                    let _ = drv.leave_vehicle(&v);
+                }
+                let _ = drv.clear_tasks();
+                secure_vehicle(g, &v, "arrived");
+                d.stage = DeliveryStage::Waiting;
+                d.stage_ms = now;
+                notes.push(match item.class {
+                    VehicleClass::Car => format!(
+                        "Your {} is here (green blip). Walk up and the driver hands it over, or pick Garage > Ride to Waypoint.",
+                        item.label.to_ascii_lowercase()
+                    ),
+                    _ => format!("Your {} is here (green blip). Walk up and the driver hands it over.", item.label.to_ascii_lowercase()),
+                });
+                true
+            }
+            DeliveryStage::Waiting => {
+                let Some(v) = veh else { return false };
+                let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
+                let seated = drv.as_ref().and_then(|p| p.vehicle().ok().flatten()).is_some_and(|x| x.address() == v.address());
+                if !seated {
+                    secure_vehicle(g, &v, "driver out");
                     d.stage = DeliveryStage::Arrived;
                     d.stage_ms = now;
-                    notes.push(format!("Your {} is here.", item.label.to_ascii_lowercase()));
                     return true;
                 }
-                if item.class == VehicleClass::Car && me_pos.distance(d.dest) > 25.0 {
-                    d.dest = me_pos;
-                    d.last_order_ms = 0;
+                let near = boss_car.is_none() && v.position().is_ok_and(|p| p.distance(me_pos) <= HANDOVER_M);
+                if boss_car == Some(v.address()) && now.saturating_sub(d.stage_ms) <= HANDOVER_WAIT_MS {
+                    return true;
                 }
-                if now.saturating_sub(d.last_order_ms) >= 6_000 {
-                    let stop = if item.class == VehicleClass::Boat { 6.0 } else { 10.0 };
-                    let _ = drv.drive_to(&v, target, DELIVERY_DRIVE_MPS, DrivingStyle::NORMAL, stop);
+                if near || now.saturating_sub(d.stage_ms) > HANDOVER_WAIT_MS {
+                    viper::log!("crime-syndicate: {} handed over ({})", item.label, if near { "boss walked up" } else { "waited long enough" });
+                    hand_over(g, d, &v, near, now);
+                }
+                true
+            }
+            DeliveryStage::Taxi => {
+                let Some(v) = veh else { return false };
+                let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
+                let in_car = boss_car == Some(v.address());
+                let Some(drv) = drv.filter(|_| in_car) else {
+                    // The boss got out (or the driver is gone): the ride is over.
+                    hand_over(g, d, &v, false, now);
+                    return true;
+                };
+                let Ok(vp) = v.position() else { return true };
+                let Some((tx, ty)) = d.taxi_to else { return true };
+                let target = Vec3::new(tx, ty, vp.z);
+                if vp.distance(target) <= TAXI_ARRIVE_M {
+                    viper::log!("crime-syndicate: ride arrived");
+                    notes.push(String::from("You're at your waypoint."));
+                    let _ = drv.clear_tasks();
+                    hand_over(g, d, &v, false, now);
+                    return true;
+                }
+                // The game's drive order does nothing for a far target (live 2026-12-10: 900 m
+                // never moved, 160 m drove), so the trip goes in legs of about 150 m along the
+                // line to the waypoint; each leg is ordered again as the car gets close to it.
+                let to_wp = vp.distance(target);
+                let leg = if to_wp > TAXI_LEG_M {
+                    let k = TAXI_LEG_M / to_wp;
+                    let (lx, ly) = (vp.x + (tx - vp.x) * k, vp.y + (ty - vp.y) * k);
+                    Vec3::new(lx, ly, resolve_ground_z(g, lx, ly, vp.z))
+                } else {
+                    target
+                };
+                // Moving at all? Measured over a 20 s window, from where the window started.
+                let start = *d.start_pos.get_or_insert(vp);
+                if vp.distance(start) >= 8.0 {
+                    d.start_pos = Some(vp);
+                    d.stage_ms = now;
+                } else if !d.stuck_told && now.saturating_sub(d.stage_ms) > TAXI_STUCK_MS {
+                    d.stuck_told = true;
+                    viper::log!("crime-syndicate: ride: the car hasn't moved for {} s", TAXI_STUCK_MS / 1000);
+                    notes.push(String::from("Your driver is stuck. Use Garage > Skip the Trip, or get out and take the wheel."));
+                }
+                let near_leg = d.last_leg.is_some_and(|l| l.distance(vp) < TAXI_LEG_REORDER_M);
+                if d.last_order_ms == 0 || near_leg || now.saturating_sub(d.last_order_ms) >= 15_000 {
+                    let _ = drv.drive_to(&v, leg, DELIVERY_DRIVE_MPS, DrivingStyle::NORMAL, 8.0);
                     d.last_order_ms = now;
+                    d.last_leg = Some(leg);
+                }
+                true
+            }
+            DeliveryStage::Skipping => {
+                let Some(v) = veh else { return false };
+                let Some((x, y, high)) = d.skip_to else { return false };
+                let waited = now.saturating_sub(d.stage_ms);
+                let ground = if waited >= 1_500 {
+                    engine::ground_z(Vec3::new(x, y, high)).filter(|z| *z < high - 1.0)
+                } else {
+                    None
+                };
+                let landed = match ground {
+                    Some(z) => Some(z + 1.0),
+                    None if waited > SKIP_GIVE_UP_MS => engine::terrain_height(x, y).map(|z| z + 2.0),
+                    None => None,
+                };
+                match landed {
+                    Some(z) => {
+                        if let Some(w) = g.water_height(Vec3::new(x, y, z)).ok().flatten().filter(|w| *w > z) {
+                            viper::log!("crime-syndicate: skip: the waypoint is on water ({w:.1})");
+                        }
+                        let _ = v.set_position(Vec3::new(x, y, z));
+                        let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                        viper::log!("crime-syndicate: skip: placed at ({x:.0}, {y:.0}, {z:.1}) after {waited} ms");
+                        d.skip_to = None;
+                        notes.push(String::from("You're at your waypoint."));
+                        let drv_seated = d
+                            .driver
+                            .and_then(|h| g.ped_from_handle(h))
+                            .and_then(|p| p.vehicle().ok().flatten().map(|x| x.address()))
+                            == Some(v.address());
+                        if drv_seated && boss_car == Some(v.address()) {
+                            hand_over(g, d, &v, false, now);
+                        } else {
+                            d.stage = DeliveryStage::Parked;
+                            d.stage_ms = now;
+                        }
+                    }
+                    None => {
+                        let _ = v.set_position(Vec3::new(x, y, high));
+                        let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                    }
                 }
                 true
             }
             DeliveryStage::Arrived => {
                 if now.saturating_sub(d.stage_ms) >= 3_000 {
-                    if let Some(p) = d.driver.take().and_then(|h| g.ped_from_handle(h)) {
+                    if let Some(p) = d.driver.and_then(|h| g.ped_from_handle(h)) {
                         if p.vehicle().ok().flatten().is_none() {
+                            if item.class == VehicleClass::Boat {
+                                // Out of the boat and in the water: up onto the shore by the boss.
+                                let _ = p.teleport(Vec3::new(me_pos.x + 2.0, me_pos.y + 1.0, me_pos.z));
+                            }
                             let _ = p.wander();
                         }
                     }
@@ -903,7 +1415,26 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     if let Some(b) = d.blip.take() {
                         let _ = g.remove_blip(b);
                     }
+                    if item.class == VehicleClass::Plane && now.saturating_sub(d.stage_ms) < 15_000 {
+                        viper::log!("crime-syndicate: the plane was removed by the game right after it was placed");
+                        notes.push(String::from("Your plane was removed by the game. Call it again from the Garage."));
+                    }
                     return false;
+                }
+                if let (false, Some(v), Some(at)) = (d.placed_checked, &veh, d.placed_at) {
+                    if now.saturating_sub(d.stage_ms) >= 5_000 {
+                        d.placed_checked = true;
+                        if let Ok(p) = v.position() {
+                            viper::log!(
+                                "crime-syndicate: {} settled at ({:.0}, {:.0}, {:.1}), {:.1} m from where it was placed",
+                                item.label,
+                                p.x,
+                                p.y,
+                                p.z,
+                                p.distance(at)
+                            );
+                        }
+                    }
                 }
                 if now.saturating_sub(d.stage_ms) > DELIVERY_FORGET_MS {
                     if let Some(b) = d.blip.take() {
@@ -1043,7 +1574,7 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
         let x = me_pos.x + ox;
         let y = me_pos.y + oy;
         let at = Vec3::new(x, y, resolve_ground_z(g, x, y, me_pos.z));
-        let model = pick_human_spawn_model(g, me_pos, s.model_hash, i);
+        let model = pick_gang_model(g, s.model_hash, s.id as usize);
         let Ok(p) = g.spawn_ped(model, at, me_heading) else { continue };
         let _ = p.set_relationship_group(RelationshipGroup::PLAYER);
         if let Some(w) = backup_weapon(g, s.combat, crew_gun_tier) {
@@ -1315,6 +1846,35 @@ pub(crate) fn backup_weapon(g: &Game<'_>, combat: u8, armory: u8) -> Option<Weap
         .or_else(|| weapons.iter().find(|w| w.group.to_ascii_lowercase().contains("pistol")))
         .or_else(|| weapons.first())
         .map(|w| w.weapon)
+}
+
+/// Debug: the nearest called vehicle's lock state, stolen flag, driver and stage (to the log and
+/// on screen).
+pub(crate) fn debug_check_called(g: &Game<'_>, st: &ModState) -> String {
+    let Ok(me_pos) = g.player().and_then(|p| p.position()) else { return String::from("[Debug] Not in the world.") };
+    let all = [VehicleClass::Car, VehicleClass::Boat, VehicleClass::Heli, VehicleClass::Plane];
+    let Some(i) = nearest_delivery(g, st, me_pos, 5_000.0, &all) else {
+        return format!("[Debug] No called vehicle in the world ({} tracked).", st.deliveries.len());
+    };
+    let d = &st.deliveries[i];
+    let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { return String::from("[Debug] Vehicle gone.") };
+    let access = vehicle_access(g, &v);
+    let dist = v.position().map(|p| p.distance(me_pos)).unwrap_or(-1.0);
+    let drv = d.driver.and_then(|h| g.ped_from_handle(h));
+    let drv_txt = match &drv {
+        Some(p) => format!(
+            "driver {:#x} {}",
+            p.model().map(|m| m.hash()).unwrap_or(0),
+            if p.vehicle().ok().flatten().is_some() { "seated" } else { "on foot" }
+        ),
+        None => String::from("no driver"),
+    };
+    let msg = format!(
+        "[Debug] {} {:?} {:.0} m: lock/stolen/drivable {:?}, {}",
+        GARAGE[d.item].label, d.stage, dist, access, drv_txt
+    );
+    viper::log!("crime-syndicate: {msg}");
+    msg
 }
 
 /// Debug: logs which game model each garage item resolves to.

@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.3.2
+
+- Called cars and the boat: the gang driver now hands the vehicle over when you walk up (they step
+  out before you reach the door, so you never pull a crew member out of the seat, which made them
+  fight back) or after 30 seconds. Every called vehicle is unlocked, not marked stolen, owned by you
+  and drivable. The boat's driver climbs out onto the shore next to you.
+- Garage > Ride to Waypoint: with your called car near you and its driver around, you ride in the
+  back and the driver drives you to your map waypoint, in legs of about 150 m (the game ignores one
+  long drive order). If the car stops for 40 seconds you're told so.
+- Garage > Skip the Trip: sitting in a gang car you called, it goes straight to your waypoint and
+  waits on the ground there.
+- Garage > Take the Wheel: puts you at the wheel of the called vehicle within 30 m.
+- Plane: parked aircraft on its spot at the Ambrosia airstrip are moved off first, the plane gets a
+  green "Gang plane" blip, and the message says where it is and how far. The mod log notes it if
+  the game removes it.
+- Backup, gang drivers, your crew in led jobs and soldiers Recruiters find now look like gang
+  members and street criminals (Cash City, Polilla Negra, Kingfishers, FAP, city and country
+  criminals) instead of security guards. Soldiers recruited off the street keep their own look; the
+  backup call waits a few seconds for it to load.
+- Debug page: Own Every Garage Vehicle, Check Called Vehicle.
+- Built on VIper framework 8711262f: the menu is drawn as before 0.3.1 (0.3.1's text-fitting menu
+  could crash the game when a mod menu opened). Every menu text of this mod fits without it.
+
 ## v0.3.1
 
 - Built on VIper framework 9d713180: menu text that is too long now shrinks, then ends in "…".

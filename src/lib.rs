@@ -78,7 +78,7 @@ viper::register!(register);
 mod empire;
 use empire::*;
 
-const MOD_VERSION: &str = "0.3.1";
+const MOD_VERSION: &str = env!("CARGO_PKG_VERSION");
 // Default hotkeys: plain O / I / U, which neither Keyboard and Mouse Settings nor the game uses (see
 // `hotkeys`). Were Alt+O / Alt+I / Alt+U before 0.3.1.
 const DEFAULT_KEY_SYNDICATE_SCAN: &str = "O";
@@ -130,6 +130,8 @@ const MAX_STREET_BACKUP: usize = 3;
 const MAX_OPS_LOG: usize = 30;
 const BACKUP_DEFEND_RADIUS_M: f32 = 40.0;
 const BACKUP_AMMO: u32 = 300;
+/// How long a backup call waits for the soldiers' own models before gang models stand in.
+const BACKUP_OWN_MODEL_WAIT_MS: u64 = 4_000;
 /// The game's own pocket-cash limit; what does not fit goes to the Syndicate Safe.
 const WALLET_CAP: u32 = 20_000;
 /// The crew's cut leaves the wallet this long after the score lands, so the player sees both.
@@ -176,6 +178,11 @@ const PAGE_INVEST: u32 = 9;
 const PAGE_GARAGE: u32 = 10;
 const PAGE_COLOURS: u32 = 11;
 
+// Garage rows after the vehicles.
+const ROW_GARAGE_RIDE: usize = 0;
+const ROW_GARAGE_SKIP: usize = 1;
+const ROW_GARAGE_WHEEL: usize = 2;
+
 // Main page row indices.
 const ROW_MAIN_STATUS: usize = 0;
 const ROW_MAIN_SCAN: usize = 1;
@@ -208,6 +215,8 @@ const ROW_DBG_SKIP_HOURS: usize = 7;
 const ROW_DBG_SAFE_CASH: usize = 8;
 const ROW_DBG_CHECK_MODELS: usize = 9;
 const ROW_DBG_ADD_SOLDIERS: usize = 10;
+const ROW_DBG_OWN_GARAGE: usize = 11;
+const ROW_DBG_CHECK_CALLED: usize = 12;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -254,12 +263,27 @@ const LEO_SECURITY_MODEL_HASHES: &[u64] = &[
     0x15F5_FCD0_2A72_293B, // s_f_x_aa_securityguard_00
 ];
 
-/// Verified GTA VI 1.0.2.1 human fallback models for street backup spawns.
-const VERIFIED_HUMAN_FALLBACK_MODELS: &[u64] = &[
+/// Guards at a led job when no human model is loaded nearby (they are meant to look like guards).
+const GUARD_FALLBACK_MODELS: &[u64] = &[
     0x0F02_0235_CF8C_75C3, // s_m_x_aa_securityguard_00
     0x15F5_FCD0_2A72_293B, // s_f_x_aa_securityguard_00
     0x38F7_2C47_5916_5F35, // s_m_m_dirtycops_00
     0xA818_DEF9_0575_E389, // s_m_m_dirtycops_01
+];
+
+/// Gang and street-criminal models for the crew (backup, drivers, soldiers found by Recruiters)
+/// when a soldier has no face of their own. Mostly men, as street crews are in the game.
+pub(crate) const GANG_MODELS: &[u64] = &[
+    0xF469_F100_A0C9_9134, // a_m_x_aa_criminalcity_casual_mixed_mid_00
+    0x724A_BB11_BF7F_968F, // g_m_m_cashcity_00
+    0xB71C_A950_F8EA_DFE5, // g_m_m_polillanegra_00
+    0xCFEB_96B3_0B15_0631, // a_m_x_aa_criminalrural_casual_mixed_mid_00
+    0xC678_1EFA_67D2_DAE7, // g_m_m_kingfishers_00
+    0x99AA_B817_C549_B47E, // g_m_m_polillanegra_01
+    0x3BB7_CAE8_B803_23BC, // a_f_x_aa_criminalcity_mixed_mixed_mid_00
+    0xDB2B_16EA_614D_F668, // g_m_m_fap_00
+    0xA761_2A34_7C55_134D, // g_m_m_polillanegra_02
+    0xBD77_0653_8568_67A6, // g_f_m_cashcity_00
 ];
 
 const SOLDIER_NAMES: &[&str] = &[
@@ -1885,6 +1909,10 @@ struct ModState {
     backup_members: Vec<ActiveBackupMember>,
     boss_last_health: Option<i32>,
     fighting_until_ms: u64,
+    /// When a backup call started waiting for the soldiers' own models to stream in.
+    backup_wait_since_ms: Option<u64>,
+    /// Last time the boss was seen in a vehicle (no warp seat-in right after an exit).
+    boss_in_car_ms: u64,
     tick_task: Option<TaskId>,
     digest: Digest,
     digest_last_ms: u64,
@@ -1936,6 +1964,8 @@ impl Default for ModState {
             backup_members: Vec::new(),
             boss_last_health: None,
             fighting_until_ms: 0,
+            backup_wait_since_ms: None,
+            boss_in_car_ms: 0,
             tick_task: None,
             digest: Digest::default(),
             digest_last_ms: 0,
@@ -2102,7 +2132,36 @@ fn pick_human_spawn_model(g: &Game<'_>, near: Vec3, preferred_hash: u64, idx: us
     if !loaded.is_empty() {
         return loaded[idx % loaded.len()];
     }
-    Model::from_hash(VERIFIED_HUMAN_FALLBACK_MODELS[idx % VERIFIED_HUMAN_FALLBACK_MODELS.len()])
+    Model::from_hash(GUARD_FALLBACK_MODELS[idx % GUARD_FALLBACK_MODELS.len()])
+}
+
+/// A model for one of the crew: the soldier's own face (`preferred_hash`) when it is in memory,
+/// else a gang or street-criminal model that is (asking the game for the rest). Never a guard,
+/// cop or security model. Without anything loaded yet it returns a gang model: spawning it then
+/// reports `ModelStreaming` and the caller tries again.
+pub(crate) fn pick_gang_model(g: &Game<'_>, preferred_hash: u64, idx: usize) -> Model {
+    if preferred_hash != 0 && !is_leo_or_security_model(preferred_hash) {
+        let m = Model::from_hash(preferred_hash);
+        if matches!(g.request_model(m), Ok(true)) {
+            return m;
+        }
+    }
+    let n = GANG_MODELS.len();
+    let mut first = None;
+    for k in 0..n {
+        let m = Model::from_hash(GANG_MODELS[(idx + k) % n]);
+        match g.request_model(m) {
+            Ok(true) => return m,
+            Ok(false) if first.is_none() => first = Some(m),
+            _ => {}
+        }
+    }
+    first.unwrap_or_else(|| Model::from_hash(GANG_MODELS[idx % n]))
+}
+
+/// A gang model's hash for soldier `seed` (Recruiter finds, test soldiers).
+fn gang_model_hash(seed: u64) -> u64 {
+    GANG_MODELS[(seed % GANG_MODELS.len() as u64) as usize]
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2599,6 +2658,19 @@ fn enlist_backup(g: &Game<'_>, st: &mut ModState, ped: &Ped<'_>, sid: u32) -> bo
     true
 }
 
+/// Calls backup (see [`action_call_street_backup`]); while models stream in it tries again from a
+/// timer, so a menu row behaves like the hotkey.
+fn call_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: Option<u32>) -> Result<()> {
+    match action_call_street_backup(g, state, only) {
+        Err(viper::Error::ModelStreaming) => {
+            let st = Rc::clone(state);
+            g.after(250, move |g| action_call_street_backup(g, &st, only));
+            Ok(())
+        }
+        r => r,
+    }
+}
+
 /// Spawns Available soldiers next to the player as followers: all free slots (`only` = None) or
 /// just one soldier.
 fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: Option<u32>) -> Result<()> {
@@ -2636,19 +2708,33 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
     let mut spawned_count = 0usize;
     let offsets: [(f32, f32); 3] = [(2.2, -2.0), (-2.2, -2.0), (0.0, -3.4)];
 
+    // Their own faces first: give them a few seconds to stream in (the action is tried again
+    // meanwhile), then gang and street-criminal models stand in. Never guards or cops.
+    let now = g.now_ms();
+    let wait_since = *st.backup_wait_since_ms.get_or_insert(now);
+    let still_waiting = now.saturating_sub(wait_since) < BACKUP_OWN_MODEL_WAIT_MS;
+    if still_waiting {
+        let mut missing = false;
+        for (_, model_hash) in &candidates {
+            if *model_hash != 0 && !is_leo_or_security_model(*model_hash) {
+                missing |= !matches!(g.request_model(Model::from_hash(*model_hash)), Ok(true));
+            }
+        }
+        if missing {
+            return Err(viper::Error::ModelStreaming);
+        }
+    }
+    st.backup_wait_since_ms = None;
+
     for (i, (sid, model_hash)) in candidates.into_iter().enumerate() {
         let (ox, oy) = offsets[(st.backup_members.len() + i) % offsets.len()];
         let sx = me_pos.x + ox;
         let sy = me_pos.y + oy;
         let sz = resolve_ground_z(g, sx, sy, me_pos.z);
         let at = Vec3::new(sx, sy, sz);
-        // Their own face first; while it streams in, a human model already loaded nearby.
-        let own = (model_hash != 0 && !is_leo_or_security_model(model_hash))
-            .then(|| g.spawn_ped(Model::from_hash(model_hash), at, me_heading));
-        let spawned = match own {
-            Some(Ok(p)) => Ok(p),
-            _ => g.spawn_ped(pick_human_spawn_model(g, me_pos, model_hash, i), at, me_heading),
-        };
+        let model = pick_gang_model(g, model_hash, sid as usize);
+        viper::log!("crime-syndicate: backup {} as model {:#x}", sid, model.hash());
+        let spawned = g.spawn_ped(model, at, me_heading);
         match spawned {
             Ok(ped) => {
                 if enlist_backup(g, &mut st, &ped, sid) {
@@ -2988,7 +3074,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             let mut added = 0;
             while added < 4 && st.soldiers.len() < cap {
                 let seed = mix64(g.now_ms() ^ ((st.next_id as u64) << 20));
-                let p = roll_recruiter_find(seed, st.rep, 0);
+                let p = roll_recruiter_find(seed, st.rep, gang_model_hash(seed));
                 let id = st.next_id;
                 st.next_id += 1;
                 st.soldiers.push(Soldier {
@@ -2999,13 +3085,22 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
                     stealth: p.stealth,
                     driving: p.driving,
                     cut_pct: p.cut_pct,
-                    model_hash: 0,
+                    model_hash: p.model_hash,
                     missions_done: 0,
                     status: SoldierStatus::Available,
                 });
                 added += 1;
             }
             format!("[Debug] +{} soldier(s) (crew {}/{}).", added, st.soldiers.len(), cap)
+        }
+        ROW_DBG_OWN_GARAGE => {
+            st.garage = (1u32 << GARAGE.len()) - 1;
+            String::from("[Debug] You own every garage vehicle.")
+        }
+        ROW_DBG_CHECK_CALLED => {
+            let msg = debug_check_called(g, &st);
+            drop(st);
+            return g.notify(&msg);
         }
         _ => return Ok(()),
     };
@@ -3419,8 +3514,7 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     .player()
                     .ok()
                     .and_then(|p| p.position().ok())
-                    .map(|pos| pick_human_spawn_model(g, pos, 0, (now_min % 7) as usize).hash())
-                    .filter(|h| !is_leo_or_security_model(*h))
+                    .map(|_| gang_model_hash(mix64(now ^ now_min)))
                     .unwrap_or(0);
                 let seed = mix64(now ^ ((mgr.id as u64) << 32) ^ now_min);
                 let p = roll_recruiter_find(seed, st.rep, model_hash);
@@ -3625,6 +3719,9 @@ impl SyndicateMenu {
             Row::action("+4 Soldiers")
                 .detail(format!("{} crew", st.soldiers.len()))
                 .description("Adds 4 test soldiers to the roster (up to the crew cap)."),
+            Row::action("Own Every Garage Vehicle").description("Marks every garage vehicle as bought (no money taken)."),
+            Row::action("Check Called Vehicle")
+                .description("Shows the nearest called vehicle's lock state, stolen flag, driver and stage (also in the mod log)."),
         ]
     }
 
@@ -3667,21 +3764,32 @@ impl SyndicateMenu {
                 let detail = match (owned, on_way) {
                     (false, _) => format!("Buy {}", fmt_money(it.price as u64)),
                     (true, Some(DeliveryStage::Loading | DeliveryStage::Seating | DeliveryStage::Driving)) => String::from("On its way"),
+                    (true, Some(DeliveryStage::Waiting)) => String::from("Here"),
+                    (true, Some(DeliveryStage::Taxi | DeliveryStage::Skipping)) => String::from("Riding"),
                     (true, Some(DeliveryStage::AtAirstrip)) => String::from("At airstrip"),
                     (true, Some(_)) => String::from("Parked"),
                     (true, None) => String::from("Call"),
                 };
                 let how = match it.class {
-                    VehicleClass::Car => "A gang driver drops it off near you and walks off.",
-                    VehicleClass::Boat => "Dropped off on the water near you (stand on a shore or dock).",
+                    VehicleClass::Car => "A gang driver brings it; walk up and they hand it over, or ride to your waypoint.",
+                    VehicleClass::Boat => "A gang driver brings it to the water near you (stand on a shore or dock) and hands it over.",
                     VehicleClass::Heli => "Dropped off on open, flat ground near you.",
-                    VehicleClass::Plane => "Waits on the Ambrosia airstrip (waypoint set when called).",
+                    VehicleClass::Plane => "Rolled out at the east end of the Ambrosia airstrip when you get there (green blip, waypoint set).",
                 };
                 let model = st.garage_models.get(i).and_then(|m| m.as_ref()).map(|m| format!(" ({})", m.1)).unwrap_or_default();
                 let what = if owned { "Owned. Select to call it." } else { "Select to buy." };
                 Row::action(it.label).detail(detail).description(format!("{}{}: {} {}", it.label, model, how, what))
             })
             .collect();
+        rows.push(Row::action("Ride to Waypoint").description(
+            "With a called car near you and its driver still around: you ride as a passenger, the driver drives to your map waypoint.",
+        ));
+        rows.push(Row::action("Skip the Trip").description(
+            "Sitting in a gang car you called: it goes straight to your map waypoint.",
+        ));
+        rows.push(Row::action("Take the Wheel").description(
+            "Puts you at the wheel of the called vehicle within 30 m (the driver gets out).",
+        ));
         rows.push(Row::action(format!(
             "Trips -{}% | Score +{}%",
             garage_travel_cut_pct(st.garage),
@@ -4054,7 +4162,7 @@ impl MenuHandler for SyndicateMenu {
                     return Ok(());
                 }
                 ROW_MAIN_BACKUP_CALL => {
-                    action_call_street_backup(g, &self.state, None)?;
+                    call_backup(g, &self.state, None)?;
                 }
                 ROW_MAIN_BACKUP_DISMISS => {
                     let n = dismiss_street_backup(g, &self.state, None, false);
@@ -4109,8 +4217,12 @@ impl MenuHandler for SyndicateMenu {
                 }
             }
             PAGE_GARAGE => {
-                if row < GARAGE.len() {
-                    action_garage_row(g, &self.state, row)?;
+                match row.checked_sub(GARAGE.len()) {
+                    None => action_garage_row(g, &self.state, row)?,
+                    Some(ROW_GARAGE_RIDE) => action_ride(g, &self.state)?,
+                    Some(ROW_GARAGE_SKIP) => action_skip_trip(g, &self.state)?,
+                    Some(ROW_GARAGE_WHEEL) => action_take_wheel(g, &self.state)?,
+                    _ => {}
                 }
             }
             PAGE_COLOURS => {
@@ -4172,7 +4284,7 @@ impl MenuHandler for SyndicateMenu {
                 if let Some(sid) = sid {
                     match row {
                         ROW_SOL_INFO => {}
-                        ROW_SOL_CALL => action_call_street_backup(g, &self.state, Some(sid))?,
+                        ROW_SOL_CALL => call_backup(g, &self.state, Some(sid))?,
                         ROW_SOL_SEND_HOME => {
                             if dismiss_street_backup(g, &self.state, Some(sid), false) == 0 {
                                 let _ = g.notify("They are not with you.");
@@ -4222,6 +4334,55 @@ impl MenuHandler for SyndicateMenu {
 // Registration & Lifecycle
 // -------------------------------------------------------------------------------------------------
 
+/// Off-by-default test hook (`[mod] quick_test_input = true`): each tick reads and deletes
+/// `mods\viper_crime_syndicate.quicktest` and runs its lines through the same functions the menu
+/// rows call: `own`, `cash`, `soldiers`, `call <garage row>`, `ride`, `skip`, `wheel`, `check`,
+/// `backup`, `dismiss`, `wp <x> <y>`.
+#[cfg(not(test))]
+fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
+    let dir = viper_rt::sys::exe_dir();
+    if dir.is_empty() {
+        return;
+    }
+    let path = viper_rt::sys::WidePath::join(&[&dir], "mods\\viper_crime_syndicate.quicktest");
+    let Some(bytes) = viper_rt::sys::read_file(&path, 4096) else { return };
+    let _ = viper_rt::sys::delete_file(&path);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        viper::log!("crime-syndicate: quicktest {line}");
+        let mut w = line.split_whitespace();
+        let r = match (w.next(), w.next(), w.next()) {
+            (Some("own"), _, _) => debug_action(g, state, ROW_DBG_OWN_GARAGE),
+            (Some("cash"), _, _) => debug_action(g, state, ROW_DBG_SAFE_CASH),
+            (Some("soldiers"), _, _) => debug_action(g, state, ROW_DBG_ADD_SOLDIERS),
+            (Some("check"), _, _) => debug_action(g, state, ROW_DBG_CHECK_CALLED),
+            (Some("call"), Some(n), _) => match n.parse::<usize>() {
+                Ok(i) => action_garage_row(g, state, i),
+                Err(_) => Ok(()),
+            },
+            (Some("ride"), _, _) => action_ride(g, state),
+            (Some("skip"), _, _) => action_skip_trip(g, state),
+            (Some("wheel"), _, _) => action_take_wheel(g, state),
+            (Some("backup"), _, _) => call_backup(g, state, None),
+            (Some("dismiss"), _, _) => {
+                let n = dismiss_street_backup(g, state, None, false);
+                g.notify(&format!("Sent {n} soldier(s) home."))
+            }
+            (Some("wp"), Some(x), Some(y)) => match (x.parse::<f32>(), y.parse::<f32>()) {
+                (Ok(x), Ok(y)) => g.set_waypoint(Vec3::new(x, y, 0.0)),
+                _ => Ok(()),
+            },
+            _ => {
+                viper::log!("crime-syndicate: quicktest: unknown line");
+                Ok(())
+            }
+        };
+        if let Err(e) = r {
+            viper::log!("crime-syndicate: quicktest {line}: {e:?}");
+        }
+    }
+}
+
 #[cfg(not(test))]
 fn register(m: &mut Mod) {
     let state = Rc::new(RefCell::new(ModState::default()));
@@ -4238,6 +4399,7 @@ fn register(m: &mut Mod) {
             st.hang_out = h;
         }
     }
+    let quick_test = m.setting_bool("quick_test_input").unwrap_or(false);
 
     m.mod_menu(SyndicateMenu::new(Rc::clone(&state)));
     let menu_key = bound_menu_key(m.key_setting("menu"));
@@ -4263,7 +4425,7 @@ fn register(m: &mut Mod) {
     {
         let st = Rc::clone(&state);
         hotkeys::action_now(m, keys.as_ref(), "syndicate_backup", Chord::new(Key::I), move |g| {
-            action_call_street_backup(g, &st, None)
+            call_backup(g, &st, None)
         });
     }
     {
@@ -4280,7 +4442,12 @@ fn register(m: &mut Mod) {
             ensure_launcher_keybindings_seeded();
             load_store(g, &st);
             let tick_st = Rc::clone(&st);
-            let id = g.every(TICK_INTERVAL_MS, move |g| on_tick(g, &tick_st));
+            let id = g.every(TICK_INTERVAL_MS, move |g| {
+                if quick_test {
+                    run_quick_test(g, &tick_st);
+                }
+                on_tick(g, &tick_st)
+            });
             st.borrow_mut().tick_task = Some(id);
             viper::log!("crime-syndicate v{MOD_VERSION} started");
             // Tell the player once which key opens the Crew menu. While no key is bound the hint
@@ -4827,6 +4994,25 @@ mod tests {
         assert_eq!(mdec[0].ready_at_min, 1234);
         // v0.1 manager rows (5 fields) still load.
         assert_eq!(decode_managers("7|Mgr X|12|2|3")[0].ready_at_min, 0);
+    }
+
+    #[test]
+    fn crew_models_are_never_guards_or_cops() {
+        assert!(GANG_MODELS.len() >= 6);
+        for h in GANG_MODELS {
+            assert!(!is_leo_or_security_model(*h), "{h:#x}");
+        }
+        for seed in 0..64u64 {
+            let h = gang_model_hash(mix64(seed));
+            assert!(GANG_MODELS.contains(&h));
+            assert!(!is_leo_or_security_model(h));
+        }
+        // Each gang model listed once.
+        let mut seen: Vec<u64> = Vec::new();
+        for h in GANG_MODELS {
+            assert!(!seen.contains(h));
+            seen.push(*h);
+        }
     }
 
     #[test]
