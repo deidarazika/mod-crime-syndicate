@@ -4017,7 +4017,7 @@ impl MenuHandler for SyndicateMenu {
                 }
                 ROW_MAIN_DISPATCH => {
                     self.state.borrow_mut().last_waypoint = g.waypoint();
-                    m.push(Page::new(PAGE_DISPATCH, "Dispatch Job", self.build_dispatch_rows()));
+                    m.push(Page::new(PAGE_DISPATCH, "Dispatch", self.build_dispatch_rows()));
                     return Ok(());
                 }
                 ROW_MAIN_ROSTER => {
@@ -4309,7 +4309,7 @@ mod tests {
         assert_eq!(bound_menu_key(Some("")), None);
         assert_eq!(bound_menu_key(None), None);
         assert!(menu_key_hint(Some("F7")).contains("press F7 to open the Crew menu"));
-        assert!(menu_key_hint(None).contains("Key Bindings tab"));
+        assert!(menu_key_hint(None).contains("Key Bindings"));
     }
 
     fn sample_soldier(id: u32, combat: u8, stealth: u8, driving: u8, cut_pct: u8) -> Soldier {
