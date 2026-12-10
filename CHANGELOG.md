@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.1
+
+- Built on VIper framework 9d713180: menu text that is too long now shrinks, then ends in "…".
+- New default keys, without Alt: Scan / recruit **O** (was Alt+O), Call Backup **I** (was Alt+I),
+  Send Backup Home **U** (was Alt+U). Keyboard and Mouse Settings uses Alt to switch shoulders, so
+  the old chords also did that; it binds none of O, I and U. Keys still on the old defaults (which
+  earlier versions and the settings page wrote into the settings file) move once, in the same game;
+  keys you set yourself stay. The menu, its hints and the settings page show the new keys.
+
 ## v0.3.0
 
 - Spend gang money: a new Gang Investments page. Armory (+5% job odds per tier, better guns for

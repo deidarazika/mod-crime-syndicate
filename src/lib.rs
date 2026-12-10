@@ -3,19 +3,19 @@
 //! Run a gang from the mod menu. What is real in the game and what is bookkeeping:
 //!
 //! In the world (real peds, real AI tasks):
-//! - Scan (`Alt+O`) reads the living human NPCs within 12 m (cops, security, the partner and
+//! - Scan (`O`) reads the living human NPCs within 12 m (cops, security, the partner and
 //!   your own crew are skipped) and gives each one a fixed dossier from its model and handle:
 //!   `Willing Soldier`, `Elite Soldier` (150 Rep), `Operations Manager` (250 Rep) or
 //!   `Uninterested`, with combat/stealth/driving stats and the cut they want.
-//! - Recruiting a soldier (`Alt+O` twice on the same NPC, or the Scan & Recruit page) puts that
+//! - Recruiting a soldier (`O` twice on the same NPC, or the Scan & Recruit page) puts that
 //!   very NPC in your relationship group, arms it, gives it a green blip and makes it follow you
 //!   (if a backup slot is free).
-//! - Call Backup (`Alt+I`) spawns up to 3 Available soldiers as armed followers. The mod keeps
+//! - Call Backup (`I`) spawns up to 3 Available soldiers as armed followers. The mod keeps
 //!   them with you itself (v0.2.0): one follow task per soldier, given again only when it ended
 //!   or the soldier fell far behind, and a soldier close to a standing boss stops and waits
 //!   instead of chasing a slot that swings round every time the boss turns. They fight back when
 //!   you get hurt (Reinforcements stance) or only follow (Hang Out), and ride in your car.
-//!   `Alt+U` sends them home. A crew member who dies as backup is KIA and leaves the roster.
+//!   `U` sends them home. A crew member who dies as backup is KIA and leaves the roster.
 //!
 //! Off screen (timed jobs, no peds involved):
 //! - Squad missions take in-game hours (v0.2.0): a base time per job plus the trip to the target
@@ -70,16 +70,20 @@ use viper_rt::engine;
 #[cfg(not(test))]
 use viper_rt::sys;
 
+mod hotkeys;
+
 #[cfg(not(test))]
 viper::register!(register);
 
 mod empire;
 use empire::*;
 
-const MOD_VERSION: &str = "0.3.0";
-const DEFAULT_KEY_SYNDICATE_SCAN: &str = "Alt+O";
-const DEFAULT_KEY_SYNDICATE_BACKUP: &str = "Alt+I";
-const DEFAULT_KEY_SYNDICATE_DISMISS: &str = "Alt+U";
+const MOD_VERSION: &str = "0.3.1";
+// Default hotkeys: plain O / I / U, which neither Keyboard and Mouse Settings nor the game uses (see
+// `hotkeys`). Were Alt+O / Alt+I / Alt+U before 0.3.1.
+const DEFAULT_KEY_SYNDICATE_SCAN: &str = "O";
+const DEFAULT_KEY_SYNDICATE_BACKUP: &str = "I";
+const DEFAULT_KEY_SYNDICATE_DISMISS: &str = "U";
 
 // Store keys (`g.store()`).
 const STORE_REP: &str = "syndicate.rep";
@@ -1829,7 +1833,26 @@ impl GameClock {
     }
 }
 
+/// The hotkeys as the player reads them (their bindings, else the defaults).
+#[derive(Clone)]
+struct KeyNames {
+    scan: String,
+    backup: String,
+    dismiss: String,
+}
+
+impl Default for KeyNames {
+    fn default() -> Self {
+        Self {
+            scan: String::from(DEFAULT_KEY_SYNDICATE_SCAN),
+            backup: String::from(DEFAULT_KEY_SYNDICATE_BACKUP),
+            dismiss: String::from(DEFAULT_KEY_SYNDICATE_DISMISS),
+        }
+    }
+}
+
 struct ModState {
+    keys: KeyNames,
     rep: u32,
     alignment: i32,
     lethality: LethalityDirective,
@@ -1884,6 +1907,7 @@ struct ModState {
 impl Default for ModState {
     fn default() -> Self {
         Self {
+            keys: KeyNames::default(),
             rep: 0,
             alignment: 0,
             lethality: LethalityDirective::Balanced,
@@ -2186,7 +2210,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
 // -------------------------------------------------------------------------------------------------
 
 /// Scans nearby living human NPCs (`<= 12m`, skipping player/partner/cops/non-humans/backup)
-/// and caches their deterministic syndicate dossiers. Pressing `Alt+O` a second time within 15s
+/// and caches their deterministic syndicate dossiers. Pressing `O` a second time within 15s
 /// while near the same willing top prospect recruits them on the spot!
 fn action_scan_nearby(g: &Game<'_>, state: &Rc<RefCell<ModState>>, allow_quick_recruit: bool) -> Result<()> {
     let me = g.player()?;
@@ -2601,11 +2625,12 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
         .collect();
 
     if candidates.is_empty() {
-        return g.notify(if only.is_some() {
-            "That soldier is not Available right now."
+        let msg = if only.is_some() {
+            String::from("That soldier is not Available right now.")
         } else {
-            "No Available soldiers to call. Recruit crew first (Alt+O near NPCs)."
-        });
+            format!("No Available soldiers to call. Recruit crew first ({} near NPCs).", st.keys.scan)
+        };
+        return g.notify(&msg);
     }
 
     let mut spawned_count = 0usize;
@@ -3514,7 +3539,7 @@ impl SyndicateMenu {
                 fmt_money(st.total_earned),
                 st.total_ops
             )),
-            Row::action("Scan Nearby NPCs (Alt+O)")
+            Row::action(format!("Scan Nearby NPCs ({})", st.keys.scan))
                 .detail("<= 12m")
                 .description("Scans nearby living human NPCs for Soldiers & Operations Managers."),
             Row::submenu("Scan & Recruit")
@@ -3529,10 +3554,10 @@ impl SyndicateMenu {
             Row::submenu("Operations Managers")
                 .detail(managers_detail)
                 .description("Up to 6 job managers plus up to 2 Recruiters who keep bringing in soldiers (by Rep)."),
-            Row::action("Call Backup (Alt+I)")
+            Row::action(format!("Call Backup ({})", st.keys.backup))
                 .detail(backup_detail)
                 .description("Spawns Available soldiers next to you, armed; they follow you and ride along."),
-            Row::action("Send Backup Home (Alt+U)")
+            Row::action(format!("Send Backup Home ({})", st.keys.dismiss))
                 .description("Your followers walk off and are Available again."),
             Row::action("Backup Stance")
                 .detail(if st.hang_out { "Hang Out" } else { "Reinforcements" })
@@ -3710,7 +3735,7 @@ impl SyndicateMenu {
     fn build_prospect_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         if st.scanned.is_empty() {
-            return vec![Row::action("No prospects - press Alt+O")];
+            return vec![Row::action(format!("No prospects - press {}", st.keys.scan))];
         }
         st.scanned
             .iter()
@@ -3828,7 +3853,7 @@ impl SyndicateMenu {
         let st = self.state.borrow();
         let now_min = st.clock.minutes;
         if st.soldiers.is_empty() {
-            return vec![Row::action("No soldiers - press Alt+O")];
+            return vec![Row::action(format!("No soldiers - press {}", st.keys.scan))];
         }
         st.soldiers
             .iter()
@@ -3909,7 +3934,7 @@ impl SyndicateMenu {
             let hint = if cap == 0 {
                 format!("Unlock Managers at {} Rep (Current: {})", REP_MANAGER_UNLOCK, st.rep)
             } else {
-                String::from("Scan NPCs with Alt+O to find an Operations Manager!")
+                format!("Scan NPCs with {} to find an Operations Manager!", st.keys.scan)
             };
             return vec![Row::action(hint)];
         }
@@ -4217,21 +4242,33 @@ fn register(m: &mut Mod) {
     m.mod_menu(SyndicateMenu::new(Rc::clone(&state)));
     let menu_key = bound_menu_key(m.key_setting("menu"));
 
+    // The one-time move off the old Alt+O / Alt+I / Alt+U defaults runs before the keys are bound,
+    // so a moved key works from this start on.
+    let keys = hotkeys::load_and_migrate();
+    {
+        let label = |a: &str, d: &str| hotkeys::key_label(hotkeys::key_now(m, keys.as_ref(), a), d);
+        state.borrow_mut().keys = KeyNames {
+            scan: label("syndicate_scan", DEFAULT_KEY_SYNDICATE_SCAN),
+            backup: label("syndicate_backup", DEFAULT_KEY_SYNDICATE_BACKUP),
+            dismiss: label("syndicate_dismiss", DEFAULT_KEY_SYNDICATE_DISMISS),
+        };
+    }
+
     {
         let st = Rc::clone(&state);
-        m.action("syndicate_scan", Chord::new(Key::O).alt(), move |g| {
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_scan", Chord::new(Key::O), move |g| {
             action_scan_nearby(g, &st, true)
         });
     }
     {
         let st = Rc::clone(&state);
-        m.action("syndicate_backup", Chord::new(Key::I).alt(), move |g| {
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_backup", Chord::new(Key::I), move |g| {
             action_call_street_backup(g, &st, None)
         });
     }
     {
         let st = Rc::clone(&state);
-        m.action("syndicate_dismiss", Chord::new(Key::U).alt(), move |g| {
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_dismiss", Chord::new(Key::U), move |g| {
             let n = dismiss_street_backup(g, &st, None, false);
             g.notify(&format!("Sent {n} soldier(s) home."))
         });

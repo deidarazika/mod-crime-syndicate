@@ -83,17 +83,17 @@
       </div>
       <div class="field">
         <label for="scanKey">Scan / recruit NPC</label>
-        <input id="scanKey" type="text" placeholder="Alt+O" />
+        <input id="scanKey" type="text" placeholder="O" />
         <span class="hint">Press twice on the same NPC to recruit.</span>
       </div>
       <div class="field">
         <label for="backupKey">Call backup</label>
-        <input id="backupKey" type="text" placeholder="Alt+I" />
+        <input id="backupKey" type="text" placeholder="I" />
         <span class="hint">Up to 3 soldiers follow you.</span>
       </div>
       <div class="field">
         <label for="dismissKey">Send backup home</label>
-        <input id="dismissKey" type="text" placeholder="Alt+U" />
+        <input id="dismissKey" type="text" placeholder="U" />
         <span class="hint">"none" disables a key.</span>
       </div>
     </div>
@@ -144,7 +144,7 @@
 </div>
 <script>
   const $ = (id) => document.getElementById(id);
-  const DEF = { scan: "Alt+O", backup: "Alt+I", dismiss: "Alt+U", max: 3, time: 100 };
+  const DEF = { scan: "O", backup: "I", dismiss: "U", max: 3, time: 100 };
   let cfg = { keys: {}, mod: {} };
 
   function num(v, d) { const n = Number(v); return Number.isFinite(n) ? n : d; }
