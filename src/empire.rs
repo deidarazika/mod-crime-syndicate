@@ -392,6 +392,10 @@ pub(crate) struct Delivery {
     pub(crate) still_at: Option<(Vec3, u64)>,
     /// The driver greeted the boss walking up (v0.3.6).
     pub(crate) greeted: bool,
+    /// v0.3.8: since when the boss has been out of the waiting area (0: in it).
+    pub(crate) gone_since_ms: u64,
+    /// v0.3.8: the "press enter to get in" hint was shown for this wait.
+    pub(crate) hinted: bool,
 }
 
 impl Delivery {
@@ -420,6 +424,8 @@ impl Delivery {
             jump_at_ms: 0,
             still_at: None,
             greeted: false,
+            gone_since_ms: 0,
+            hinted: false,
         }
     }
 }
@@ -440,11 +446,19 @@ const DELIVERY_STUCK_MS: u64 = 120_000;
 /// A driver whose car has not moved 3 m by then never will (the drive order did nothing).
 const DELIVERY_NO_MOVE_MS: u64 = 8_000;
 const DELIVERY_FORGET_MS: u64 = 600_000;
-/// The boss on foot this close to a waiting vehicle: the driver gets out at once (so the boss
-/// never pulls a gang member out of the seat, which makes them fight back).
-const HANDOVER_M: f32 = 15.0;
-/// A waiting driver hands the vehicle over by themselves after this long.
-const HANDOVER_WAIT_MS: u64 = 30_000;
+/// A waiting driver stays at the wheel while the boss is within this distance (v0.3.8: they no
+/// longer hand over when the boss walks up, nor after 30 s).
+const WAIT_AREA_M: f32 = 300.0;
+/// The boss out of the area this long: the driver parks it for them and walks off.
+const WAIT_GONE_MS: u64 = 60_000;
+/// A driver waits at most this long (real time) without the boss getting in.
+const WAIT_MAX_MS: u64 = 20 * 60_000;
+/// The boss on foot this close to a waiting vehicle with its driver: the enter button seats them
+/// in the back (car), the cabin (helicopter) or aboard (boat), the driver staying at the wheel.
+const BOARD_CAR_M: f32 = 7.0;
+const BOARD_HELI_M: f32 = 11.0;
+/// Lucia (the partner) this close to the boss boards with them, in the seat beside theirs.
+const PARTNER_BOARD_M: f32 = 30.0;
 /// Ride to Waypoint / Take the Wheel reach this far from the boss.
 const RIDE_REACH_M: f32 = 30.0;
 /// A driver who handed the car over and is still this close comes back for Ride to Waypoint.
@@ -457,6 +471,8 @@ const TAXI_LEG_REORDER_M: f32 = 60.0;
 const TAXI_STUCK_MS: u64 = 40_000;
 /// A helicopter ride is over once it has landed this close to the waypoint.
 const HELI_TAXI_ARRIVE_M: f32 = 80.0;
+/// A boat ride ends this close to the waypoint (it is often on the shore).
+const BOAT_TAXI_ARRIVE_M: f32 = 90.0;
 const HELI_SETTLE_MS: u64 = 3_000;
 /// Skip the Trip: held this high over the waypoint until the ground there loads.
 const SKIP_HOLD_ABOVE_M: f32 = 40.0;
@@ -768,32 +784,14 @@ fn paint(st: &ModState, v: &Vehicle<'_>) -> bool {
     v.set_tint(r, gg, b).is_ok()
 }
 
-/// Garage > Vehicles: Upgraded. More engine power, run-flat tyres, and in every customisation
-/// slot the vehicle allows and has nothing fitted, the shop's top item (the last one the vehicle
-/// lists for that slot).
+/// Garage > Vehicles: Upgraded. More engine power and run-flat tyres. No shop parts: fitting the
+/// last item of every customisation slot (0.3.4 to 0.3.7) made the body vanish (one item, slot 103
+/// on the Dominator GT, leaves only the brake calipers and the plate; seen in game on 2026-12-11)
+/// and another took the plate off, so the parts are left as the vehicle came.
 fn tune(v: &Vehicle<'_>, label: &str) {
     let _ = v.set_power_percent(TUNE_POWER_PCT);
     let _ = v.set_tyres_can_burst(false);
-    let items = v.custom_items().unwrap_or_default();
-    let mut slots: Vec<u32> = items.iter().map(|i| i.slot).collect();
-    slots.sort_unstable();
-    slots.dedup();
-    let mut fitted = 0;
-    for slot in &slots {
-        if items.iter().any(|i| i.slot == *slot && i.installed) {
-            continue;
-        }
-        if let Some(best) = items.iter().filter(|i| i.slot == *slot).last() {
-            if v.add_custom_item(best.hash).is_ok() {
-                fitted += 1;
-            }
-        }
-    }
-    viper::log!(
-        "crime-syndicate: {label} upgraded: power +{TUNE_POWER_PCT}%, run-flat tyres, {fitted} shop part(s) in {} slot(s) ({} items allowed)",
-        slots.len(),
-        items.len()
-    );
+    viper::log!("crime-syndicate: {label} upgraded: power +{TUNE_POWER_PCT}%, run-flat tyres");
 }
 
 /// Selecting a garage row: buy it, or (owned) have it brought.
@@ -1108,9 +1106,9 @@ pub(crate) fn action_ride(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result
         drop(st);
         return g.notify("One moment, then try again.");
     }
-    let Some(i) = nearest_delivery(g, &st, me_pos, RIDE_REACH_M, &[VehicleClass::Car, VehicleClass::Heli]) else {
+    let Some(i) = nearest_delivery(g, &st, me_pos, RIDE_REACH_M, &[VehicleClass::Car, VehicleClass::Heli, VehicleClass::Boat]) else {
         drop(st);
-        return g.notify("Call one of your cars or the helicopter first (Garage). Ride to Waypoint works within 30 m of it.");
+        return g.notify("Call one of your cars, the boat or the helicopter first (Garage). Ride to Waypoint works within 30 m of it.");
     };
     let d = &mut st.deliveries[i];
     if matches!(d.stage, DeliveryStage::Loading | DeliveryStage::Seating | DeliveryStage::Driving | DeliveryStage::Taxi | DeliveryStage::Skipping) {
@@ -1143,10 +1141,18 @@ pub(crate) fn action_ride(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result
     let _ = me.clear_tasks();
     // In the back, like a taxi: from the front passenger seat the game shuffles the player over
     // to the wheel, which pulled them back out past the driver (headless test 2026-12-10).
-    let seat = if v.passenger_seats().unwrap_or(0) >= 2 { Seat::Passenger(1) } else { Seat::Passenger(0) };
+    let (seat, partner_seat) = vip_seats(&v).unwrap_or((Seat::Passenger(0), None));
     let seated = me.put_in_vehicle(&v, seat);
     viper::log!("crime-syndicate: ride: boss to seat {seat:?}: {seated:?}");
     seated?;
+    // v0.3.8: Lucia is a VIP too: she sits beside the boss.
+    if let (Some(ps), Some(p)) = (partner_seat, crate::secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h))) {
+        if is_ped_living(&p) && p.vehicle().ok().flatten().is_none() && p.position().is_ok_and(|q| q.distance(me_pos) <= PARTNER_BOARD_M) {
+            let _ = p.clear_tasks();
+            let r = p.put_in_vehicle(&v, ps);
+            viper::log!("crime-syndicate: ride: Lucia to seat {ps:?}: {r:?}");
+        }
+    }
     d.stage = DeliveryStage::Taxi;
     d.stage_ms = now;
     d.taxi_to = Some((wx, wy));
@@ -1245,13 +1251,19 @@ fn skip_jump(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: Option<ScriptHandl
 /// Garage > Take the Wheel: the boss gets in the called car (or boat) at once, the driver out.
 pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
     let me = g.player()?;
-    if me.vehicle()?.is_some() {
-        return g.notify("You're already in a vehicle.");
-    }
+    // v0.3.8: from the back seat of a chauffeured gang vehicle too (the driver steps out).
+    let riding_in = me.vehicle()?.map(|c| c.address());
     let me_pos = me.position()?;
     let now = g.now_ms();
     let mut st = state.borrow_mut();
-    if now.saturating_sub(st.boss_in_car_ms) < SEAT_IN_GAP_MS {
+    if let Some(addr) = riding_in {
+        let mine = st.deliveries.iter().any(|d| d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == addr));
+        if !mine {
+            drop(st);
+            return g.notify("You're already in a vehicle.");
+        }
+    }
+    if riding_in.is_none() && now.saturating_sub(st.boss_in_car_ms) < SEAT_IN_GAP_MS {
         drop(st);
         return g.notify("One moment, then try again.");
     }
@@ -1259,11 +1271,17 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
         drop(st);
         return g.notify("No called gang vehicle within 30 m.");
     };
+    let on = st.speech;
+    let mut talk = core::mem::take(&mut st.talk);
     let d = &mut st.deliveries[i];
-    let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { return Ok(()) };
+    let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else {
+        st.talk = talk;
+        return Ok(());
+    };
     secure_vehicle(g, &v, "take the wheel");
     if let Some(drv) = d.driver.and_then(|h| g.ped_from_handle(h)) {
         if drv.vehicle().ok().flatten().map(|x| x.address()) == Some(v.address()) {
+            crate::talk::driver_handover(g, &mut talk, on, d.driver, d.started_ms);
             let _ = drv.clear_tasks();
             let _ = drv.leave_vehicle_warp(&v);
         }
@@ -1272,6 +1290,7 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
         d.stage = DeliveryStage::Arrived;
         d.stage_ms = now;
     }
+    st.talk = talk;
     drop(st);
     // A pending walk-in task would take the boss straight back out of the seat.
     let _ = me.clear_tasks();
@@ -1346,7 +1365,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             crate::talk::driver_taxi(g, &mut talk, on, d.driver, d.started_ms, false);
                             return true;
                         }
-                        // No waypoint: the Waiting stage below hands it over when the wait is up.
+                        // No waypoint yet: the driver waits with the boss aboard until one is set.
                     } else {
                         if !driver_in {
                             let _ = drv.wander();
@@ -1571,11 +1590,14 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 d.stage_ms = now;
                 crate::talk::driver_arrived(g, &mut talk, on, d.driver, item.class, d.started_ms);
                 notes.push(match item.class {
-                    VehicleClass::Car => format!(
-                        "Your {} is here (green blip). Walk up and the driver hands it over, or pick Garage > Ride to Waypoint.",
+                    VehicleClass::Heli => format!(
+                        "Your {} is down (green blip). The pilot waits: press Triangle / F next to it to get in, and with a waypoint set they fly you there.",
                         item.label.to_ascii_lowercase()
                     ),
-                    _ => format!("Your {} is here (green blip). Walk up and the driver hands it over.", item.label.to_ascii_lowercase()),
+                    _ => format!(
+                        "Your {} is here (green blip). The driver waits: press Triangle / F next to it to get in the back, and with a waypoint set they take you there. Garage > Take the Wheel to drive yourself.",
+                        item.label.to_ascii_lowercase()
+                    ),
                 });
                 true
             }
@@ -1601,16 +1623,28 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     d.greeted = true;
                     crate::talk::driver_greet(g, &mut talk, on, d.driver, item.class, d.started_ms);
                 }
-                let near = boss_car.is_none() && dist <= HANDOVER_M;
-                if boss_car == Some(v.address()) && now.saturating_sub(d.stage_ms) <= HANDOVER_WAIT_MS {
+                // v0.3.8: the driver waits at the wheel for as long as the boss is around (the boss
+                // gets in with the enter button: `poll_boarding`), and parks it for them only when
+                // the boss has left the area for a minute or after 20 minutes.
+                if boss_car == Some(v.address()) {
+                    d.gone_since_ms = 0;
                     return true;
                 }
-                if near || now.saturating_sub(d.stage_ms) > HANDOVER_WAIT_MS {
-                    viper::log!("crime-syndicate: {} handed over ({})", item.label, if near { "boss walked up" } else { "waited long enough" });
-                    if near {
-                        crate::talk::driver_handover(g, &mut talk, on, d.driver, d.started_ms);
+                if !d.hinted && boss_car.is_none() && dist <= BOARD_HELI_M + 6.0 {
+                    d.hinted = true;
+                    let _ = g.help_text(&board_hint(item.class), 6000);
+                }
+                if boss_car.is_some() || dist > WAIT_AREA_M {
+                    if d.gone_since_ms == 0 {
+                        d.gone_since_ms = now;
                     }
-                    hand_over(g, d, &v, near, now);
+                } else {
+                    d.gone_since_ms = 0;
+                }
+                let gone = d.gone_since_ms != 0 && dist > WAIT_AREA_M && now.saturating_sub(d.gone_since_ms) > WAIT_GONE_MS;
+                if gone || now.saturating_sub(d.stage_ms) > WAIT_MAX_MS {
+                    viper::log!("crime-syndicate: {} parked for the boss ({})", item.label, if gone { "boss left the area" } else { "waited 20 minutes" });
+                    hand_over(g, d, &v, false, now);
                 }
                 true
             }
@@ -1635,7 +1669,15 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     _ => {}
                 }
                 let landed = !heli || d.still_at.is_some_and(|(_, t)| now.saturating_sub(t) >= HELI_SETTLE_MS);
-                if vp.distance(target) <= if heli { HELI_TAXI_ARRIVE_M } else { TAXI_ARRIVE_M } && landed {
+                let boat = item.class == VehicleClass::Boat;
+                let reach = if heli {
+                    HELI_TAXI_ARRIVE_M
+                } else if boat {
+                    BOAT_TAXI_ARRIVE_M
+                } else {
+                    TAXI_ARRIVE_M
+                };
+                if vp.distance(target) <= reach && landed {
                     viper::log!("crime-syndicate: ride arrived");
                     notes.push(String::from("You're at your waypoint."));
                     crate::talk::driver_taxi(g, &mut talk, on, d.driver, d.started_ms, true);
@@ -1649,6 +1691,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     // Straight there; the pilot lands at the waypoint (the ground there).
                     let gz = engine::terrain_height(tx, ty).unwrap_or(vp.z);
                     Vec3::new(tx, ty, gz)
+                } else if boat {
+                    // Over the water straight there (the driver stops where the water ends).
+                    Vec3::new(tx, ty, vp.z)
                 } else {
                     taxi_leg(g, vp, target)
                 };
@@ -1796,10 +1841,33 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     } else {
         None
     };
+    // v0.3.8: a vehicle whose driver waits at the wheel, right by the boss on foot: the enter
+    // button seats the boss as a passenger (`poll_boat_boarding`), never the game's own entry,
+    // which pulls the driver out of the seat.
+    let near_ride = if boss_car.is_none() {
+        deliveries
+            .iter()
+            .filter(|d| d.stage == DeliveryStage::Waiting)
+            .filter_map(|d| {
+                let reach = match GARAGE[d.item].class {
+                    VehicleClass::Heli => BOARD_HELI_M,
+                    VehicleClass::Boat | VehicleClass::Seaplane => BOAT_BOARD_M,
+                    _ => BOARD_CAR_M,
+                };
+                let h = d.vehicle?;
+                let p = g.vehicle_from_handle(h)?.position().ok()?;
+                (p.distance(me_pos) <= reach).then_some(h)
+            })
+            .next()
+    } else {
+        None
+    };
+    let near_boat = near_boat.filter(|h| Some(*h) != near_ride);
     if near_boat.is_some() && st.boat_near.is_none() {
         let _ = g.help_text("Press Triangle / F to board your speedboat.", 5000);
     }
     st.boat_near = near_boat;
+    st.ride_near = near_ride;
     st.deliveries = deliveries;
     st.talk = talk;
     for n in notes {
@@ -1812,6 +1880,19 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
 /// (the driver, if still in, steps out first).
 pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let mut st = state.borrow_mut();
+    if let Some(vh) = st.ride_near {
+        let down = viper::controls::pressed(g, viper::controls::ENTER);
+        let was = st.ride_enter_down;
+        st.ride_enter_down = down;
+        if !down || was {
+            return;
+        }
+        st.ride_near = None;
+        drop(st);
+        board_as_passenger(g, state, vh);
+        return;
+    }
+    st.ride_enter_down = false;
     let Some(vh) = st.boat_near else {
         st.enter_down_ms = 0;
         return;
@@ -1850,6 +1931,83 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         let _ = me.clear_tasks();
     }
     let _ = seat_at_wheel(g, vh, 0);
+}
+
+/// The hint shown as the boss reaches a waiting vehicle.
+fn board_hint(class: VehicleClass) -> String {
+    match class {
+        VehicleClass::Heli => String::from("Press Triangle / F to get in. Set a waypoint and your pilot flies you there (Garage > Ride to Waypoint)."),
+        VehicleClass::Boat | VehicleClass::Seaplane => String::from("Press Triangle / F to get aboard. Set a waypoint and your driver takes you there over the water."),
+        _ => String::from("Press Triangle / F to get in the back. Set a waypoint and your driver takes you there; Garage > Take the Wheel to drive yourself."),
+    }
+}
+
+/// The boss's seat as a passenger (the VIP seat: in the back when there is one) and the seat
+/// beside it for Lucia.
+pub(crate) fn vip_seats(v: &Vehicle<'_>) -> Option<(Seat, Option<Seat>)> {
+    let n = v.passenger_seats().unwrap_or(0);
+    let free = |s: Seat| v.is_seat_free(s).unwrap_or(false);
+    let pick = |order: &[u8]| order.iter().map(|i| Seat::Passenger(*i)).filter(|s| (s.script_index() as u32) < n).find(|s| free(*s));
+    let boss = match n {
+        0 => return None,
+        1 => pick(&[0])?,
+        _ => pick(&[1, 2, 0, 3, 4, 5])?,
+    };
+    let partner = match n {
+        0 | 1 => None,
+        _ => [2u8, 1, 0, 3, 4, 5].iter().map(|i| Seat::Passenger(*i)).filter(|s| (s.script_index() as u32) < n && *s != boss).find(|s| free(*s)),
+    };
+    Some((boss, partner))
+}
+
+/// Seats the boss (and Lucia, when she is close by on foot) as passengers of the waiting vehicle
+/// `vh`; its driver stays at the wheel and the ride starts once a waypoint is set.
+pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: ScriptHandle) {
+    let Some(v) = g.vehicle_from_handle(vh) else { return };
+    let Ok(me) = g.player() else { return };
+    let Some((seat, partner_seat)) = vip_seats(&v) else { return };
+    let me_pos = me.position().unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+    // The driver stays calm and at the wheel (as for Ride to Waypoint): without this, a driver
+    // who saw the boss appear in the back got out (seen on Ohad 2026-12-11).
+    let drv = state
+        .borrow()
+        .deliveries
+        .iter()
+        .find(|d| d.vehicle == Some(vh))
+        .and_then(|d| d.driver)
+        .and_then(|h| g.ped_from_handle(h));
+    if let Some(drv) = &drv {
+        make_friendly(g, drv);
+    }
+    let _ = v.set_engine_on(true, true, false);
+    // The game's own entry (walking to the driver's door) is cancelled before it pulls the driver.
+    let _ = me.clear_tasks();
+    secure_vehicle(g, &v, "board");
+    let seated = me.put_in_vehicle(&v, seat);
+    viper::log!("crime-syndicate: boss boards the waiting vehicle in seat {seat:?}: {seated:?}");
+    if seated.is_err() {
+        return;
+    }
+    let mut lucia = false;
+    if let (Some(ps), Some(p)) = (partner_seat, crate::secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h))) {
+        let close = p.position().is_ok_and(|q| q.distance(me_pos) <= PARTNER_BOARD_M);
+        if close && is_ped_living(&p) && p.vehicle().ok().flatten().is_none() {
+            let _ = p.clear_tasks();
+            let r = p.put_in_vehicle(&v, ps);
+            viper::log!("crime-syndicate: Lucia boards beside the boss in seat {ps:?}: {r:?}");
+            lucia = r.is_ok();
+        }
+    }
+    let mut st = state.borrow_mut();
+    st.boss_in_car_ms = g.now_ms();
+    let class = st.deliveries.iter().find(|d| d.vehicle == Some(vh)).map(|d| GARAGE[d.item].class);
+    drop(st);
+    let msg = match (g.waypoint().is_some(), class) {
+        (true, _) => String::from("On our way to your waypoint."),
+        (false, Some(VehicleClass::Heli)) => String::from("Set a waypoint and your pilot flies you there. Garage > Take the Wheel to fly yourself."),
+        _ => String::from("Set a waypoint and your driver takes you there. Garage > Take the Wheel to drive yourself."),
+    };
+    let _ = g.notify(&if lucia { format!("{msg} Lucia rides beside you.") } else { msg });
 }
 
 pub(crate) fn action_paint_current(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
@@ -2397,7 +2555,7 @@ fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: Acti
             let res = resolve_squad_mission(mission.kind, &crew, mission.lethality, mission.fence, 0, mission.distance_m, seed, mods);
             st.rep = st.rep.saturating_add(res.rep_delta + 15);
             st.alignment = apply_alignment_shift(st.alignment, res.alignment_delta);
-            sync_criminal_profile(g, &st);
+            crate::sync_criminal_profile_by(g, &st, res.alignment_delta);
             st.total_earned = st.total_earned.saturating_add(res.net_payout as u64);
             for s in &mut st.soldiers {
                 if mission.soldier_ids.contains(&s.id) {

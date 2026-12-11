@@ -233,6 +233,7 @@ const ROW_DBG_CHECK_MODELS: usize = 9;
 const ROW_DBG_ADD_SOLDIERS: usize = 10;
 const ROW_DBG_OWN_GARAGE: usize = 11;
 const ROW_DBG_CHECK_CALLED: usize = 12;
+const ROW_DBG_RESET_INVEST: usize = 13;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -899,7 +900,7 @@ impl MissionKind {
     /// Extra Alignment shift for the nature of the job (kidnapping is Ruthless work).
     fn alignment_extra(self) -> i32 {
         match self {
-            Self::VipRansomOp => 6,
+            Self::VipRansomOp => 8,
             _ => 0,
         }
     }
@@ -1734,6 +1735,8 @@ struct ActiveBackupMember {
     enter_tries: u8,
     /// Slot in the formation (0..3).
     slot: usize,
+    /// v0.3.8: kept calm while riding in the boss's car (no bailing out at a crash or gunfire).
+    calm: bool,
 }
 
 impl ActiveBackupMember {
@@ -1746,12 +1749,18 @@ impl ActiveBackupMember {
             last_order_ms: 0,
             enter_tries: 0,
             slot,
+            calm: false,
         }
     }
 }
 
 /// Follow offsets (boss's frame: x right, y ahead): loosely behind, never in front, so a boss
 /// turning on the spot does not send them running round him.
+/// Followers leave a car only once the boss has been on foot this long.
+const FOLLOWER_EXIT_AFTER_MS: u64 = 1_500;
+/// A follower this far from the swimming boss is brought out to them.
+const SWIM_CATCH_UP_M: f32 = 14.0;
+
 const FOLLOW_OFFSETS: [(f32, f32); 3] = [(1.6, -2.6), (-1.6, -2.6), (0.0, -4.2)];
 
 /// What the notifications show.
@@ -1956,6 +1965,11 @@ struct ModState {
     /// A gang boat the boss is next to (on foot or swimming): the enter button boards it.
     boat_near: Option<ScriptHandle>,
     enter_down_ms: u64,
+    /// v0.3.8: since when the boss is on foot (0: in a vehicle).
+    boss_foot_since_ms: u64,
+    /// v0.3.8: a waiting chauffeured vehicle right by the boss (the enter button boards it).
+    ride_near: Option<ScriptHandle>,
+    ride_enter_down: bool,
     /// When the boss first reached a led job that could not be set up yet (retried a while).
     lead_arrive_since: Option<u64>,
     /// The car the "no seat for everyone" note was given for.
@@ -2022,6 +2036,9 @@ impl Default for ModState {
             last_scout_ms: 0,
             boat_near: None,
             enter_down_ms: 0,
+            boss_foot_since_ms: 0,
+            ride_near: None,
+            ride_enter_down: false,
             lead_arrive_since: None,
             seat_note_car: None,
             crew_markers: true,
@@ -2103,7 +2120,7 @@ fn is_ped_human(g: &Game<'_>, ped: &Ped<'_>) -> bool {
         .unwrap_or(true)
 }
 
-fn secondary_player_ped_handle(g: &Game<'_>) -> Option<ScriptHandle> {
+pub(crate) fn secondary_player_ped_handle(g: &Game<'_>) -> Option<ScriptHandle> {
     let a = Args::new();
     // SAFETY: verified GTA VI 1.0.2.1 native `() -> Handle`.
     let h = unsafe { g.call_by_hash(NATIVE_VI_GET_SECONDARY_PLAYER_PED, &a, 1) }?.handle();
@@ -2929,6 +2946,19 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(boss_pos) = me.position() else { return };
     let boss_speed = me.speed().unwrap_or(0.0);
     let boss_car = me.vehicle().ok().flatten();
+    // v0.3.8: how long the boss has been on foot. Followers get out only once the boss has really
+    // left the car (not for a moment while a seat changes, a ride skips ahead or an exit glitches).
+    if boss_car.is_some() {
+        st.boss_foot_since_ms = 0;
+    } else if st.boss_foot_since_ms == 0 {
+        st.boss_foot_since_ms = now;
+    }
+    let boss_out_ms = if boss_car.is_some() { 0 } else { now.saturating_sub(st.boss_foot_since_ms) };
+    // The boss swimming (water over the ground under them, the boss at the surface): followers
+    // who can't follow into the water are brought out to them.
+    let boss_swimming = boss_car.is_none()
+        && g.water_height(boss_pos).ok().flatten().is_some_and(|w| w > boss_pos.z - 1.2 && w < boss_pos.z + 2.5)
+        && resolve_ground_z(g, boss_pos.x, boss_pos.y, boss_pos.z) < boss_pos.z - 1.5;
 
     let health = me.health().ok();
     let hurt = matches!((st.boss_last_health, health), (Some(a), Some(b)) if a - b >= DEFEND_HURT_HP);
@@ -2995,6 +3025,10 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
                 b.last_order_ms = 0;
             }
             if in_boss_car {
+                if !b.calm {
+                    natives::keep_calm(g, &p);
+                    b.calm = true;
+                }
                 continue;
             }
             let Some(seat) = (!free_seats.is_empty()).then(|| free_seats.remove(0)) else {
@@ -3041,6 +3075,13 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
         }
         if let Some(c) = own_car {
+            if boss_out_ms < FOLLOWER_EXIT_AFTER_MS {
+                continue;
+            }
+            if b.calm {
+                natives::stop_calm(g, &p);
+                b.calm = false;
+            }
             let leaving = p
                 .task_of(TaskKind::LEAVE_VEHICLE)
                 .map(|t| t.status(g).is_active())
@@ -3055,6 +3096,24 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
 
         let Ok(pos) = p.position() else { continue };
         let dist = pos.distance(boss_pos);
+
+        // v0.3.8: the boss swims off: a follower left on the shore (or far behind) is brought into
+        // the water near the boss, where their follow task carries on swimming.
+        if boss_swimming && dist > SWIM_CATCH_UP_M && may_order {
+            let h = me.heading().unwrap_or(0.0);
+            let (ox, oy) = FOLLOW_OFFSETS[b.slot % FOLLOW_OFFSETS.len()];
+            let at = Vec3::new(
+                boss_pos.x + approx_cos(h) * ox - approx_sin(h) * oy,
+                boss_pos.y + approx_sin(h) * ox + approx_cos(h) * oy,
+                boss_pos.z,
+            );
+            let _ = p.teleport(at);
+            let _ = p.follow(&me.entity(), Vec3::new(ox, oy, 0.0), Gait::Run, None);
+            b.mode = FollowMode::Following;
+            b.last_order_ms = now;
+            viper::log!("crime-syndicate: follower {} brought into the water by the swimming boss ({:.0} m off)", b.soldier_id, dist);
+            continue;
+        }
 
         if fighting {
             // Go for whoever is attacking the boss (nearest first); with nobody in sight, fight
@@ -3338,6 +3397,14 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             st.garage = (1u32 << GARAGE.len()) - 1;
             String::from("[Debug] You own every garage vehicle.")
         }
+        ROW_DBG_RESET_INVEST => {
+            let was = st.upgrades;
+            st.upgrades = Upgrades::default();
+            format!(
+                "[Debug] Gang investments reset (Armory {} -> 0, Intel Network {} -> 0, Front Businesses {} -> 0). No money refunded.",
+                was.armory, was.intel, was.fronts
+            )
+        }
         ROW_DBG_CHECK_CALLED => {
             let msg = debug_check_called(g, &st);
             drop(st);
@@ -3585,7 +3652,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
     );
 
     st.alignment = apply_alignment_shift(st.alignment, res.alignment_delta);
-    sync_criminal_profile(g, &st);
+    sync_criminal_profile_by(g, &st, res.alignment_delta);
     st.total_ops = st.total_ops.saturating_add(1);
 
     let mgr_name = mission
@@ -4034,6 +4101,8 @@ impl SyndicateMenu {
             Row::action("Own Every Garage Vehicle").description("Marks every garage vehicle as bought (no money taken)."),
             Row::action("Check Called Vehicle")
                 .description("Shows the nearest called vehicle's lock state, stolen flag, driver and stage (also in the mod log)."),
+            Row::action("Reset All Gang Investments")
+                .description("Sets Armory, Intel Network and Front Businesses back to level 0 (no refund), to test them from the start."),
         ]
     }
 
@@ -4083,9 +4152,9 @@ impl SyndicateMenu {
                     (true, None) => String::from("Call"),
                 };
                 let how = match it.class {
-                    VehicleClass::Car => "A gang driver brings it; walk up and they hand it over, or ride to your waypoint.",
-                    VehicleClass::Boat => "A gang driver brings it to the water near you (stand on a shore or dock) and hands it over.",
-                    VehicleClass::Heli => "A gang pilot flies it in and lands on flat, open ground near you, off the road, with room for the rotor; walk up and they hand it over, or Ride to Waypoint and they fly you there.",
+                    VehicleClass::Car => "A gang driver brings it and waits at the wheel: press Triangle / F by it to ride in the back to your waypoint, or Take the Wheel.",
+                    VehicleClass::Boat => "A gang driver brings it to the water near you (stand on a shore or dock) and waits: press Triangle / F by it to go aboard and be taken to your waypoint.",
+                    VehicleClass::Heli => "A gang pilot flies it in and lands on flat, open ground near you, off the road, with room for the rotor; the pilot waits: press Triangle / F by it to get in, and they fly you to your waypoint.",
                     VehicleClass::Seaplane => "Moored on open water near you (stand on a shore or dock); it takes off and lands on water.",
                     VehicleClass::Plane => "Rolled out at the east end of the Ambrosia airstrip when you get there (green blip, waypoint set).",
                 };
@@ -4107,7 +4176,7 @@ impl SyndicateMenu {
             Row::action("Vehicles")
                 .detail(if st.garage_tuned { "Upgraded" } else { "Street" })
                 .description(
-                    "Upgraded: called vehicles come out of the gang's shop with more engine power (+30%), run-flat tyres, the shop's body parts and the gang colour. Street: stock.",
+                    "Upgraded: called vehicles come out of the gang's shop with more engine power (+30%), run-flat tyres and the gang colour. Street: stock.",
                 ),
         );
         rows.push(Row::action(format!(
@@ -4562,7 +4631,7 @@ impl MenuHandler for SyndicateMenu {
                         save_store(g, &st);
                         drop(st);
                         g.notify(if on {
-                            "Garage: Upgraded. Called vehicles come out of the gang's shop: more power, run-flat tyres, the shop's body parts, gang paint."
+                            "Garage: Upgraded. Called vehicles come out of the gang's shop: more power, run-flat tyres, gang paint."
                         } else {
                             "Garage: Street. Called vehicles come stock."
                         })?;
@@ -4708,6 +4777,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             (Some("cash"), _, _) => debug_action(g, state, ROW_DBG_SAFE_CASH),
             (Some("soldiers"), _, _) => debug_action(g, state, ROW_DBG_ADD_SOLDIERS),
             (Some("check"), _, _) => debug_action(g, state, ROW_DBG_CHECK_CALLED),
+            (Some("resetinv"), _, _) => debug_action(g, state, ROW_DBG_RESET_INVEST),
             (Some("models"), _, _) => debug_action(g, state, ROW_DBG_CHECK_MODELS),
             (Some("call"), Some(n), _) => match n.parse::<usize>() {
                 Ok(i) => action_garage_row(g, state, i),
@@ -4753,6 +4823,33 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             (Some("probe"), _, _) => {
                 let msg = quick_probe(g, state);
                 viper::log!("crime-syndicate: probe {msg}");
+                Ok(())
+            }
+            (Some("ftask"), Some(w), _) => {
+                let st = state.borrow();
+                let me = g.player().ok();
+                for b in &st.backup_members {
+                    if let Some(p) = g.ped_from_handle(b.handle) {
+                        let r = match w {
+                            "clear" => p.clear_tasks().map(|_| ()),
+                            "still" => p.stand_still(None).map(|_| ()),
+                            "follow" => match &me {
+                                Some(m) => p.follow(&m.entity(), Vec3::new(0.0, -2.0, 0.0), Gait::Run, None).map(|_| ()),
+                                None => Ok(()),
+                            },
+                            _ => Ok(()),
+                        };
+                        viper::log!("crime-syndicate: ftask {w} {:#x}: {r:?}", p.address());
+                    }
+                }
+                Ok(())
+            }
+            (Some("board"), _, _) => {
+                let h = state.borrow().ride_near;
+                viper::log!("crime-syndicate: quicktest board near={h:?}");
+                if let Some(h) = h {
+                    board_as_passenger(g, state, h);
+                }
                 Ok(())
             }
             (Some("tune"), Some(v), _) => {
@@ -4911,29 +5008,83 @@ fn quick_probe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> String {
 /// syndicate's alignment: ruthless, lethal work (and ransom ops) pushes it towards Psycho,
 /// clean professional work towards Professional.
 fn criminal_status_for(alignment: i32) -> viper::CriminalStatus {
-    if alignment >= 60 {
+    if alignment >= ALIGN_PSYCHO {
         viper::CriminalStatus::Psycho
-    } else if alignment >= 20 {
+    } else if alignment >= ALIGN_VIOLENT {
         viper::CriminalStatus::Violent
-    } else if alignment > -20 {
+    } else if alignment > ALIGN_HARDENED_LOW {
         viper::CriminalStatus::Hardened
     } else {
         viper::CriminalStatus::Professional
     }
 }
 
+/// Alignment steps of the game's criminal profile (v0.3.8: closer together, so a few jobs move it).
+const ALIGN_PSYCHO: i32 = 45;
+const ALIGN_VIOLENT: i32 = 12;
+const ALIGN_HARDENED_LOW: i32 = -12;
+
 /// Moves the game's criminal status to the one the alignment calls for (v0.3.4), when it differs.
+/// v0.3.8: also says where the alignment stands after every job that moved it (at most once a
+/// minute), so ransom and lethal work is visibly counted before the profile tier changes.
 fn sync_criminal_profile(g: &Game<'_>, st: &ModState) {
+    sync_criminal_profile_by(g, st, 0);
+}
+
+fn sync_criminal_profile_by(g: &Game<'_>, st: &ModState, delta: i32) {
     let want = criminal_status_for(st.alignment);
     match g.criminal_status() {
-        Ok(cur) if cur == want => {}
+        Ok(cur) if cur == want => {
+            if delta != 0 {
+                viper::log!("crime-syndicate: alignment {:+} -> {} (criminal profile stays {:?})", delta, st.alignment, cur);
+                let now = g.now_ms();
+                let last = ALIGN_NOTE_MS.load(core::sync::atomic::Ordering::Relaxed);
+                if last == 0 || now.saturating_sub(last) >= 60_000 {
+                    ALIGN_NOTE_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+                    let _ = g.notify(&format!(
+                        "Syndicate alignment {:+} (now {}): {}.",
+                        delta,
+                        st.alignment,
+                        next_profile_note(st.alignment, delta)
+                    ));
+                }
+            }
+        }
         cur => match g.set_criminal_status(want) {
             Ok(()) => {
-                viper::log!("crime-syndicate: criminal status {cur:?} -> {want:?} (alignment {})", st.alignment);
+                let back = g.criminal_status();
+                viper::log!("crime-syndicate: criminal status {cur:?} -> {want:?} (alignment {}), reads back {back:?}", st.alignment);
                 let _ = g.notify(&format!("Your criminal profile is now {} (Syndicate alignment {}).", want.label(), st.alignment));
             }
             Err(e) => viper::log!("crime-syndicate: criminal status not writable here: {e:?}"),
         },
+    }
+}
+
+static ALIGN_NOTE_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Where the next criminal-profile step is, in the direction the alignment just moved.
+fn next_profile_note(alignment: i32, delta: i32) -> String {
+    let steps: [(i32, &str); 3] = [(ALIGN_VIOLENT, "Violent"), (ALIGN_PSYCHO, "Psycho"), (i32::MAX, "")];
+    if delta > 0 {
+        let cur = criminal_status_for(alignment);
+        for (at, name) in steps {
+            if at != i32::MAX && alignment < at {
+                return format!("{} more to {} (profile now {})", at - alignment, name, cur.label());
+            }
+        }
+        String::from("already Psycho")
+    } else {
+        let cur = criminal_status_for(alignment);
+        if alignment > ALIGN_HARDENED_LOW {
+            if alignment >= ALIGN_VIOLENT {
+                format!("{} less to Hardened (profile now {})", alignment - ALIGN_VIOLENT + 1, cur.label())
+            } else {
+                format!("{} less to Professional (profile now {})", alignment - ALIGN_HARDENED_LOW, cur.label())
+            }
+        } else {
+            String::from("already Professional")
+        }
     }
 }
 

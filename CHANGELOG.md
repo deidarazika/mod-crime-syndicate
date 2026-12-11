@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.3.9
+
+- **Called vehicles are visible again**: since 0.3.4 the Garage's "Upgraded" setting (on by
+  default) fitted the last item of every customisation slot, and one of those items makes the body
+  disappear (only the brake calipers, the plate and the driver were left floating). Checked in the
+  game: the same car without that item looks normal. Upgraded now means +30% power and run-flat
+  tyres only; shop body parts are left as the vehicle comes.
+- **Drivers and pilots wait for you**: once your car, helicopter or boat is here, the driver stays
+  at the wheel (and the pilot on the ground) for as long as you're around, instead of handing it
+  over after 30 seconds or the moment you walk up. They park it for you only if you leave the area
+  for a minute, or after 20 minutes.
+- **Get in as the VIP**: press Triangle / F next to the waiting vehicle and you're seated in the
+  back (the cabin in a helicopter, aboard a boat), the driver staying at the wheel. With a waypoint
+  set, or as soon as you set one, they take you there; Garage > Take the Wheel from the back seat
+  swaps you to the wheel. Boats can now take you to your waypoint over the water too.
+- **Lucia is a VIP too**: when she's with you she sits in the back beside you (Ride to Waypoint and
+  boarding), not in the front.
+- **Followers stay in the car**: soldiers riding with you are kept calm (no bailing out at a crash
+  or gunfire) and only get out once you have really left the car.
+- **Followers follow you into the water**: when you swim off, soldiers left on the shore come out
+  to you in the water.
+- **Criminal profile**: every job that moves the Syndicate alignment now tells you where it stands
+  and how far the next profile step is; the steps are closer together (Violent from 12, Psycho from
+  45), and ransom ops count a bit more.
+- **Debug > Reset All Gang Investments** sets Armory, Intel Network and Front Businesses back to 0.
+
 ## v0.3.8
 
 - **Fixed: double presses in mod menus.** With several mods installed, one tap of an arrow key,
