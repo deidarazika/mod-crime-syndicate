@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.10
+
+- **The plane waits at Vice City International**: called planes are rolled out at the east end of
+  runway 27 at VCIA (1.3 km long, 44 m wide, measured in the game), facing down the runway, instead
+  of the Ambrosia strip, which was too short and narrow for the jet. Walking onto the runway is
+  trespassing for the game (3 stars): while your plane is there and you are at the airport, your
+  people keep security off you (up to 3 stars are cleared; real trouble still counts).
+
 ## v0.3.9
 
 - **Called vehicles are visible again**: since 0.3.4 the Garage's "Upgraded" setting (on by

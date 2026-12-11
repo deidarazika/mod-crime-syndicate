@@ -1970,6 +1970,8 @@ struct ModState {
     /// v0.3.8: a waiting chauffeured vehicle right by the boss (the enter button boards it).
     ride_near: Option<ScriptHandle>,
     ride_enter_down: bool,
+    /// v0.3.10: the airport security note was shown (once a session).
+    airport_note: bool,
     /// When the boss first reached a led job that could not be set up yet (retried a while).
     lead_arrive_since: Option<u64>,
     /// The car the "no seat for everyone" note was given for.
@@ -2039,6 +2041,7 @@ impl Default for ModState {
             boss_foot_since_ms: 0,
             ride_near: None,
             ride_enter_down: false,
+            airport_note: false,
             lead_arrive_since: None,
             seat_note_car: None,
             crew_markers: true,
@@ -4156,7 +4159,7 @@ impl SyndicateMenu {
                     VehicleClass::Boat => "A gang driver brings it to the water near you (stand on a shore or dock) and waits: press Triangle / F by it to go aboard and be taken to your waypoint.",
                     VehicleClass::Heli => "A gang pilot flies it in and lands on flat, open ground near you, off the road, with room for the rotor; the pilot waits: press Triangle / F by it to get in, and they fly you to your waypoint.",
                     VehicleClass::Seaplane => "Moored on open water near you (stand on a shore or dock); it takes off and lands on water.",
-                    VehicleClass::Plane => "Rolled out at the east end of the Ambrosia airstrip when you get there (green blip, waypoint set).",
+                    VehicleClass::Plane => "Rolled out at the east end of runway 27 at Vice City International when you get there (green blip, waypoint set).",
                 };
                 let model = st.garage_models.get(i).and_then(|m| m.as_ref()).map(|m| format!(" ({})", m.1)).unwrap_or_default();
                 let what = if owned { "Owned. Select to call it." } else { "Select to buy." };

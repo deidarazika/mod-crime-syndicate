@@ -10,8 +10,8 @@
 //!   fights back), or drives the boss to the waypoint (Ride to Waypoint: along the road network,
 //!   in legs ending on road nodes; v0.3.4). Skip the Trip moves the gang car the boss sits in to the
 //!   waypoint. Every called vehicle is unlocked, not stolen and owned by the player. The
-//!   helicopter is parked on open ground near the boss; the plane is rolled out on the Ambrosia
-//!   airstrip when the boss gets there.
+//!   helicopter is parked on open ground near the boss; the plane is rolled out at the east end of runway 27 at Vice City
+//!   International when the boss gets there (the Ambrosia airstrip until v0.3.9).
 //! - Gang colour: gang vehicles are painted in it (the vehicle tint).
 //! - Lead it yourself: a job the boss leads is a real fight at the target: armed guards spawn
 //!   there when the boss arrives, the squad fights beside the boss, and the job pays when the
@@ -430,10 +430,15 @@ impl Delivery {
     }
 }
 
-/// Ambrosia airstrip, east end of the runway, facing west down the 470 m strip.
-const AIRSTRIP: (f32, f32, f32) = (-4080.0, 5562.0, 108.1);
+/// v0.3.10: Vice City International (VCIA), the east end of runway 27, facing west down the
+/// 1.3 km, 44 m wide runway (measured in game 2026-12-12: centreline y -258, thresholds at x -3507
+/// and -2209, ground 3.4 m). The Ambrosia strip (470 m, narrow, planes parked along it) was too
+/// short for the jet.
+const AIRSTRIP: (f32, f32, f32) = (-2235.0, -258.0, 3.5);
 const AIRSTRIP_HEADING: f32 = core::f32::consts::FRAC_PI_2;
 const AIRSTRIP_PLACE_M: f32 = 300.0;
+/// Around the airport runway the gang plane waits on, trespassing stars are cleared (v0.3.10).
+const AIRPORT_CALM_M: f32 = 900.0;
 /// Parked aircraft this close to the plane's spot are moved off the runway first.
 const AIRSTRIP_CLEAR_M: f32 = 16.0;
 const DELIVERY_DRIVE_MPS: f32 = 22.0;
@@ -877,7 +882,7 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
             let _ = g.set_waypoint(dest);
             let km = me_pos.distance(dest) / 1000.0;
             format!(
-                "Your plane ({}) is at the Ambrosia airstrip, east end of the runway ({:.1} km, green blip, waypoint set). It is rolled out when you get there.",
+                "Your plane ({}) is at Vice City International, the east end of runway 27 ({:.1} km, green blip, waypoint set). It is rolled out when you get there.",
                 label, km
             )
         }
@@ -1332,6 +1337,21 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     if st.deliveries.is_empty() {
         return;
     }
+    // v0.3.10: the airport is a restricted area (walking onto the runway to the gang plane gave
+    // 3 stars, seen in game). While the boss is at VCIA for their plane, the gang's people there
+    // keep security off them: a trespassing wanted level (3 stars or less) is cleared.
+    let at_airport = me_pos.distance(Vec3::new(AIRSTRIP.0, AIRSTRIP.1, me_pos.z)) <= AIRPORT_CALM_M;
+    let plane_here = st.deliveries.iter().any(|d| GARAGE[d.item].class == VehicleClass::Plane && matches!(d.stage, DeliveryStage::AtAirstrip | DeliveryStage::Seating | DeliveryStage::Parked));
+    if at_airport && plane_here {
+        let w = me.wanted_level().unwrap_or(0);
+        if w > 0 && w <= 3 && me.clear_wanted_level().is_ok() {
+            if !st.airport_note {
+                st.airport_note = true;
+                let _ = g.notify("Your people at the airport keep security off your back while you get to your plane.");
+            }
+            viper::log!("crime-syndicate: airport wanted level {w} cleared (gang plane)");
+        }
+    }
     let mut deliveries = core::mem::take(&mut st.deliveries);
     let mut notes: Vec<String> = Vec::new();
     let mut talk = core::mem::take(&mut st.talk);
@@ -1487,7 +1507,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 } else {
                     d.stage = DeliveryStage::Parked;
                     notes.push(match item.class {
-                        VehicleClass::Plane => String::from("Your plane is on the Ambrosia runway, east end, facing down the strip (green blip)."),
+                        VehicleClass::Plane => String::from("Your plane is on runway 27 at Vice City International, east end, facing down the runway (green blip)."),
                         _ => format!("Your {} is parked near you (green blip).", item.label.to_ascii_lowercase()),
                     });
                 }
