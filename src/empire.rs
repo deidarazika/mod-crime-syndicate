@@ -390,6 +390,8 @@ pub(crate) struct Delivery {
     pub(crate) jump_at_ms: u64,
     /// Driving: where and since when the vehicle stands (it stopped at the end of the road).
     pub(crate) still_at: Option<(Vec3, u64)>,
+    /// The driver greeted the boss walking up (v0.3.6).
+    pub(crate) greeted: bool,
 }
 
 impl Delivery {
@@ -417,6 +419,7 @@ impl Delivery {
             faded: false,
             jump_at_ms: 0,
             still_at: None,
+            greeted: false,
         }
     }
 }
@@ -1312,6 +1315,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     }
     let mut deliveries = core::mem::take(&mut st.deliveries);
     let mut notes: Vec<String> = Vec::new();
+    let mut talk = core::mem::take(&mut st.talk);
+    let on = st.speech;
     deliveries.retain_mut(|d| {
         let item = &GARAGE[d.item];
         let veh = d.vehicle.and_then(|h| g.vehicle_from_handle(h));
@@ -1338,6 +1343,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             d.last_leg = None;
                             d.stuck_told = false;
                             notes.push(String::from("Riding to your waypoint. Garage > Skip the Trip takes you straight there."));
+                            crate::talk::driver_taxi(g, &mut talk, on, d.driver, d.started_ms, false);
                             return true;
                         }
                         // No waypoint: the Waiting stage below hands it over when the wait is up.
@@ -1563,6 +1569,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 secure_vehicle(g, &v, "arrived");
                 d.stage = DeliveryStage::Waiting;
                 d.stage_ms = now;
+                crate::talk::driver_arrived(g, &mut talk, on, d.driver, item.class, d.started_ms);
                 notes.push(match item.class {
                     VehicleClass::Car => format!(
                         "Your {} is here (green blip). Walk up and the driver hands it over, or pick Garage > Ride to Waypoint.",
@@ -1589,12 +1596,20 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         d.last_order_ms = now;
                     }
                 }
-                let near = boss_car.is_none() && v.position().is_ok_and(|p| p.distance(me_pos) <= HANDOVER_M);
+                let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
+                if !d.greeted && boss_car.is_none() && dist <= crate::talk::GREET_M {
+                    d.greeted = true;
+                    crate::talk::driver_greet(g, &mut talk, on, d.driver, item.class, d.started_ms);
+                }
+                let near = boss_car.is_none() && dist <= HANDOVER_M;
                 if boss_car == Some(v.address()) && now.saturating_sub(d.stage_ms) <= HANDOVER_WAIT_MS {
                     return true;
                 }
                 if near || now.saturating_sub(d.stage_ms) > HANDOVER_WAIT_MS {
                     viper::log!("crime-syndicate: {} handed over ({})", item.label, if near { "boss walked up" } else { "waited long enough" });
+                    if near {
+                        crate::talk::driver_handover(g, &mut talk, on, d.driver, d.started_ms);
+                    }
                     hand_over(g, d, &v, near, now);
                 }
                 true
@@ -1623,6 +1638,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if vp.distance(target) <= if heli { HELI_TAXI_ARRIVE_M } else { TAXI_ARRIVE_M } && landed {
                     viper::log!("crime-syndicate: ride arrived");
                     notes.push(String::from("You're at your waypoint."));
+                    crate::talk::driver_taxi(g, &mut talk, on, d.driver, d.started_ms, true);
                     let _ = drv.clear_tasks();
                     hand_over(g, d, &v, false, now);
                     return true;
@@ -1697,6 +1713,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             .and_then(|p| p.vehicle().ok().flatten().map(|x| x.address()))
                             == Some(v.address());
                         if drv_seated && boss_car == Some(v.address()) {
+                            crate::talk::driver_taxi(g, &mut talk, on, d.driver, d.started_ms, true);
                             hand_over(g, d, &v, false, now);
                         } else {
                             d.stage = DeliveryStage::Parked;
@@ -1784,6 +1801,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     }
     st.boat_near = near_boat;
     st.deliveries = deliveries;
+    st.talk = talk;
     for n in notes {
         let _ = g.notify(&n);
     }
@@ -2146,6 +2164,7 @@ fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_
     let hp: i32 = enemies.iter().filter_map(|e| e.health().ok()).sum();
     let enemy_hurt = scene.enemy_hp >= 0 && hp < scene.enemy_hp;
     scene.enemy_hp = hp;
+    let was_engaged = scene.engaged;
     if !scene.engaged {
         let shooting = viper::controls::pressed(g, viper::controls::ATTACK) && viper::controls::pressed(g, viper::controls::AIM);
         let fought = enemies.len() < scene.guards.len() || enemies.iter().any(|e| natives::in_combat(g, e, None));
@@ -2187,6 +2206,18 @@ fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_
             let _ = p.fight_nearby(me_pos, 90.0);
         }
     }
+    // The squad calls things out (contact, enemy down, reloading, man down), with cooldowns.
+    let crew_live: Vec<(&str, Ped<'_>)> = scene
+        .crew
+        .iter()
+        .filter_map(|(sid, h)| {
+            let p = g.ped_from_handle(*h).filter(|p| is_ped_living(p))?;
+            let n = st.soldiers.iter().find(|s| s.id == *sid).map_or("Crew", |s| s.codename.as_str());
+            Some((n, p))
+        })
+        .collect();
+    let just_engaged = scene.engaged && !was_engaged;
+    crate::talk::fight_tick(g, &mut st.talk, st.speech, &crew_live, enemies.len(), scene.engaged, just_engaged, now);
 }
 
 /// Led jobs: waits for the boss to arrive, runs the fight, and resolves it.
@@ -2235,10 +2266,19 @@ pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
         match outcome {
             None => st.lead_scene = Some(scene),
             Some(o) => {
+                // The squad's last word, from a soldier still standing by the boss.
+                let crew = crew_names(&st, &scene);
+                let end = match o {
+                    LeadOutcome::Won => crate::talk::LeadEnd::Won,
+                    LeadOutcome::Lost(_) => crate::talk::LeadEnd::Lost,
+                    LeadOutcome::Idle => crate::talk::LeadEnd::Idle,
+                };
+                let on = st.speech && !boss_dead;
+                let spoke = crate::talk::lead_over(g, &mut st.talk, on, &crew, me_pos, end);
                 let dead = end_scene(g, &mut st, scene, false);
                 let mission = st.active_missions.remove(job);
                 drop(st);
-                finish_led_mission(g, state, mission, o, dead);
+                finish_led_mission(g, state, mission, o, dead, spoke);
             }
         }
         return;
@@ -2270,6 +2310,12 @@ pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
             }
             st.active_missions[job].led = false;
             let crew = scene.crew.len();
+            st.talk.new_fight();
+            if real {
+                let names = crew_names(&st, &scene);
+                let on = st.speech;
+                crate::talk::lead_ready(g, &mut st.talk, on, &names);
+            }
             st.lead_scene = Some(scene);
             st.push_log(format!("[LEAD] {} started: {} {}", kind.label(), n, if real { "gang members" } else { "guards" }));
             drop(st);
@@ -2305,7 +2351,21 @@ pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
 }
 
 /// Pays out (or not) a job the boss led.
-fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMission, outcome: LeadOutcome, dead: Vec<u32>) {
+/// The scene's soldiers with their names (for speech).
+fn crew_names(st: &ModState, scene: &LeadScene) -> Vec<(String, ScriptHandle)> {
+    scene
+        .crew
+        .iter()
+        .map(|(sid, h)| (st.soldiers.iter().find(|s| s.id == *sid).map_or_else(|| String::from("Crew"), |s| s.codename.clone()), *h))
+        .collect()
+}
+
+/// `spoke`: a soldier said the result, so the details go to the notification feed instead of
+/// the bottom of the screen.
+fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMission, outcome: LeadOutcome, dead: Vec<u32>, spoke: bool) {
+    let show = |text: &str| {
+        if spoke { let _ = g.notify(text); } else { let _ = g.subtitle(text, 7000); }
+    };
     let now = g.now_ms();
     viper::log!(
         "crime-syndicate: led {} ended: {}, {} crew lost",
@@ -2365,7 +2425,7 @@ fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: Acti
             ));
             save_store(g, &st);
             drop(st);
-            let _ = g.subtitle(
+            show(
                 &format!(
                     "You led it: {} done! Score {} (+{}% for leading) | +{} Rep.{}",
                     mission.kind.label(),
@@ -2374,7 +2434,6 @@ fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: Acti
                     res.rep_delta + 15,
                     kia
                 ),
-                7000,
             );
         }
         LeadOutcome::Idle => {
@@ -2386,20 +2445,19 @@ fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: Acti
             st.push_log(format!("[LEAD] {} called off: nothing happened ({} paid)", mission.kind.label(), fmt_money(paid as u64)));
             save_store(g, &st);
             drop(st);
-            let _ = g.subtitle(
+            show(
                 &format!(
                     "Nothing happened at the {}: your crew got bored and left. You paid them {} for nothing.",
                     mission.kind.label().to_ascii_lowercase(),
                     fmt_money(paid as u64)
                 ),
-                7000,
             );
         }
         LeadOutcome::Lost(why) => {
             st.push_log(format!("[LEAD] LOST {}: {}", mission.kind.label(), why));
             save_store(g, &st);
             drop(st);
-            let _ = g.subtitle(&format!("{} failed: {}. No score.{}", mission.kind.label(), why, kia), 7000);
+            show(&format!("{} failed: {}. No score.{}", mission.kind.label(), why, kia));
         }
     }
 }

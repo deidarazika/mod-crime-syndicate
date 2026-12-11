@@ -78,6 +78,7 @@ viper::register!(register);
 mod empire;
 use empire::*;
 mod context;
+mod talk;
 use context::*;
 mod natives;
 
@@ -110,6 +111,7 @@ const STORE_GARAGE: &str = "syndicate.garage";
 const STORE_COLOUR: &str = "syndicate.colour";
 const STORE_GARAGE_TUNE: &str = "syndicate.garage_tune";
 const STORE_CREW_MARKERS: &str = "syndicate.crew_markers";
+const STORE_SPEECH: &str = "syndicate.speech";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -213,8 +215,9 @@ const ROW_MAIN_INVEST: usize = 12;
 const ROW_MAIN_GARAGE: usize = 13;
 const ROW_MAIN_COLOURS: usize = 14;
 const ROW_MAIN_NOTIFY: usize = 15;
-const ROW_MAIN_OPS_LOG: usize = 16;
-const ROW_MAIN_DEBUG: usize = 17;
+const ROW_MAIN_SPEECH: usize = 16;
+const ROW_MAIN_OPS_LOG: usize = 17;
+const ROW_MAIN_DEBUG: usize = 18;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -1959,6 +1962,11 @@ struct ModState {
     seat_note_car: Option<usize>,
     /// Crew markers in the gang colour (saved).
     crew_markers: bool,
+    /// v0.3.6: crew speech lines (saved) and their cooldowns.
+    speech: bool,
+    talk: talk::Talk,
+    /// Managers' own peds while they are around (runtime: the NPC recruited as a manager).
+    manager_peds: Vec<(u32, ScriptHandle)>,
 }
 
 impl Default for ModState {
@@ -2017,6 +2025,9 @@ impl Default for ModState {
             lead_arrive_since: None,
             seat_note_car: None,
             crew_markers: true,
+            speech: true,
+            talk: talk::Talk::default(),
+            manager_peds: Vec::new(),
         }
     }
 }
@@ -2268,6 +2279,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_CREW_MARKERS) {
         st.crew_markers = v != 0;
     }
+    if let Some(v) = store.get_i64(STORE_SPEECH) {
+        st.speech = v != 0;
+    }
     if let Some(v) = store.get_i64(STORE_GARAGE_TUNE) {
         st.garage_tuned = v != 0;
     }
@@ -2311,6 +2325,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_HANGOUTS, encode_hangouts(&st.hangouts));
     let _ = store.set(STORE_GARAGE_TUNE, st.garage_tuned as u8);
     let _ = store.set(STORE_CREW_MARKERS, st.crew_markers as u8);
+    let _ = store.set(STORE_SPEECH, st.speech as u8);
     let _ = store.save();
 }
 
@@ -2496,6 +2511,13 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
             );
             st.managers.push(mgr);
             st.push_log(format!("[RECRUIT] +Manager {}", prospect.profile.codename));
+            // The manager is the NPC you just talked to: they speak in person while they're around.
+            if let Some(ped) = g.ped_from_handle(prospect.handle).filter(|p| is_ped_living(p)) {
+                st.manager_peds.retain(|(m, _)| *m != id);
+                st.manager_peds.push((id, prospect.handle));
+                let on = st.speech;
+                talk::manager_hello(g, &mut st.talk, on, &ped, &prospect.profile.codename);
+            }
             line
         }
         Disposition::WillingSoldier | Disposition::EliteSoldier => {
@@ -3579,6 +3601,11 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
     let by_manager = mission.manager_id.is_some();
     let loud = !by_manager || st.notify == NotifyMode::Everything;
     let loot = mission.kind.loot_kind();
+    // Who speaks about it: the manager face to face when they're close, else (the boss's own
+    // jobs) the squad leader on the subtitle line.
+    let on = st.speech;
+    let leader = squad.iter().max_by_key(|s| (s.combat, s.missions_done)).map(|s| s.codename.clone()).unwrap_or_default();
+    let mgr_ped = mission.manager_id.and_then(|id| talk::manager_near(g, &st.manager_peds, id, talk::MANAGER_NEAR_M));
 
     if res.succeeded {
         st.rep = st.rep.saturating_add(res.rep_delta);
@@ -3625,6 +3652,12 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             d.earned += res.net_payout as u64;
             d.to_safe += paid.to_safe as u64;
         }
+        let job = mission.kind.label();
+        let spoke = match (&mgr_ped, &mgr_name) {
+            (Some(p), Some(n)) => talk::manager_news(g, &mut st.talk, on, p, n, talk::ManagerNews::Done { job }),
+            _ if !by_manager => talk::job_report(g, &mut st.talk, on, &leader, talk::Report::Won),
+            _ => false,
+        };
         save_store(g, &st);
         drop(st);
 
@@ -3650,7 +3683,8 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                 res.rep_delta,
                 where_money
             );
-            let _ = g.subtitle(&banner, 6000);
+            // The crew's line has the bottom of the screen: the details go to the feed.
+            if spoke { let _ = g.notify(&banner); } else { let _ = g.subtitle(&banner, 6000); }
             viper::log!("crime-syndicate: {}", banner);
         }
     } else {
@@ -3699,6 +3733,25 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             d.jailed += jailed_names.len() as u32;
             d.kia += kia_names.len() as u32;
         }
+        let job = mission.kind.label();
+        let spoke = match (&mgr_ped, &mgr_name) {
+            (Some(p), Some(n)) => talk::manager_news(
+                g,
+                &mut st.talk,
+                on,
+                p,
+                n,
+                talk::ManagerNews::Failed { job, jailed: &jailed_names, kia: &kia_names },
+            ),
+            _ if !by_manager => talk::job_report(
+                g,
+                &mut st.talk,
+                on,
+                &leader,
+                talk::Report::Failed { jailed: jailed_names.len(), kia: kia_names.len() },
+            ),
+            _ => false,
+        };
         save_store(g, &st);
         drop(st);
 
@@ -3710,7 +3763,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                 mission.target_label,
                 detail
             );
-            let _ = g.subtitle(&banner, 6000);
+            if spoke { let _ = g.notify(&banner); } else { let _ = g.subtitle(&banner, 6000); }
             viper::log!("crime-syndicate: {}", banner);
         }
     }
@@ -3769,6 +3822,10 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 st.managers[idx].ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
                 st.managers[idx].ops_managed = st.managers[idx].ops_managed.saturating_add(1);
                 st.push_log(format!("[RECRUIT {}] +Soldier {}", mgr.codename, p.codename));
+                if let Some(mp) = talk::manager_near(g, &st.manager_peds, mgr.id, talk::MANAGER_NEAR_M) {
+                    let on = st.speech;
+                    talk::manager_news(g, &mut st.talk, on, &mp, &mgr.codename, talk::ManagerNews::Recruited { who: &p.codename });
+                }
                 if everything {
                     loud_lines.push(format!(
                         "Syndicate [{}]: recruited {} (CMB {} STL {} DRV {}, cut {}%).",
@@ -3807,6 +3864,10 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 target.label(),
                 fmt_game_span(minutes)
             ));
+            if let Some(mp) = talk::manager_near(g, &st.manager_peds, mgr.id, talk::MANAGER_NEAR_M) {
+                let on = st.speech;
+                talk::manager_news(g, &mut st.talk, on, &mp, &mgr.codename, talk::ManagerNews::Dispatched { n, job: kind.label() });
+            }
             if everything {
                 loud_lines.push(format!(
                     "Syndicate [{}]: {} soldier(s) off to {} @ {} (~{}).",
@@ -3821,6 +3882,19 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
         if changed {
             save_store(g, &st);
+        }
+
+        // Managers who are around: forget the ones gone, small talk from one standing close.
+        let ids: Vec<u32> = st.managers.iter().map(|m| m.id).collect();
+        st.manager_peds.retain(|(id, h)| ids.contains(id) && g.ped_from_handle(*h).is_some_and(|p| is_ped_living(&p)));
+        let around: Vec<(u32, ScriptHandle)> = st.manager_peds.clone();
+        for (id, h) in around {
+            let Some(mp) = g.ped_from_handle(h) else { continue };
+            let Some(mgr) = st.managers.iter().find(|m| m.id == id).cloned() else { continue };
+            let running = st.active_missions.iter().find(|m| m.manager_id == Some(id)).map(|m| m.kind.label());
+            let on = st.speech;
+            let recruiter = mgr.order == ManagerOrder::Recruiting;
+            talk::manager_chat(g, &mut st.talk, on, &mp, id, &mgr.codename, running, recruiter, now);
         }
     }
     for line in loud_lines {
@@ -3912,6 +3986,9 @@ impl SyndicateMenu {
             Row::action("Notifications")
                 .detail(st.notify.label())
                 .description("Everything / Digest (manager news bundled every few minutes) / Quiet (own jobs only)."),
+            Row::action("Crew speech")
+                .detail(if st.speech { "On" } else { "Off" })
+                .description("Drivers, pilots, soldiers and managers say short lines over their heads (or as subtitles): greetings, reports, fight callouts."),
             Row::submenu("Crew Group Chat (Ops Log)")
                 .detail(format!("{} msgs", st.ops_log.len()))
                 .description("Recent dispatches, payouts, bailouts, and manager reports."),
@@ -4448,6 +4525,14 @@ impl MenuHandler for SyndicateMenu {
                     st.notify = st.notify.cycle();
                     save_store(g, &st);
                 }
+                ROW_MAIN_SPEECH => {
+                    let mut st = self.state.borrow_mut();
+                    st.speech = !st.speech;
+                    if !st.speech {
+                        let _ = viper::speech::clear_mine(g);
+                    }
+                    save_store(g, &st);
+                }
                 ROW_MAIN_OPS_LOG => {
                     m.push(Page::new(PAGE_OPS_LOG, "Ops Log", self.build_ops_log_rows()));
                     return Ok(());
@@ -4489,6 +4574,7 @@ impl MenuHandler for SyndicateMenu {
                 if row < GANG_COLOURS.len() {
                     let mut st = self.state.borrow_mut();
                     st.colour = row as u8;
+                    talk::define(g, st.colour);
                     refresh_crew_markers(g, &mut st);
                     let name = gang_colour_name(st.colour);
                     st.push_log(format!("[COLOUR] {name}"));
@@ -4627,6 +4713,11 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 Ok(i) => action_garage_row(g, state, i),
                 Err(_) => Ok(()),
             },
+            (Some("finish"), _, _) => debug_action(g, state, ROW_DBG_FINISH_JOBS),
+            (Some("speech"), _, _) => {
+                speech_selftest(g, state);
+                Ok(())
+            }
             (Some("ride"), _, _) => action_ride(g, state),
             (Some("skip"), _, _) => action_skip_trip(g, state),
             (Some("wheel"), _, _) => action_take_wheel(g, state),
@@ -4718,6 +4809,43 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
 
 /// Quick test: one log line of what the headless checks read (fade state, the boss's car and
 /// seats, followers, hangouts, the led scene, deliveries).
+/// Quick test "speech": every kind of crew line once, on up to three people near the boss (fight
+/// callouts with a made-up fight, a manager's warning, a driver's greeting, a report).
+fn speech_selftest(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
+    let Ok(me) = g.player() else { return };
+    let Ok(pos) = me.position() else { return };
+    let me_h = me.handle().ok();
+    let peds: Vec<Ped<'_>> = g
+        .peds_near(pos, 40.0)
+        .into_iter()
+        .filter(|p| p.handle().ok() != me_h && is_ped_living(p) && is_ped_human(g, p))
+        .take(3)
+        .collect();
+    let mut st = state.borrow_mut();
+    let on = st.speech;
+    viper::log!("crime-syndicate: speech self-test: {} ped(s) near, crew speech {}", peds.len(), if on { "on" } else { "off" });
+    let Some(first) = peds.first().copied() else { return };
+    let names = ["Dante", "Rico", "Vee"];
+    let crew: Vec<(&str, Ped<'_>)> = peds.iter().enumerate().map(|(i, p)| (names[i], *p)).collect();
+    // A fight of its own (its cooldowns are not the real ones).
+    let mut t = talk::Talk::default();
+    let now = g.now_ms();
+    talk::fight_tick(g, &mut t, on, &crew, 4, true, true, now);
+    talk::fight_tick(g, &mut t, on, &crew, 3, true, false, now + 10_000);
+    talk::fight_tick(g, &mut t, on, &crew[..crew.len().saturating_sub(1).max(1)], 3, true, false, now + 20_000);
+    st.talk.sent += t.sent;
+    st.talk.refused += t.refused;
+    let jailed = [String::from("Rico (1500)")];
+    talk::manager_news(g, &mut st.talk, on, &first, "Marco", talk::ManagerNews::Failed { job: "Convoy Hit", jailed: &jailed, kia: &[] });
+    if let Some(p) = peds.get(1) {
+        talk::driver_greet(g, &mut st.talk, on, p.handle().ok(), empire::VehicleClass::Car, now);
+    }
+    talk::job_report(g, &mut st.talk, on, "Dante", talk::Report::Won);
+    let handles: Vec<(String, ScriptHandle)> = peds.iter().enumerate().filter_map(|(i, p)| Some((String::from(names[i]), p.handle().ok()?))).collect();
+    talk::lead_over(g, &mut st.talk, on, &handles, pos, talk::LeadEnd::Won);
+    viper::log!("crime-syndicate: speech self-test: {} line(s) sent, {} refused", st.talk.sent, st.talk.refused);
+}
+
 fn quick_probe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> String {
     let st = state.borrow();
     let me = g.player().ok();
@@ -4878,6 +5006,7 @@ fn register(m: &mut Mod) {
         m.on_start(move |g| {
             ensure_launcher_keybindings_seeded();
             load_store(g, &st);
+            talk::define(g, st.borrow().colour);
             let board_st = Rc::clone(&st);
             g.every(100, move |g| {
                 poll_boat_boarding(g, &board_st);

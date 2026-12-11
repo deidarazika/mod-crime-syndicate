@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.3.6
+
+- **Your crew talks** (VIper's new speech text: a bubble over the speaker's head while they're in
+  sight, a subtitle line with their name otherwise; name tags in your gang colour). Menu: **Crew
+  speech: On/Off** (on by default).
+  - **Drivers and pilots** say a line when they pull up ("Your ride's here, boss.", "Bird's down,
+    boss."), greet you as you walk up ("Hey boss, where to?", "Ready when you are.", "Car's warm.
+    Hop in, boss.", ...), hand over the keys ("She's all yours, boss."), and talk on Ride to
+    Waypoint ("Sit back, boss. I know the way." / "Here we are, boss.").
+  - **Soldiers report back** after your own jobs: the squad leader says how it went ("Job's done,
+    boss. Clean.", "Cops were all over it, boss.", "We lost people out there, boss."). The job's
+    details then go to the notification feed so the two don't overlap at the bottom of the screen.
+  - **Squad callouts in raids you lead**: "Contact!", "Got one!", "Reloading!", "Man down!",
+    "Clear!", each with its own cooldown so they don't spam; then the leader's word on how it
+    went, in person if they're by you.
+  - **Managers in person**: the NPC you recruit as a manager says hello and, while they're still
+    around, tells you their news face to face: crews sent out, jobs that came through, and bad
+    news as "Boss, can we talk? ..." (jailed or lost crew, a job gone bad). Standing right next to
+    them gets a bit of small talk now and then (ambient: VIper's speech settings can turn it off).
+- Built on VIper b6f2f188 (speech API; includes the 707533a1 controller menu fixes).
+
 ## v0.3.5
 
 - **Controller menus work alongside every other mod**: **L3 + R3** opens the newest mod's "VIper Mods" picker even when older mods are installed, and while any mod menu is open the game gets no controller or menu-key input at all (B no longer punches, D-pad up no longer opens the phone) until you let go of the buttons. Native DualSense under every runtime, LARP included (VIper 707533a1).
