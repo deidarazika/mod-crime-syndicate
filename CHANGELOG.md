@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.14
+
+Ideas & playtesting: deidara zika.
+
+- Everything from 0.3.13 (the one-page menu, tap / hold at a waiting vehicle, the Safe paying into
+  the bank, the family fund, party and funerals), checked in the game: every top-level row and
+  every page under it opened, Garage's "Call again" row after a call, and the Safe row.
+- **Syndicate Safe**: when your bank account doesn't take the deposit, the message says so ("Your
+  bank account didn't take the deposit: took ... to your wallet instead") and the mod log has a
+  clear `SAFE -> BANK FALLBACK` line.
+- The mod log names every menu page as it comes up and every row you select, for bug reports.
+
 ## v0.3.13
 
 Ideas & playtesting: deidara zika.

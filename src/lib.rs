@@ -3918,21 +3918,21 @@ fn action_collect_safe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()
                 if left > 0 { format!(" ({} left)", fmt_money(left)) } else { String::new() }
             ));
         }
-        r => viper::log!("crime-syndicate: safe -> bank refused ({r:?}): to the wallet instead"),
+        r => viper::log!("crime-syndicate: SAFE -> BANK FALLBACK: the bank refused the deposit ({r:?}); paying what fits into the wallet instead"),
     }
     let room = WALLET_CAP.saturating_sub(me.cash().unwrap_or(WALLET_CAP)) as u64;
     let take = st.safe.min(room) as u32;
     if take == 0 {
-        return g.notify("Your wallet is full ($20,000). Spend some, then collect again.");
+        return g.notify("Your bank account didn't take the deposit, and your wallet is full ($20,000). Spend some, then collect again.");
     }
     me.give_cash(take)?;
     st.safe -= take as u64;
     let left = st.safe;
-    st.push_log(format!("[SAFE] Took {} (left {})", fmt_money(take as u64), fmt_money(left)));
+    st.push_log(format!("[SAFE] Bank refused: took {} to the wallet (left {})", fmt_money(take as u64), fmt_money(left)));
     save_store(g, &st);
     drop(st);
     g.notify(&format!(
-        "Took {} from the Syndicate Safe ({} left).",
+        "Your bank account didn't take the deposit: took {} to your wallet instead ({} left in the Safe).",
         fmt_money(take as u64),
         fmt_money(left)
     ))
@@ -4335,6 +4335,8 @@ fn request_actions(st: &ModState) -> Vec<ReqAct> {
 struct SyndicateMenu {
     state: Rc<RefCell<ModState>>,
     last_refresh_ms: u64,
+    /// v0.3.14: the page last written to the mod log (each page once as it comes up).
+    logged_page: core::cell::Cell<Option<u32>>,
 }
 
 impl SyndicateMenu {
@@ -4342,6 +4344,7 @@ impl SyndicateMenu {
         Self {
             state,
             last_refresh_ms: 0,
+            logged_page: core::cell::Cell::new(None),
         }
     }
 
@@ -4983,6 +4986,15 @@ impl SyndicateMenu {
         };
         if let Some(p) = m.page_mut() {
             p.set_rows(rows);
+            if self.logged_page.get() != Some(p.id) {
+                self.logged_page.set(Some(p.id));
+                viper::log!(
+                    "crime-syndicate: menu page {} {:?}: [{}]",
+                    p.id,
+                    p.title,
+                    p.rows.iter().map(|r| if r.detail.is_empty() { r.label.clone() } else { format!("{} ({})", r.label, r.detail) }).collect::<Vec<_>>().join(" | ")
+                );
+            }
         }
     }
 }
@@ -4991,13 +5003,22 @@ impl MenuHandler for SyndicateMenu {
     fn open(&mut self, g: &Game<'_>) -> Result<Page> {
         self.last_refresh_ms = g.now_ms();
         self.state.borrow_mut().last_waypoint = g.waypoint();
-        Ok(Page::new(PAGE_MAIN, self.main_title(), self.build_main_rows()))
+        let rows = self.build_main_rows();
+        viper::log!(
+            "crime-syndicate: menu opened: {:?} [{}]",
+            self.main_title(),
+            rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>().join(" | ")
+        );
+        Ok(Page::new(PAGE_MAIN, self.main_title(), rows))
     }
 
     fn event(&mut self, g: &Game<'_>, m: &mut Menu, event: Event) -> Result<()> {
         let Event::Selected { page, row } = event else {
             return Ok(());
         };
+        // v0.3.14: every selection in the mod log (menu checks, and reports from players).
+        let label = m.page().and_then(|p| p.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
+        viper::log!("crime-syndicate: menu: page {page} row {row} {label:?}");
 
         match page {
             PAGE_MAIN => match row {
