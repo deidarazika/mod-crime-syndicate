@@ -1,5 +1,55 @@
 # Changelog
 
+## v0.3.12
+
+Ideas & playtesting: deidara zika.
+
+- **Your people ask you for things**: on a ride your driver or pilot may ask for a favour: their
+  cousin wants in, bail for a cousin, their ma's surgery, an uncle's funeral, a sister's rent, a
+  lawyer for a brother (each with its price). Answer on the spot: **D-pad right / Y** says yes,
+  **D-pad left / N** says no (shown in the hint box for a minute), or later on the new
+  **Crew Requests** page. Yes pays (Syndicate Safe first, then your wallet) and does it: the
+  cousin really joins your crew as a soldier. No costs crew morale. A request nobody answers in
+  10 minutes counts as half a no. At most one per ride, a few minutes apart.
+- **Crew morale** (0-100, shown on the Crew Requests page and the status row): wins +2, failed
+  jobs -3, every soldier lost -6 (on a job or in the street), every one jailed -3, yes to a request
+  +3 to +6, no -3 to -6; it drifts back toward 55 a few points a game day. It moves job odds by up
+  to 5 points either way, and below 60 a soldier may walk off after a successful job (up to 15%
+  at 0).
+- **Ask the driver**: during a ride, **D-pad down / K** asks your driver or pilot what's new (3
+  times a trip).
+- **Drivers wait for orders**: at your waypoint the driver or pilot stays at the wheel instead of
+  getting out. Set a new waypoint and they take you on; get out and they wait there. Getting out
+  in the middle of a ride works the same.
+- **Trouble makes them leave**: while a driver waits for you, police after you close by or a fight
+  next to the vehicle makes them warn you ("Boss, it's getting hot here!") and, after about 25
+  seconds of it, drive off ("I'm out, boss!"). Call the vehicle again from the Garage.
+- **The driver stops when you walk up**: a car still on its way in stops by you instead of driving
+  on to the road where you had been.
+- **Rides start from off the road**: a car that pulled up on a beach or a lawn and stood through a
+  ride order (seen: a minute without moving, with or without followers aboard) now drives straight
+  to the nearest road first.
+- **Helicopters fly in**: a called helicopter starts 450 m out and 150 m up and flies in to land,
+  instead of starting on the ground. Landing spots keep 18 m from any road (one landed next to a
+  road and passing traffic wrecked it).
+- **Lucia doesn't take the pilot's seat**: when she starts getting into a gang vehicle whose
+  driver is at the wheel, or follows you in, she is seated in a free passenger seat instead.
+- **No more riders hanging off the roof**: followers (and you as the VIP) only take seats inside
+  the cabin. Cars list outside seats too (measured: hypercar 5, luxury SUV 6); whoever doesn't fit
+  stays behind and catches up. A pickup's bed still counts.
+- **Crew never fight you**: a follower, crew member or driver who starts a fight with you (for
+  example after you fired near them) stands down at once.
+- **Soldiers keep their look**: a soldier with no look of their own keeps the one they got the
+  first time (saved), and called backup waits longer for its own models.
+- **Seaplane**: the Dodo first (it floats: checked on the water for 30 s); 0.3.11 picked a plane
+  that doesn't.
+- **Wild Hog plane spot**: 65 m further down the runway and 5 m left of the centreline, clear of
+  the props at the end of the runway.
+- **Stories are told to the end**: the lines after the first of a ride story were dropped by the
+  speech queue ("the ped talked lately").
+- Debug > **Log My Position**: shows x, y, z and heading and writes them to the Ops Log and the mod
+  log, for sending exact spots.
+
 ## v0.3.11
 
 - **Your driver takes the GPS route**: Ride to Waypoint used to drive in 350 m legs ending on a road

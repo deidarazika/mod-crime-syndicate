@@ -52,8 +52,10 @@ pub(crate) struct Talk {
     /// v0.3.11 ride small talk: the last chat (ms), the lines of a story still to come (each with
     /// when it is due), and the recently told entries (no repeats until the pool is used up).
     ride_last_ms: u64,
-    ride_queue: Vec<(u64, &'static str)>,
+    ride_queue: Vec<(u64, String, Priority)>,
     ride_told: Vec<u16>,
+    /// v0.3.12: the boss asked the driver to talk (the next chat comes now).
+    pub(crate) chat_now: bool,
     /// The last job's result for the chat: Some(true) a win, Some(false) a loss (losses: KIA).
     pub(crate) last_job: Option<(bool, u32)>,
     /// Lines sent (for the debug check).
@@ -92,6 +94,8 @@ const ARRIVE_CAR: &[&str] = &["Your ride's here, boss.", "Pulled up for you, bos
 const ARRIVE_HELI: &[&str] = &["Bird's down, boss.", "Landed. She's ready when you are."];
 const ARRIVE_BOAT: &[&str] = &["Boat's here, boss.", "Pulled in close for you."];
 
+const TROUBLE_WARN: &[&str] = &["Boss, it's getting hot here!", "Cops all over, boss. Hurry it up!", "I don't like this, boss!"];
+const TROUBLE_LEAVE: &[&str] = &["I'm out, boss! Call me when it's calm!", "Too hot! I'm gone, boss!", "Sorry boss, can't stay!"];
 const HANDOVER: &[&str] = &["She's all yours, boss.", "Keys are in it. Drive safe.", "Take care of her, boss."];
 const TAXI_START: &[&str] = &["Got it. Heading there now.", "Sit back, boss. I know the way.", "On our way."];
 const TAXI_ARRIVE: &[&str] = &["Here we are, boss.", "This is the spot.", "End of the line, boss."];
@@ -206,6 +210,12 @@ pub(crate) fn driver_handover(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Opti
     say_handle(g, talk, on, drv, driver_name(seed), pick(HANDOVER, seed ^ g.now_ms()), Priority::Low);
 }
 
+/// v0.3.12: trouble by the waiting vehicle: the driver warns, then leaves.
+pub(crate) fn driver_trouble(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, leaving: bool) {
+    let pool = if leaving { TROUBLE_LEAVE } else { TROUBLE_WARN };
+    say_handle(g, talk, on, drv, driver_name(seed), pick(pool, seed ^ g.now_ms()), Priority::High);
+}
+
 /// A ride to the waypoint starts / arrives.
 pub(crate) fn driver_taxi(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, arrived: bool) {
     let pool = if arrived { TAXI_ARRIVE } else { TAXI_START };
@@ -240,7 +250,8 @@ const RIDE_CHAT: &[(Fit, &[&str])] = &[
     // Small talk.
     (Fit::Any, &["Hot one today, boss.", "Even the pelicans look tired."]),
     (Fit::Any, &["You eat yet, boss?", "I know a Cuban place. Best sandwich in Leonida."]),
-    (Fit::Any, &["My cousin wants in, boss.", "Kid's sixteen. I told him finish school first."]),
+    // v0.3.12: "My cousin wants in" is a real request now (favours.rs).
+    (Fit::Any, &["My nephew wants to be a cop.", "Sixteen. I told him finish school first. Then we'll talk."]),
     (Fit::Any, &["You hear about the gator at the mall?", "Walked in through the food court. Ate a pretzel."]),
     (Fit::Any, &["Radio's all commercials now.", "Lawyers, mattresses, lawyers."]),
     (Fit::Any, &["Rain later, I think.", "My knee says so, and my knee's never wrong."]),
@@ -351,22 +362,11 @@ pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scr
         talk.ride_queue.clear();
         return;
     }
-    if let Some(&(due, line)) = talk.ride_queue.first() {
-        if now >= due {
-            talk.ride_queue.remove(0);
-            say_ambient(g, talk, drv, driver_name(seed), line);
-        }
-        return;
-    }
-    let since = now.saturating_sub(ride_started_ms);
-    if since < RIDE_CHAT_FIRST_MS {
-        return;
-    }
-    let gap = RIDE_CHAT_GAP_MS + mix64(seed ^ talk.ride_last_ms) % 20_000;
-    if talk.ride_last_ms > ride_started_ms && now.saturating_sub(talk.ride_last_ms) < gap {
+    if ride_queue_step(g, talk, drv, seed, now) || !ride_slot_due(talk, seed, ride_started_ms, now) {
         return;
     }
     talk.ride_last_ms = now;
+    talk.chat_now = false;
     let Some(i) = ride_pick(ctx, talk.last_job, &talk.ride_told, seed ^ now) else { return };
     talk.ride_told.push(i as u16);
     // Remember about two thirds of the pool, so a long session cycles through it all.
@@ -377,13 +377,76 @@ pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scr
     let lines = RIDE_CHAT[i].1;
     say_ambient(g, talk, drv, driver_name(seed), lines[0]);
     for (k, l) in lines.iter().enumerate().skip(1) {
-        talk.ride_queue.push((now + RIDE_STORY_LINE_MS * k as u64, l));
+        // v0.3.12: the rest of a story at low priority: as ambient lines they were dropped ("the
+        // ped talked lately": the first line), so stories stopped after their first line.
+        talk.ride_queue.push((now + RIDE_STORY_LINE_MS * k as u64, String::from(*l), Priority::Low));
+    }
+}
+
+/// A story still being told: its next line when due. True while one is being told.
+fn ride_queue_step(g: &Game<'_>, talk: &mut Talk, drv: Option<ScriptHandle>, seed: u64, now: u64) -> bool {
+    let Some((due, _, _)) = talk.ride_queue.first() else { return false };
+    if now >= *due {
+        let (_, line, prio) = talk.ride_queue.remove(0);
+        if prio == Priority::Ambient {
+            // (Only ever the first line of a story; the rest go at low priority.)
+            say_ambient(g, talk, drv, driver_name(seed), &line);
+        } else if let Some(p) = drv.and_then(|h| g.ped_from_handle(h)) {
+            say(g, talk, true, &p, driver_name(seed), &line, prio, Mode::Auto);
+        }
+    }
+    true
+}
+
+/// Whether the ride's next chat is due (nothing being told, the gap since the last one over).
+pub(crate) fn ride_slot_due(talk: &Talk, seed: u64, ride_started_ms: u64, now: u64) -> bool {
+    if !talk.ride_queue.is_empty() {
+        return false;
+    }
+    if talk.chat_now {
+        return true;
+    }
+    if now.saturating_sub(ride_started_ms) < RIDE_CHAT_FIRST_MS {
+        return false;
+    }
+    let gap = RIDE_CHAT_GAP_MS + mix64(seed ^ talk.ride_last_ms) % 20_000;
+    !(talk.ride_last_ms > ride_started_ms && now.saturating_sub(talk.ride_last_ms) < gap)
+}
+
+/// v0.3.12: the driver asks the boss for something (a crew request): the lines one after another
+/// at normal priority (they are not chatter, so they are said even with ambient speech off), in
+/// the ride's chat slot.
+pub(crate) fn ride_ask(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, lines: Vec<String>, now: u64) {
+    talk.ride_last_ms = now;
+    talk.chat_now = false;
+    if !on {
+        return;
+    }
+    let mut it = lines.into_iter();
+    if let (Some(first), Some(p)) = (it.next(), drv.and_then(|h| g.ped_from_handle(h))) {
+        say(g, talk, on, &p, driver_name(seed), &first, Priority::Normal, Mode::Auto);
+    }
+    for (k, l) in it.enumerate() {
+        talk.ride_queue.push((now + RIDE_STORY_LINE_MS * (k as u64 + 1), l, Priority::Normal));
+    }
+}
+
+/// v0.3.12: a request was answered (or dropped): what was still to be said of it goes.
+pub(crate) fn drop_request_lines(talk: &mut Talk) {
+    talk.ride_queue.retain(|(_, _, p)| *p < Priority::Normal);
+}
+
+/// The ride chat's story queue is told outside a ride too (a request's last line after arrival).
+pub(crate) fn ride_queue_tick(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, now: u64) {
+    if on {
+        ride_queue_step(g, talk, drv, seed, now);
     }
 }
 
 /// The ride ended: a story still being told stops.
 pub(crate) fn ride_over(talk: &mut Talk) {
-    talk.ride_queue.clear();
+    // A request being asked is finished (the driver stays at the wheel: v0.3.12).
+    talk.ride_queue.retain(|(_, _, p)| *p >= Priority::Normal);
 }
 
 fn say_ambient(g: &Game<'_>, talk: &mut Talk, h: Option<ScriptHandle>, name: &str, text: &str) {

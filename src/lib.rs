@@ -79,6 +79,8 @@ mod empire;
 use empire::*;
 mod context;
 mod talk;
+/// v0.3.12: crew requests (accept / refuse) and crew morale.
+mod favours;
 use context::*;
 mod natives;
 
@@ -112,6 +114,8 @@ const STORE_COLOUR: &str = "syndicate.colour";
 const STORE_GARAGE_TUNE: &str = "syndicate.garage_tune";
 const STORE_CREW_MARKERS: &str = "syndicate.crew_markers";
 const STORE_SPEECH: &str = "syndicate.speech";
+const STORE_MORALE: &str = "syndicate.morale";
+const STORE_MORALE_DAY: &str = "syndicate.morale_day";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -138,7 +142,9 @@ const MAX_OPS_LOG: usize = 30;
 const BACKUP_DEFEND_RADIUS_M: f32 = 40.0;
 const BACKUP_AMMO: u32 = 300;
 /// How long a backup call waits for the soldiers' own models before gang models stand in.
-const BACKUP_OWN_MODEL_WAIT_MS: u64 = 4_000;
+/// v0.3.12: 10 s (was 4): a model still streaming after 4 s got a stand-in, so the same soldier
+/// came with another face on each call.
+const BACKUP_OWN_MODEL_WAIT_MS: u64 = 10_000;
 /// The game's own pocket-cash limit; what does not fit goes to the Syndicate Safe.
 const WALLET_CAP: u32 = 20_000;
 /// The crew's cut leaves the wallet this long after the score lands, so the player sees both.
@@ -191,6 +197,7 @@ const PAGE_FENCES: u32 = 8;
 const PAGE_INVEST: u32 = 9;
 const PAGE_GARAGE: u32 = 10;
 const PAGE_COLOURS: u32 = 11;
+const PAGE_REQUESTS: u32 = 12;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -200,24 +207,26 @@ const ROW_GARAGE_TUNE: usize = 3;
 
 // Main page row indices.
 const ROW_MAIN_STATUS: usize = 0;
-const ROW_MAIN_SCAN: usize = 1;
-const ROW_MAIN_PROSPECTS: usize = 2;
-const ROW_MAIN_DISPATCH: usize = 3;
-const ROW_MAIN_ROSTER: usize = 4;
-const ROW_MAIN_MANAGERS: usize = 5;
-const ROW_MAIN_BACKUP_CALL: usize = 6;
-const ROW_MAIN_BACKUP_DISMISS: usize = 7;
-const ROW_MAIN_STANCE: usize = 8;
-const ROW_MAIN_LETHALITY: usize = 9;
-const ROW_MAIN_FENCES: usize = 10;
-const ROW_MAIN_SAFE: usize = 11;
-const ROW_MAIN_INVEST: usize = 12;
-const ROW_MAIN_GARAGE: usize = 13;
-const ROW_MAIN_COLOURS: usize = 14;
-const ROW_MAIN_NOTIFY: usize = 15;
-const ROW_MAIN_SPEECH: usize = 16;
-const ROW_MAIN_OPS_LOG: usize = 17;
-const ROW_MAIN_DEBUG: usize = 18;
+/// v0.3.12: crew requests and morale.
+const ROW_MAIN_REQUESTS: usize = 1;
+const ROW_MAIN_SCAN: usize = 2;
+const ROW_MAIN_PROSPECTS: usize = 3;
+const ROW_MAIN_DISPATCH: usize = 4;
+const ROW_MAIN_ROSTER: usize = 5;
+const ROW_MAIN_MANAGERS: usize = 6;
+const ROW_MAIN_BACKUP_CALL: usize = 7;
+const ROW_MAIN_BACKUP_DISMISS: usize = 8;
+const ROW_MAIN_STANCE: usize = 9;
+const ROW_MAIN_LETHALITY: usize = 10;
+const ROW_MAIN_FENCES: usize = 11;
+const ROW_MAIN_SAFE: usize = 12;
+const ROW_MAIN_INVEST: usize = 13;
+const ROW_MAIN_GARAGE: usize = 14;
+const ROW_MAIN_COLOURS: usize = 15;
+const ROW_MAIN_NOTIFY: usize = 16;
+const ROW_MAIN_SPEECH: usize = 17;
+const ROW_MAIN_OPS_LOG: usize = 18;
+const ROW_MAIN_DEBUG: usize = 19;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -234,6 +243,7 @@ const ROW_DBG_ADD_SOLDIERS: usize = 10;
 const ROW_DBG_OWN_GARAGE: usize = 11;
 const ROW_DBG_CHECK_CALLED: usize = 12;
 const ROW_DBG_RESET_INVEST: usize = 13;
+const ROW_DBG_LOG_POS: usize = 14;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -1997,6 +2007,24 @@ struct ModState {
     talk: talk::Talk,
     /// Managers' own peds while they are around (runtime: the NPC recruited as a manager).
     manager_peds: Vec<(u32, ScriptHandle)>,
+    /// v0.3.12: crew morale (saved, 0-100) and the game minute its daily drift counts from.
+    morale: u8,
+    morale_day_min: u64,
+    /// v0.3.12: the open crew request, the ride it was asked on, when and what the last one was,
+    /// and whether its prompt is up (runtime).
+    favour: Option<favours::Favour>,
+    favour_ride_ms: u64,
+    favour_last_ms: u64,
+    favour_last_kind: Option<favours::FavourKind>,
+    favour_prompt_up: bool,
+    favour_pad_held: u16,
+    favour_answered_ms: u64,
+    /// v0.3.12: "Ask the driver" during a ride: (driver's name, offered until), asks left this trip.
+    chat_offer: Option<(&'static str, u64)>,
+    chat_asks_left: u8,
+    chat_asked_ms: u64,
+    /// Quick test `jack`: a ped that stands in for Lucia in `guard_partner`.
+    partner_test: Option<ScriptHandle>,
 }
 
 impl Default for ModState {
@@ -2061,6 +2089,19 @@ impl Default for ModState {
             speech: true,
             talk: talk::Talk::default(),
             manager_peds: Vec::new(),
+            morale: favours::MORALE_START,
+            morale_day_min: 0,
+            favour: None,
+            favour_ride_ms: 0,
+            favour_last_ms: 0,
+            favour_last_kind: None,
+            favour_prompt_up: false,
+            favour_pad_held: 0,
+            favour_answered_ms: 0,
+            chat_offer: None,
+            chat_asks_left: 0,
+            chat_asked_ms: 0,
+            partner_test: None,
         }
     }
 }
@@ -2326,6 +2367,12 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(raw) = store.get(STORE_HANGOUTS) {
         st.hangouts = decode_hangouts(&raw);
     }
+    if let Some(v) = store.get_i64(STORE_MORALE) {
+        st.morale = (v.clamp(0, 100) as u8).max(favours::MORALE_FLOOR);
+    }
+    if let Some(v) = store.get_i64(STORE_MORALE_DAY) {
+        st.morale_day_min = v.max(0) as u64;
+    }
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -2364,6 +2411,8 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_GARAGE_TUNE, st.garage_tuned as u8);
     let _ = store.set(STORE_CREW_MARKERS, st.crew_markers as u8);
     let _ = store.set(STORE_SPEECH, st.speech as u8);
+    let _ = store.set(STORE_MORALE, st.morale);
+    let _ = store.set(STORE_MORALE_DAY, st.morale_day_min);
     let _ = store.save();
 }
 
@@ -2945,11 +2994,21 @@ fn keep_crew_loyal(g: &Game<'_>, st: &ModState) {
         handles.extend(sc.crew.iter().map(|c| c.1));
     }
     handles.extend(st.deliveries.iter().filter_map(|d| d.driver));
+    let me = g.player().ok();
     for h in handles {
         let Some(p) = g.ped_from_handle(h) else { continue };
         if let Some(grp) = natives::group_of(g, &p) {
             if grp != RelationshipGroup::PLAYER.hash() {
                 viper::log!("crime-syndicate: crew ped was in group {grp:#x}: back to the player's");
+                make_crew(g, &p);
+            }
+        }
+        // v0.3.12: never a fight with the boss. The boss firing near them (or a stray round)
+        // started one even in the player's group (tester, 2026-12-12): it is dropped at once.
+        if let Some(m) = &me {
+            if natives::in_combat(g, &p, Some(m)) {
+                viper::log!("crime-syndicate: crew ped {:#x} turned on the boss: stood down", p.address());
+                let _ = p.clear_tasks();
                 make_crew(g, &p);
             }
         }
@@ -3024,6 +3083,7 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
     }
     st.backup_wait_since_ms = None;
 
+    let mut adopted = false;
     for (i, (sid, model_hash)) in candidates.into_iter().enumerate() {
         let (ox, oy) = offsets[(st.street_backup_count() + i) % offsets.len()];
         let sx = me_pos.x + ox;
@@ -3032,6 +3092,16 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
         let at = Vec3::new(sx, sy, sz);
         let model = pick_gang_model(g, model_hash, sid as usize);
         viper::log!("crime-syndicate: backup {} as model {:#x}", sid, model.hash());
+        // v0.3.12: a soldier with no usable look of their own keeps the stand-in for good (saved),
+        // so they look the same every time they are called.
+        let own_usable = model_hash != 0 && !is_leo_or_security_model(model_hash);
+        if !own_usable && model.hash() != model_hash {
+            if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == sid) {
+                viper::log!("crime-syndicate: soldier {} keeps model {:#x} from now on", s.codename, model.hash());
+                s.model_hash = model.hash();
+                adopted = true;
+            }
+        }
         let spawned = g.spawn_ped(model, at, me_heading);
         match spawned {
             Ok(ped) => {
@@ -3046,6 +3116,9 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
         }
     }
 
+    if adopted {
+        save_store(g, &st);
+    }
     if spawned_count == 0 {
         return g.notify("Could not call backup right now. Try again on open ground.");
     }
@@ -3106,7 +3179,8 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
     let mut free_seats: Vec<Seat> = Vec::new();
     let car_speed = boss_car.as_ref().and_then(|c| c.speed().ok()).unwrap_or(0.0);
     if let Some(car) = &boss_car {
-        let n = car.passenger_seats().unwrap_or(0);
+        // v0.3.12: only seats inside (no hanging off a hypercar's roof); the rest stay behind.
+        let n = rideable_seats(car);
         let partner = secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h));
         let partner_coming = partner.as_ref().is_some_and(|p| {
             p.vehicle().ok().flatten().is_none() && p.position().is_ok_and(|q| q.distance(boss_pos) < 30.0)
@@ -3362,6 +3436,8 @@ fn prune_backup(g: &Game<'_>, st: &mut ModState) {
             true
         }
     });
+    // v0.3.12: the crew takes every death hard.
+    favours::add_morale(st, -6 * lost.len() as i32);
     for name in &lost {
         st.push_log(format!("[KIA] {name} died in the street"));
     }
@@ -3551,6 +3627,18 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             drop(st);
             return g.notify(&msg);
         }
+        // v0.3.12: exact spots for reports (spawn points, bases): on screen, in the Ops Log and in
+        // the mod log.
+        ROW_DBG_LOG_POS => {
+            let me = g.player()?;
+            let p = me.position()?;
+            let h = me.heading().unwrap_or(0.0);
+            let veh = me.vehicle().ok().flatten().map(|_| " (in a vehicle)").unwrap_or("");
+            let line = format!("Position x {:.1}, y {:.1}, z {:.1}, heading {:.0}{veh}", p.x, p.y, p.z, h.to_degrees());
+            st.push_log(format!("[POS] {line}"));
+            viper::log!("crime-syndicate: {line}");
+            format!("{line}. Also in the Ops Log and the mod log.")
+        }
         _ => return Ok(()),
     };
     st.push_log(msg.clone());
@@ -3619,6 +3707,13 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
     {
         let mut st = state.borrow_mut();
         tick_deliveries(g, &mut st, now);
+    }
+
+    // 1b2. v0.3.12: crew morale's daily drift and unanswered requests.
+    {
+        let mut st = state.borrow_mut();
+        favours::tick_morale(&mut st);
+        favours::tick_open(g, &mut st, now);
     }
 
     // 1c. Scouting gang hangouts around the boss.
@@ -3843,6 +3938,8 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             )
         });
         let paid = pay_out(g, &mut st, &res, cut_note);
+        // v0.3.12: morale, and at low morale someone may walk off.
+        let walked = favours::after_job(&mut st, &mission.soldier_ids, true, 0, 0, seed);
 
         st.push_log(format!(
             "{}SUCCESS {}: score {} ({}), crew {}, you {}{} (+{} Rep)",
@@ -3897,6 +3994,10 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             if spoke { let _ = g.notify(&banner); } else { let _ = g.subtitle(&banner, 6000); }
             viper::log!("crime-syndicate: {}", banner);
         }
+        if let Some(w) = walked {
+            viper::log!("crime-syndicate: {w}");
+            let _ = g.notify(&w);
+        }
     } else {
         let mut jailed_names: Vec<String> = Vec::new();
         let mut kia_names: Vec<String> = Vec::new();
@@ -3922,6 +4023,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             }
         }
         st.soldiers.retain(|s| !kia_ids.contains(&s.id));
+        let _ = favours::after_job(&mut st, &mission.soldier_ids, false, kia_ids.len(), jailed_names.len(), seed);
 
         let mut summary_parts: Vec<String> = Vec::new();
         if !jailed_names.is_empty() {
@@ -4146,13 +4248,17 @@ impl SyndicateMenu {
 
         vec![
             Row::action(status).detail(format!("{} jobs out", st.active_missions.len())).description(format!(
-                "{} ({:+}) | {} available | Lifetime earnings {} ({} ops)",
+                "{} ({:+}) | {} available | Morale {} | Lifetime earnings {} ({} ops)",
                 alignment_label(st.alignment),
                 st.alignment,
                 avail,
+                st.morale,
                 fmt_money(st.total_earned),
                 st.total_ops
             )),
+            Row::submenu(if st.favour.is_some() { "Crew Request (1 open)" } else { "Crew Requests" })
+                .detail(format!("Morale {}", st.morale))
+                .description("Answer what your people ask of you (yes pays, no hurts morale), and see crew morale."),
             Row::action(format!("Scan Nearby NPCs ({})", st.keys.scan))
                 .detail("<= 12m")
                 .description("Scans nearby living human NPCs for Soldiers & Operations Managers."),
@@ -4209,6 +4315,32 @@ impl SyndicateMenu {
         ]
     }
 
+    /// v0.3.12: the open request (yes / no) and crew morale.
+    fn build_request_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let m = st.morale;
+        let mut rows = vec![Row::action(format!("Crew morale {m}/100"))
+            .detail(favours::morale_label(m))
+            .description(format!(
+                "Job odds {:+}. Walk-off chance after a job {}%. Wins +2, failed jobs -3, every soldier lost -6, jailed -3; drifts toward 55. Saying yes to requests raises it, no lowers it.",
+                favours::morale_odds_bonus(m),
+                favours::betrayal_chance_pct(m, false)
+            ))];
+        match &st.favour {
+            Some(f) => {
+                let (up, down) = f.kind.morale();
+                rows.push(
+                    Row::action(format!("Yes: {}", f.kind.yes_label()))
+                        .detail(fmt_money(f.cost as u64))
+                        .description(format!("{} asks: {}. Pays {} (Safe first, then wallet), morale {up:+}.", f.asker, f.kind.summary(), fmt_money(f.cost as u64))),
+                );
+                rows.push(Row::action("No").description(format!("Turn {} down: morale {down:+}.", f.asker)));
+            }
+            None => rows.push(Row::action("No open request").description("Your drivers and pilots ask now and then during rides.")),
+        }
+        rows
+    }
+
     fn build_debug_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         let jailed = st
@@ -4247,6 +4379,8 @@ impl SyndicateMenu {
                 .description("Shows the nearest called vehicle's lock state, stolen flag, driver and stage (also in the mod log)."),
             Row::action("Reset All Gang Investments")
                 .description("Sets Armory, Intel Network and Front Businesses back to level 0 (no refund), to test them from the start."),
+            Row::action("Log My Position")
+                .description("Shows where you stand (x, y, z, heading) and writes it to the Ops Log and the mod log, to send exact spots."),
         ]
     }
 
@@ -4652,6 +4786,7 @@ impl SyndicateMenu {
             PAGE_INVEST => self.build_invest_rows(),
             PAGE_GARAGE => self.build_garage_rows(),
             PAGE_COLOURS => self.build_colour_rows(),
+            PAGE_REQUESTS => self.build_request_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -4679,6 +4814,10 @@ impl MenuHandler for SyndicateMenu {
         match page {
             PAGE_MAIN => match row {
                 ROW_MAIN_STATUS => {}
+                ROW_MAIN_REQUESTS => {
+                    m.push(Page::new(PAGE_REQUESTS, "Crew Requests", self.build_request_rows()));
+                    return Ok(());
+                }
                 ROW_MAIN_SCAN => {
                     action_scan_nearby(g, &self.state, false)?;
                 }
@@ -4879,6 +5018,14 @@ impl MenuHandler for SyndicateMenu {
                 }
             }
             PAGE_OPS_LOG => {}
+            PAGE_REQUESTS => {
+                let open = self.state.borrow().favour.is_some();
+                match row {
+                    1 if open => favours::answer_yes(g, &self.state)?,
+                    2 if open => favours::answer_no(g, &self.state)?,
+                    _ => {}
+                }
+            }
             _ => {}
         }
 
@@ -5053,6 +5200,115 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 }
                 Ok(())
             }
+            // v0.3.12: `favour [0-5]` opens a request (the nearest called driver asks), `yes` / `no`
+            // answer it, `morale [n]` sets or logs morale, `wanted <n>` sets the wanted level.
+            (Some("favour"), k, _) => {
+                let now = g.now_ms();
+                let mut st = state.borrow_mut();
+                let (name, ped) = st.deliveries.first().map_or(("Tito", None), |d| (talk::driver_name(d.started_ms), d.driver));
+                st.favour = None;
+                let mut f = favours::new_favour(&st, name, ped, now, now);
+                if let Some(kind) = k.and_then(|k| k.parse::<usize>().ok()).and_then(|i| favours::FavourKind::ALL.get(i).copied()) {
+                    f.kind = kind;
+                    f.cost = favours::favour_cost(kind, now);
+                }
+                let lines = favours::ask_lines(&f);
+                let on = st.speech;
+                let mut talk = core::mem::take(&mut st.talk);
+                talk::ride_ask(g, &mut talk, on, ped, st.deliveries.first().map_or(now, |d| d.started_ms), lines, now);
+                st.talk = talk;
+                favours::open(&mut st, f, 1);
+                Ok(())
+            }
+            (Some("yes"), _, _) => favours::answer_yes(g, state),
+            (Some("chat"), _, _) => favours::ask_driver(g, state),
+            // `jack`: the nearest stranger stands in for Lucia and walks to the driver's door of the
+            // first called vehicle (`guard_partner` must seat them as a passenger instead).
+            (Some("jack"), _, _) => {
+                let veh = state.borrow().deliveries.first().and_then(|d| d.vehicle).and_then(|h| g.vehicle_from_handle(h));
+                let Ok(me) = g.player() else { return };
+                let Ok(mp) = me.position() else { return };
+                let drivers: Vec<usize> = state.borrow().deliveries.iter().filter_map(|d| d.driver.and_then(|h| g.ped_from_handle(h)).map(|p| p.address())).collect();
+                let cand = g
+                    .peds_near(mp, 40.0)
+                    .into_iter()
+                    .filter(|p| p.address() != me.address() && !drivers.contains(&p.address()) && is_ped_living(p) && p.vehicle().ok().flatten().is_none())
+                    .min_by(|a, b| {
+                        let da = a.position().map_or(f32::MAX, |q| q.distance(mp));
+                        let db = b.position().map_or(f32::MAX, |q| q.distance(mp));
+                        da.partial_cmp(&db).unwrap_or(core::cmp::Ordering::Equal)
+                    });
+                match (veh, cand) {
+                    (Some(v), Some(p)) => {
+                        state.borrow_mut().partner_test = p.handle().ok();
+                        let r = p.enter_vehicle(&v, Seat::Driver, Gait::Run, None);
+                        viper::log!("crime-syndicate: jack test: {:#x} goes for the driver's door: {:?}", p.address(), r.map(|_| ()));
+                    }
+                    _ => viper::log!("crime-syndicate: jack test: no vehicle or no ped"),
+                }
+                Ok(())
+            }
+            (Some("seats"), _, _) => {
+                let st = state.borrow();
+                for d in &st.deliveries {
+                    if let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) {
+                        let n = v.passenger_seats().unwrap_or(99);
+                        let free: Vec<u32> = (0..n).filter(|i| v.is_seat_free(Seat::Passenger(*i as u8)).unwrap_or(false)).collect();
+                        viper::log!(
+                            "crime-syndicate: seats {} {:?}: {} passenger seats, free {:?}, doors {:?} rear {:?}/{:?}, pos {:?}, water {:?}",
+                            GARAGE[d.item].label,
+                            d.stage,
+                            n,
+                            free,
+                            v.door_count().ok(),
+                            v.door_open_ratio(viper::Door::RearLeft),
+                            v.door_open_ratio(viper::Door::RearRight),
+                            v.position().ok(),
+                            v.position().ok().and_then(|p| g.water_height(p).ok().flatten())
+                        );
+                    }
+                }
+                Ok(())
+            }
+            (Some("rep"), Some(n), _) => {
+                state.borrow_mut().rep = n.parse().unwrap_or(0);
+                Ok(())
+            }
+            (Some("padread"), _, _) => {
+                let dev = viper_rt::pad::read_game_devices();
+                let xi = viper_rt::pad::read_game_pad(viper_rt::sys::now_ms());
+                viper::log!("crime-syndicate: padread devices {dev:?} xinput+bus {xi:?}");
+                Ok(())
+            }
+            // `pad <bits hex> [ms]`: holds XInput-style buttons in this mod's pad reading (test).
+            (Some("pad"), Some(b), ms) => {
+                let bits = u16::from_str_radix(b.trim_start_matches("0x"), 16).unwrap_or(0);
+                let ms = ms.and_then(|m| m.parse::<u64>().ok()).unwrap_or(300);
+                viper_rt::pad::inject_pad(bits, viper_rt::sys::now_ms() + ms);
+                Ok(())
+            }
+            (Some("no"), _, _) => favours::answer_no(g, state),
+            (Some("morale"), v, _) => {
+                let mut st = state.borrow_mut();
+                if let Some(n) = v.and_then(|n| n.parse::<u8>().ok()) {
+                    st.morale = n.min(100);
+                }
+                viper::log!(
+                    "crime-syndicate: morale {} odds {:+} walk-off {}% favour {:?} prompt_up {} safe {} crew {}",
+                    st.morale,
+                    favours::morale_odds_bonus(st.morale),
+                    favours::betrayal_chance_pct(st.morale, false),
+                    st.favour.as_ref().map(|f| (f.kind, f.cost, f.asker)),
+                    st.favour_prompt_up,
+                    st.safe,
+                    st.soldiers.len()
+                );
+                Ok(())
+            }
+            (Some("wanted"), Some(n), _) => match g.player() {
+                Ok(me) => me.set_wanted_level(n.parse().unwrap_or(0)),
+                Err(e) => Err(e),
+            },
             (Some("wp"), Some(x), Some(y)) => match (x.parse::<f32>(), y.parse::<f32>()) {
                 (Ok(x), Ok(y)) => g.set_waypoint(Vec3::new(x, y, 0.0)),
                 _ => Ok(()),
@@ -5316,6 +5572,19 @@ fn register(m: &mut Mod) {
         });
     }
 
+    // v0.3.12: answering a crew request: D-pad right / Y says yes, D-pad left / N says no (only
+    // while the request's prompt is up; the Crew Requests page answers it any time).
+    {
+        use viper::button_prompt::ButtonPrompt;
+        use viper::PadButton;
+        let st = Rc::clone(&state);
+        m.button_prompt(ButtonPrompt::new(favours::PROMPT_YES, PadButton::Right, Key::Y).priority(70), move |g| favours::answer_yes(g, &st));
+        let st = Rc::clone(&state);
+        m.button_prompt(ButtonPrompt::new(favours::PROMPT_NO, PadButton::Left, Key::N).priority(70), move |g| favours::answer_no(g, &st));
+        let st = Rc::clone(&state);
+        m.button_prompt(ButtonPrompt::new(favours::PROMPT_CHAT, PadButton::Down, Key::K).priority(55), move |g| favours::ask_driver(g, &st));
+    }
+
     {
         let st = Rc::clone(&state);
         m.on_start(move |g| {
@@ -5325,6 +5594,19 @@ fn register(m: &mut Mod) {
             let board_st = Rc::clone(&st);
             g.every(100, move |g| {
                 poll_boat_boarding(g, &board_st);
+                guard_partner(g, &board_st);
+                Ok(viper::Flow::Continue)
+            });
+            let prompt_st = Rc::clone(&st);
+            g.every(250, move |g| {
+                favours::tick_prompts(g, &prompt_st);
+                // v0.3.12: crew who turned on the boss stand down within a quarter second.
+                keep_crew_loyal(g, &prompt_st.borrow());
+                Ok(viper::Flow::Continue)
+            });
+            let pad_st = Rc::clone(&st);
+            g.every(50, move |g| {
+                favours::poll_pad(g, &pad_st);
                 Ok(viper::Flow::Continue)
             });
             let tick_st = Rc::clone(&st);
