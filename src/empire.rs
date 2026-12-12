@@ -402,10 +402,13 @@ pub(crate) struct Delivery {
     pub(crate) hinted: bool,
     /// v0.3.11: when the current ride started (the ride chat's clock).
     pub(crate) ride_ms: Option<u64>,
+    /// v0.3.8: the Tower's helipad helicopter: placed on the roof with its pilot, who waits there
+    /// (no hand-over when the boss walks up, no time-out) until the boss climbs in.
+    pub(crate) on_pad: bool,
 }
 
 impl Delivery {
-    fn new(item: usize, model: Model, stage: DeliveryStage, dest: Vec3, now: u64) -> Self {
+    pub(crate) fn new(item: usize, model: Model, stage: DeliveryStage, dest: Vec3, now: u64) -> Self {
         Self {
             item,
             model,
@@ -433,6 +436,7 @@ impl Delivery {
             gone_since_ms: 0,
             hinted: false,
             ride_ms: None,
+            on_pad: false,
         }
     }
 }
@@ -1463,6 +1467,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         Some(at) => (at, heading_toward(at, d.dest), true),
                         None => (d.dest, heading_toward(d.dest, me_pos), true),
                     },
+                    VehicleClass::Heli if d.on_pad => (d.dest, crate::spend::TOWER_SITE.door_heading, true),
                     VehicleClass::Heli => {
                         let at = heli_start(g, d.dest);
                         (at, heading_toward(at, d.dest), true)
@@ -1700,6 +1705,10 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if !d.greeted && boss_car.is_none() && dist <= crate::talk::GREET_M {
                     d.greeted = true;
                     crate::talk::driver_greet(g, &mut talk, on, d.driver, item.class, d.started_ms);
+                }
+                // The Tower's pilot holds the pad until the boss climbs in.
+                if d.on_pad && boss_car != Some(v.address()) {
+                    return true;
                 }
                 // v0.3.8: the driver waits at the wheel for as long as the boss is around (the boss
                 // gets in with the enter button: `poll_boarding`), and parks it for them only when
@@ -2776,6 +2785,11 @@ fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: Acti
     st.total_ops = st.total_ops.saturating_add(1);
     let dead_names: Vec<String> = squad.iter().filter(|s| dead.contains(&s.id)).map(|s| s.codename.clone()).collect();
     st.soldiers.retain(|s| !dead.contains(&s.id));
+    for s in squad.iter().filter(|s| dead.contains(&s.id)) {
+        crate::spend::soldier_died(&mut st, &s.codename, s.elite, s.missions_done);
+    }
+    let won = matches!(outcome, LeadOutcome::Won);
+    let _ = crate::spend::after_job(&mut st, &[], won, dead.len(), 0, now);
     for s in &mut st.soldiers {
         if mission.soldier_ids.contains(&s.id) {
             s.status = SoldierStatus::Available;
@@ -2858,7 +2872,7 @@ fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: Acti
 /// Odds/score modifiers from the investments and the garage (and leading in person).
 pub(crate) fn job_mods(st: &ModState, led: bool) -> JobMods {
     JobMods {
-        odds_bonus: st.upgrades.odds_bonus(),
+        odds_bonus: st.upgrades.odds_bonus() + crate::spend::morale_odds_bonus(st.hold.morale),
         score_bonus_pct: st.upgrades.score_bonus_pct()
             + garage_score_bonus_pct(st.garage)
             + if led { LEAD_SCORE_BONUS_PCT } else { 0 },

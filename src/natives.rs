@@ -135,6 +135,26 @@ pub(crate) fn heli_to(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec
     call(g, TASK_HELI_MISSION, &a, 0).map(|_| ())
 }
 
+/// The pilot flies the helicopter to `at` and holds there (no landing): Overwatch (v0.3.8).
+pub(crate) fn heli_hover(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec3, speed: f32) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(pilot.handle().ok()?)
+        .handle(heli.handle().ok()?)
+        .handle(ScriptHandle::NONE)
+        .handle(ScriptHandle::NONE)
+        .vec3(at)
+        .i32(HELI_GOTO)
+        .f32(speed)
+        .f32(6.0)
+        .f32(-1.0)
+        .i32(25)
+        .f32(15.0)
+        .i32(0)
+        .vec3(Vec3::new(0.0, 0.0, 0.0))
+        .vec3(Vec3::new(0.0, 0.0, 0.0));
+    call(g, TASK_HELI_MISSION, &a, 0).map(|_| ())
+}
+
 /// Sets the vehicle down on its wheels on the ground below it. `None`: no such command.
 pub(crate) fn on_ground_properly(g: &Game<'_>, v: &Vehicle<'_>) -> Option<bool> {
     let mut a = Args::new();

@@ -1,5 +1,43 @@
 # Changelog
 
+## v0.3.12
+
+- **Spend Millions** (new menu page): money that buys safety, status, a trophy or the end of a
+  problem, never more money. Paid from the Syndicate Safe first, then your wallet.
+  - **Security detail**, four tiers, each with weekly upkeep: Bodyguards (2 guards, $250,000,
+    $15,000/week), Close protection (3 trained guards, $750,000, $40,000/week), Perimeter team
+    (4 elite guards who take posts around you, facing out, when you stop; $2,000,000,
+    $90,000/week) and Overwatch ($5,000,000, $200,000/week): when you're attacked or wanted at
+    2+ stars an armed helicopter flies in, hovers over you and its gunner aims and fires at
+    whoever attacks you, then climbs away once it's quiet. Guards follow you, ride with you and
+    fight for you like your soldiers; trained ones are tougher, better shots and put in aimed
+    rounds of their own (VIper's gun API: aim and fire for any ped). A guard who goes down is
+    replaced 90 s later. On duty / Stood down (no guards, no cost). Not counted in your 3 backup
+    slots, not sent home with U.
+  - **The Tower** (HQ), three tiers: Penthouse ($3,000,000): a permanent map blip, a waypoint on
+    request, no wanted level in its area, +2 morale per game hour there and an elevator from the
+    street door to the roof. Helipad ($2,000,000): a gang helicopter and its pilot wait on the
+    roof (your own helicopter or sea helicopter if you own one); get in the back with a waypoint
+    set and the pilot flies you there. Boss Floor ($4,000,000): guards at the door, two of your
+    managers meet you there (and tell you their news), +4 morale per hour, +10 on the morale floor.
+  - **Family fund**: a monthly program for the crew's healthcare, housing and legal costs
+    ($25,000 + $4,000 per soldier a month, billed weekly). Raises the morale floor by 35, halves
+    the walk-off chance and pays half of every bail. Earns nothing.
+  - **Crew morale** (new, 0-100, shown in the menu): wins +2, failed jobs -3, every soldier lost
+    -6, every one jailed -3, unpaid bills -10; drifts back toward 55 a few points a day. It moves
+    job odds by up to ±5. Below 60, a soldier may walk off after a successful job (up to 15% at 0).
+  - **Funerals**: when a veteran (3+ jobs, or elite) dies, pay for a Simple burial ($50,000,
+    +8 morale), a Church service ($150,000, +15) or a Procession ($400,000, +25); a crew member
+    near you says a few words.
+  - **All-night party**: $100,000 + $5,000 per soldier, morale +30, once a game day.
+  - **Weekly upkeep** for all of it, billed every game week. An unpaid bill stands the security
+    detail down and switches off the Tower's and the fund's perks until you pay it (menu row).
+- Not in this version: the escort car, convoy and advance team (vehicles following the boss in
+  traffic and posting soldiers at a venue ahead of time need work in VIper first), the private
+  doctor and lawyer (the mod can't see what death or arrest costs you yet), the vehicle hall,
+  attacks on the Tower, and owning several towers.
+- Uses VIper's gun API for any ped and speech (in VIper since e13baa41).
+
 ## v0.3.11
 
 - **Your driver takes the GPS route**: Ride to Waypoint used to drive in 350 m legs ending on a road

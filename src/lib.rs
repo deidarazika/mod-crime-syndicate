@@ -81,6 +81,7 @@ mod context;
 mod talk;
 use context::*;
 mod natives;
+mod spend;
 
 const MOD_VERSION: &str = env!("CARGO_PKG_VERSION");
 // Default hotkeys: plain O / I / U, which neither Keyboard and Mouse Settings nor the game uses (see
@@ -112,6 +113,8 @@ const STORE_COLOUR: &str = "syndicate.colour";
 const STORE_GARAGE_TUNE: &str = "syndicate.garage_tune";
 const STORE_CREW_MARKERS: &str = "syndicate.crew_markers";
 const STORE_SPEECH: &str = "syndicate.speech";
+/// v0.3.8: Spend Millions (security, Tower, family fund, morale, bills, funerals).
+const STORE_SPEND: &str = "syndicate.spend";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -191,6 +194,7 @@ const PAGE_FENCES: u32 = 8;
 const PAGE_INVEST: u32 = 9;
 const PAGE_GARAGE: u32 = 10;
 const PAGE_COLOURS: u32 = 11;
+const PAGE_SPEND: u32 = 12;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -212,12 +216,25 @@ const ROW_MAIN_LETHALITY: usize = 9;
 const ROW_MAIN_FENCES: usize = 10;
 const ROW_MAIN_SAFE: usize = 11;
 const ROW_MAIN_INVEST: usize = 12;
-const ROW_MAIN_GARAGE: usize = 13;
-const ROW_MAIN_COLOURS: usize = 14;
-const ROW_MAIN_NOTIFY: usize = 15;
-const ROW_MAIN_SPEECH: usize = 16;
-const ROW_MAIN_OPS_LOG: usize = 17;
-const ROW_MAIN_DEBUG: usize = 18;
+const ROW_MAIN_SPEND: usize = 13;
+const ROW_MAIN_GARAGE: usize = 14;
+const ROW_MAIN_COLOURS: usize = 15;
+const ROW_MAIN_NOTIFY: usize = 16;
+const ROW_MAIN_SPEECH: usize = 17;
+const ROW_MAIN_OPS_LOG: usize = 18;
+const ROW_MAIN_DEBUG: usize = 19;
+
+// Spend Millions rows.
+const ROW_SPEND_MORALE: usize = 0;
+const ROW_SPEND_SECURITY: usize = 1;
+const ROW_SPEND_SECURITY_DUTY: usize = 2;
+const ROW_SPEND_TOWER: usize = 3;
+const ROW_SPEND_TOWER_WP: usize = 4;
+const ROW_SPEND_ELEVATOR: usize = 5;
+const ROW_SPEND_FUND: usize = 6;
+const ROW_SPEND_PARTY: usize = 7;
+const ROW_SPEND_FUNERAL: usize = 8; // 8, 9, 10: the three funeral tiers
+const ROW_SPEND_BILLS: usize = 11;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -1777,7 +1794,8 @@ const FOLLOWER_EXIT_AFTER_MS: u64 = 1_500;
 /// A follower this far from the swimming boss is brought out to them.
 const SWIM_CATCH_UP_M: f32 = 14.0;
 
-const FOLLOW_OFFSETS: [(f32, f32); 3] = [(1.6, -2.6), (-1.6, -2.6), (0.0, -4.2)];
+/// v0.3.8: room for the security detail (up to 4 guards) beside 3 soldiers.
+const FOLLOW_OFFSETS: [(f32, f32); 8] = [(1.6, -2.6), (-1.6, -2.6), (0.0, -4.2), (2.8, -4.0), (-2.8, -4.0), (1.4, -5.6), (-1.4, -5.6), (0.0, -7.0)];
 
 /// What the notifications show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1997,6 +2015,9 @@ struct ModState {
     talk: talk::Talk,
     /// Managers' own peds while they are around (runtime: the NPC recruited as a manager).
     manager_peds: Vec<(u32, ScriptHandle)>,
+    /// v0.3.8: Spend Millions (saved) and its world state.
+    hold: spend::Holdings,
+    spend_rt: spend::Runtime,
 }
 
 impl Default for ModState {
@@ -2061,6 +2082,8 @@ impl Default for ModState {
             speech: true,
             talk: talk::Talk::default(),
             manager_peds: Vec::new(),
+            hold: spend::Holdings::default(),
+            spend_rt: spend::Runtime::default(),
         }
     }
 }
@@ -2109,7 +2132,7 @@ impl ModState {
 
     /// Street backup on duty (a led job's travelling squad not counted).
     fn street_backup_count(&self) -> usize {
-        self.backup_members.iter().filter(|b| b.job.is_none()).count()
+        self.backup_members.iter().filter(|b| b.job.is_none() && !spend::is_guard(b.soldier_id)).count()
     }
 }
 
@@ -2326,6 +2349,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(raw) = store.get(STORE_HANGOUTS) {
         st.hangouts = decode_hangouts(&raw);
     }
+    if let Some(raw) = store.get(STORE_SPEND) {
+        st.hold = spend::Holdings::decode(&raw);
+    }
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -2364,6 +2390,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_GARAGE_TUNE, st.garage_tuned as u8);
     let _ = store.set(STORE_CREW_MARKERS, st.crew_markers as u8);
     let _ = store.set(STORE_SPEECH, st.speech as u8);
+    let _ = store.set(STORE_SPEND, st.hold.encode());
     let _ = store.save();
 }
 
@@ -2922,7 +2949,7 @@ fn refresh_crew_markers(g: &Game<'_>, st: &mut ModState) {
         .backup_members
         .iter()
         .enumerate()
-        .map(|(i, b)| (i, st.soldiers.iter().find(|s| s.id == b.soldier_id).map_or(String::from("Crew"), |s| s.codename.clone())))
+        .map(|(i, b)| (i, spend::member_name(st, b.soldier_id)))
         .collect();
     for (i, name) in names {
         if let Some(b) = st.backup_members[i].blip.take() {
@@ -3138,6 +3165,9 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         st.fighting_until_ms = now + DEFEND_FIGHT_MS;
     }
     let fighting = defend && now < st.fighting_until_ms;
+    // v0.3.8: the Perimeter team takes posts around a boss who stopped.
+    let perimeter = st.hold.security_active() && st.hold.security >= 3;
+    let boss_heading = me.heading().unwrap_or(0.0);
     for b in st.backup_members.iter_mut() {
         let Some(p) = g.ped_from_handle(b.handle) else { continue };
         if !is_ped_living(&p) {
@@ -3287,9 +3317,16 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         match want {
             FollowMode::Waiting => {
                 if b.mode != FollowMode::Waiting && may_order {
-                    // Stop where they are and face the boss.
-                    let _ = p.clear_tasks();
-                    let _ = p.face(&me.entity(), None);
+                    if perimeter && spend::is_guard(b.soldier_id) {
+                        // A post on a ring round the boss (by slot), facing out.
+                        let a = boss_heading + (b.slot as f32) * 1.5708 + 0.7854;
+                        let post = Vec3::new(boss_pos.x - 4.5 * approx_sin(a), boss_pos.y + 4.5 * approx_cos(a), boss_pos.z);
+                        let _ = p.go_to(post, Gait::Walk);
+                    } else {
+                        // Stop where they are and face the boss.
+                        let _ = p.clear_tasks();
+                        let _ = p.face(&me.entity(), None);
+                    }
                     b.mode = FollowMode::Waiting;
                     b.last_order_ms = now;
                 }
@@ -3354,14 +3391,20 @@ fn prune_backup(g: &Game<'_>, st: &mut ModState) {
         }
     }
     let mut lost: Vec<String> = Vec::new();
+    let mut vets: Vec<(String, bool, u16)> = Vec::new();
     st.soldiers.retain(|s| {
         if kia.contains(&s.id) {
             lost.push(s.codename.clone());
+            vets.push((s.codename.clone(), s.elite, s.missions_done));
             false
         } else {
             true
         }
     });
+    for (name, elite, done) in vets {
+        spend::soldier_died(st, &name, elite, done);
+        st.hold.add_morale(-6);
+    }
     for name in &lost {
         st.push_log(format!("[KIA] {name} died in the street"));
     }
@@ -3383,7 +3426,9 @@ fn dismiss_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: Opti
             kept.push(b);
             continue;
         }
-        if only.is_none_or(|id| id == b.soldier_id) {
+        // The security detail isn't sent home with the soldiers (Spend Millions > Security).
+        let guard = spend::is_guard(b.soldier_id) && !delete_peds && only.is_none();
+        if only.is_none_or(|id| id == b.soldier_id) && !guard {
             leaving.push(b);
         } else {
             kept.push(b);
@@ -3425,6 +3470,8 @@ fn action_pay_bail(g: &Game<'_>, state: &Rc<RefCell<ModState>>, sid: u32) -> Res
     let SoldierStatus::Imprisoned { bail_cost } = s.status else {
         return g.notify(&format!("{} is not in jail.", s.codename));
     };
+    // v0.3.8: the family fund's legal fund pays half.
+    let bail_cost = spend::bail_with_fund(bail_cost, st.hold.fund_active());
     let cash = me.cash().unwrap_or(0);
     if cash < bail_cost {
         return g.notify(&format!(
@@ -3641,6 +3688,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         let mut st = state.borrow_mut();
         prune_backup(g, &mut st);
         release_lead_escort(g, &mut st, None);
+        spend::tick(g, &mut st, now);
         drive_followers(g, &mut st, now);
         keep_crew_loyal(g, &st);
     }
@@ -3667,7 +3715,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         let mut st = state.borrow_mut();
         if now.saturating_sub(st.last_save_ms) >= 60_000 {
             st.last_save_ms = now;
-            if !st.active_missions.is_empty() || !st.managers.is_empty() {
+            if !st.active_missions.is_empty() || !st.managers.is_empty() || st.hold != spend::Holdings::default() {
                 save_store(g, &st);
             }
         }
@@ -3843,6 +3891,10 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             )
         });
         let paid = pay_out(g, &mut st, &res, cut_note);
+        let walked = spend::after_job(&mut st, &mission.soldier_ids, true, 0, 0, seed);
+        if let Some(n) = &walked {
+            let _ = g.notify(n);
+        }
 
         st.push_log(format!(
             "{}SUCCESS {}: score {} ({}), crew {}, you {}{} (+{} Rep)",
@@ -3921,7 +3973,11 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                 s.status = SoldierStatus::Available;
             }
         }
+        for s in st.soldiers.clone().iter().filter(|s| kia_ids.contains(&s.id)) {
+            spend::soldier_died(&mut st, &s.codename, s.elite, s.missions_done);
+        }
         st.soldiers.retain(|s| !kia_ids.contains(&s.id));
+        let _ = spend::after_job(&mut st, &mission.soldier_ids, false, kia_ids.len(), jailed_names.len(), seed);
 
         let mut summary_parts: Vec<String> = Vec::new();
         if !jailed_names.is_empty() {
@@ -4188,6 +4244,9 @@ impl SyndicateMenu {
             Row::submenu("Gang Investments")
                 .detail(format!("{}/{} tiers", st.upgrades.armory + st.upgrades.intel + st.upgrades.fronts, UPGRADE_MAX * 3))
                 .description("Armory (better odds and guns), Intel Network (shorter jobs), Front Businesses (bigger scores)."),
+            Row::submenu("Spend Millions")
+                .detail(format!("Morale {}", st.hold.morale))
+                .description("Money that buys safety and status: a security detail, the Tower (HQ), a family fund, funerals and parties."),
             Row::submenu("Garage")
                 .detail(format!("{}/{} owned", (0..GARAGE.len()).filter(|i| garage_owned(st.garage, *i)).count(), GARAGE.len()))
                 .description("Buy cars, a boat and aircraft: shorter trips, bigger scores. Owned ones are brought to you."),
@@ -4275,6 +4334,80 @@ impl SyndicateMenu {
         rows.push(Row::action(format!("Funds: {}", fmt_money(st.safe))).description(
             "Purchases are paid from the Syndicate Safe first, then your wallet.",
         ));
+        rows
+    }
+
+    fn build_spend_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let h = &st.hold;
+        let crew = st.soldiers.len();
+        let floor = spend::morale_floor(h);
+        let mut rows = Vec::new();
+        rows.push(
+            Row::action(format!("Crew morale {}/100", h.morale))
+                .detail(format!("floor {floor}, walk-off {}%", spend::betrayal_chance_pct(h.morale, h.fund_active())))
+                .description(format!(
+                    "Job odds {:+}. Wins, parties, funerals and time at the Tower raise it; losses and unpaid bills lower it. Under 60 a soldier may walk off after a job.",
+                    spend::morale_odds_bonus(h.morale)
+                )),
+        );
+        let next = spend::security_tier(h.security + 1);
+        rows.push(
+            Row::action(format!("Security: {}", spend::security_name(h.security)))
+                .detail(next.map_or(String::from("Max"), |t| format!("Buy {}", fmt_money(t.price as u64))))
+                .description(match next {
+                    Some(t) => format!("Next: {}, {} a week. {}", t.name, fmt_money(t.weekly as u64), t.blurb),
+                    None => String::from("The best detail money can buy. Guards are replaced 90 s after one goes down."),
+                }),
+        );
+        rows.push(
+            Row::action("Security detail")
+                .detail(if h.security == 0 { "None" } else if !h.security_on { "Stood down" } else if h.unpaid > 0 { "Unpaid" } else { "On duty" })
+                .description("On duty: the guards are with you and billed weekly. Stood down: no guards, no cost."),
+        );
+        let tnext = spend::TOWER.get(h.tower as usize);
+        rows.push(
+            Row::action(format!("The Tower: {}", spend::tower_name(h.tower)))
+                .detail(tnext.map_or(String::from("Max"), |t| format!("Buy {}", fmt_money(t.price as u64))))
+                .description(match tnext {
+                    Some(t) => format!("Next: {}, {} a week. {}", t.name, fmt_money(t.weekly as u64), t.blurb),
+                    None => String::from("Every floor is yours."),
+                }),
+        );
+        rows.push(Row::action("Go to the Tower").detail(if h.tower > 0 { "Waypoint" } else { "-" }).description("Sets a waypoint to the Tower's street door."));
+        rows.push(Row::action("Elevator").detail(if h.tower > 0 { "Door / roof" } else { "-" }).description("At the Tower's street door: up to the roof (helipad). On the roof: back down."));
+        rows.push(
+            Row::action("Family fund")
+                .detail(if h.fund_on { format!("On, {}/mo", fmt_money(spend::family_fund_monthly(crew) as u64)) } else { format!("Off ({}/mo)", fmt_money(spend::family_fund_monthly(crew) as u64)) })
+                .description("Healthcare, housing and a legal fund for your crew, billed weekly: morale floor +35, walk-off chance halved, bail half price. Earns nothing."),
+        );
+        rows.push(
+            Row::action("All-night party")
+                .detail(fmt_money(spend::party_price(crew) as u64))
+                .description(format!("The whole crew, all night: morale +{}. Once a day.", spend::PARTY_MORALE)),
+        );
+        let who = h.fallen.first().cloned();
+        for (label, price, morale) in spend::FUNERALS {
+            rows.push(
+                Row::action(match &who {
+                    Some(n) => format!("{label}: {n}"),
+                    None => format!("{label}"),
+                })
+                .detail(fmt_money(price as u64))
+                .description(match &who {
+                    Some(_) => format!("A funeral for a fallen veteran ({} waiting): morale +{morale}.", h.fallen.len()),
+                    None => String::from("When a veteran (3+ jobs or elite) dies, pay for their funeral here."),
+                }),
+            );
+        }
+        let bill = h.weekly_bill(crew);
+        let left = h.next_bill_min.saturating_sub(st.clock.minutes);
+        rows.push(
+            Row::action(if h.unpaid > 0 { format!("Overdue: {} - Pay", fmt_money(h.unpaid as u64)) } else { format!("Weekly upkeep: {}", fmt_money(bill as u64)) })
+                .detail(if h.next_bill_min == 0 { String::from("-") } else { format!("in {}", fmt_game_span(left)) })
+                .description("Paid from the Syndicate Safe, then your wallet, every game week. Unpaid: guards leave, the Tower and fund perks stop."),
+        );
+        rows.push(Row::action(format!("Funds: {}", fmt_money(st.safe))).description("Purchases are paid from the Syndicate Safe first, then your wallet."));
         rows
     }
 
@@ -4652,6 +4785,7 @@ impl SyndicateMenu {
             PAGE_INVEST => self.build_invest_rows(),
             PAGE_GARAGE => self.build_garage_rows(),
             PAGE_COLOURS => self.build_colour_rows(),
+            PAGE_SPEND => self.build_spend_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -4725,6 +4859,10 @@ impl MenuHandler for SyndicateMenu {
                     m.push(Page::new(PAGE_INVEST, "Investments", self.build_invest_rows()));
                     return Ok(());
                 }
+                ROW_MAIN_SPEND => {
+                    m.push(Page::new(PAGE_SPEND, "Spend Millions", self.build_spend_rows()));
+                    return Ok(());
+                }
                 ROW_MAIN_GARAGE => {
                     m.push(Page::new(PAGE_GARAGE, "Garage", self.build_garage_rows()));
                     return Ok(());
@@ -4757,6 +4895,7 @@ impl MenuHandler for SyndicateMenu {
                 _ => {}
             },
             PAGE_DEBUG => debug_action(g, &self.state, row)?,
+            PAGE_SPEND => spend_row(g, &self.state, row)?,
             PAGE_INVEST => {
                 if let Some(k) = UpgradeKind::ALL.get(row).copied() {
                     action_buy_upgrade(g, &self.state, k)?;
@@ -4964,6 +5103,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 }
                 Ok(())
             }
+            (Some("spend"), Some(what), arg) => spend_quick(g, state, what, arg),
             (Some("probe"), _, _) => {
                 let msg = quick_probe(g, state);
                 viper::log!("crime-syndicate: probe {msg}");
@@ -5065,6 +5205,123 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         if let Err(e) = r {
             viper::log!("crime-syndicate: quicktest {line}: {e:?}");
         }
+    }
+}
+
+/// A Spend Millions row (menu and quick test).
+fn spend_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Result<()> {
+    match row {
+        ROW_SPEND_MORALE => Ok(()),
+        ROW_SPEND_SECURITY => spend::action_buy_security(g, state),
+        ROW_SPEND_SECURITY_DUTY => spend::action_toggle_security(g, state),
+        ROW_SPEND_TOWER => spend::action_buy_tower(g, state),
+        ROW_SPEND_TOWER_WP => spend::action_tower_waypoint(g, state),
+        ROW_SPEND_ELEVATOR => spend::action_elevator(g, state),
+        ROW_SPEND_FUND => spend::action_toggle_fund(g, state),
+        ROW_SPEND_PARTY => spend::action_party(g, state),
+        r if (ROW_SPEND_FUNERAL..ROW_SPEND_FUNERAL + 3).contains(&r) => spend::action_funeral(g, state, r - ROW_SPEND_FUNERAL),
+        ROW_SPEND_BILLS => spend::action_pay_overdue(g, state),
+        _ => Ok(()),
+    }
+}
+
+/// Quick test `spend <what> [n]`: `row <n>` selects a Spend Millions row, `probe` logs the state,
+/// `threat` spawns two hostiles, `week` moves the bill due now, `morale <n>`, `fallen <name>`.
+#[cfg(not(test))]
+fn spend_quick(g: &Game<'_>, state: &Rc<RefCell<ModState>>, what: &str, arg: Option<&str>) -> Result<()> {
+    match what {
+        "row" => spend_row(g, state, arg.and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)),
+        "probe" => {
+            let msg = spend::probe(g, &state.borrow());
+            viper::log!("crime-syndicate: {msg}");
+            Ok(())
+        }
+        "threat" => spend::spawn_test_threat(g),
+        "week" => {
+            let mut st = state.borrow_mut();
+            st.hold.next_bill_min = st.clock.minutes.max(1);
+            Ok(())
+        }
+        "morale" => {
+            state.borrow_mut().hold.morale = arg.and_then(|n| n.parse().ok()).unwrap_or(60);
+            Ok(())
+        }
+        "fallen" => {
+            state.borrow_mut().hold.mourn(arg.unwrap_or("Test"));
+            Ok(())
+        }
+        "wanted" => {
+            let n = arg.and_then(|n| n.parse().ok()).unwrap_or(2);
+            g.player()?.set_wanted_level(n)
+        }
+        "tp" => {
+            // tp door | roof
+            let s = &spend::TOWER_SITE;
+            let at = if arg == Some("roof") { s.roof_exit } else { s.door };
+            g.player()?.teleport(Vec3::new(at.0, at.1, at.2 + 0.5))
+        }
+        "roofscan" => {
+            // Tall flat roofs around the player: map raycasts on an 8 m grid, then cells whose
+            // 3 x 3 block (24 m) is within 1.5 m of level, highest first.
+            let half = arg.and_then(|n| n.parse::<i32>().ok()).unwrap_or(250).clamp(40, 600);
+            let me = g.player()?.position()?;
+            let step = 8;
+            let n = (2 * half / step + 1) as usize;
+            let mut zs = vec![f32::NAN; n * n];
+            for iy in 0..n {
+                for ix in 0..n {
+                    let x = me.x - half as f32 + (ix as i32 * step) as f32;
+                    let y = me.y - half as f32 + (iy as i32 * step) as f32;
+                    if let Ok(Some(hit)) = g.raycast(Vec3::new(x, y, 700.0), Vec3::new(x, y, -30.0), Hits::MAP, None) {
+                        zs[iy * n + ix] = hit.position.z;
+                    }
+                }
+            }
+            let mut roofs: Vec<(f32, f32, f32, f32)> = Vec::new();
+            for iy in 1..n - 1 {
+                for ix in 1..n - 1 {
+                    let mut lo = f32::MAX;
+                    let mut hi = f32::MIN;
+                    for dy in 0..3 {
+                        for dx in 0..3 {
+                            let z = zs[(iy + dy - 1) * n + ix + dx - 1];
+                            lo = lo.min(z);
+                            hi = hi.max(z);
+                        }
+                    }
+                    if lo.is_finite() && hi - lo <= 1.5 && lo > 40.0 {
+                        let x = me.x - half as f32 + (ix as i32 * step) as f32;
+                        let y = me.y - half as f32 + (iy as i32 * step) as f32;
+                        roofs.push((x, y, zs[iy * n + ix], hi - lo));
+                    }
+                }
+            }
+            roofs.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let hits = zs.iter().filter(|z| z.is_finite()).count();
+            viper::log!("crime-syndicate: roofscan at ({:.0}, {:.0}) half {half}: {hits}/{} hits, {} flat roof cells", me.x, me.y, n * n, roofs.len());
+            for r in roofs.iter().take(25) {
+                viper::log!("crime-syndicate: roof {:.0} {:.0} z {:.1} (+-{:.1})", r.0, r.1, r.2, r.3);
+            }
+            Ok(())
+        }
+        "ground" => {
+            // ground <x> ; logs map hits straight down at the player's x/y and around (door finding)
+            let me = g.player()?.position()?;
+            let hit = g.raycast(Vec3::new(me.x, me.y, 700.0), Vec3::new(me.x, me.y, -30.0), Hits::MAP, None).ok().flatten().map(|h| h.position.z);
+            viper::log!("crime-syndicate: ground at ({:.1}, {:.1}, {:.1}): top hit {:?}, ground_z {:?}", me.x, me.y, me.z, hit, engine::ground_z(Vec3::new(me.x, me.y, me.z + 2.0)));
+            Ok(())
+        }
+        "save" => {
+            save_store(g, &state.borrow());
+            Ok(())
+        }
+        "reload" => {
+            load_store(g, state);
+            let msg = spend::probe(g, &state.borrow());
+            viper::log!("crime-syndicate: reloaded: {msg}");
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -5327,6 +5584,13 @@ fn register(m: &mut Mod) {
                 poll_boat_boarding(g, &board_st);
                 Ok(viper::Flow::Continue)
             });
+            let fast_st = Rc::clone(&st);
+            g.every(250, move |g| {
+                if let Ok(mut s) = fast_st.try_borrow_mut() {
+                    spend::tick_fast(g, &mut s, g.now_ms());
+                }
+                Ok(viper::Flow::Continue)
+            });
             let tick_st = Rc::clone(&st);
             let id = g.every(TICK_INTERVAL_MS, move |g| {
                 if quick_test {
@@ -5366,6 +5630,7 @@ fn register(m: &mut Mod) {
                 if let Some(scene) = s.lead_scene.take() {
                     end_scene(g, &mut s, scene, true);
                 }
+                spend::unload(g, &mut s);
                 let mine = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
                 for d in core::mem::take(&mut s.deliveries) {
                     forget_delivery(g, &d, mine);
