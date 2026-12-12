@@ -59,7 +59,7 @@ use core::cell::RefCell;
 use viper::menu::{Event, Menu, MenuHandler, Page, Row};
 use viper::query::Hits;
 use viper::{
-    Blip, BlipType, Gait, Game, Item, Model, Ped, RelationshipGroup, Result, ScriptHandle, Seat,
+    Blip, BlipType, Gait, Game, Item, Model, Ped, Relationship, RelationshipGroup, Result, ScriptHandle, Seat,
     TaskId, TaskKind, Vec3, Weapon,
 };
 #[cfg(not(test))]
@@ -83,6 +83,10 @@ mod talk;
 mod favours;
 /// v0.3.12: the game's bank account (the Syndicate Safe pays into it).
 mod bank;
+/// v0.3.15: pad presses latched between timer ticks (single D-pad taps).
+mod padlatch;
+/// v0.3.15: Jason or Lucia answer in speech bubbles too.
+mod boss;
 use context::*;
 mod natives;
 
@@ -147,10 +151,6 @@ const MAX_STREET_BACKUP: usize = 3;
 const MAX_OPS_LOG: usize = 30;
 const BACKUP_DEFEND_RADIUS_M: f32 = 40.0;
 const BACKUP_AMMO: u32 = 300;
-/// How long a backup call waits for the soldiers' own models before gang models stand in.
-/// v0.3.12: 10 s (was 4): a model still streaming after 4 s got a stand-in, so the same soldier
-/// came with another face on each call.
-const BACKUP_OWN_MODEL_WAIT_MS: u64 = 10_000;
 /// The game's own pocket-cash limit; what does not fit goes to the Syndicate Safe.
 const WALLET_CAP: u32 = 20_000;
 /// The crew's cut leaves the wallet this long after the score lands, so the player sees both.
@@ -183,6 +183,8 @@ const CATCH_UP_M: f32 = 45.0;
 /// Health the boss must lose in one second before followers fight back.
 const DEFEND_HURT_HP: i32 = 4;
 const DEFEND_FIGHT_MS: u64 = 15_000;
+/// v0.3.15: how far from the boss a follower may fight before coming back.
+const FIGHT_LEASH_M: f32 = 45.0;
 
 // Rep thresholds.
 const REP_ELITE_SOLDIER: u32 = 150;
@@ -1095,9 +1097,16 @@ struct Soldier {
     driving: u8,
     cut_pct: u8,
     model_hash: u64,
+    /// v0.3.15: what the soldier wears (outfit items, hair and head included), recorded the first
+    /// time they are in the world and put on every time they are spawned, so a "mixed" model
+    /// (random face and clothes per spawn) keeps one look. Empty until recorded.
+    look: Vec<Look>,
     missions_done: u16,
     status: SoldierStatus,
 }
+
+/// One worn item: `(hash, variant)` (`viper::appearance::Item`).
+type Look = viper::appearance::Item;
 
 impl Soldier {
     fn bail_cost_estimate(&self) -> u32 {
@@ -1423,7 +1432,7 @@ fn encode_soldiers(soldiers: &[Soldier]) -> String {
             SoldierStatus::Available | SoldierStatus::StreetBackup => (0u8, 0u64),
         };
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}",
             s.id,
             sanitize_field(&s.codename),
             if s.elite { 1 } else { 0 },
@@ -1434,10 +1443,32 @@ fn encode_soldiers(soldiers: &[Soldier]) -> String {
             s.model_hash,
             s.missions_done,
             st_code,
-            st_val
+            st_val,
+            encode_look(&s.look)
         ));
     }
     out
+}
+
+/// v0.3.15: a look as `hash:variant` pairs in hex, comma-separated.
+fn encode_look(look: &[Look]) -> String {
+    let mut out = String::new();
+    for (i, it) in look.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("{:x}:{:x}", it.hash, it.variant));
+    }
+    out
+}
+
+fn decode_look(raw: &str) -> Vec<Look> {
+    raw.split(',')
+        .filter_map(|p| {
+            let (h, v) = p.split_once(':')?;
+            Some(Look { hash: u32::from_str_radix(h, 16).ok()?, variant: u32::from_str_radix(v, 16).ok()? })
+        })
+        .collect()
 }
 
 fn decode_soldiers(raw: &str) -> Vec<Soldier> {
@@ -1461,6 +1492,8 @@ fn decode_soldiers(raw: &str) -> Vec<Soldier> {
         let missions_done = parts[8].parse::<u16>().unwrap_or(0);
         let st_code = parts[9].parse::<u8>().unwrap_or(0);
         let st_val = parts[10].parse::<u64>().unwrap_or(2_500);
+        // v0.3.15: the look (older saves have none; it is recorded at the next spawn).
+        let look = parts.get(11).map_or_else(Vec::new, |l| decode_look(l));
         let status = match st_code {
             1 => SoldierStatus::Imprisoned {
                 bail_cost: st_val.min(u32::MAX as u64) as u32,
@@ -1477,6 +1510,7 @@ fn decode_soldiers(raw: &str) -> Vec<Soldier> {
             driving,
             cut_pct,
             model_hash,
+            look,
             missions_done,
             status,
         });
@@ -1763,8 +1797,6 @@ struct ActiveBackupMember {
     enter_tries: u8,
     /// Slot in the formation (0..3).
     slot: usize,
-    /// v0.3.8: kept calm while riding in the boss's car (no bailing out at a crash or gunfire).
-    calm: bool,
     /// v0.3.11: the led job (start minute, first soldier) this soldier travels to with the boss;
     /// `None` for street backup. Escorts don't count against the backup limit and stay on the job.
     job: Option<(u64, u32)>,
@@ -1780,7 +1812,6 @@ impl ActiveBackupMember {
             last_order_ms: 0,
             enter_tries: 0,
             slot,
-            calm: false,
             job: None,
         }
     }
@@ -1980,8 +2011,13 @@ struct ModState {
     backup_members: Vec<ActiveBackupMember>,
     boss_last_health: Option<i32>,
     fighting_until_ms: u64,
-    /// When a backup call started waiting for the soldiers' own models to stream in.
-    backup_wait_since_ms: Option<u64>,
+    /// v0.3.15: crew peds whose look is settled (recorded or put on), and the ones being dressed
+    /// (since when, how many tries).
+    looks_done: Vec<ScriptHandle>,
+    /// v0.3.15: the relationship groups made companions of each other (the player's, the
+    /// partner's), so a change (Lucia joining, a story switch) is done again.
+    friendly_groups: Vec<u32>,
+    looks_dressing: Vec<(ScriptHandle, u64, u8)>,
     /// Last time the boss was seen in a vehicle (no warp seat-in right after an exit).
     boss_in_car_ms: u64,
     tick_task: Option<TaskId>,
@@ -2053,6 +2089,8 @@ struct ModState {
     chat_asked_ms: u64,
     /// Quick test `jack`: a ped that stands in for Lucia in `guard_partner`.
     partner_test: Option<ScriptHandle>,
+    /// v0.3.15: the vehicle Lucia was sent into (any free seat) and when.
+    partner_entry: Option<(ScriptHandle, u64)>,
 }
 
 impl Default for ModState {
@@ -2088,7 +2126,9 @@ impl Default for ModState {
             backup_members: Vec::new(),
             boss_last_health: None,
             fighting_until_ms: 0,
-            backup_wait_since_ms: None,
+            looks_done: Vec::new(),
+            friendly_groups: Vec::new(),
+            looks_dressing: Vec::new(),
             boss_in_car_ms: 0,
             tick_task: None,
             digest: Digest::default(),
@@ -2136,6 +2176,7 @@ impl Default for ModState {
             chat_asks_left: 0,
             chat_asked_ms: 0,
             partner_test: None,
+            partner_entry: None,
         }
     }
 }
@@ -2214,6 +2255,22 @@ fn is_ped_human(g: &Game<'_>, ped: &Ped<'_>) -> bool {
     unsafe { g.call_by_hash(NATIVE_IS_PED_HUMAN, &a, 1) }
         .map(|r| r.bool())
         .unwrap_or(true)
+}
+
+/// v0.3.15: the enter button's name for the device the player used last ("Triangle" or "Y" on a
+/// controller, "F" on the keyboard), so hints name only the button in use.
+pub(crate) fn enter_button(g: &Game<'_>) -> &'static str {
+    use viper::button_prompt::{glyph, GlyphStyle, InputDevice};
+    match g.input_device() {
+        InputDevice::Keyboard => "F",
+        InputDevice::Controller => glyph(viper::PadButton::Y, if ps_names(g) { GlyphStyle::PlayStation } else { GlyphStyle::Xbox }),
+    }
+}
+
+/// PlayStation button names: the PlayStation prompts mod or DualSense Options is running (the
+/// prompt line follows them too).
+fn ps_names(g: &Game<'_>) -> bool {
+    g.mods().iter().any(|(n, _, run)| *run && matches!(n.as_str(), "viper-ps-button-prompts" | "viper-dualsense-options"))
 }
 
 pub(crate) fn secondary_player_ped_handle(g: &Game<'_>) -> Option<ScriptHandle> {
@@ -2297,16 +2354,17 @@ fn pick_human_spawn_model(g: &Game<'_>, near: Vec3, preferred_hash: u64, idx: us
     Model::from_hash(GUARD_FALLBACK_MODELS[idx % GUARD_FALLBACK_MODELS.len()])
 }
 
-/// A model for one of the crew: the soldier's own face (`preferred_hash`) when it is in memory,
-/// else a gang or street-criminal model that is (asking the game for the rest). Never a guard,
-/// cop or security model. Without anything loaded yet it returns a gang model: spawning it then
-/// reports `ModelStreaming` and the caller tries again.
+/// A model for one of the crew: the soldier's own model (`preferred_hash`), asked for and
+/// returned even while it streams in (spawning it then reports `ModelStreaming` and the caller
+/// tries again). v0.3.15: never a stand-in for a soldier who has a model of their own, so they
+/// look the same every time. A soldier without one (none, or a guard / cop / security model)
+/// gets a gang or street-criminal model that is in memory, which `keep_crew_looks` then records
+/// as theirs.
 pub(crate) fn pick_gang_model(g: &Game<'_>, preferred_hash: u64, idx: usize) -> Model {
     if preferred_hash != 0 && !is_leo_or_security_model(preferred_hash) {
         let m = Model::from_hash(preferred_hash);
-        if matches!(g.request_model(m), Ok(true)) {
-            return m;
-        }
+        let _ = g.request_model(m);
+        return m;
     }
     let n = GANG_MODELS.len();
     let mut first = None;
@@ -2658,6 +2716,8 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
         }
         Disposition::WillingSoldier | Disposition::EliteSoldier => {
             let elite = prospect.profile.disposition == Disposition::EliteSoldier;
+            // v0.3.15: the recruit keeps the face and clothes of the NPC you talked to.
+            let look = g.ped_from_handle(prospect.handle).map_or_else(Vec::new, |p| capture_look(g, &p));
             let soldier = Soldier {
                 id,
                 codename: prospect.profile.codename.clone(),
@@ -2667,6 +2727,7 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
                 driving: prospect.profile.driving,
                 cut_pct: prospect.profile.cut_pct,
                 model_hash: prospect.profile.model_hash,
+                look,
                 missions_done: 0,
                 status: SoldierStatus::Available,
             };
@@ -2813,7 +2874,7 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
     // the boss's car, into the water) instead of only turning up at the target.
     let escort = lead_at.and_then(|_| st.active_missions.last()).map(|m| {
         let ids: Vec<u32> = m.soldier_ids.iter().take(LEAD_CREW_IN_WORLD).copied().collect();
-        ((m.started_min, m.soldier_ids.first().copied().unwrap_or(0)), ids, m.kind == MissionKind::GangBaseRaid)
+        ((m.started_min, m.soldier_ids.first().copied().unwrap_or(0)), ids)
     });
 
     let log_entry = format!(
@@ -2828,8 +2889,8 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
     save_store(g, &st);
     drop(st);
 
-    if let Some((key, ids, raid)) = escort {
-        spawn_lead_escort(g, state, key, ids, raid, 0);
+    if let Some((key, ids)) = escort {
+        spawn_lead_escort(g, state, key, ids, 0);
     }
     let msg = if lead_at.is_some() {
         format!(
@@ -2859,9 +2920,9 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
 
 /// v0.3.11: led job `key`'s squad (`ids`) joins the boss where they stand and travels with them to
 /// the target, driven like backup (`drive_followers`: on foot, seated in the boss's car, brought
-/// into the water). Their own faces when loaded, else gang / street-criminal models (no gang
-/// member's model on a gang raid). While models stream in it tries again (up to ~5 s).
-fn spawn_lead_escort(g: &Game<'_>, state: &Rc<RefCell<ModState>>, key: (u64, u32), ids: Vec<u32>, raid: bool, tries: u32) {
+/// into the water). v0.3.15: in their own model and look (`keep_crew_looks`), on a gang raid too.
+/// While models stream in it tries again (up to ~5 s).
+fn spawn_lead_escort(g: &Game<'_>, state: &Rc<RefCell<ModState>>, key: (u64, u32), ids: Vec<u32>, tries: u32) {
     let Ok(me) = g.player() else { return };
     let (Ok(me_pos), Ok(me_heading)) = (me.position(), me.heading()) else { return };
     let mut st = state.borrow_mut();
@@ -2873,13 +2934,13 @@ fn spawn_lead_escort(g: &Game<'_>, state: &Rc<RefCell<ModState>>, key: (u64, u32
         .filter(|sid| !st.backup_members.iter().any(|b| b.soldier_id == **sid))
         .filter_map(|sid| st.soldiers.iter().find(|s| s.id == *sid).map(|s| (s.id, s.model_hash)))
         .collect();
-    let models: Vec<(u32, Model)> = todo.iter().enumerate().map(|(i, (sid, h))| (*sid, crew_model(g, *h, *sid as usize + i, raid))).collect();
+    let models: Vec<(u32, Model)> = todo.iter().enumerate().map(|(i, (sid, h))| (*sid, pick_gang_model(g, *h, *sid as usize + i))).collect();
     let loading = models.iter().any(|(_, m)| !matches!(g.request_model(*m), Ok(true)));
     if loading && tries < 20 {
         drop(st);
         let st2 = Rc::clone(state);
         g.after(250, move |g| {
-            spawn_lead_escort(g, &st2, key, ids.clone(), raid, tries + 1);
+            spawn_lead_escort(g, &st2, key, ids.clone(), tries + 1);
             Ok(())
         });
         return;
@@ -2903,6 +2964,8 @@ fn spawn_lead_escort(g: &Game<'_>, state: &Rc<RefCell<ModState>>, key: (u64, u32
         let Ok(h) = ped.handle() else { continue };
         make_crew(g, &ped);
         natives::fighter(g, &ped);
+        // v0.3.15: as backup (`enlist_backup`): calm, fights on orders only.
+        natives::keep_calm(g, &ped);
         let _ = ped.set_accuracy(45 + sol.combat as u32 * 3);
         if let Some(w) = backup_weapon(g, sol.combat, st.upgrades.armory) {
             let _ = g.give_weapon(&ped, w, BACKUP_AMMO);
@@ -2944,9 +3007,7 @@ fn release_lead_escort(g: &Game<'_>, st: &mut ModState, take: Option<(u64, u32)>
                 let _ = g.remove_blip(bl);
             }
             if let Some(p) = g.ped_from_handle(b.handle) {
-                if b.calm {
-                    natives::stop_calm(g, &p);
-                }
+                natives::stop_calm(g, &p);
                 if p.vehicle().ok().flatten().is_none() && is_ped_living(&p) {
                     let _ = p.clear_tasks();
                     let _ = p.wander();
@@ -2971,6 +3032,10 @@ fn enlist_backup(g: &Game<'_>, st: &mut ModState, ped: &Ped<'_>, sid: u32) -> bo
     let _ = ped.clear_tasks();
     make_crew(g, ped);
     natives::fighter(g, ped);
+    // v0.3.15: loyal at any wanted level (tester: followers bailed out at 3 stars, eyed Lucia
+    // with the yellow "suspicious" marker and insulted her): they react to nothing on their own
+    // (no fleeing, no suspicion, no insults) and fight on the orders `drive_followers` gives.
+    natives::keep_calm(g, ped);
     let _ = ped.set_accuracy(40 + combat as u32 * 4);
     if let Some(w) = backup_weapon(g, combat, st.upgrades.armory) {
         let _ = g.give_weapon(ped, w, BACKUP_AMMO);
@@ -3064,6 +3129,164 @@ fn keep_crew_loyal(g: &Game<'_>, st: &ModState) {
     }
 }
 
+/// v0.3.15: what `p` wears now, sorted by hash (empty while the game hasn't dressed it yet).
+pub(crate) fn capture_look(g: &Game<'_>, p: &Ped<'_>) -> Vec<Look> {
+    let Ok(o) = viper::appearance::Outfit::of(g, p) else { return Vec::new() };
+    let mut items = o.items(g);
+    o.release(g);
+    items.sort_unstable_by_key(|i| (i.hash, i.variant));
+    items
+}
+
+/// How long one dressing may take before it is tried again, and how many tries a ped gets.
+const LOOK_RETRY_MS: u64 = 12_000;
+const LOOK_TRIES: u8 = 3;
+
+/// v0.3.15: every second, each crew ped in the world (followers, a led job's crew) wears their
+/// soldier's look: the first time a soldier is out, what they wear is recorded (and saved);
+/// after that the saved look is put on each new ped of theirs (tester, 2026-12-12: "Cruz-11"
+/// looked different every call, since "mixed" models pick a face and clothes per spawn).
+fn keep_crew_looks(g: &Game<'_>, st: &mut ModState, now: u64) {
+    let mut crew: Vec<(u32, ScriptHandle)> = st.backup_members.iter().map(|b| (b.soldier_id, b.handle)).collect();
+    if let Some(sc) = &st.lead_scene {
+        crew.extend(sc.crew.iter().copied());
+    }
+    let live: Vec<ScriptHandle> = crew.iter().map(|c| c.1).collect();
+    st.looks_done.retain(|h| live.contains(h));
+    st.looks_dressing.retain(|d| live.contains(&d.0));
+    let mut recorded = false;
+    for (sid, h) in crew {
+        if st.looks_done.contains(&h) {
+            continue;
+        }
+        let Some(p) = g.ped_from_handle(h).filter(|p| is_ped_living(p)) else { continue };
+        let Some(idx) = soldier_index(st, sid) else { continue };
+        let wears = capture_look(g, &p);
+        if wears.is_empty() {
+            continue;
+        }
+        let model = p.model().map(|m| m.hash()).unwrap_or(0);
+        let sol = &mut st.soldiers[idx];
+        if sol.look.is_empty() || (model != 0 && model != sol.model_hash) {
+            viper::log!("crime-syndicate: look of {} recorded: model {:#x}, {} items", sol.codename, model, wears.len());
+            if model != 0 {
+                sol.model_hash = model;
+            }
+            sol.look = wears;
+            st.looks_done.push(h);
+            recorded = true;
+            continue;
+        }
+        if wears == sol.look {
+            viper::log!("crime-syndicate: {} wears their look ({} items, model {:#x})", sol.codename, wears.len(), model);
+            st.looks_done.push(h);
+            continue;
+        }
+        let (since, tries) = st.looks_dressing.iter().find(|d| d.0 == h).map_or((0, 0), |d| (d.1, d.2));
+        if since != 0 && now.saturating_sub(since) < LOOK_RETRY_MS {
+            continue;
+        }
+        if tries >= LOOK_TRIES {
+            viper::log!("crime-syndicate: {} could not be dressed in their look ({} tries)", sol.codename, tries);
+            st.looks_done.push(h);
+            continue;
+        }
+        let differ = wears.iter().filter(|i| !sol.look.contains(i)).count();
+        viper::log!("crime-syndicate: {} spawned wearing {differ} of {} items not theirs: dressing (try {})", sol.codename, wears.len(), tries + 1);
+        let look = sol.look.clone();
+        let name = sol.codename.clone();
+        st.looks_dressing.retain(|d| d.0 != h);
+        st.looks_dressing.push((h, now, tries + 1));
+        let r = viper::appearance::Outfit::new(g).and_then(|o| {
+            let added = look.iter().try_for_each(|it| o.add(g, *it));
+            let r = added.and_then(|_| o.apply(g, &p, move |_, r| {
+                viper::log!("crime-syndicate: {name} dressed in their look: {r:?}");
+                Ok(())
+            }));
+            o.release(g);
+            r
+        });
+        if let Err(e) = r {
+            viper::log!("crime-syndicate: dressing {} failed: {e:?}", st.soldiers[idx].codename);
+        }
+    }
+    if recorded {
+        save_store(g, st);
+    }
+}
+
+/// v0.3.15: the crew's group (the player's), the player's own and the partner's (Lucia, the
+/// secondary player ped) are companions both ways, so followers never treat Lucia as a stranger
+/// (tester, 2026-12-12: the "suspicious" marker and an insult). Done again when a group changes.
+fn befriend_partner(g: &Game<'_>, st: &mut ModState) {
+    let mut groups = vec![RelationshipGroup::PLAYER.hash()];
+    let me = g.player().ok();
+    let partner = secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h));
+    let found = [me.as_ref().and_then(|m| natives::group_of(g, m)), partner.as_ref().and_then(|p| natives::group_of(g, p))];
+    for grp in found.into_iter().flatten() {
+        {
+            if grp != 0 && !groups.contains(&grp) {
+                groups.push(grp);
+            }
+        }
+    }
+    if groups == st.friendly_groups {
+        return;
+    }
+    let mut ok = 0;
+    for &a in &groups {
+        for &b in &groups {
+            if g.set_relationship(RelationshipGroup::from_hash(a), RelationshipGroup::from_hash(b), Relationship::Companion).is_ok() {
+                ok += 1;
+            }
+        }
+    }
+    viper::log!("crime-syndicate: groups {:x?} are companions both ways ({ok} relationships set)", groups);
+    st.friendly_groups = groups;
+}
+
+/// v0.3.15: each follower's soldier, model, look, group, tasks and distance to the boss (tests).
+fn log_crew(g: &Game<'_>, st: &ModState) {
+    let me = g.player().ok();
+    let me_pos = me.as_ref().and_then(|m| m.position().ok());
+    let partner = secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h));
+    viper::log!(
+        "crime-syndicate: crew {} follower(s), wanted {:?}, boss grp {:?}, partner grp {:?}",
+        st.backup_members.len(),
+        me.as_ref().map(|m| m.wanted_level()),
+        me.as_ref().and_then(|m| natives::group_of(g, m)).map(|x| format!("{x:#x}")),
+        partner.as_ref().and_then(|p| natives::group_of(g, p)).map(|x| format!("{x:#x}"))
+    );
+    for b in &st.backup_members {
+        let name = st.soldiers.iter().find(|s| s.id == b.soldier_id).map_or("?", |s| s.codename.as_str());
+        let Some(p) = g.ped_from_handle(b.handle) else {
+            viper::log!("crime-syndicate: crew {name}: ped gone");
+            continue;
+        };
+        let pos = p.position().ok();
+        let dist = match (pos, me_pos) {
+            (Some(a), Some(c)) => a.distance(c),
+            _ => -1.0,
+        };
+        let task = |k: TaskKind| p.task_of(k).map(|t| t.status(g).is_active()).unwrap_or(false);
+        viper::log!(
+            "crime-syndicate: crew {name}: model {:#x} hp {:?} living {} grp {:?} combat {} follow {} flee {} fight {} veh {} dist {:.1} mode {:?} look {}",
+            p.model().map(|m| m.hash()).unwrap_or(0),
+            p.health().ok(),
+            is_ped_living(&p),
+            natives::group_of(g, &p).map(|x| format!("{x:#x}")),
+            natives::in_combat(g, &p, None),
+            task(TaskKind::FOLLOW),
+            task(TaskKind::FLEE),
+            task(TaskKind::FIGHT),
+            p.vehicle().ok().flatten().is_some(),
+            dist,
+            b.mode,
+            capture_look(g, &p).len()
+        );
+    }
+}
+
 /// Calls backup (see [`action_call_street_backup`]); while models stream in it tries again from a
 /// timer, so a menu row behaves like the hotkey.
 fn call_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: Option<u32>) -> Result<()> {
@@ -3114,43 +3337,29 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
     let mut spawned_count = 0usize;
     let offsets: [(f32, f32); 3] = [(2.2, -2.0), (-2.2, -2.0), (0.0, -3.4)];
 
-    // Their own faces first: give them a few seconds to stream in (the action is tried again
-    // meanwhile), then gang and street-criminal models stand in. Never guards or cops.
-    let now = g.now_ms();
-    let wait_since = *st.backup_wait_since_ms.get_or_insert(now);
-    let still_waiting = now.saturating_sub(wait_since) < BACKUP_OWN_MODEL_WAIT_MS;
-    if still_waiting {
-        let mut missing = false;
-        for (_, model_hash) in &candidates {
-            if *model_hash != 0 && !is_leo_or_security_model(*model_hash) {
-                missing |= !matches!(g.request_model(Model::from_hash(*model_hash)), Ok(true));
-            }
-        }
-        if missing {
-            return Err(viper::Error::ModelStreaming);
+    // Their own models, all streamed in before anyone spawns (the action is tried again
+    // meanwhile). v0.3.15: no stand-in after a few seconds any more: that gave the same soldier
+    // another face on a slow call.
+    let mut missing = false;
+    for (_, model_hash) in &candidates {
+        if *model_hash != 0 && !is_leo_or_security_model(*model_hash) {
+            missing |= !matches!(g.request_model(Model::from_hash(*model_hash)), Ok(true));
         }
     }
-    st.backup_wait_since_ms = None;
+    if missing {
+        return Err(viper::Error::ModelStreaming);
+    }
 
-    let mut adopted = false;
     for (i, (sid, model_hash)) in candidates.into_iter().enumerate() {
         let (ox, oy) = offsets[(st.street_backup_count() + i) % offsets.len()];
         let sx = me_pos.x + ox;
         let sy = me_pos.y + oy;
         let sz = resolve_ground_z(g, sx, sy, me_pos.z);
         let at = Vec3::new(sx, sy, sz);
+        // v0.3.15: always their own model; `keep_crew_looks` records a stand-in (and the look)
+        // as theirs once the ped is dressed.
         let model = pick_gang_model(g, model_hash, sid as usize);
         viper::log!("crime-syndicate: backup {} as model {:#x}", sid, model.hash());
-        // v0.3.12: a soldier with no usable look of their own keeps the stand-in for good (saved),
-        // so they look the same every time they are called.
-        let own_usable = model_hash != 0 && !is_leo_or_security_model(model_hash);
-        if !own_usable && model.hash() != model_hash {
-            if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == sid) {
-                viper::log!("crime-syndicate: soldier {} keeps model {:#x} from now on", s.codename, model.hash());
-                s.model_hash = model.hash();
-                adopted = true;
-            }
-        }
         let spawned = g.spawn_ped(model, at, me_heading);
         match spawned {
             Ok(ped) => {
@@ -3165,9 +3374,6 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
         }
     }
 
-    if adopted {
-        save_store(g, &st);
-    }
     if spawned_count == 0 {
         return g.notify("Could not call backup right now. Try again on open ground.");
     }
@@ -3281,10 +3487,6 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
                 b.last_order_ms = 0;
             }
             if in_boss_car {
-                if !b.calm {
-                    natives::keep_calm(g, &p);
-                    b.calm = true;
-                }
                 continue;
             }
             let Some(seat) = (!free_seats.is_empty()).then(|| free_seats.remove(0)) else {
@@ -3334,10 +3536,6 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
             if boss_out_ms < FOLLOWER_EXIT_AFTER_MS {
                 continue;
             }
-            if b.calm {
-                natives::stop_calm(g, &p);
-                b.calm = false;
-            }
             let leaving = p
                 .task_of(TaskKind::LEAVE_VEHICLE)
                 .map(|t| t.status(g).is_active())
@@ -3371,6 +3569,18 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
             continue;
         }
 
+        // v0.3.15: a fight never takes a follower away from the boss (one chased cops 76 m off
+        // and took a car in a 3-star test): beyond `FIGHT_LEASH_M` they come back.
+        if fighting && dist > FIGHT_LEASH_M {
+            if b.mode != FollowMode::Following || may_order {
+                let (ox, oy) = follow_offset(b.slot);
+                if p.follow(&me.entity(), Vec3::new(ox, oy, 0.0), Gait::Run, None).is_ok() {
+                    b.mode = FollowMode::Following;
+                    b.last_order_ms = now;
+                }
+            }
+            continue;
+        }
         if fighting {
             // Go for whoever is attacking the boss (nearest first); with nobody in sight, fight
             // anyone hostile around them. Re-tasked whenever the soldier is not fighting.
@@ -3529,6 +3739,7 @@ fn dismiss_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: Opti
             if delete_peds {
                 let _ = ped.entity().delete();
             } else if is_ped_living(&ped) {
+                natives::stop_calm(g, &ped);
                 let _ = ped.clear_tasks();
                 let _ = ped.wander();
             }
@@ -3659,6 +3870,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
                     driving: p.driving,
                     cut_pct: p.cut_pct,
                     model_hash: p.model_hash,
+                    look: Vec::new(),
                     missions_done: 0,
                     status: SoldierStatus::Available,
                 });
@@ -3795,6 +4007,8 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         release_lead_escort(g, &mut st, None);
         drive_followers(g, &mut st, now);
         keep_crew_loyal(g, &st);
+        keep_crew_looks(g, &mut st, now);
+        befriend_partner(g, &mut st);
     }
 
     // 4. The Digest notification.
@@ -3900,22 +4114,34 @@ fn action_collect_safe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()
     if st.safe == 0 {
         return g.notify("The Syndicate Safe is empty.");
     }
-    // v0.3.12: the whole Safe goes into your bank account (BuckMe), which has no $20,000 cap;
-    // only when the bank refuses it, what fits goes to the wallet as before.
-    let amount = st.safe.min(i64::MAX as u64) as i64;
+    // v0.3.12: the Safe goes into your bank account (BuckMe), which has no $20,000 cap; only when
+    // the bank refuses it, what fits goes to the wallet as before. v0.3.15: at most what BuckMe
+    // takes in one deposit ($100,000); the rest stays in the Safe for the next collection.
+    let amount = bank::capped_deposit(st.safe);
     let before = me.wallet().map(|w| w.bank).ok();
     match bank::active_inventory().ok_or(viper::Error::NotFound).and_then(|inv| bank::add_currency_to_bank(inv.inv, amount)) {
         Ok(added) if added > 0 => {
             st.safe -= added as u64;
             let left = st.safe;
-            viper::log!("crime-syndicate: safe -> bank {added} (bank before {before:?}), {left} left");
+            viper::log!("crime-syndicate: safe -> bank {added} of {amount} (bank before {before:?}), {left} left");
+            // The deposit is a queued transaction: read the bank back once it went through.
+            g.after(2_000, move |g| {
+                let after = g.player().and_then(|p| p.wallet()).map(|w| w.bank).ok();
+                let slots = bank::active_inventory().map(|inv| bank::read_bank_balance(inv.inv));
+                viper::log!("crime-syndicate: safe -> bank: bank now {after:?} (slots {slots:?}), was {before:?}");
+                Ok(())
+            });
             st.push_log(format!("[SAFE] {} to your bank account (left {})", fmt_money(added as u64), fmt_money(left)));
             save_store(g, &st);
             drop(st);
             return g.notify(&format!(
                 "Moved {} from the Syndicate Safe to your bank account{}.",
                 fmt_money(added as u64),
-                if left > 0 { format!(" ({} left)", fmt_money(left)) } else { String::new() }
+                if left > 0 {
+                    format!(" ({} left in the Safe: BuckMe takes {} per deposit, collect again)", fmt_money(left), fmt_money(bank::BANK_DEPOSIT_CAP as u64))
+                } else {
+                    String::new()
+                }
             ));
         }
         r => viper::log!("crime-syndicate: SAFE -> BANK FALLBACK: the bank refused the deposit ({r:?}); paying what fits into the wallet instead"),
@@ -4211,6 +4437,7 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     driving: p.driving,
                     cut_pct: p.cut_pct,
                     model_hash: p.model_hash,
+                    look: Vec::new(),
                     missions_done: 0,
                     status: SoldierStatus::Available,
                 });
@@ -5332,6 +5559,19 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             (Some("skip"), _, _) => action_skip_trip(g, state),
             (Some("wheel"), _, _) => action_take_wheel(g, state),
             (Some("backup"), _, _) => call_backup(g, state, None),
+            // v0.3.15: `sol <id>` calls one soldier (the Roster's Call row), `crew` logs every
+            // follower (model, outfit, group, task, distance), `roster` the saved crew.
+            (Some("sol"), Some(id), _) => call_backup(g, state, id.parse().ok()),
+            (Some("crew"), _, _) => {
+                log_crew(g, &state.borrow());
+                Ok(())
+            }
+            (Some("roster"), _, _) => {
+                for s in &state.borrow().soldiers {
+                    viper::log!("crime-syndicate: roster {} {} model {:#x} look {:?} {:?}", s.id, s.codename, s.model_hash, s.look, s.status);
+                }
+                Ok(())
+            }
             (Some("dismiss"), _, _) => {
                 let n = dismiss_street_backup(g, state, None, false);
                 g.notify(&format!("Sent {n} soldier(s) home."))
@@ -5489,6 +5729,18 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 viper::log!("crime-syndicate: bank test {n}: {r:?}");
                 Ok(())
             }
+            // v0.3.15: `slots` logs each bank slot's balance and the cash limit table.
+            (Some("slots"), _, _) => {
+                if let Some(inv) = bank::active_inventory() {
+                    let per: Vec<(u32, i64)> = [bank::SLOT_BANK_PRIMARY, bank::SLOT_BANK_SECONDARY, bank::SLOT_BANK_ALT, bank::SLOT_BANK_ALT2, bank::SLOT_WALLET_CASH, bank::SLOT_STASH_CASH]
+                        .iter()
+                        .map(|s| (*s, bank::read_slot_balance(inv.inv, *s)))
+                        .collect();
+                    viper::log!("crime-syndicate: slots unified={} {:x?} wallet {:?}", bank::is_unified_currency(inv.inv), per, g.player().and_then(|p| p.wallet()));
+                }
+                viper::log!("crime-syndicate: cash limits {:x?}", bank::cash_limits());
+                Ok(())
+            }
             (Some("money"), _, _) => {
                 let w = g.player().and_then(|p| p.wallet());
                 viper::log!("crime-syndicate: money {w:?} safe {}", state.borrow().safe);
@@ -5546,10 +5798,97 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 state.borrow_mut().rep = n.parse().unwrap_or(0);
                 Ok(())
             }
+            // v0.3.15 tests: `wp x y` sets the waypoint (logged); `bail` starts the helicopter bail-out of
+            // the ride the boss is in; `roofscan [r]` logs raised flat spots (roofs) around the
+            // boss; `dstate` logs each delivery's stage, vehicle health and who sits where.
+            (Some("wp"), Some(x), Some(y)) => {
+                if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
+                    let r = g.set_waypoint(Vec3::new(x, y, 0.0));
+                    viper::log!("crime-syndicate: waypoint set to ({x:.0}, {y:.0}): {r:?}");
+                }
+                Ok(())
+            }
+            (Some("bail"), _, _) => {
+                let mine = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
+                let mut st = state.borrow_mut();
+                let now = g.now_ms();
+                for d in st.deliveries.iter_mut() {
+                    if d.vehicle.and_then(|h| g.vehicle_from_handle(h)).map(|v| v.address()) == mine {
+                        d.bail = Bail::Climbing;
+                        d.bail_ms = now;
+                        d.last_order_ms = 0;
+                        viper::log!("crime-syndicate: quicktest: bail-out started");
+                    }
+                }
+                Ok(())
+            }
+            (Some("roofscan"), r, _) => {
+                let r = r.and_then(|v| v.parse::<f32>().ok()).unwrap_or(150.0);
+                if let Ok(mp) = g.player().and_then(|p| p.position()) {
+                    let mut n = 0;
+                    let mut y = -r;
+                    while y <= r && n < 25 {
+                        let mut x = -r;
+                        while x <= r && n < 25 {
+                            let (px, py) = (mp.x + x, mp.y + y);
+                            if let (Some(t), Some(z)) = (Some(mp.z.min(10.0)), engine::ground_z(Vec3::new(px, py, mp.z + 250.0))) {
+                                let flat = [(6.0f32, 0.0f32), (-6.0, 0.0), (0.0, 6.0), (0.0, -6.0)]
+                                    .iter()
+                                    .all(|(dx, dy)| engine::ground_z(Vec3::new(px + dx, py + dy, mp.z + 250.0)).is_some_and(|q| (q - z).abs() < 0.6));
+                                if z - t > 20.0 && flat {
+                                    viper::log!("crime-syndicate: roofscan raised flat spot ({px:.0}, {py:.0}, {z:.1}) {:.0} m over the boss's street", z - t);
+                                    n += 1;
+                                }
+                            }
+                            x += 12.0;
+                        }
+                        y += 12.0;
+                    }
+                    viper::log!("crime-syndicate: roofscan done: {n} spot(s)");
+                }
+                Ok(())
+            }
+            // `npcchute`: the nearest stranger gets a parachute, goes 200 m up and is told to skydive
+            // (does a crew member's bail-out jump open a chute?).
+            (Some("npcchute"), _, _) => {
+                let Ok(me) = g.player() else { return };
+                let Ok(mp) = me.position() else { return };
+                if let Some(p) = g.peds_near(mp, 60.0).into_iter().find(|p| p.address() != me.address() && is_ped_living(p) && p.vehicle().ok().flatten().is_none()) {
+                    let item = viper::items::Item::from_hash(0x0287_4CE7);
+                    let given = p.give_item(item, 1);
+                    let up = Vec3::new(mp.x + 10.0, mp.y, mp.z + 200.0);
+                    let tp = p.teleport(up);
+                    let dive = natives::sky_dive(g, &p);
+                    viper::log!("crime-syndicate: npcchute {:#x}: parachute {given:?}, up {tp:?}, skydive {dive:?}", p.address());
+                }
+                Ok(())
+            }
+            (Some("dstate"), _, _) => {
+                let st = state.borrow();
+                for d in &st.deliveries {
+                    let v = d.vehicle.and_then(|h| g.vehicle_from_handle(h));
+                    let occ: Vec<(Seat, usize)> = v.as_ref().and_then(|v| v.occupants().ok()).unwrap_or_default().into_iter().map(|(s, p)| (s, p.address())).collect();
+                    viper::log!(
+                        "crime-syndicate: dstate {} {:?} bail {:?} goal {:?} veh {:?} pos {:?} health {:?} veh health {:?} dirt {:?} occupants {:?} driver {:?}",
+                        GARAGE[d.item].label,
+                        d.stage,
+                        d.bail,
+                        d.goal,
+                        v.as_ref().map(|v| v.address()),
+                        v.as_ref().and_then(|v| v.position().ok()),
+                        v.as_ref().and_then(|v| v.entity().health().ok()),
+                        v.as_ref().and_then(|v| v.health().ok()),
+                        v.as_ref().and_then(|v| v.dirt().ok()),
+                        occ,
+                        d.driver.and_then(|h| g.ped_from_handle(h)).map(|p| p.address())
+                    );
+                }
+                Ok(())
+            }
             (Some("padread"), _, _) => {
                 let dev = viper_rt::pad::read_game_devices();
                 let xi = viper_rt::pad::read_game_pad(viper_rt::sys::now_ms());
-                viper::log!("crime-syndicate: padread devices {dev:?} xinput+bus {xi:?}");
+                viper::log!("crime-syndicate: padread devices {dev:?} xinput+bus {xi:?}, latch thread readings {}", padlatch::reads());
                 Ok(())
             }
             // `pad <bits hex> [ms]`: holds XInput-style buttons in this mod's pad reading (test).
@@ -5580,10 +5919,6 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             (Some("wanted"), Some(n), _) => match g.player() {
                 Ok(me) => me.set_wanted_level(n.parse().unwrap_or(0)),
                 Err(e) => Err(e),
-            },
-            (Some("wp"), Some(x), Some(y)) => match (x.parse::<f32>(), y.parse::<f32>()) {
-                (Ok(x), Ok(y)) => g.set_waypoint(Vec3::new(x, y, 0.0)),
-                _ => Ok(()),
             },
             _ => {
                 viper::log!("crime-syndicate: quicktest: unknown line");
@@ -5876,6 +6211,7 @@ fn register(m: &mut Mod) {
                 keep_crew_loyal(g, &prompt_st.borrow());
                 Ok(viper::Flow::Continue)
             });
+            padlatch::start();
             let pad_st = Rc::clone(&st);
             g.every(50, move |g| {
                 favours::poll_pad(g, &pad_st);
@@ -5911,6 +6247,7 @@ fn register(m: &mut Mod) {
     {
         let st = Rc::clone(&state);
         m.on_unload(move |g| {
+            padlatch::stop();
             if let Some(id) = st.borrow_mut().tick_task.take() {
                 g.cancel(id);
             }
@@ -5978,6 +6315,7 @@ mod tests {
             driving,
             cut_pct,
             model_hash: 0x1234_5678,
+            look: Vec::new(),
             missions_done: 0,
             status: SoldierStatus::Available,
         }
@@ -6446,6 +6784,24 @@ mod tests {
         assert_eq!(mdec[0].ready_at_min, 1234);
         // v0.1 manager rows (5 fields) still load.
         assert_eq!(decode_managers("7|Mgr X|12|2|3")[0].ready_at_min, 0);
+    }
+
+    #[test]
+    fn soldier_looks_survive_the_store() {
+        let mut s = sample_soldier(3, 5, 5, 5, 10);
+        s.look = vec![Look { hash: 0x3036_A66C, variant: 0x44E1_A690 }, Look { hash: 7, variant: 0 }];
+        let dec = decode_soldiers(&encode_soldiers(&[s.clone()]));
+        assert_eq!(dec[0].look, s.look);
+        assert_eq!(dec[0].model_hash, s.model_hash);
+        // Rows saved before v0.3.15 (11 fields) load without a look.
+        assert!(decode_soldiers("4|Cruz-11|0|5|5|5|15|724abb11bf7f968f|2|0|0")[0].look.is_empty());
+    }
+
+    #[test]
+    fn safe_deposits_stay_under_the_bank_cap() {
+        assert_eq!(bank::capped_deposit(250_000), 100_000);
+        assert_eq!(bank::capped_deposit(100_000), 100_000);
+        assert_eq!(bank::capped_deposit(42_000), 42_000);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 const MAX_BANK_AMOUNT: i64 = 2_000_000_000;
 use core::ptr;
 use viper::commands::Args;
+use alloc::vec::Vec;
 use viper::{Error, Game, Result};
 
 // Currency item definition hash: joaat("CURRENCY_CASH")
@@ -260,6 +261,32 @@ fn wallet_cap_slot() -> Option<usize> {
     }
 }
 
+/// v0.3.15: every `(location key, cap)` entry of `CURRENCY_CASH`'s limit table (diagnostics).
+pub fn cash_limits() -> Vec<(u32, i64)> {
+    let mut out = Vec::new();
+    unsafe {
+        let registry = ptr::read_unaligned(addr(RVA_ITEMDEF_REGISTRY) as *const usize);
+        if !plausible(registry) {
+            return out;
+        }
+        let find: extern "C" fn(usize, u32) -> usize = core::mem::transmute(addr(RVA_ITEMDEF_FIND));
+        let rec = find(registry, CURRENCY_CASH);
+        if !plausible(rec) || ptr::read_unaligned((rec + ITEMDEF_REC_HASH) as *const u32) != CURRENCY_CASH {
+            return out;
+        }
+        let table = ptr::read_unaligned((rec + ITEMDEF_REC_LIMITS) as *const usize);
+        let n = ptr::read_unaligned((rec + ITEMDEF_REC_LIMIT_COUNT) as *const u16) as usize;
+        if !plausible(table) || n > 256 {
+            return out;
+        }
+        for i in 0..n {
+            let e = table + i * ITEMDEF_LIMIT_STRIDE;
+            out.push((ptr::read_unaligned((e + ITEMDEF_LIMIT_KEY) as *const u32), ptr::read_unaligned(e as *const i64)));
+        }
+    }
+    out
+}
+
 /// The wallet cap the game applies now (`None` if the item data isn't loaded or doesn't match).
 pub fn wallet_cap() -> Option<i64> {
     wallet_cap_slot().map(|e| unsafe { ptr::read_unaligned(e as *const i64) })
@@ -472,44 +499,42 @@ pub fn add_currency_to_slot(inv: usize, slot_hash: u32, amount: i64) -> Result<i
     }
 }
 
-/// Deposits `amount` of `CURRENCY_CASH` into the protagonist's bank account, trying all
-/// verified bank slots in order (or `SLOT_WALLET_CASH` when unified currency mode is active).
+/// v0.3.15: the most BuckMe takes in one deposit. Anything over it became a "pending
+/// transaction" from "unknown" that never cleared (tester, 2026-12-12). `CURRENCY_CASH`'s limit
+/// table holds 100000 under two location keys (0x3F3827B5, 0xDB7E8E1C) next to the wallet's 20000
+/// (`WALLET_LIMIT_KEY`), read live 2026-12-12.
+pub const BANK_DEPOSIT_CAP: i64 = 100_000;
+
+/// What one deposit of the `owed` amount puts in the bank: at most [`BANK_DEPOSIT_CAP`].
+pub fn capped_deposit(owed: u64) -> i64 {
+    owed.min(BANK_DEPOSIT_CAP as u64) as i64
+}
+
+/// Deposits up to [`BANK_DEPOSIT_CAP`] of `CURRENCY_CASH` into the protagonist's bank account, in
+/// the first verified bank slot that takes it (or `SLOT_WALLET_CASH` when unified currency mode
+/// is active). v0.3.15: one slot only, never a remainder spread over the other slots.
 pub fn add_currency_to_bank(inv: usize, amount: i64) -> Result<i64> {
     if amount <= 0 {
         return Err(Error::InvalidArgument("amount must be > 0"));
     }
+    let amount = amount.min(BANK_DEPOSIT_CAP);
     if is_unified_currency(inv) {
         return add_currency_to_slot(inv, SLOT_WALLET_CASH, amount);
     }
-    let mut remaining = amount;
-    let mut added: i64 = 0;
     let mut last_err = Error::Refused("slot refused currency deposit");
     for &slot in &BANK_SLOTS {
-        if remaining <= 0 {
-            break;
-        }
-        match add_currency_to_slot(inv, slot, remaining) {
+        match add_currency_to_slot(inv, slot, amount) {
             Ok(n) if n > 0 => {
-                added = added.saturating_add(n);
-                remaining = remaining.saturating_sub(n);
                 if slot != SLOT_BANK_PRIMARY {
-                    viper::log!(
-                        "crime-syndicate bank: bank deposit fell back to slot 0x{:08X} (+{})",
-                        slot, n
-                    );
+                    viper::log!("crime-syndicate bank: bank deposit went to slot 0x{:08X} (+{})", slot, n);
                 }
+                return Ok(n);
             }
             Ok(_) => {}
-            Err(e) => {
-                last_err = e;
-            }
+            Err(e) => last_err = e,
         }
     }
-    if added > 0 {
-        Ok(added)
-    } else {
-        Err(last_err)
-    }
+    Err(last_err)
 }
 
 /// Queues an inventory transaction removing up to `amount` of `CURRENCY_CASH` from `slot_hash`.

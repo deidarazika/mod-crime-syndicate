@@ -404,7 +404,7 @@ impl FavourKind {
     fn thanks(self) -> &'static [&'static str] {
         match self {
             Self::Recruit => &["He won't let you down, boss.", "I'll tell him tonight. Thanks, boss."],
-            Self::Surgery => &["You're a good man, boss. Ma will light a candle for you.", "I won't forget this, boss."],
+            Self::Surgery => &["You're good people, boss. Ma will light a candle for you.", "I won't forget this, boss."],
             _ => &["Thank you, boss. Really.", "I won't forget this, boss.", "Family won't forget this, boss."],
         }
     }
@@ -545,12 +545,19 @@ pub(crate) fn poll_pad(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         let st = state.borrow();
         (st.favour_prompt_up, st.chat_offer.is_some_and(|(_, until)| until > g.now_ms()) && st.chat_asks_left > 0)
     };
+    // v0.3.15: presses the latch thread saw between ticks (a tap shorter than the gap between two
+    // ticks was lost), plus what this tick sees go down.
+    let latched = crate::padlatch::take(viper_rt::pad::BTN_DPAD_RIGHT | viper_rt::pad::BTN_DPAD_LEFT | viper_rt::pad::BTN_DPAD_DOWN).unwrap_or(0);
     let buttons = if up || chat { viper_rt::pad::read_game_devices().map_or(0, |p| p.buttons) } else { 0 };
     let pressed = {
         let mut st = state.borrow_mut();
         let was = st.favour_pad_held;
         st.favour_pad_held = buttons;
-        buttons & !was
+        if up || chat {
+            (buttons & !was) | latched
+        } else {
+            0
+        }
     };
     if chat && pressed & viper_rt::pad::BTN_DPAD_DOWN != 0 {
         viper::log!("crime-syndicate: ride: D-pad down (game pad device)");
@@ -574,13 +581,14 @@ pub(crate) fn ask_driver(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
     let now = g.now_ms();
     let riding = st.chat_offer.is_some_and(|(_, until)| until > now);
     // Two readers of one press (the prompt's and the game pad devices'): counted once.
-    if !riding || st.chat_asks_left == 0 || now.saturating_sub(st.chat_asked_ms) < 800 {
+    if !riding || st.chat_asks_left == 0 || st.talk.chat_now || now.saturating_sub(st.chat_asked_ms) < 800 {
         return Ok(());
     }
     st.chat_asked_ms = now;
-    st.chat_asks_left -= 1;
+    // v0.3.15: counted when the driver's line is out (the ride's tick), not at the press.
     st.talk.chat_now = true;
     viper::log!("crime-syndicate: the boss asks the driver to talk ({} left this trip)", st.chat_asks_left);
+    boss_line(g, &mut st, BossMoment::AskNews);
     Ok(())
 }
 
@@ -601,6 +609,28 @@ pub(crate) fn tick_open(g: &Game<'_>, st: &mut ModState, now: u64) {
     add_morale(st, delta);
     st.push_log(format!("[REQUEST] No answer to {} ({}): morale {} ({delta:+})", f.asker, f.kind.summary(), st.morale));
     let _ = g.notify(&format!("You never answered {} ({}). Crew morale {} ({delta:+}).", f.asker, f.kind.summary(), st.morale));
+}
+
+pub(crate) use crate::boss::BossMoment;
+
+/// v0.3.15: the boss (Jason or Lucia) says a line for `m`.
+pub(crate) fn boss_line(g: &Game<'_>, st: &mut ModState, m: BossMoment) -> bool {
+    let on = st.speech;
+    let seed = g.now_ms();
+    crate::boss::say(g, &mut st.talk, on, m, seed)
+}
+
+/// v0.3.15: the crew member's reaction comes a moment after the boss's answer (both bubbles at once
+/// were hard to read).
+const REPLY_AFTER_MS: u64 = 1_800;
+
+fn reply_later(g: &Game<'_>, state: &Rc<RefCell<ModState>>, f: Favour, yes: bool) {
+    let st = Rc::clone(state);
+    g.after(REPLY_AFTER_MS, move |g| {
+        let lines = if yes { f.kind.thanks() } else { f.kind.hurt() };
+        say_back(g, &mut st.borrow_mut(), &f, lines);
+        Ok(())
+    });
 }
 
 fn say_back(g: &Game<'_>, st: &mut ModState, f: &Favour, lines: &[&'static str]) {
@@ -666,6 +696,7 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
                 driving: p.driving,
                 cut_pct: p.cut_pct,
                 model_hash: p.model_hash,
+                look: Vec::new(),
                 missions_done: 0,
                 status: SoldierStatus::Available,
             });
@@ -683,14 +714,15 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
         }
         k => {
             st.push_log(format!("[REQUEST] Paid {} for {}: {}", fmt_money(f.cost as u64), f.asker, k.summary()));
-            format!("You paid {} for {}: {}.", fmt_money(f.cost as u64), f.asker, k.summary())
+            format!("Paid {} ({}).", fmt_money(f.cost as u64), k.summary())
         }
     };
-    msg.push_str(&format!(" Crew morale {} ({up:+}).", st.morale));
+    msg.push_str(&format!(" Morale {} ({up:+}).", st.morale));
     viper::log!("crime-syndicate: request {:?} answered yes: {msg}", f.kind);
-    say_back(g, &mut st, &f, f.kind.thanks());
+    boss_line(g, &mut st, BossMoment::Yes(f.kind));
     save_store(g, &st);
     drop(st);
+    reply_later(g, state, f.clone(), true);
     g.withdraw_prompt(PROMPT_YES);
     g.withdraw_prompt(PROMPT_NO);
     g.notify(&msg)
@@ -712,11 +744,12 @@ pub(crate) fn answer_no(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<(
     add_morale(&mut st, down);
     let m = st.morale;
     st.push_log(format!("[REQUEST] Said no to {}: {} (morale {m})", f.asker, f.kind.summary()));
-    let msg = format!("You said no to {} ({}). Word gets around: crew morale {} ({down:+}).", f.asker, f.kind.summary(), st.morale);
+    let msg = format!("Said no to {}. Morale {} ({down:+}).", f.asker, st.morale);
     viper::log!("crime-syndicate: request {:?} answered no: {msg}", f.kind);
-    say_back(g, &mut st, &f, f.kind.hurt());
+    boss_line(g, &mut st, BossMoment::No(f.kind));
     save_store(g, &st);
     drop(st);
+    reply_later(g, state, f.clone(), false);
     g.withdraw_prompt(PROMPT_YES);
     g.withdraw_prompt(PROMPT_NO);
     g.notify(&msg)
@@ -797,6 +830,7 @@ mod tests {
                 driving: 1,
                 cut_pct: 10,
                 model_hash: 0,
+                look: Vec::new(),
                 missions_done: 0,
                 status: SoldierStatus::Available,
             });

@@ -48,8 +48,11 @@ const DO_SCREEN_FADE_OUT: u64 = 0;
 const DO_SCREEN_FADE_IN: u64 = 0;
 
 /// The driving flags for a calm driver on the roads: stops for cars, peds and lights, keeps to
-/// its lane and the road network.
-pub(crate) const ROAD_DRIVING: u32 = 0x0010_4083;
+/// its lane and the road network. v0.3.15: also steers around stationary cars (0x8) and objects
+/// (0x20) and changes lanes around obstructions (0x80000): cars arrived scratched.
+pub(crate) const ROAD_DRIVING: u32 = 0x0010_4083 | 0x8 | 0x20 | 0x8_0000;
+/// v0.3.15: a boat keeps 0.3.14's flags and swerves around other vehicles (0x4).
+pub(crate) const BOAT_DRIVING: u32 = 0x0010_4083 | 0x4;
 /// The boat mission "go to the coordinate".
 const BOAT_MISSION_GOTO: i32 = 4;
 
@@ -102,7 +105,7 @@ pub(crate) fn boat_to(g: &Game<'_>, drv: &Ped<'_>, boat: &Vehicle<'_>, at: Vec3,
         .vec3(at)
         .i32(BOAT_MISSION_GOTO)
         .f32(speed)
-        .u32(ROAD_DRIVING)
+        .u32(BOAT_DRIVING)
         .f32(reached)
         .i32(0);
     call(g, TASK_BOAT_MISSION, &a, 0).map(|_| ())
@@ -133,6 +136,35 @@ pub(crate) fn heli_to(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec
         .vec3(Vec3::new(0.0, 0.0, 0.0))
         .vec3(Vec3::new(0.0, 0.0, 0.0));
     call(g, TASK_HELI_MISSION, &a, 0).map(|_| ())
+}
+
+/// v0.3.15: the pilot flies to `at` and holds there (no landing): `at.z` is the height.
+pub(crate) fn heli_fly(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec3, speed: f32) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(pilot.handle().ok()?)
+        .handle(heli.handle().ok()?)
+        .handle(ScriptHandle::NONE)
+        .handle(ScriptHandle::NONE)
+        .vec3(at)
+        .i32(HELI_GOTO)
+        .f32(speed)
+        .f32(4.0)
+        .f32(-1.0)
+        .i32(-1)
+        .f32(-1.0)
+        .i32(0)
+        .vec3(Vec3::new(0.0, 0.0, 0.0))
+        .vec3(Vec3::new(0.0, 0.0, 0.0));
+    call(g, TASK_HELI_MISSION, &a, 0).map(|_| ())
+}
+
+/// v0.3.15: TASK_SKY_DIVE (ped, bool): a ped in the air skydives (and opens a parachute it has).
+/// `None`: the game has no such command.
+const TASK_SKY_DIVE: u64 = 0x6017_36CF_E536_B0A0;
+pub(crate) fn sky_dive(g: &Game<'_>, p: &Ped<'_>) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(p.handle().ok()?).bool(false);
+    call(g, TASK_SKY_DIVE, &a, 0).map(|_| ())
 }
 
 /// Sets the vehicle down on its wheels on the ground below it. `None`: no such command.

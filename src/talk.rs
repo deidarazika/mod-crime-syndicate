@@ -56,6 +56,10 @@ pub(crate) struct Talk {
     ride_told: Vec<u16>,
     /// v0.3.12: the boss asked the driver to talk (the next chat comes now).
     pub(crate) chat_now: bool,
+    /// v0.3.15: the boss's ask got a line out (the ride counts it as one of its asks). An ask
+    /// whose line the speech queue refused is not counted (deidara zika: "no bubble, yet one ask
+    /// gone").
+    pub(crate) asked_said: bool,
     /// The last job's result for the chat: Some(true) a win, Some(false) a loss (losses: KIA).
     pub(crate) last_job: Option<(bool, u32)>,
     /// Lines sent (for the debug check).
@@ -217,6 +221,18 @@ pub(crate) fn driver_trouble(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Optio
 }
 
 /// A ride to the waypoint starts / arrives.
+/// v0.3.15: the bail-out: no safe landing spot, and the moment to jump.
+const PILOT_NO_LANDING: &[&str] = &["No safe landing spots, boss. You'll have to take the short way down.", "Can't put her down here, boss. Short way down it is."];
+const PILOT_JUMP: &[&str] = &["This is it, boss. Time to jump!", "Chutes on. Go, go, go!"];
+
+pub(crate) fn pilot_no_landing(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64) {
+    say_handle(g, talk, on, drv, driver_name(seed), pick(PILOT_NO_LANDING, seed ^ g.now_ms()), Priority::High);
+}
+
+pub(crate) fn pilot_jump(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64) {
+    say_handle(g, talk, on, drv, driver_name(seed), pick(PILOT_JUMP, seed ^ g.now_ms()), Priority::High);
+}
+
 pub(crate) fn driver_taxi(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, arrived: bool) {
     let pool = if arrived { TAXI_ARRIVE } else { TAXI_START };
     say_handle(g, talk, on, drv, driver_name(seed), pick(pool, seed ^ g.now_ms()), Priority::Normal);
@@ -366,7 +382,7 @@ pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scr
         return;
     }
     talk.ride_last_ms = now;
-    talk.chat_now = false;
+    let asked = core::mem::take(&mut talk.chat_now);
     let Some(i) = ride_pick(ctx, talk.last_job, &talk.ride_told, seed ^ now) else { return };
     talk.ride_told.push(i as u16);
     // Remember about two thirds of the pool, so a long session cycles through it all.
@@ -375,7 +391,19 @@ pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scr
         talk.ride_told.remove(0);
     }
     let lines = RIDE_CHAT[i].1;
-    say_ambient(g, talk, drv, driver_name(seed), lines[0]);
+    if asked {
+        // Asked for: said at low priority (an ambient line is dropped when the driver spoke a
+        // moment ago), and counted only once it is out.
+        let said = drv.and_then(|h| g.ped_from_handle(h)).is_some_and(|p| say(g, talk, true, &p, driver_name(seed), lines[0], Priority::Low, Mode::Auto));
+        if !said {
+            viper::log!("crime-syndicate: ask the driver: no line went out (not counted)");
+            talk.ride_told.pop();
+            return;
+        }
+        talk.asked_said = true;
+    } else {
+        say_ambient(g, talk, drv, driver_name(seed), lines[0]);
+    }
     for (k, l) in lines.iter().enumerate().skip(1) {
         // v0.3.12: the rest of a story at low priority: as ambient lines they were dropped ("the
         // ped talked lately": the first line), so stories stopped after their first line.
@@ -418,13 +446,14 @@ pub(crate) fn ride_slot_due(talk: &Talk, seed: u64, ride_started_ms: u64, now: u
 /// the ride's chat slot.
 pub(crate) fn ride_ask(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, lines: Vec<String>, now: u64) {
     talk.ride_last_ms = now;
-    talk.chat_now = false;
+    let asked = core::mem::take(&mut talk.chat_now);
     if !on {
         return;
     }
     let mut it = lines.into_iter();
     if let (Some(first), Some(p)) = (it.next(), drv.and_then(|h| g.ped_from_handle(h))) {
-        say(g, talk, on, &p, driver_name(seed), &first, Priority::Normal, Mode::Auto);
+        let said = say(g, talk, on, &p, driver_name(seed), &first, Priority::Normal, Mode::Auto);
+        talk.asked_said |= asked && said;
     }
     for (k, l) in it.enumerate() {
         talk.ride_queue.push((now + RIDE_STORY_LINE_MS * (k as u64 + 1), l, Priority::Normal));

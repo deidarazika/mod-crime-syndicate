@@ -1,5 +1,44 @@
 # Changelog
 
+## v0.3.15
+
+Ideas & playtesting: deidara zika.
+
+- **One press is enough**: yes (D-pad right), no (D-pad left) and "ask what's new" (D-pad down)
+  answer on a single tap. Mod timers run only a few times a second, so a short tap fell between
+  two reads; a small reader now catches every press. Tapping Triangle / F at a waiting gang
+  vehicle (cars, boats, helicopters) is caught the same way, from a wider area around boats.
+- **Asks only count when the driver answers**: an ask that got no line out is not one of the 3.
+- **Jason and Lucia talk back**: your character answers crew requests in a speech bubble (Jason
+  dry and protective, Lucia quick and warm to her people), then the crew member replies. They
+  also speak up when asking for news, boarding, taking the wheel and at the bail-out.
+- **Shorter notes**: they name only the button of the device you used last (Triangle, Y or F) and
+  drop the filler ("Your helicopter is down. Tap Triangle to ride, hold Triangle to fly.").
+- **Helicopters on roofs and helipads**: called on a roof, the pilot looks for room on that roof
+  (12-34 m from you), comes in high, comes down slowly straight over the spot, hangs just above it
+  and sets down gently.
+- **Safe landings at the waypoint**: the pilot picks clear, loaded ground within 150 m of the
+  waypoint (no trees, walls, props or people under the rotor) instead of the waypoint itself.
+  With nowhere safe: "No safe landing spots, boss. You'll have to take the short way down." The
+  pilot climbs to about 200 m, you get a parachute and jump (hold Triangle / F), and the pilot
+  flies off. Lucia and the crew can't jump (the game has no parachute for anyone but you), so they
+  stay aboard and the pilot sets them down near you once you've landed.
+- **Lucia never jacks a gang driver or pilot**: she gets in by the game's own entry to a free
+  seat, and only after you have your seat (two-seaters: once you're at the wheel; the sea
+  helicopter: the back). Holding Triangle / F has the driver step out and you walk in to the
+  wheel (no teleport).
+- **Gentler, closer drivers**: cars start about 180 m out (was 300), boats about 120 m (was 190),
+  helicopters 280 m (was 450); cars drive at 17 m/s and steer around parked cars and objects.
+- **Boats steer round land**: a boat ride goes in legs over open water to the open water nearest
+  the waypoint; a leg must be water all the way with nothing in the way at the waterline, a boat
+  that stalls on its leg takes a detour, and boats swerve around other vehicles.
+- **Crew keep their look**: each soldier keeps their model and clothes from their first spawn,
+  saved with the crew, for every call (by name, backup, squads).
+- **The Safe pays at most $100,000 into the bank per collection** (the game's bank limit); the
+  rest stays in the Safe for the next collection.
+- **Followers stay with you at any wanted level**: they don't flee or walk off, don't get
+  suspicious of you or insult Lucia, and come back if a fight pulls them more than 45 m away.
+
 ## v0.3.14
 
 Ideas & playtesting: deidara zika.

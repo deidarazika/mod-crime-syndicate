@@ -414,6 +414,30 @@ pub(crate) struct Delivery {
     pub(crate) trouble_warned: bool,
     /// v0.3.12: ride orders the car stood through (off the road network).
     pub(crate) stand_orders: u8,
+    /// v0.3.15: where a ride ends: a helicopter's landing spot near the waypoint (clear of trees
+    /// and walls), a boat's open water nearest it; the waypoint it was picked for, and when it was
+    /// last checked.
+    pub(crate) goal: Option<Vec3>,
+    pub(crate) goal_for: Option<(f32, f32)>,
+    pub(crate) goal_checked_ms: u64,
+    /// v0.3.15: no safe spot at the waypoint: the bail-out (`Bail`), and when its step began.
+    pub(crate) bail: Bail,
+    pub(crate) bail_ms: u64,
+    /// v0.3.15: whoever rides along gets out on landing (the bail-out's drop-off).
+    pub(crate) drop_off: bool,
+}
+
+/// v0.3.15: the helicopter bail-out when the waypoint has no safe landing spot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bail {
+    None,
+    /// The pilot climbs as high as practical.
+    Climbing,
+    /// High enough: the boss has a parachute, the pilot said to jump.
+    Jump,
+    /// The boss jumped with Lucia or crew still aboard: the pilot holds up high and sets them down
+    /// near the boss once the boss is on the ground (the game has no parachute for them).
+    Regroup,
 }
 
 impl Delivery {
@@ -450,6 +474,12 @@ impl Delivery {
             trouble_last_ms: 0,
             trouble_warned: false,
             stand_orders: 0,
+            goal: None,
+            goal_for: None,
+            goal_checked_ms: 0,
+            bail: Bail::None,
+            bail_ms: 0,
+            drop_off: false,
         }
     }
 }
@@ -469,7 +499,8 @@ const AIRSTRIP_HEADING: f32 = 2.433;
 const AIRSTRIP_PLACE_M: f32 = 300.0;
 /// Parked aircraft this close to the plane's spot are moved off the runway first.
 const AIRSTRIP_CLEAR_M: f32 = 16.0;
-const DELIVERY_DRIVE_MPS: f32 = 22.0;
+/// v0.3.15: 17 m/s (was 22): cars came in scratched and broken.
+const DELIVERY_DRIVE_MPS: f32 = 17.0;
 const DELIVERY_ARRIVE_M: f32 = 18.0;
 /// A driver who stopped this close to the boss for `ROAD_END_WAIT_MS` has reached the end of the
 /// road (the boss stands off it): the car is here.
@@ -478,7 +509,7 @@ const ROAD_END_WAIT_MS: u64 = 6_000;
 /// v0.3.12: the boss on foot this close to a car on its way in: the driver stops there.
 const BOSS_STOPS_CAR_M: f32 = 16.0;
 /// v0.3.12: a called helicopter starts this far out and this high and flies in.
-const HELI_START_M: f32 = 450.0;
+const HELI_START_M: f32 = 280.0;
 const HELI_START_UP_M: f32 = 150.0;
 /// v0.3.12: a helicopter lands at least this far from any road.
 const HELI_ROAD_CLEAR_M: f32 = 18.0;
@@ -507,8 +538,8 @@ const FLED_FORGET_M: f32 = 250.0;
 const FLED_FORGET_MS: u64 = 90_000;
 /// The boss on foot this close to a waiting vehicle with its driver: the enter button seats them
 /// in the back (car), the cabin (helicopter) or aboard (boat), the driver staying at the wheel.
-const BOARD_CAR_M: f32 = 7.0;
-const BOARD_HELI_M: f32 = 11.0;
+const BOARD_CAR_M: f32 = 8.5;
+const BOARD_HELI_M: f32 = 12.0;
 /// v0.3.12: Lucia starting to get into a gang vehicle this close is seated instead (`guard_partner`).
 const PARTNER_GUARD_M: f32 = 12.0;
 /// v0.3.12: Lucia this close to the vehicle the boss rides in as the VIP is seated beside them.
@@ -546,7 +577,8 @@ const SEAT_IN_GAP_MS: u64 = 2_000;
 /// Nothing within this many metres at rotor height around a landing spot.
 const ROTOR_CLEAR_M: f32 = 7.5;
 /// The boss this close to their gang boat: the enter button boards it.
-const BOAT_BOARD_M: f32 = 9.0;
+/// v0.3.15: 9 m from the boat's centre missed a press from the stern or the dock beside a long boat.
+const BOAT_BOARD_M: f32 = 14.0;
 /// How long the game's own boarding gets before the boss is put at the wheel.
 const BOAT_BOARD_GRACE_MS: u64 = 1_200;
 
@@ -673,16 +705,17 @@ fn ring_point(c: Vec3, angle: f32, dist: f32) -> (f32, f32) {
 
 /// v0.3.11: where a called car starts: a road node about 300 m from the boss (on the road, in
 /// its lane's direction, dry), the way the game's own traffic starts; else the old spot.
+/// v0.3.15: about 180 m (the wait was getting long, deidara zika 2026-12-12).
 fn car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
     let off = (seed % 16) as usize;
-    for r in [300.0f32, 260.0, 340.0, 220.0, 180.0] {
+    for r in [180.0f32, 160.0, 200.0, 140.0, 120.0] {
         for k in 0..16 {
             let angle = ((k + off) % 16) as f32 * core::f32::consts::TAU / 16.0;
             let (x, y) = ring_point(me, angle, r);
             let probe = Vec3::new(x, y, resolve_ground_z(g, x, y, me.z));
             let Some((n, h)) = natives::road_node_near_typed(g, probe, 0) else { continue };
             let d = n.distance(me);
-            if !(150.0..=380.0).contains(&d) || (n.z - me.z).abs() > 30.0 {
+            if !(100.0..=230.0).contains(&d) || (n.z - me.z).abs() > 30.0 {
                 continue;
             }
             if matches!(g.water_height(Vec3::new(n.x, n.y, n.z + 1.0)), Ok(Some(w)) if w > n.z - 0.5) {
@@ -693,7 +726,7 @@ fn car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
         }
     }
     let at = far_road_spot(g, me, seed);
-    viper::log!("crime-syndicate: no road node 150-380 m out: car starts at ({:.0}, {:.0})", at.x, at.y);
+    viper::log!("crime-syndicate: no road node 100-230 m out: car starts at ({:.0}, {:.0})", at.x, at.y);
     (at, heading_toward(at, me))
 }
 
@@ -796,35 +829,111 @@ fn water_near(g: &Game<'_>, c: Vec3, radii: &[f32]) -> Option<Vec3> {
 /// A helicopter landing spot 35-120 m from the boss that it can also take off from (v0.3.4):
 /// flat over the rotor's footprint, open sky, nothing at rotor height within `ROTOR_CLEAR_M`
 /// (trees, poles, walls), dry, not on a road, and no vehicle within 25 m (traffic would hit it).
+/// v0.3.15: the boss on a roof or a tower (a helipad): the spot is searched on that structure
+/// first, close by, without the street-level road and traffic checks (the street is far below).
+/// 0.3.14 only searched 35-120 m out at street level and said "no open area" beside a big helipad
+/// (deidara zika, 2026-12-12).
 fn landing_spot(g: &Game<'_>, me: Vec3) -> Option<Vec3> {
-    landing_spot_within(g, me, &[45.0, 60.0, 80.0, 35.0, 100.0, 120.0], 12.0)
+    if is_elevated(me) {
+        if let Some(p) = landing_spot_within(g, me, &[12.0, 16.0, 21.0, 27.0, 34.0], 5.0, true, None) {
+            viper::log!("crime-syndicate: the boss is up on a structure: landing spot on it at ({:.0}, {:.0}, {:.1})", p.x, p.y, p.z);
+            return Some(p);
+        }
+        viper::log!("crime-syndicate: the boss is up on a structure, no landing room on it: searching the ground around");
+    }
+    landing_spot_within(g, me, &[45.0, 60.0, 80.0, 35.0, 100.0, 120.0], 12.0, false, None)
+}
+
+/// v0.3.15: no prop this close to a landing spot.
+const PROP_CLEAR_M: f32 = 6.0;
+/// v0.3.15: no ped this close to a landing spot.
+const ROTOR_PED_CLEAR_M: f32 = 10.0;
+
+/// v0.3.15: standing this high over the street means a roof or a tower top.
+const ELEVATED_M: f32 = 8.0;
+
+/// The street level around `p`: the median ground height 40 m out in 8 directions (the game's
+/// terrain height is a coarse map that includes buildings: 21.9 m over a 7 m street, 106.9 m over a
+/// 100.9 m roof, measured at Vice Beach 2026-12-12, so it can't tell a roof from the ground).
+fn street_z(p: Vec3) -> Option<f32> {
+    let mut zs: Vec<f32> = (0..8)
+        .filter_map(|i| {
+            let (x, y) = ring_point(p, i as f32 * core::f32::consts::TAU / 8.0, 40.0);
+            engine::ground_z(Vec3::new(x, y, p.z + 60.0))
+        })
+        .collect();
+    if zs.len() < 5 {
+        return None;
+    }
+    zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+    Some(zs[zs.len() / 2])
+}
+
+fn is_elevated(p: Vec3) -> bool {
+    street_z(p).is_some_and(|s| p.z - s > ELEVATED_M)
 }
 
 /// A landing spot on one of the rings `radii` around `me`, at most `max_dz` above or below it.
-fn landing_spot_within(g: &Game<'_>, me: Vec3, radii: &[f32], max_dz: f32) -> Option<Vec3> {
-    let traffic: Vec<Vec3> = g.vehicles().iter().filter_map(|v| v.position().ok()).collect();
+/// `on_structure`: the search is on a roof (spots there skip the road and traffic checks).
+fn landing_spot_within(g: &Game<'_>, me: Vec3, radii: &[f32], max_dz: f32, on_structure: bool, own: Option<&Vehicle<'_>>) -> Option<Vec3> {
+    // v0.3.15: the helicopter looking for its own spot is not in the way (it hovers over it).
+    let own_e = own.map(|v| v.entity());
+    let skip = own_e.as_ref();
+    let own_at = own.and_then(|v| v.position().ok());
+    let traffic: Vec<Vec3> = g.vehicles().iter().filter_map(|v| v.position().ok()).filter(|p| own_at.is_none_or(|o| o.distance(*p) > 0.5)).collect();
+    let street = if on_structure { street_z(me) } else { None };
+    // Why candidates were turned down, for the log: unloaded, dz, water, uneven, ped, prop,
+    // traffic, road, near road, sky, rotor.
+    let mut no = [0u16; 11];
     for &r in radii {
         for k in 0..16 {
+            if r == 0.0 && k > 0 {
+                break;
+            }
             let angle = k as f32 * core::f32::consts::TAU / 16.0;
             let (x, y) = ring_point(me, angle, r);
-            let z = resolve_ground_z(g, x, y, me.z) - 0.4;
+            // v0.3.15: only where the ground is loaded (the fallback height of an unloaded area
+            // is the coarse terrain map: 16.4 m over a 2.8 m beach, and the helicopter was wrecked
+            // on the props there, headless 2026-12-12).
+            let Some(z) = engine::ground_z(Vec3::new(x, y, me.z + 40.0)) else {
+                no[0] += 1;
+                continue;
+            };
             if (z - me.z).abs() > max_dz {
+                no[1] += 1;
                 continue;
             }
             if let Ok(Some(_)) = g.water_height(Vec3::new(x, y, z + 0.5)) {
+                no[2] += 1;
                 continue;
             }
             let flat = [(5.0f32, 0.0f32), (-5.0, 0.0), (0.0, 5.0), (0.0, -5.0), (3.5, 3.5), (-3.5, 3.5), (3.5, -3.5), (-3.5, -3.5)]
                 .iter()
-                .all(|(dx, dy)| (resolve_ground_z(g, x + dx, y + dy, z) - 0.4 - z).abs() < 0.9);
+                .all(|(dx, dy)| engine::ground_z(Vec3::new(x + dx, y + dy, z + 40.0)).is_some_and(|q| (q - z).abs() < 0.9));
             if !flat {
+                no[3] += 1;
                 continue;
             }
             let at = Vec3::new(x, y, z);
-            if traffic.iter().any(|p| p.distance(at) < 25.0) {
+            // v0.3.15: nobody under the rotor (a spot 7.6 m from the boss on a roof: the rotor
+            // struck them and the helicopter was wrecked on touchdown, headless 2026-12-12).
+            if g.peds_near(at, ROTOR_PED_CLEAR_M).iter().any(|p| is_ped_living(p)) {
+                no[4] += 1;
                 continue;
             }
-            if natives::on_road(g, at) == Some(true) {
+            // v0.3.15: no props under the helicopter (beach umbrellas and chairs are below the
+            // rotor rays; taller things farther out are the rotor rays' job).
+            if !g.objects_near(at, PROP_CLEAR_M).is_empty() {
+                no[5] += 1;
+                continue;
+            }
+            let raised = street.is_some_and(|s| at.z - s > ELEVATED_M);
+            if !raised && traffic.iter().any(|p| p.distance(at) < 25.0) {
+                no[6] += 1;
+                continue;
+            }
+            if !raised && natives::on_road(g, at) == Some(true) {
+                no[7] += 1;
                 continue;
             }
             // v0.3.12: no road within `HELI_ROAD_CLEAR_M` either: one landed 10 m from a road and
@@ -835,30 +944,160 @@ fn landing_spot_within(g: &Game<'_>, me: Vec3, radii: &[f32], max_dz: f32) -> Op
                     natives::on_road(g, Vec3::new(rx, ry, z)) == Some(true)
                 })
             });
-            if near_road {
+            if near_road && !raised {
+                no[8] += 1;
                 continue;
             }
-            if !matches!(g.raycast(Vec3::new(x, y, z + 1.5), Vec3::new(x, y, z + 60.0), Hits::EVERYTHING, None), Ok(None)) {
+            if !matches!(g.raycast(Vec3::new(x, y, z + 1.5), Vec3::new(x, y, z + 60.0), Hits::EVERYTHING, skip), Ok(None)) {
+                no[9] += 1;
                 continue;
             }
             let rotor = Vec3::new(x, y, z + 2.6);
             let clear = (0..8).all(|i| {
                 let a = i as f32 * core::f32::consts::TAU / 8.0;
                 let (ex, ey) = ring_point(rotor, a, ROTOR_CLEAR_M);
-                matches!(g.raycast(rotor, Vec3::new(ex, ey, rotor.z), Hits::EVERYTHING, None), Ok(None))
+                matches!(g.raycast(rotor, Vec3::new(ex, ey, rotor.z), Hits::EVERYTHING, skip), Ok(None))
             });
             if clear {
                 return Some(Vec3::new(x, y, z + 0.6));
             }
+            no[10] += 1;
         }
     }
+    viper::log!("crime-syndicate: landing search around ({:.0}, {:.0}, {:.1}): none; turned down {:?} (unloaded, dz, water, uneven, ped, prop, traffic, road, near road, sky, rotor)", me.x, me.y, me.z, no);
     None
 }
 
+/// v0.3.15: a ride's landing spot near the waypoint `wp` (on the ground or a roof there): the
+/// closest spot within `HELI_GOAL_M` that is flat, open to the sky and clear of trees, poles and
+/// walls at rotor height. 0.3.14 landed on the waypoint itself, into trees with open ground around
+/// (deidara zika, 2026-12-12).
+fn landing_spot_near(g: &Game<'_>, wp: Vec3, own: &Vehicle<'_>) -> Option<Vec3> {
+    let rings = [0.0, 15.0, 25.0, 35.0, 50.0, 70.0, 90.0, 120.0, HELI_GOAL_M];
+    landing_spot_within(g, wp, &rings, 14.0, is_elevated(wp), Some(own))
+}
+
+/// v0.3.15: a ride flies this high over the waypoint until it has a landing spot.
+const HELI_CRUISE_UP_M: f32 = 90.0;
+
+/// v0.3.15: one step of the bail-out: the pilot climbs, then everyone gets a parachute and the
+/// pilot says to jump; the boss jumps with the exit button (the ride's "boss got out" step then
+/// sends the crew after them and the pilot off).
+#[allow(clippy::too_many_arguments)]
+fn heli_bail_step(
+    g: &Game<'_>,
+    st: &mut ModState,
+    talk: &mut crate::talk::Talk,
+    on: bool,
+    d: &mut Delivery,
+    v: &Vehicle<'_>,
+    drv: &Ped<'_>,
+    vp: Vec3,
+    now: u64,
+    notes: &mut Vec<String>,
+) {
+    let ground = engine::terrain_height(vp.x, vp.y).unwrap_or(vp.z - 50.0).max(0.0);
+    let up = vp.z - ground;
+    match d.bail {
+        Bail::Climbing => {
+            let climbed = now.saturating_sub(d.bail_ms);
+            if up >= HELI_BAIL_JUMP_UP_M || (climbed >= HELI_CLIMB_MS && up >= 100.0) {
+                d.bail = Bail::Jump;
+                d.bail_ms = now;
+                // Hold here.
+                natives::heli_fly(g, drv, v, vp, 5.0);
+                // Everyone aboard but the pilot (the boss among them).
+                let mut given = 0;
+                for (_, p) in v.occupants().unwrap_or_default().into_iter().filter(|(s, _)| *s != Seat::Driver) {
+                    if give_parachute(&p) {
+                        given += 1;
+                    }
+                }
+                viper::log!("crime-syndicate: bail-out at {up:.0} m over the ground after {} s: parachutes for {given}", climbed / 1000);
+                crate::talk::pilot_jump(g, talk, on, d.driver, d.started_ms);
+                st.talk = core::mem::take(talk);
+                crate::favours::boss_line(g, st, crate::favours::BossMoment::Jump);
+                *talk = core::mem::take(&mut st.talk);
+                let b = crate::enter_button(g);
+                // (In the air the exit button jumps only when held.)
+                notes.push(format!("Parachute on. Hold {b} to jump."));
+                let _ = g.help_text(&format!("Hold {b} to jump"), 8_000);
+            } else if now.saturating_sub(d.last_order_ms) >= 8_000 {
+                natives::heli_fly(g, drv, v, Vec3::new(vp.x, vp.y, ground + HELI_BAIL_UP_M), 15.0);
+                d.last_order_ms = now;
+                viper::log!("crime-syndicate: bail-out: climbing, {up:.0} m over the ground");
+            }
+        }
+        Bail::Jump => {
+            if now.saturating_sub(d.bail_ms) >= 20_000 {
+                d.bail_ms = now;
+                let _ = g.help_text(&format!("Hold {} to jump", crate::enter_button(g)), 6_000);
+            }
+        }
+        Bail::None | Bail::Regroup => {}
+    }
+}
+
+/// v0.3.15: gives `p` a parachute (the game's own item; the skydive at a jump uses it).
+fn give_parachute(p: &Ped<'_>) -> bool {
+    let item = viper::items::Item::from_hash(PARACHUTE_ITEM);
+    if p.item_count(item).unwrap_or(0) > 0 {
+        return true;
+    }
+    match p.give_item(item, 1) {
+        Ok(()) => true,
+        Err(e) => {
+            viper::log!("crime-syndicate: no parachute for {:#x}: {e:?}", p.address());
+            false
+        }
+    }
+}
+
+/// v0.3.15: whether anyone but the pilot is still aboard (Lucia, crew).
+fn riders_aboard(v: &Vehicle<'_>) -> usize {
+    v.occupants().unwrap_or_default().into_iter().filter(|(seat, _)| *seat != Seat::Driver).count()
+}
+
+/// A ride's landing spot is picked from this far from the waypoint at most.
+const HELI_GOAL_M: f32 = 150.0;
+/// The spot is searched once the helicopter is this close to the waypoint (the ground and the
+/// trees there are loaded by then), and checked again on the way down.
+const HELI_GOAL_SEARCH_M: f32 = 380.0;
+/// No safe spot found this close: the bail-out.
+const HELI_BAIL_DECIDE_M: f32 = 160.0;
+/// The bail-out climbs to this height over the ground (or as high as it gets in `HELI_CLIMB_MS`).
+const HELI_BAIL_UP_M: f32 = 320.0;
+const HELI_BAIL_JUMP_UP_M: f32 = 200.0;
+const HELI_CLIMB_MS: u64 = 35_000;
+/// The parachute (inventory item "Parachute", found in the game's item table).
+const PARACHUTE_ITEM: u32 = 0x0287_4CE7;
+
+/// Whether a spot picked earlier is still clear (trees stream in late).
+fn landing_spot_still_clear(g: &Game<'_>, at: Vec3, own: &Vehicle<'_>) -> bool {
+    let own_e = own.entity();
+    let skip = Some(&own_e);
+    let rotor = Vec3::new(at.x, at.y, at.z + 2.0);
+    let sky = matches!(g.raycast(Vec3::new(at.x, at.y, at.z + 1.0), Vec3::new(at.x, at.y, at.z + 60.0), Hits::EVERYTHING, skip), Ok(None));
+    sky && (0..8).all(|i| {
+        let a = i as f32 * core::f32::consts::TAU / 8.0;
+        let (ex, ey) = ring_point(rotor, a, ROTOR_CLEAR_M);
+        matches!(g.raycast(rotor, Vec3::new(ex, ey, rotor.z), Hits::EVERYTHING, skip), Ok(None))
+    })
+}
+
 /// Whether a helicopter is down: nearly still, its origin within 6 m of the ground below it.
-fn heli_landed(v: &Vehicle<'_>) -> bool {
+/// v0.3.15: the ground is found with a map ray down that skips the helicopter itself (the ground
+/// probe from just over it read a hover 17 m over a roof as landed, headless 2026-12-12).
+fn heli_landed(g: &Game<'_>, v: &Vehicle<'_>) -> bool {
     let Ok(p) = v.position() else { return false };
-    v.speed().unwrap_or(9.0) < 1.0 && engine::ground_z(Vec3::new(p.x, p.y, p.z + 1.0)).is_some_and(|gz| p.z - gz < 6.0)
+    if v.speed().unwrap_or(9.0) >= 1.0 {
+        return false;
+    }
+    let me = v.entity();
+    match g.raycast(Vec3::new(p.x, p.y, p.z + 0.5), Vec3::new(p.x, p.y, p.z - 30.0), Hits::MAP, Some(&me)) {
+        Ok(Some(hit)) => p.z - hit.position.z < 4.0,
+        _ => false,
+    }
 }
 
 /// Where the pilot starts: on the ground at another safe spot 150-260 m out, so the helicopter
@@ -958,6 +1197,7 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
             Some(p) => p,
             None => {
                 drop(st);
+                viper::log!("crime-syndicate: no landing spot for the helicopter near ({:.0}, {:.0}, {:.1}), elevated {}", me_pos.x, me_pos.y, me_pos.z, is_elevated(me_pos));
                 return g.notify("No safe landing spot near you for the helicopter (it needs flat, open ground off the road with room for the rotor). Try a field, a car park corner or a beach.");
             }
         },
@@ -1077,6 +1317,68 @@ fn is_open_water(g: &Game<'_>, x: f32, y: f32, z: f32) -> Option<f32> {
     water_depth_ok(g, x, y, z, 1.2)
 }
 
+/// v0.3.15: the next leg of a boat ride towards `goal`: straight there when water runs all the
+/// way, else the open-water point 80-320 m from the boat, reachable over water in a straight run,
+/// that ends closest to the goal (round a point or a jetty instead of into it). 0.3.14 went in a
+/// straight line: into another boat and a concrete wall (deidara zika, 2026-12-12).
+/// `avoid`: a heading (radians) the boat stood still on: the leg goes at least 40 degrees off it.
+fn boat_leg(g: &Game<'_>, from: Vec3, goal: Vec3, boat: &Vehicle<'_>, avoid: Option<f32>) -> Option<Vec3> {
+    if avoid.is_none() && boat_line_clear(g, from, goal, boat) {
+        return Some(goal);
+    }
+    let off = |a: f32| {
+        avoid.is_some_and(|h| {
+            let mut d = (a - h).abs();
+            while d > core::f32::consts::TAU {
+                d -= core::f32::consts::TAU;
+            }
+            if d > core::f32::consts::PI {
+                d = core::f32::consts::TAU - d;
+            }
+            d < 0.7
+        })
+    };
+    let flat = |a: Vec3, b: Vec3| sqrt_f32((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+    let here = flat(from, goal);
+    let mut best: Option<(Vec3, f32)> = None;
+    for r in [80.0f32, 140.0, 220.0, 320.0] {
+        for k in 0..24 {
+            let angle = k as f32 * core::f32::consts::TAU / 24.0;
+            let (x, y) = ring_point(from, angle, r);
+            let rem = sqrt_f32((x - goal.x) * (x - goal.x) + (y - goal.y) * (y - goal.y));
+            if off(heading_toward(from, Vec3::new(x, y, from.z))) || best.is_some_and(|(_, b)| rem >= b) || (avoid.is_none() && rem >= here - 15.0) {
+                continue;
+            }
+            let Some(h) = is_open_water(g, x, y, from.z) else { continue };
+            let at = Vec3::new(x, y, h);
+            if boat_line_clear(g, from, at, boat) {
+                best = Some((at, rem));
+            }
+        }
+    }
+    best.map(|(p, _)| p)
+}
+
+/// v0.3.15: water all the way and nothing in the way at deck height (piers, walls, moored boats:
+/// the water check alone sent a ride straight at a pier, where it stood for 100 s, headless
+/// 2026-12-12), in rays of at most 100 m, skipping the boat itself.
+fn boat_line_clear(g: &Game<'_>, a: Vec3, b: Vec3, boat: &Vehicle<'_>) -> bool {
+    if !water_line(g, a, b) {
+        return false;
+    }
+    let me = boat.entity();
+    let z = a.z.max(b.z) + 0.5;
+    let d = sqrt_f32((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+    let n = ((d / 100.0) as usize).max(1);
+    (0..n).all(|i| {
+        let k0 = i as f32 / n as f32;
+        let k1 = (i + 1) as f32 / n as f32;
+        let p0 = Vec3::new(a.x + (b.x - a.x) * k0, a.y + (b.y - a.y) * k0, z);
+        let p1 = Vec3::new(a.x + (b.x - a.x) * k1, a.y + (b.y - a.y) * k1, z);
+        matches!(g.raycast(p0, p1, Hits::EVERYTHING, Some(&me)), Ok(None))
+    })
+}
+
 /// Whether a boat can go straight from `a` to `b` on water: every 6 m along the line is water.
 fn water_line(g: &Game<'_>, a: Vec3, b: Vec3) -> bool {
     let d = a.distance(b);
@@ -1088,11 +1390,11 @@ fn water_line(g: &Game<'_>, a: Vec3, b: Vec3) -> bool {
     })
 }
 
-/// Where the boat starts: open water 60-190 m from `dest` with a straight run over water to it
-/// (so the driver never heads over a beach), the farthest such spot first.
+/// Where the boat starts: open water 45-140 m from `dest` with a straight run over water to it
+/// (so the driver never heads over a beach), about 120 m out first (v0.3.15: was 190).
 fn boat_start(g: &Game<'_>, dest: Vec3) -> Option<Vec3> {
     let mut open = 0;
-    for r in [190.0f32, 160.0, 130.0, 100.0, 75.0, 55.0] {
+    for r in [120.0f32, 100.0, 80.0, 140.0, 60.0, 45.0] {
         for k in 0..16 {
             let angle = k as f32 * core::f32::consts::TAU / 16.0;
             let (x, y) = ring_point(dest, angle, r);
@@ -1141,13 +1443,51 @@ pub(crate) fn test_drive(g: &Game<'_>, st: &ModState, x: f32, y: f32, flags: u32
 fn order_drive(g: &Game<'_>, drv: &Ped<'_>, v: &Vehicle<'_>, class: VehicleClass, at: Vec3, stop: f32) {
     let done = match class {
         VehicleClass::Boat => natives::boat_to(g, drv, v, at, 14.0, stop),
-        VehicleClass::Heli => natives::heli_to(g, drv, v, at, 30.0),
+        VehicleClass::Heli => heli_approach(g, drv, v, at),
         _ => natives::drive_on_roads(g, drv, v, at, DELIVERY_DRIVE_MPS, stop),
     };
     if done.is_none() {
         let _ = drv.drive_to(v, at, DELIVERY_DRIVE_MPS, DrivingStyle::NORMAL, stop);
     }
 }
+
+/// v0.3.15: a helicopter goes to a landing spot from above: it keeps its height (at least
+/// `HELI_OVER_M` over the spot) until it is over the spot, then comes straight down. Flown straight
+/// at a roof spot it hit the tower's own roof structures and fell to the street (headless,
+/// 2026-12-12), and the clear sky over a spot is only checked straight up. Ordered again every
+/// `HELI_APPROACH_ORDER_MS` while it flies in.
+fn heli_approach(g: &Game<'_>, drv: &Ped<'_>, v: &Vehicle<'_>, spot: Vec3) -> Option<()> {
+    let Ok(vp) = v.position() else { return natives::heli_to(g, drv, v, spot, 30.0) };
+    let flat = sqrt_f32((vp.x - spot.x) * (vp.x - spot.x) + (vp.y - spot.y) * (vp.y - spot.y));
+    if flat <= HELI_OVER_SPOT_M {
+        // Down in slow steps to just over the spot, then the landing: given the spot from high
+        // up, the pilot came down at about 8 m/s and was wrecked on a roof (headless, 2026-12-12).
+        let over = vp.z - spot.z;
+        if over > HELI_FLARE_M + 2.0 {
+            natives::heli_fly(g, drv, v, Vec3::new(spot.x, spot.y, (vp.z - 18.0).max(spot.z + HELI_FLARE_M)), 5.0)
+        } else if is_elevated(spot) && (over > 10.0 || v.speed().unwrap_or(9.0) > 1.0) {
+            // On a roof the game's landing order given on the way down came down hard (wrecked 2
+            // of 3 times, headless): the pilot first hangs still just over the spot, then lands
+            // at the slowest speed.
+            natives::heli_fly(g, drv, v, Vec3::new(spot.x, spot.y, spot.z + 0.8), 2.0)
+        } else if is_elevated(spot) {
+            natives::heli_to(g, drv, v, spot, 1.0)
+        } else {
+            natives::heli_to(g, drv, v, spot, 3.0)
+        }
+    } else {
+        let z = (spot.z + HELI_OVER_M).max(vp.z);
+        natives::heli_fly(g, drv, v, Vec3::new(spot.x, spot.y, z), if flat > 150.0 { 30.0 } else { 14.0 })
+    }
+}
+
+/// How high over a landing spot a helicopter comes in, how close it has to be to come down, and
+/// how often its approach is ordered again.
+const HELI_OVER_M: f32 = 45.0;
+const HELI_OVER_SPOT_M: f32 = 30.0;
+const HELI_APPROACH_ORDER_MS: u64 = 3_000;
+/// The height over the spot from which the landing order takes over.
+const HELI_FLARE_M: f32 = 8.0;
 
 /// A tick after the spawn: repair, unlock, blip, paint (when it can) and put the driver in.
 fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
@@ -1537,23 +1877,44 @@ pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh:
     d.stage = DeliveryStage::Arrived;
     d.stage_ms = now;
     st.talk = talk;
+    crate::favours::boss_line(g, &mut st, crate::favours::BossMoment::TakeWheel);
     drop(st);
-    wheel_when_free(g, vh, 0);
+    // v0.3.15: the boss walks in by the game's own entry once the seat is free (it was a warp:
+    // no animation, deidara zika 2026-12-12).
+    boss_walks_in(g, vh, 0);
     Ok(())
 }
 
-/// Seats the boss at the wheel once the driver's seat is free (the driver climbing out), up to ~5 s.
-fn wheel_when_free(g: &Game<'_>, vh: ScriptHandle, tries: u32) {
-    let free = g.vehicle_from_handle(vh).is_some_and(|v| v.is_seat_free(Seat::Driver).unwrap_or(false));
-    if free || tries >= 25 {
-        if let Ok(me) = g.player() {
-            let _ = me.clear_tasks();
-        }
-        let _ = seat_at_wheel(g, vh, 0);
+/// v0.3.15: once the driver's seat is free the boss gets in with the game's own entry (walk to the
+/// door, open it, climb in). When the game doesn't start it, the hint asks for the enter button
+/// (the boss's own press is the game's entry too); nobody is warped in.
+fn boss_walks_in(g: &Game<'_>, vh: ScriptHandle, tries: u32) {
+    let Some(v) = g.vehicle_from_handle(vh) else { return };
+    let Ok(me) = g.player() else { return };
+    if me.vehicle().ok().flatten().is_some() {
         return;
     }
-    g.after(200, move |g| {
-        wheel_when_free(g, vh, tries + 1);
+    let free = v.is_seat_free(Seat::Driver).unwrap_or(false);
+    if !free {
+        if tries < 30 {
+            g.after(200, move |g| {
+                boss_walks_in(g, vh, tries + 1);
+                Ok(())
+            });
+        }
+        return;
+    }
+    let _ = me.clear_tasks();
+    let r = me.enter_vehicle(&v, Seat::Driver, Gait::Walk, Some(8_000));
+    viper::log!("crime-syndicate: the boss walks to the wheel (game entry): {:?}", r.as_ref().map(|_| ()));
+    g.after(1_500, move |g| {
+        let Ok(me) = g.player() else { return Ok(()) };
+        let seated = me.vehicle().ok().flatten().is_some();
+        let walking = me.task_of(TaskKind::ENTER_VEHICLE).map(|t| t.status(g).is_active()).unwrap_or(false);
+        if !seated && !walking {
+            viper::log!("crime-syndicate: the game's entry for the boss did not start: asking for the enter button");
+            let _ = g.help_text(&format!("{}: get in.", crate::enter_button(g)), 5_000);
+        }
         Ok(())
     });
 }
@@ -1624,7 +1985,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             d.last_order_ms = 0;
                             d.last_leg = None;
                             d.stuck_told = false;
-                            notes.push(String::from("Riding to your waypoint. Garage > Skip the Trip takes you straight there."));
+                            notes.push(String::from("Riding to your waypoint."));
                             crate::talk::driver_taxi(g, &mut talk, on, d.driver, d.started_ms, false);
                             return true;
                         }
@@ -1760,6 +2121,13 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let Some(v) = veh else { return false };
                 let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
                 let Ok(vp) = v.position() else { return true };
+                // v0.3.15: a helicopter flying in is guided down from above its spot.
+                if item.class == VehicleClass::Heli && now.saturating_sub(d.last_order_ms) >= HELI_APPROACH_ORDER_MS && !heli_landed(g, &v) {
+                    if let Some(p) = &drv {
+                        let _ = heli_approach(g, p, &v, d.dest);
+                        d.last_order_ms = now;
+                    }
+                }
                 let target = if matches!(item.class, VehicleClass::Boat | VehicleClass::Heli) {
                     d.dest
                 } else {
@@ -1772,7 +2140,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 // A helicopter is here when it is down on its spot (not hovering above it).
                 let dist = if item.class == VehicleClass::Heli {
                     let flat = Vec3::new(vp.x, vp.y, target.z).distance(target);
-                    let down = heli_landed(&v);
+                    let down = heli_landed(g, &v);
                     if down { flat } else { flat.max(DELIVERY_ARRIVE_M + 1.0) }
                 } else {
                     vp.distance(target)
@@ -1867,18 +2235,25 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let _ = drv.clear_tasks();
                 }
                 secure_vehicle(g, &v, "arrived");
+                if core::mem::take(&mut d.drop_off) {
+                    for (seat, p) in v.occupants().unwrap_or_default() {
+                        if seat != Seat::Driver {
+                            let r = p.leave_vehicle(&v);
+                            viper::log!("crime-syndicate: bail-out drop-off: {seat:?} {:#x} gets out: {:?}", p.address(), r.map(|_| ()));
+                        }
+                    }
+                }
                 d.stage = DeliveryStage::Waiting;
                 d.stage_ms = now;
                 crate::talk::driver_arrived(g, &mut talk, on, d.driver, item.class, d.started_ms);
+                // v0.3.15: short, and only the button of the device in use.
+                let b = crate::enter_button(g);
                 notes.push(match item.class {
-                    VehicleClass::Heli => format!(
-                        "Your {} is down (green blip). The pilot waits: press Triangle / F next to it to get in, and with a waypoint set they fly you there.",
-                        item.label.to_ascii_lowercase()
-                    ),
-                    _ => format!(
-                        "Your {} is here (green blip). The driver waits: tap Triangle / F by it to ride in the back (with a waypoint set they take you there), hold it to drive yourself.",
-                        item.label.to_ascii_lowercase()
-                    ),
+                    VehicleClass::Heli => format!("Your {} is down (green blip). Tap {b} to ride, hold {b} to fly.", item.label.to_ascii_lowercase()),
+                    VehicleClass::Boat | VehicleClass::Seaplane => {
+                        format!("Your {} is here (green blip). Tap {b} to ride, hold {b} to steer.", item.label.to_ascii_lowercase())
+                    }
+                    _ => format!("Your {} is here (green blip). Tap {b} to ride, hold {b} to drive.", item.label.to_ascii_lowercase()),
                 });
                 true
             }
@@ -1893,7 +2268,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     return true;
                 }
                 // A helicopter that lifted off goes back down on its spot.
-                if item.class == VehicleClass::Heli && !heli_landed(&v) && now.saturating_sub(d.last_order_ms) >= 6_000 {
+                if item.class == VehicleClass::Heli && !heli_landed(g, &v) && now.saturating_sub(d.last_order_ms) >= 6_000 {
                     if let Some(p) = &drv {
                         order_drive(g, p, &v, VehicleClass::Heli, d.dest, 2.0);
                         d.last_order_ms = now;
@@ -1953,7 +2328,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
                 if !d.hinted && boss_car.is_none() && dist <= BOARD_HELI_M + 6.0 {
                     d.hinted = true;
-                    let _ = g.help_text(&board_hint(item.class), 6000);
+                    let _ = g.help_text(&board_hint(g, item.class), 6000);
                 }
                 if boss_car.is_some() || dist > WAIT_AREA_M {
                     if d.gone_since_ms == 0 {
@@ -1974,6 +2349,54 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
                 let in_car = boss_car == Some(v.address());
                 let Some(drv) = drv.filter(|_| in_car) else {
+                    // v0.3.15: the boss jumped (the bail-out): the pilot flies off out of view.
+                    // Lucia and the crew can't jump: the game gives no parachute to anyone but the
+                    // player (measured: no skydive command, no pack on a ped given the parachute
+                    // item, and the skydive flag set on one is cleared at once). They stay aboard
+                    // and are set down near the boss once the boss is on the ground.
+                    if d.bail != Bail::None {
+                        crate::talk::ride_over(&mut talk);
+                        let Some(p) = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p)) else { return true };
+                        let riders = riders_aboard(&v);
+                        if riders == 0 {
+                            viper::log!("crime-syndicate: bail-out: the boss is out, the pilot flies off");
+                            flee(g, &p, &v, item.class, me_pos);
+                            if let Some(b) = d.blip.take() {
+                                let _ = g.remove_blip(b);
+                            }
+                            d.stage = DeliveryStage::Fled;
+                            d.stage_ms = now;
+                            return true;
+                        }
+                        if d.bail != Bail::Regroup {
+                            viper::log!("crime-syndicate: bail-out: the boss is out, {riders} still aboard: the pilot sets them down near the boss after the landing");
+                            d.bail = Bail::Regroup;
+                            d.bail_ms = now;
+                            notes.push(String::from("Your pilot brings the others down near you once you've landed."));
+                        }
+                        // The boss down and standing: a landing spot near them.
+                        let standing = g.player().ok().is_some_and(|m| m.speed().unwrap_or(9.0) < 2.0)
+                            && engine::ground_z(Vec3::new(me_pos.x, me_pos.y, me_pos.z + 2.0)).is_some_and(|gz| me_pos.z - gz < 2.5);
+                        if standing && now.saturating_sub(d.last_order_ms) >= 5_000 {
+                            d.last_order_ms = now;
+                            match landing_spot(g, me_pos) {
+                                Some(spot) => {
+                                    viper::log!("crime-syndicate: bail-out: the boss is down; dropping {riders} off at ({:.0}, {:.0})", spot.x, spot.y);
+                                    d.dest = spot;
+                                    d.bail = Bail::None;
+                                    d.drop_off = true;
+                                    d.stage = DeliveryStage::Driving;
+                                    d.stage_ms = now;
+                                    d.taxi_to = None;
+                                    d.goal = None;
+                                    d.ride_ms = None;
+                                    let _ = heli_approach(g, &p, &v, spot);
+                                }
+                                None => viper::log!("crime-syndicate: bail-out: no landing spot by the boss yet"),
+                            }
+                        }
+                        return true;
+                    }
                     // The boss got out (or the driver is gone): the ride is over. v0.3.12: a
                     // driver still at the wheel stops and waits for orders there.
                     crate::talk::ride_over(&mut talk);
@@ -1992,8 +2415,10 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 // v0.3.11: a waypoint moved during the ride re-targets it (the pilot of a sea heli
                 // kept flying to the first one).
                 if let (Some(wp), Some(cur)) = (g.waypoint(), d.taxi_to) {
-                    if (wp.0 - cur.0).abs() + (wp.1 - cur.1).abs() > 20.0 {
+                    if (wp.0 - cur.0).abs() + (wp.1 - cur.1).abs() > 20.0 && d.bail == Bail::None {
                         viper::log!("crime-syndicate: ride: the waypoint moved to ({:.0}, {:.0}): new course", wp.0, wp.1);
+                        d.goal = None;
+                        d.goal_for = None;
                         d.taxi_to = Some(wp);
                         d.last_leg = None;
                         d.last_order_ms = 0;
@@ -2006,32 +2431,95 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if d.ride_ms.is_none() {
                     // v0.3.12: a new trip: the boss may ask the driver to talk a few times.
                     st.chat_asks_left = crate::favours::CHAT_ASKS_PER_RIDE;
+                    talk.chat_now = false;
+                    talk.asked_said = false;
                 }
                 let ride_ms = *d.ride_ms.get_or_insert(now);
-                if on && boss_car == Some(v.address()) {
+                if on && boss_car == Some(v.address()) && d.bail == Bail::None {
                     st.chat_offer = Some((crate::talk::driver_name(d.started_ms), now + 1_500));
                 }
                 let ctx = crate::talk::RideContext { class: item.class, crew: st.soldiers.len() };
                 // v0.3.12: a chat may be a request for the boss instead (answered yes / no).
-                if crate::talk::ride_slot_due(&talk, d.started_ms, ride_ms, now) && crate::favours::should_ask(st, ride_ms, d.started_ms ^ now, now) {
+                if d.bail != Bail::None {
+                    // v0.3.15: no small talk during the bail-out.
+                } else if crate::talk::ride_slot_due(&talk, d.started_ms, ride_ms, now) && crate::favours::should_ask(st, ride_ms, d.started_ms ^ now, now) {
                     let f = crate::favours::new_favour(st, crate::talk::driver_name(d.started_ms), d.driver, d.started_ms ^ now, now);
                     crate::talk::ride_ask(g, &mut talk, on, d.driver, d.started_ms, crate::favours::ask_lines(&f), now);
                     crate::favours::open(st, f, ride_ms);
                 } else {
                     crate::talk::ride_chat(g, &mut talk, on, d.driver, d.started_ms, ride_ms, &ctx, now);
                 }
-                let target = Vec3::new(tx, ty, vp.z);
+                // v0.3.15: an ask counts once the driver's line is out.
+                if core::mem::take(&mut talk.asked_said) {
+                    st.chat_asks_left = st.chat_asks_left.saturating_sub(1);
+                    viper::log!("crime-syndicate: the driver answered the ask ({} left this trip)", st.chat_asks_left);
+                }
+                // v0.3.15: a helicopter goes for its landing spot near the waypoint, or bails out.
+                if heli {
+                    if d.bail != Bail::None {
+                        heli_bail_step(g, st, &mut talk, on, d, &v, &drv, vp, now, &mut notes);
+                        return true;
+                    }
+                    let wp_ground = Vec3::new(tx, ty, resolve_ground_z(g, tx, ty, vp.z) - 0.4);
+                    let flat = |a: Vec3, b: Vec3| sqrt_f32((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+                    let to_wp = flat(vp, wp_ground);
+                    if let Some(goal) = d.goal {
+                        if now.saturating_sub(d.goal_checked_ms) >= 5_000 && vp.distance(goal) > 25.0 {
+                            d.goal_checked_ms = now;
+                            if !landing_spot_still_clear(g, goal, &v) {
+                                viper::log!("crime-syndicate: ride: the landing spot at ({:.0}, {:.0}) is no longer clear: looking again", goal.x, goal.y);
+                                d.goal = None;
+                            }
+                        }
+                    }
+                    if d.goal.is_none() && to_wp <= HELI_GOAL_SEARCH_M {
+                        if let Some(p) = landing_spot_near(g, wp_ground, &v) {
+                            viper::log!(
+                                "crime-syndicate: ride: landing spot {:.0} m from the waypoint at ({:.0}, {:.0}, {:.1})",
+                                flat(p, wp_ground),
+                                p.x,
+                                p.y,
+                                p.z
+                            );
+                            d.goal = Some(p);
+                            d.goal_for = Some((tx, ty));
+                            d.goal_checked_ms = now;
+                            d.last_order_ms = 0;
+                        } else if to_wp <= HELI_BAIL_DECIDE_M {
+                            viper::log!("crime-syndicate: ride: no safe landing spot within {HELI_GOAL_M} m of the waypoint: bail-out");
+                            d.bail = Bail::Climbing;
+                            d.bail_ms = now;
+                            crate::talk::ride_over(&mut talk);
+                            crate::talk::pilot_no_landing(g, &mut talk, on, d.driver, d.started_ms);
+                            st.talk = core::mem::take(&mut talk);
+                            crate::favours::boss_line(g, st, crate::favours::BossMoment::NoLanding);
+                            talk = core::mem::take(&mut st.talk);
+                            notes.push(String::from("No safe landing spot there. The pilot climbs: get ready to jump."));
+                            let ground = engine::terrain_height(vp.x, vp.y).unwrap_or(vp.z - 50.0).max(0.0);
+                            natives::heli_fly(g, &drv, &v, Vec3::new(vp.x, vp.y, ground + HELI_BAIL_UP_M), 15.0);
+                            return true;
+                        }
+                    }
+                }
+                let boat = item.class == VehicleClass::Boat;
+                let target = match d.goal {
+                    Some(goal) if heli || boat => goal,
+                    _ => Vec3::new(tx, ty, vp.z),
+                };
                 // Down and staying down for a few seconds (still settling, it is not landed).
-                let down_now = heli_landed(&v);
+                let down_now = heli_landed(g, &v);
                 match (down_now, d.still_at) {
                     (true, None) => d.still_at = Some((vp, now)),
                     (false, _) => d.still_at = None,
                     _ => {}
                 }
                 let landed = !heli || d.still_at.is_some_and(|(_, t)| now.saturating_sub(t) >= HELI_SETTLE_MS);
-                let boat = item.class == VehicleClass::Boat;
-                let reach = if heli {
+                let reach = if heli && d.goal.is_some() {
+                    30.0
+                } else if heli {
                     HELI_TAXI_ARRIVE_M
+                } else if boat && d.goal.is_some() {
+                    35.0
                 } else if boat {
                     BOAT_TAXI_ARRIVE_M
                 } else {
@@ -2046,10 +2534,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     // v0.3.12: the driver stays at the wheel awaiting orders (they used to get out
                     // at once): set a new waypoint and they take you on, or get out and they wait
                     // here, and leave if there's trouble here for too long.
-                    notes.push(format!(
-                        "You're at your waypoint. {} waits at the wheel: set a new waypoint to go on, or get out and they wait here for you.",
-                        crate::talk::driver_name(d.started_ms)
-                    ));
+                    notes.push(String::from("At your waypoint. Set a new one to go on."));
                     wait_for_orders(g, d, &v, item.class, Some((tx, ty)), now);
                     if item.class != VehicleClass::Heli {
                         let _ = drv.clear_tasks();
@@ -2059,12 +2544,41 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 // The trip goes in legs, each ending on a road node towards the waypoint, and the
                 // driver follows the road network to it (the GPS way), never cross-country.
                 let leg = if heli {
-                    // Straight there; the pilot lands at the waypoint (the ground there).
-                    let gz = engine::terrain_height(tx, ty).unwrap_or(vp.z);
-                    Vec3::new(tx, ty, gz)
+                    // v0.3.15: to the landing spot once there is one; before that over the
+                    // waypoint, high (no landing on the waypoint itself).
+                    match d.goal {
+                        Some(goal) => goal,
+                        None => {
+                            let gz = engine::terrain_height(tx, ty).unwrap_or(vp.z).max(0.0);
+                            Vec3::new(tx, ty, gz + HELI_CRUISE_UP_M)
+                        }
+                    }
                 } else if boat {
-                    // Over the water straight there (the driver stops where the water ends).
-                    Vec3::new(tx, ty, vp.z)
+                    // v0.3.15: legs over water to the open water nearest the waypoint, planned
+                    // when an order is due (the plan reads the water along many lines).
+                    let goal = *d.goal.get_or_insert_with(|| {
+                        let w = water_near(g, Vec3::new(tx, ty, vp.z), &[0.0, 20.0, 40.0, 70.0, 100.0, 150.0, 220.0]).unwrap_or(Vec3::new(tx, ty, vp.z));
+                        viper::log!("crime-syndicate: boat ride ends on the water at ({:.0}, {:.0}), {:.0} m from the waypoint", w.x, w.y, w.distance(Vec3::new(tx, ty, w.z)));
+                        w
+                    });
+                    let due = d.last_order_ms == 0 || now.saturating_sub(d.last_order_ms) >= 15_000;
+                    match d.last_leg.filter(|l| !due && l.distance(vp) > TAXI_LEG_REORDER_M) {
+                        Some(l) => l,
+                        None => {
+                            // Stood still through the last order: something unseen is in the way
+                            // (it bumped into it): a detour off that line.
+                            let stood = d.last_order_ms != 0 && v.speed().unwrap_or(0.0) < 1.0;
+                            let avoid = d.last_leg.filter(|_| stood).map(|l| heading_toward(vp, l));
+                            if avoid.is_some() {
+                                viper::log!("crime-syndicate: boat ride: stood still on its leg: a detour");
+                            }
+                            let l = boat_leg(g, vp, goal, &v, avoid).or_else(|| boat_leg(g, vp, goal, &v, None)).unwrap_or(goal);
+                            if d.last_leg.is_none_or(|o| o.distance(l) > 5.0) {
+                                viper::log!("crime-syndicate: boat ride leg to ({:.0}, {:.0}) (goal {:.0} m off)", l.x, l.y, l.distance(goal));
+                            }
+                            l
+                        }
+                    }
                 } else {
                     // v0.3.11: the road node at the waypoint itself, so the game's route planner
                     // takes the GPS way there (measured: a 1.2 km ride over the Key Lento bridge
@@ -2103,7 +2617,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 // A car keeps its one order while it moves (a new order makes the planner start
                 // over); it is ordered again when it stands, or reached a leg short of the goal.
                 // Helicopters and boats are ordered again every 15 s as before.
-                let again = if heli || boat {
+                let again = if heli {
+                    now.saturating_sub(d.last_order_ms) >= HELI_APPROACH_ORDER_MS
+                } else if boat {
                     now.saturating_sub(d.last_order_ms) >= 15_000
                 } else {
                     now.saturating_sub(d.last_order_ms) >= 15_000 && v.speed().unwrap_or(0.0) < 1.0
@@ -2132,11 +2648,17 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
                 if d.last_order_ms == 0 || (near_leg && new_leg) || again || (new_leg && !heli && !boat) {
                     natives::keep_calm(g, &drv);
-                    viper::log!(
+                    if !heli || new_leg || now.saturating_sub(d.last_order_ms) >= 15_000 {
+                        viper::log!(
                         "crime-syndicate: ride order at ({:.0}, {:.0}) heading {:.0} speed {:.1}: leg to ({:.0}, {:.0}), waypoint ({:.0}, {:.0}) {:.0} m",
                         vp.x, vp.y, v.heading().unwrap_or(0.0), v.speed().unwrap_or(0.0), leg.x, leg.y, tx, ty, vp.distance(target)
-                    );
-                    order_drive(g, &drv, &v, item.class, leg, 8.0);
+                        );
+                    }
+                    if heli && d.goal.is_none() {
+                        natives::heli_fly(g, &drv, &v, leg, 30.0);
+                    } else {
+                        order_drive(g, &drv, &v, item.class, leg, 8.0);
+                    }
                     d.last_order_ms = now;
                     d.last_leg = Some(leg);
                 }
@@ -2201,7 +2723,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
             DeliveryStage::Fled => {
                 // Gone for good once far off or after a while (it is the gang's; called again
                 // from the Garage, a new one comes).
-                let far = veh.as_ref().and_then(|v| v.position().ok()).is_none_or(|p| p.distance(me_pos) > FLED_FORGET_M);
+                // v0.3.15: a helicopter flies on until well out of view.
+                let forget_m = if item.class == VehicleClass::Heli { 700.0 } else { FLED_FORGET_M };
+                let far = veh.as_ref().and_then(|v| v.position().ok()).is_none_or(|p| p.distance(me_pos) > forget_m);
                 if far || now.saturating_sub(d.stage_ms) > FLED_FORGET_MS {
                     viper::log!("crime-syndicate: the {} that took off is gone", item.label);
                     forget_delivery(g, d, boss_car);
@@ -2310,9 +2834,17 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     } else {
         None
     };
+    if near_boat.is_some() && near_ride.is_none() && st.boat_near.is_none() {
+        // v0.3.15: why a waiting boat by the boss is not boarded as a passenger (log only).
+        for d in deliveries.iter().filter(|d| Some(d.vehicle) == Some(near_boat)) {
+            let drv_in = d.driver.and_then(|h| g.ped_from_handle(h)).map(|p| (is_ped_living(&p), p.vehicle().ok().flatten().map(|x| x.address())));
+            let veh = d.vehicle.and_then(|h| g.vehicle_from_handle(h)).map(|v| (v.address(), v.position().ok().map(|p| p.distance(me_pos))));
+            viper::log!("crime-syndicate: boat by the boss but no passenger boarding: stage {:?}, driver (living, in) {drv_in:?}, boat (addr, dist) {veh:?}", d.stage);
+        }
+    }
     let near_boat = near_boat.filter(|h| Some(*h) != near_ride);
     if near_boat.is_some() && st.boat_near.is_none() {
-        let _ = g.help_text("Press Triangle / F to board your speedboat.", 5000);
+        let _ = g.help_text(&format!("{}: board your speedboat.", crate::enter_button(g)), 5000);
     }
     st.boat_near = near_boat;
     st.ride_near = near_ride;
@@ -2327,16 +2859,23 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
 /// own boarding is given a moment; when the boss is still not aboard, they are put at the wheel
 /// (the driver, if still in, steps out first).
 pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
+    // v0.3.15: enter presses the latch thread saw between polls (a tap shorter than the poll gap
+    // was missed: the press only "worked" where the game's own entry started, by a door; deidara
+    // zika 2026-12-12, boats), and the button / key as they are now.
+    let latched = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F).unwrap_or(0) != 0;
+    let held_now = viper::controls::pressed(g, viper::controls::ENTER)
+        || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_Y != 0)
+        || viper_rt::keys::read_game_keyboard().vk_down(0x46);
     let mut st = state.borrow_mut();
     if let Some(vh) = st.ride_near {
-        let down = viper::controls::pressed(g, viper::controls::ENTER);
+        let down = held_now;
         let was = st.ride_enter_down;
         st.ride_enter_down = down;
         let now = g.now_ms();
         // v0.3.12: tap = in as the VIP, hold = the driver steps out and the boss takes the wheel.
         // While the press is decided the game's own entry (walking to the driver's door, which
         // pulls the driver out) is held off.
-        if down && !was {
+        if (down && !was) || (latched && st.ride_press_ms == 0) {
             st.ride_press_ms = now;
         }
         if st.ride_press_ms != 0 {
@@ -2385,7 +2924,7 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     };
     let now = g.now_ms();
     if st.enter_down_ms == 0 {
-        if viper::controls::pressed(g, viper::controls::ENTER) {
+        if held_now || latched {
             st.enter_down_ms = now;
         }
         return;
@@ -2419,11 +2958,15 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let _ = seat_at_wheel(g, vh, 0);
 }
 
-/// v0.3.12: Lucia never pulls a gang driver or pilot out. When she starts getting into a gang
-/// vehicle whose driver is at the wheel (she follows the boss in, and the game's follow-in picks the
-/// driver's door: seen with the helicopter boarded from the pilot's side and the sea helicopter),
-/// her entry is cancelled and she is seated in a free passenger seat instead (beside the boss when
-/// there is one), or stays out when none is free.
+/// v0.3.12: Lucia never pulls a gang driver or pilot out.
+/// v0.3.15: she gets in only through the game's own "any free seat" entry (an animated walk to the
+/// nearest free door), never a warp, and only once the boss has their seat: the game's follow-in
+/// picked the driver's door (any two-seater, car or helicopter, and the sea helicopter), and from
+/// a two-seater's passenger door it slides her across to the wheel. While a driver is at the wheel
+/// and the boss is not aboard, her own entry is cancelled (she waits by it). Once the boss is
+/// aboard she is sent in with the any-seat entry when a seat is free (deidara zika, 2026-12-12:
+/// she shoved the driver of every two-seater, and fell from the sea helicopter when the pilot
+/// shoved her back).
 pub(crate) fn guard_partner(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let test = state.borrow().partner_test;
     let Some(lucia) = test.or_else(|| crate::secondary_player_ped_handle(g)).and_then(|h| g.ped_from_handle(h)) else { return };
@@ -2436,45 +2979,74 @@ pub(crate) fn guard_partner(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         return;
     }
     let Ok(lp) = lucia.position() else { return };
+    let now = g.now_ms();
     let st = state.borrow();
-    // Getting in (her own entry), or right by the vehicle the boss rides in as the VIP (she
-    // follows the boss in: seated before the game's follow-in walks her to the driver's door).
+    let ours = st.partner_entry.filter(|(_, at)| now.saturating_sub(*at) < PARTNER_ENTRY_MS).map(|(h, _)| h);
+    // A gang vehicle with its driver at the wheel that she is getting into, or that the boss
+    // rides in while she stands by it.
     let target = st.deliveries.iter().find_map(|d| {
-        let v = d.vehicle.and_then(|h| g.vehicle_from_handle(h))?;
+        let vh = d.vehicle?;
+        let v = g.vehicle_from_handle(vh)?;
         let drv = d.driver.and_then(|h| g.ped_from_handle(h))?;
         let at_wheel = drv.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
         let dist = v.position().map_or(f32::MAX, |p| p.distance(lp));
         let boss_aboard = boss_car == Some(v.address());
         let near = if entering { dist < PARTNER_GUARD_M } else { boss_aboard && dist < PARTNER_FOLLOW_IN_M };
-        (at_wheel && near).then_some((v, GARAGE[d.item].label))
+        (at_wheel && near).then_some((vh, v, GARAGE[d.item].label, boss_aboard))
     });
     drop(st);
-    let Some((v, label)) = target else { return };
-    let n = rideable_seats(&v);
-    let boss_in = g.player().ok().is_some_and(|p| p.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address()));
-    // Beside the boss (VIP seats), else any free seat; the front passenger seat only when the boss
-    // is not in the vehicle (it is theirs to pick).
-    let order: &[u8] = if boss_in { &[2, 1, 0, 3, 4, 5] } else { &[2, 1, 3, 4, 5] };
-    let seat = order.iter().map(|i| Seat::Passenger(*i)).filter(|s| (s.script_index() as u32) < n).find(|s| v.is_seat_free(*s).unwrap_or(false));
-    if seat.is_none() && !entering {
+    let Some((vh, v, label, boss_aboard)) = target else { return };
+    // Her entry is the one we gave her (any free seat, the boss aboard): let it run.
+    if entering && ours == Some(vh) {
         return;
     }
-    let _ = lucia.clear_tasks();
-    match seat {
-        Some(s) => {
-            let r = lucia.put_in_vehicle(&v, s);
-            viper::log!("crime-syndicate: Lucia by the {label} (entering: {entering}): seated in {s:?}: {r:?}");
-        }
-        None => viper::log!("crime-syndicate: Lucia by the {label} (entering: {entering}): no free seat, she stays out"),
+    let free = free_partner_seat(&v, boss_aboard);
+    if entering {
+        let _ = lucia.clear_tasks();
+        viper::log!("crime-syndicate: Lucia started her own entry into the {label} (driver at the wheel, boss aboard: {boss_aboard}): cancelled");
+    }
+    if boss_aboard && free {
+        partner_enter(g, state, &lucia, vh, &v, label);
+    } else if entering {
+        viper::log!("crime-syndicate: Lucia by the {label}: no seat for her yet (boss aboard: {boss_aboard}), she waits");
     }
 }
 
-/// The hint shown as the boss reaches a waiting vehicle.
-fn board_hint(class: VehicleClass) -> String {
+/// How long the entry we gave Lucia is let run before her own entries are cancelled again.
+const PARTNER_ENTRY_MS: u64 = 12_000;
+
+/// Whether `v` has a seat for Lucia: a free passenger seat, leaving the boss one when they are
+/// not aboard yet (a two-seater has none for her until the boss sits).
+fn free_partner_seat(v: &Vehicle<'_>, boss_aboard: bool) -> bool {
+    let n = rideable_seats(v);
+    let free = (0..n).filter(|i| v.is_seat_free(Seat::Passenger(*i as u8)).unwrap_or(false)).count();
+    if boss_aboard {
+        free >= 1
+    } else {
+        free >= 2
+    }
+}
+
+/// Sends Lucia into `v` with the game's own entry, to the nearest free seat (the "any seat" entry:
+/// a specific seat is refused on most vehicles; with the driver's seat taken it is never the
+/// wheel). No warp.
+fn partner_enter(g: &Game<'_>, state: &Rc<RefCell<ModState>>, lucia: &Ped<'_>, vh: ScriptHandle, v: &Vehicle<'_>, label: &str) {
+    let _ = lucia.clear_tasks();
+    let r = lucia.enter_vehicle(v, Seat::Passenger(0), Gait::Run, Some(PARTNER_ENTRY_MS as u32));
+    viper::log!("crime-syndicate: Lucia gets into the {label} (any free seat, her own walk in): {:?}", r.as_ref().map(|_| ()));
+    if r.is_ok() {
+        state.borrow_mut().partner_entry = Some((vh, g.now_ms()));
+    }
+}
+
+/// The hint shown as the boss reaches a waiting vehicle (v0.3.15: the button of the device in use
+/// only, no filler).
+fn board_hint(g: &Game<'_>, class: VehicleClass) -> String {
+    let b = crate::enter_button(g);
     match class {
-        VehicleClass::Heli => String::from("Tap Triangle / F to get in: with a waypoint set your pilot flies you there. Hold it to fly yourself."),
-        VehicleClass::Boat | VehicleClass::Seaplane => String::from("Tap Triangle / F to get aboard: with a waypoint set your driver takes you there. Hold it to take the wheel."),
-        _ => String::from("Tap Triangle / F to get in the back: with a waypoint set your driver takes you there. Hold it and the driver hands you the wheel."),
+        VehicleClass::Heli => format!("Tap {b}: ride. Hold {b}: fly."),
+        VehicleClass::Boat | VehicleClass::Seaplane => format!("Tap {b}: ride. Hold {b}: steer."),
+        _ => format!("Tap {b}: ride. Hold {b}: drive."),
     }
 }
 
@@ -2517,8 +3089,8 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     let Some(v) = g.vehicle_from_handle(vh) else { return };
     let Ok(me) = g.player() else { return };
     let Some((mut seat, mut partner_seat)) = vip_seats(&v) else { return };
-    // v0.3.11: the sea helicopter's back seats are outside, on the skids (Lucia rode there holding
-    // the door): the boss sits up front by the pilot, and Lucia stays behind.
+    // v0.3.11: the sea helicopter's back seats are outside, on the skids: the boss sits up front by
+    // the pilot. v0.3.15: Lucia gets in after them by her own entry (the free back seat).
     let item = state.borrow().deliveries.iter().find(|d| d.vehicle == Some(vh)).map(|d| d.item);
     if item.is_some_and(|i| GARAGE[i].label == "Sea helicopter") {
         if !v.is_seat_free(Seat::Passenger(0)).unwrap_or(false) {
@@ -2576,14 +3148,16 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     if seated.is_err() {
         return;
     }
+    // v0.3.15: Lucia close by walks in herself (the game's entry, any free seat), never a warp.
+    let _ = partner_seat;
     let mut lucia = false;
-    if let (Some(ps), Some(p)) = (partner_seat, crate::secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h))) {
+    let partner = state.borrow().partner_test.or_else(|| crate::secondary_player_ped_handle(g));
+    if let Some(p) = partner.and_then(|h| g.ped_from_handle(h)) {
         let close = p.position().is_ok_and(|q| q.distance(me_pos) <= PARTNER_BOARD_M);
-        if close && is_ped_living(&p) && p.vehicle().ok().flatten().is_none() {
-            let _ = p.clear_tasks();
-            let r = p.put_in_vehicle(&v, ps);
-            viper::log!("crime-syndicate: Lucia boards beside the boss in seat {ps:?}: {r:?}");
-            lucia = r.is_ok();
+        if close && is_ped_living(&p) && p.vehicle().ok().flatten().is_none() && free_partner_seat(&v, true) {
+            let label = item.map_or("ride", |i| GARAGE[i].label);
+            partner_enter(g, state, &p, vh, &v, label);
+            lucia = true;
         }
     }
     let mut st = state.borrow_mut();
@@ -2592,10 +3166,11 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     drop(st);
     let msg = match (g.waypoint().is_some(), class) {
         (true, _) => String::from("On our way to your waypoint."),
-        (false, Some(VehicleClass::Heli)) => String::from("Set a waypoint and your pilot flies you there. Garage > Take the Wheel to fly yourself."),
-        _ => String::from("Set a waypoint and your driver takes you there. Garage > Take the Wheel to drive yourself."),
+        _ => String::from("Set a waypoint to go."),
     };
-    let _ = g.notify(&if lucia { format!("{msg} Lucia rides beside you.") } else { msg });
+    let _ = g.notify(&if lucia { format!("{msg} Lucia's getting in.") } else { msg });
+    let mut st = state.borrow_mut();
+    crate::favours::boss_line(g, &mut st, crate::favours::BossMoment::BoardRide);
 }
 
 pub(crate) fn action_paint_current(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
@@ -2708,7 +3283,7 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
         .iter()
         .filter(|sid| !escorted.contains(sid))
         .filter_map(|sid| st.soldiers.iter().find(|s| s.id == *sid))
-        .map(|s| (s.id, crew_model(g, s.model_hash, s.id as usize, m.kind == MissionKind::GangBaseRaid)))
+        .map(|s| (s.id, pick_gang_model(g, s.model_hash, s.id as usize)))
         .collect();
     let mut loading = false;
     for (_, model) in &crew_models {
@@ -2865,21 +3440,6 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
     })
 }
 
-/// A crew member's look for a led job: their own face, else a gang or street-criminal model. On a
-/// gang raid never a gang member's model (the crew would look like the defenders): street
-/// criminals only.
-pub(crate) fn crew_model(g: &Game<'_>, own: u64, idx: usize, raid: bool) -> Model {
-    if !raid {
-        return pick_gang_model(g, own, idx);
-    }
-    let own_ok = own != 0 && !GANG_MEMBER_MODELS.contains(&own) && !is_leo_or_security_model(own);
-    if own_ok && matches!(g.request_model(Model::from_hash(own)), Ok(true)) {
-        return Model::from_hash(own);
-    }
-    let street: Vec<u64> = GANG_MODELS.iter().copied().filter(|h| !GANG_MEMBER_MODELS.contains(h)).collect();
-    Model::from_hash(street[idx % street.len()])
-}
-
 /// How a led fight ended.
 pub(crate) enum LeadOutcome {
     Won,
@@ -2911,6 +3471,8 @@ pub(crate) fn end_scene(g: &Game<'_>, st: &mut ModState, scene: LeadScene, delet
                 if delete {
                     let _ = p.entity().delete();
                 } else {
+                    // v0.3.15: the squad that travelled here was kept calm; they react again.
+                    natives::stop_calm(g, &p);
                     let _ = p.clear_tasks();
                     let _ = p.wander();
                 }
