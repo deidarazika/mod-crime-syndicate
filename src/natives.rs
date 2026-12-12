@@ -77,6 +77,21 @@ pub(crate) fn drive_on_roads(g: &Game<'_>, drv: &Ped<'_>, v: &Vehicle<'_>, at: V
     call(g, TASK_VEHICLE_DRIVE_TO_COORD, &a, 0).map(|_| ())
 }
 
+/// As `drive_on_roads` with other driving flags (tests).
+pub(crate) fn drive_on_roads_flags(g: &Game<'_>, drv: &Ped<'_>, v: &Vehicle<'_>, at: Vec3, speed: f32, stop: f32, flags: u32) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(drv.handle().ok()?)
+        .handle(v.handle().ok()?)
+        .vec3(at)
+        .f32(speed)
+        .i32(1)
+        .u64(v.model().ok()?.hash())
+        .u32(flags)
+        .f32(stop)
+        .f32(10.0);
+    call(g, TASK_VEHICLE_DRIVE_TO_COORD, &a, 0).map(|_| ())
+}
+
 /// The boat's driver steers it to `at` over the water.
 pub(crate) fn boat_to(g: &Game<'_>, drv: &Ped<'_>, boat: &Vehicle<'_>, at: Vec3, speed: f32, reached: f32) -> Option<()> {
     let mut a = Args::new();

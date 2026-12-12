@@ -1737,6 +1737,9 @@ struct ActiveBackupMember {
     slot: usize,
     /// v0.3.8: kept calm while riding in the boss's car (no bailing out at a crash or gunfire).
     calm: bool,
+    /// v0.3.11: the led job (start minute, first soldier) this soldier travels to with the boss;
+    /// `None` for street backup. Escorts don't count against the backup limit and stay on the job.
+    job: Option<(u64, u32)>,
 }
 
 impl ActiveBackupMember {
@@ -1750,8 +1753,21 @@ impl ActiveBackupMember {
             enter_tries: 0,
             slot,
             calm: false,
+            job: None,
         }
     }
+}
+
+/// A follower's place behind the boss (boss's frame: x right, y ahead). Slots 0-2 are street
+/// backup (`FOLLOW_OFFSETS`); a led job's squad (v0.3.11) takes slots 3.. in rows further back.
+fn follow_offset(slot: usize) -> (f32, f32) {
+    if slot < FOLLOW_OFFSETS.len() {
+        return FOLLOW_OFFSETS[slot];
+    }
+    let j = slot - FOLLOW_OFFSETS.len();
+    let x = [-2.4f32, 2.4, 0.0][j % 3];
+    let y = -6.0 - (j / 3) as f32 * 2.2;
+    (x, y)
 }
 
 /// Follow offsets (boss's frame: x right, y ahead): loosely behind, never in front, so a boss
@@ -1970,8 +1986,6 @@ struct ModState {
     /// v0.3.8: a waiting chauffeured vehicle right by the boss (the enter button boards it).
     ride_near: Option<ScriptHandle>,
     ride_enter_down: bool,
-    /// v0.3.10: the airport security note was shown (once a session).
-    airport_note: bool,
     /// When the boss first reached a led job that could not be set up yet (retried a while).
     lead_arrive_since: Option<u64>,
     /// The car the "no seat for everyone" note was given for.
@@ -2041,7 +2055,6 @@ impl Default for ModState {
             boss_foot_since_ms: 0,
             ride_near: None,
             ride_enter_down: false,
-            airport_note: false,
             lead_arrive_since: None,
             seat_note_car: None,
             crew_markers: true,
@@ -2092,6 +2105,11 @@ impl ModState {
         (0..FOLLOW_OFFSETS.len())
             .find(|i| !self.backup_members.iter().any(|b| b.slot == *i))
             .unwrap_or(0)
+    }
+
+    /// Street backup on duty (a led job's travelling squad not counted).
+    fn street_backup_count(&self) -> usize {
+        self.backup_members.iter().filter(|b| b.job.is_none()).count()
     }
 }
 
@@ -2561,7 +2579,7 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
             st.soldiers.push(soldier);
             st.push_log(format!("[RECRUIT] +Soldier {}", prospect.profile.codename));
             // The recruit is the NPC you just talked to: they fall in behind you if there is room.
-            if st.backup_members.len() < st.max_backup {
+            if st.street_backup_count() < st.max_backup {
                 prune_backup(g, &mut st);
                 if let Some(ped) = g.ped_from_handle(prospect.handle).filter(|p| is_ped_living(p)) {
                     if enlist_backup(g, &mut st, &ped, id) {
@@ -2693,6 +2711,12 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
         }
         let _ = g.set_waypoint(at);
     }
+    // v0.3.11: on a job the boss leads, the squad travels with the boss from here (on foot, in
+    // the boss's car, into the water) instead of only turning up at the target.
+    let escort = lead_at.and_then(|_| st.active_missions.last()).map(|m| {
+        let ids: Vec<u32> = m.soldier_ids.iter().take(LEAD_CREW_IN_WORLD).copied().collect();
+        ((m.started_min, m.soldier_ids.first().copied().unwrap_or(0)), ids, m.kind == MissionKind::GangBaseRaid)
+    });
 
     let log_entry = format!(
         "[DISPATCH] {} ({} crew) -> {} [{:.1} km, {}]",
@@ -2706,9 +2730,12 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
     save_store(g, &st);
     drop(st);
 
+    if let Some((key, ids, raid)) = escort {
+        spawn_lead_escort(g, state, key, ids, raid, 0);
+    }
     let msg = if lead_at.is_some() {
         format!(
-            "Syndicate: {} soldier(s) wait for you at {} ({:.1} km, red blip). Get there and lead the {}; \
+            "Syndicate: {} soldier(s) ride with you to {} ({:.1} km, red blip). Get there and lead the {}; \
              if you don't show within {} game time, they go in without you.",
             count,
             target_label,
@@ -2730,6 +2757,109 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
     let _ = g.subtitle(&msg, 6000);
     viper::log!("crime-syndicate: {}", msg);
     Ok(())
+}
+
+/// v0.3.11: led job `key`'s squad (`ids`) joins the boss where they stand and travels with them to
+/// the target, driven like backup (`drive_followers`: on foot, seated in the boss's car, brought
+/// into the water). Their own faces when loaded, else gang / street-criminal models (no gang
+/// member's model on a gang raid). While models stream in it tries again (up to ~5 s).
+fn spawn_lead_escort(g: &Game<'_>, state: &Rc<RefCell<ModState>>, key: (u64, u32), ids: Vec<u32>, raid: bool, tries: u32) {
+    let Ok(me) = g.player() else { return };
+    let (Ok(me_pos), Ok(me_heading)) = (me.position(), me.heading()) else { return };
+    let mut st = state.borrow_mut();
+    if !st.active_missions.iter().any(|m| m.led && (m.started_min, m.soldier_ids.first().copied().unwrap_or(0)) == key) {
+        return;
+    }
+    let todo: Vec<(u32, u64)> = ids
+        .iter()
+        .filter(|sid| !st.backup_members.iter().any(|b| b.soldier_id == **sid))
+        .filter_map(|sid| st.soldiers.iter().find(|s| s.id == *sid).map(|s| (s.id, s.model_hash)))
+        .collect();
+    let models: Vec<(u32, Model)> = todo.iter().enumerate().map(|(i, (sid, h))| (*sid, crew_model(g, *h, *sid as usize + i, raid))).collect();
+    let loading = models.iter().any(|(_, m)| !matches!(g.request_model(*m), Ok(true)));
+    if loading && tries < 20 {
+        drop(st);
+        let st2 = Rc::clone(state);
+        g.after(250, move |g| {
+            spawn_lead_escort(g, &st2, key, ids.clone(), raid, tries + 1);
+            Ok(())
+        });
+        return;
+    }
+    let mut n = 0usize;
+    for (sid, model) in models {
+        let slot = (FOLLOW_OFFSETS.len()..64).find(|i| !st.backup_members.iter().any(|b| b.slot == *i)).unwrap_or(3);
+        let (ox, oy) = follow_offset(slot);
+        let x = me_pos.x + approx_cos(me_heading) * ox - approx_sin(me_heading) * oy;
+        let y = me_pos.y + approx_sin(me_heading) * ox + approx_cos(me_heading) * oy;
+        let at = Vec3::new(x, y, resolve_ground_z(g, x, y, me_pos.z));
+        let ped = match g.spawn_ped(model, at, me_heading) {
+            Ok(p) => p,
+            Err(e) => {
+                viper::log!("crime-syndicate: led squad {sid} spawn failed: {e:?}");
+                continue;
+            }
+        };
+        let _ = g.release_model(model);
+        let Some(sol) = st.soldiers.iter().find(|s| s.id == sid).cloned() else { continue };
+        let Ok(h) = ped.handle() else { continue };
+        make_crew(g, &ped);
+        natives::fighter(g, &ped);
+        let _ = ped.set_accuracy(45 + sol.combat as u32 * 3);
+        if let Some(w) = backup_weapon(g, sol.combat, st.upgrades.armory) {
+            let _ = g.give_weapon(&ped, w, BACKUP_AMMO);
+        }
+        let blip = crew_blip(g, &st, &ped, &sol.codename);
+        let mut b = ActiveBackupMember::new(sid, h, blip, slot);
+        b.job = Some(key);
+        st.backup_members.push(b);
+        n += 1;
+    }
+    viper::log!("crime-syndicate: led job squad: {n} soldier(s) travel with the boss");
+    if n > 0 {
+        drive_followers(g, &mut st, g.now_ms());
+    }
+}
+
+/// v0.3.11: a led job's travelling squad whose job is no longer waiting for the boss (it started,
+/// ran without the boss, or could not be set up) leaves the boss: blips off, out of the follower
+/// list. Returns the ones for `take` (the job that just started: they become its crew).
+fn release_lead_escort(g: &Game<'_>, st: &mut ModState, take: Option<(u64, u32)>) -> Vec<ActiveBackupMember> {
+    let live: Vec<(u64, u32)> = st
+        .active_missions
+        .iter()
+        .filter(|m| m.led)
+        .map(|m| (m.started_min, m.soldier_ids.first().copied().unwrap_or(0)))
+        .collect();
+    let mut taken = Vec::new();
+    let mut i = 0;
+    while i < st.backup_members.len() {
+        let Some(k) = st.backup_members[i].job else {
+            i += 1;
+            continue;
+        };
+        if Some(k) == take {
+            taken.push(st.backup_members.remove(i));
+        } else if !live.contains(&k) {
+            let b = st.backup_members.remove(i);
+            if let Some(bl) = b.blip {
+                let _ = g.remove_blip(bl);
+            }
+            if let Some(p) = g.ped_from_handle(b.handle) {
+                if b.calm {
+                    natives::stop_calm(g, &p);
+                }
+                if p.vehicle().ok().flatten().is_none() && is_ped_living(&p) {
+                    let _ = p.clear_tasks();
+                    let _ = p.wander();
+                }
+            }
+            viper::log!("crime-syndicate: led job squad member {} leaves the boss (job over)", b.soldier_id);
+        } else {
+            i += 1;
+        }
+    }
+    taken
 }
 
 /// Makes `ped` one of the player's followers for soldier `sid`: player relationship group, a
@@ -2850,7 +2980,7 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
     prune_backup(g, &mut st);
 
     let cap = st.max_backup;
-    let slots_left = cap.saturating_sub(st.backup_members.len());
+    let slots_left = cap.saturating_sub(st.street_backup_count());
     if slots_left == 0 {
         return g.notify(&format!("Your backup is already at the limit ({cap}/{cap})."));
     }
@@ -2895,7 +3025,7 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
     st.backup_wait_since_ms = None;
 
     for (i, (sid, model_hash)) in candidates.into_iter().enumerate() {
-        let (ox, oy) = offsets[(st.backup_members.len() + i) % offsets.len()];
+        let (ox, oy) = offsets[(st.street_backup_count() + i) % offsets.len()];
         let sx = me_pos.x + ox;
         let sy = me_pos.y + oy;
         let sz = resolve_ground_z(g, sx, sy, me_pos.z);
@@ -2921,7 +3051,7 @@ fn action_call_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: 
     }
 
     drive_followers(g, &mut st, g.now_ms());
-    let total_deployed = st.backup_members.len();
+    let total_deployed = st.street_backup_count();
     st.push_log(format!("[BACKUP] {} soldier(s) with the boss", total_deployed));
     drop(st);
 
@@ -3067,7 +3197,7 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
             if let Ok(q) = p.position() {
                 if q.distance(boss_pos) > CATCH_UP_M {
                     let h = me.heading().unwrap_or(0.0);
-                    let (ox, oy) = FOLLOW_OFFSETS[b.slot % FOLLOW_OFFSETS.len()];
+                    let (ox, oy) = follow_offset(b.slot);
                     let back = Vec3::new(
                         boss_pos.x + approx_cos(h) * ox + approx_sin(h) * (-oy + 2.0),
                         boss_pos.y + approx_sin(h) * ox - approx_cos(h) * (-oy + 2.0),
@@ -3104,7 +3234,7 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         // the water near the boss, where their follow task carries on swimming.
         if boss_swimming && dist > SWIM_CATCH_UP_M && may_order {
             let h = me.heading().unwrap_or(0.0);
-            let (ox, oy) = FOLLOW_OFFSETS[b.slot % FOLLOW_OFFSETS.len()];
+            let (ox, oy) = follow_offset(b.slot);
             let at = Vec3::new(
                 boss_pos.x + approx_cos(h) * ox - approx_sin(h) * oy,
                 boss_pos.y + approx_sin(h) * ox + approx_cos(h) * oy,
@@ -3169,7 +3299,7 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
                     || !follow_active
                     || (dist > FOLLOW_FAR_M && may_order);
                 if needs_order && (may_order || b.mode != FollowMode::Following) {
-                    let (ox, oy) = FOLLOW_OFFSETS[b.slot % FOLLOW_OFFSETS.len()];
+                    let (ox, oy) = follow_offset(b.slot);
                     if p.follow(&me.entity(), Vec3::new(ox, oy, 0.0), Gait::Run, None).is_ok() {
                         b.mode = FollowMode::Following;
                         b.last_order_ms = now;
@@ -3204,7 +3334,10 @@ fn prune_backup(g: &Game<'_>, st: &mut ModState) {
                 false
             }
             None => {
-                home.push(b.soldier_id);
+                // A led job's squad member stays on the job (they turn up at the target).
+                if b.job.is_none() {
+                    home.push(b.soldier_id);
+                }
                 false
             }
         };
@@ -3245,6 +3378,11 @@ fn dismiss_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: Opti
     let mut leaving: Vec<ActiveBackupMember> = Vec::new();
     let mut kept: Vec<ActiveBackupMember> = Vec::new();
     for b in st.backup_members.drain(..) {
+        // A led job's squad stays with the boss (only an unload takes them away).
+        if b.job.is_some() && !delete_peds {
+            kept.push(b);
+            continue;
+        }
         if only.is_none_or(|id| id == b.soldier_id) {
             leaving.push(b);
         } else {
@@ -3502,6 +3640,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
     {
         let mut st = state.borrow_mut();
         prune_backup(g, &mut st);
+        release_lead_escort(g, &mut st, None);
         drive_followers(g, &mut st, now);
         keep_crew_loyal(g, &st);
     }
@@ -3722,6 +3861,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             d.earned += res.net_payout as u64;
             d.to_safe += paid.to_safe as u64;
         }
+        st.talk.last_job = Some((true, 0));
         let job = mission.kind.label();
         let spoke = match (&mgr_ped, &mgr_name) {
             (Some(p), Some(n)) => talk::manager_news(g, &mut st.talk, on, p, n, talk::ManagerNews::Done { job }),
@@ -3803,6 +3943,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             d.jailed += jailed_names.len() as u32;
             d.kia += kia_names.len() as u32;
         }
+        st.talk.last_job = Some((false, kia_names.len() as u32));
         let job = mission.kind.label();
         let spoke = match (&mgr_ped, &mgr_name) {
             (Some(p), Some(n)) => talk::manager_news(
@@ -3999,7 +4140,7 @@ impl SyndicateMenu {
         let avail = st.available_soldier_count();
         let cap_s = max_soldiers_for_rep(st.rep);
         let status = format!("Rep {} | Crew {}/{}", st.rep, st.soldiers.len(), cap_s);
-        let backup_detail = format!("{}/{}", st.backup_members.len(), st.max_backup);
+        let backup_detail = format!("{}/{}", st.street_backup_count(), st.max_backup);
         let prospects_detail = format!("{} found", st.scanned.len());
         let managers_detail = format!("{}/{}", st.managers.len(), total_manager_slots_for_rep(st.rep));
 
@@ -4159,7 +4300,7 @@ impl SyndicateMenu {
                     VehicleClass::Boat => "A gang driver brings it to the water near you (stand on a shore or dock) and waits: press Triangle / F by it to go aboard and be taken to your waypoint.",
                     VehicleClass::Heli => "A gang pilot flies it in and lands on flat, open ground near you, off the road, with room for the rotor; the pilot waits: press Triangle / F by it to get in, and they fly you to your waypoint.",
                     VehicleClass::Seaplane => "Moored on open water near you (stand on a shore or dock); it takes off and lands on water.",
-                    VehicleClass::Plane => "Rolled out at the east end of runway 27 at Vice City International when you get there (green blip, waypoint set).",
+                    VehicleClass::Plane => "Rolled out on the runway at Wild Hog Airfield on Wild Hog Point when you get there (green blip, waypoint set).",
                 };
                 let model = st.garage_models.get(i).and_then(|m| m.as_ref()).map(|m| format!(" ({})", m.1)).unwrap_or_default();
                 let what = if owned { "Owned. Select to call it." } else { "Select to buy." };
@@ -4889,6 +5030,26 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             (Some("catalog"), _, _) => {
                 for vm in g.vehicle_models() {
                     viper::log!("crime-syndicate: catalog {} | {} | {:#x}", vm.name, vm.label(), vm.model.hash());
+                }
+                Ok(())
+            }
+            (Some("drv"), Some("off"), _) => {
+                TAXI_TEST_HOLD.store(false, core::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+            (Some("drv"), Some(x), Some(y)) => {
+                let rest: Vec<&str> = w.collect();
+                let flags = rest.first().and_then(|f| u32::from_str_radix(f.trim_start_matches("0x"), 16).ok()).unwrap_or(natives::ROAD_DRIVING);
+                let speed = rest.get(1).and_then(|v| v.parse::<f32>().ok()).unwrap_or(22.0);
+                if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
+                    test_drive(g, &state.borrow(), x, y, flags, speed);
+                }
+                Ok(())
+            }
+            (Some("vpos"), _, _) => {
+                let me = g.player().ok();
+                if let Some(c) = me.as_ref().and_then(|p| p.vehicle().ok().flatten()) {
+                    viper::log!("crime-syndicate: vpos {:?} h {:?} speed {:?}", c.position().ok(), c.heading().ok(), c.speed().ok());
                 }
                 Ok(())
             }

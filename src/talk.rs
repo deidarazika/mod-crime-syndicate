@@ -49,6 +49,13 @@ pub(crate) struct Talk {
     crew: Option<usize>,
     /// Manager small talk: (manager id, last time).
     manager_chat: Vec<(u32, u64)>,
+    /// v0.3.11 ride small talk: the last chat (ms), the lines of a story still to come (each with
+    /// when it is due), and the recently told entries (no repeats until the pool is used up).
+    ride_last_ms: u64,
+    ride_queue: Vec<(u64, &'static str)>,
+    ride_told: Vec<u16>,
+    /// The last job's result for the chat: Some(true) a win, Some(false) a loss (losses: KIA).
+    pub(crate) last_job: Option<(bool, u32)>,
     /// Lines sent (for the debug check).
     pub(crate) sent: u32,
     pub(crate) refused: u32,
@@ -203,6 +210,189 @@ pub(crate) fn driver_handover(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Opti
 pub(crate) fn driver_taxi(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, arrived: bool) {
     let pool = if arrived { TAXI_ARRIVE } else { TAXI_START };
     say_handle(g, talk, on, drv, driver_name(seed), pick(pool, seed ^ g.now_ms()), Priority::Normal);
+}
+
+// ---- Ride small talk (v0.3.11) ---------------------------------------------------------------
+
+/// The first chat comes this long into a ride, then one every `RIDE_CHAT_GAP_MS` (+ up to 20 s).
+const RIDE_CHAT_FIRST_MS: u64 = 14_000;
+const RIDE_CHAT_GAP_MS: u64 = 28_000;
+/// The lines of one story follow each other this far apart.
+const RIDE_STORY_LINE_MS: u64 = 5_500;
+
+/// Who the chat fits: any vehicle, or only a car, a helicopter or a boat.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    Any,
+    Car,
+    Heli,
+    Boat,
+    /// Only when the gang is big (16+ soldiers) / small (under 6).
+    BigGang,
+    SmallGang,
+    /// Only after the last job was a win / a loss (somebody died).
+    AfterWin,
+    AfterLoss,
+}
+
+/// The ride chat: one line, or a story of a few lines said one after another.
+const RIDE_CHAT: &[(Fit, &[&str])] = &[
+    // Small talk.
+    (Fit::Any, &["Hot one today, boss.", "Even the pelicans look tired."]),
+    (Fit::Any, &["You eat yet, boss?", "I know a Cuban place. Best sandwich in Leonida."]),
+    (Fit::Any, &["My cousin wants in, boss.", "Kid's sixteen. I told him finish school first."]),
+    (Fit::Any, &["You hear about the gator at the mall?", "Walked in through the food court. Ate a pretzel."]),
+    (Fit::Any, &["Radio's all commercials now.", "Lawyers, mattresses, lawyers."]),
+    (Fit::Any, &["Rain later, I think.", "My knee says so, and my knee's never wrong."]),
+    (Fit::Any, &["My mom thinks I sell insurance.", "In a way I do, right boss?"]),
+    (Fit::Any, &["Saw a guy on a jet ski with a parrot.", "Parrot had sunglasses. Only in Vice City."]),
+    (Fit::Any, &["You ever think about retiring, boss?", "Me neither. Who'd want to?"]),
+    (Fit::Any, &["Quiet ride. I like quiet.", "Quiet means nobody's chasing us."]),
+    (Fit::Any, &["Lot of cops out today.", "Don't worry. They're not looking for us."]),
+    (Fit::Any, &["Got a new phone last week.", "Already dropped it in a pool. Twice."]),
+    // Gang talk.
+    (Fit::Any, &["Word on the street is people respect us now.", "Took a while. Worth it."]),
+    (Fit::Any, &["The other crews talk about you, boss.", "Mostly they say don't cross you."]),
+    (Fit::Any, &["We need more cars, boss.", "Half the crew's taking the bus. Embarrassing."]),
+    (Fit::BigGang, &["Crew's getting big, boss.", "I don't even know half the names anymore."]),
+    (Fit::BigGang, &["So many of us now.", "Rent on the safehouses must be crazy."]),
+    (Fit::SmallGang, &["Small crew, but tight.", "Everybody knows everybody. That's good."]),
+    (Fit::SmallGang, &["We could use more people, boss.", "Good ones. Not the loud ones."]),
+    (Fit::AfterWin, &["That last job, boss? Clean.", "The boys haven't stopped talking about it."]),
+    (Fit::AfterWin, &["Money's been good lately.", "My girl wants a pool now. A pool!"]),
+    (Fit::AfterLoss, &["Sorry about the guys we lost.", "They knew the risk. Still hurts."]),
+    (Fit::AfterLoss, &["Last job went bad, boss.", "We'll get even. Just say when."]),
+    // Personal stories.
+    (Fit::Any, &["My first car was a Faggio.", "Stole it. Gave it back. Stole it again."]),
+    (Fit::Any, &["I did two years upstate, boss.", "Learned to cook in there. Real good rice."]),
+    (Fit::Any, &["My abuela taught me to drive.", "Scariest woman in Little Cuba. Still is."]),
+    (Fit::Any, &["I was a valet once, at a big hotel.", "Kept one car. They never noticed."]),
+    // Tall tales.
+    (Fit::Any, &["You know Big Tony?", "Says he fought a bear in Ambrosia.", "There are no bears in Ambrosia, boss."]),
+    (Fit::Any, &["Guy I know swears he saw a UFO by the swamp.", "Then again, he swears a lot of things."]),
+    (Fit::Any, &["Met a psychic once. Said I'd be rich.", "Then she took my wallet. So, half right."]),
+    // Cars.
+    (Fit::Car, &["This thing pulls, boss.", "Feel that? That's the upgrade."]),
+    (Fit::Car, &["Traffic on the causeway is murder.", "I know a way around."]),
+    (Fit::Car, &["I keep her clean for you, boss.", "Inside and out. No fingerprints, either."]),
+    (Fit::Car, &["A cop waved at me yesterday.", "I waved back. Then I took the long way home."]),
+    (Fit::Car, &["Love these roads at night.", "All neon and nobody around."]),
+    (Fit::Car, &["Got pulled over once with a trunk full of cash.", "Cop just wanted directions. True story."]),
+    // Helicopters.
+    (Fit::Heli, &["Look at that view, boss.", "Whole city looks small from up here."]),
+    (Fit::Heli, &["Learned to fly in the Keys.", "Crop dusting. Well, 'crops'."]),
+    (Fit::Heli, &["Some wind today. Hold on.", "Just a little bump. All good."]),
+    (Fit::Heli, &["My instructor said I'd never fly.", "Now he works for me. Kind of."]),
+    (Fit::Heli, &["See the beach down there?", "Somebody's always topless at Vice Beach."]),
+    (Fit::Heli, &["Once flew a guy who threw up on the controls.", "Still smells like it. Not this one, boss."]),
+    (Fit::Heli, &["Saw a gator the size of a bus from up here.", "In the Grassrivers. I swear on my mother."]),
+    // v0.3.11, the tester's ideas: UFOs, strange aircraft, trafficking runs, cartel strips.
+    (Fit::Heli, &["Night flight over the Glades last month.", "Three lights, no sound. Followed me ten miles.", "Then gone. I don't fly that route anymore."]),
+    (Fit::Heli, &["My cousin says he got abducted.", "Says they asked a lot of questions about Florida Man.", "Fair, honestly."]),
+    (Fit::Heli, &["Saw a jet with no markings over the Keys.", "Black, flat, fast. Not ours, not the Navy's."]),
+    (Fit::Heli, &["Ran product up the coast for two years.", "Low, no lights, under the radar. Good money, bad sleep."]),
+    (Fit::Heli, &["Ever land on a cartel strip at night?", "Dirt, cows, and two flares for lights.", "Took the gear off. Walked away. Still counts."]),
+    (Fit::Heli, &["A deal went bad once at a ranch strip.", "Rotors never stopped. Good thing, too."]),
+    (Fit::Car, &["Ran street races on the causeway back in the day.", "Lost a bet once. Walked home from the Keys."]),
+    (Fit::Car, &["Had the cops on me through the Grassrivers once.", "Off-road, mud to the doors. They gave up first."]),
+    (Fit::Car, &["The Kingfishers tried to box me in last week.", "Two pickups. I went through a car wash. Lost them."]),
+    (Fit::Car, &["Some kid in a tuner wanted to race at a light.", "I let him win. We had a trunk full, boss."]),
+    // Boats.
+    (Fit::Boat, &["Nothing like the open water, boss.", "No traffic, no cops. Just us."]),
+    (Fit::Boat, &["Grew up on boats.", "My pop ran shrimp. And some other stuff."]),
+    (Fit::Boat, &["Watch the spray, boss.", "Salt's murder on a good shirt."]),
+    (Fit::Boat, &["Dolphins out there sometimes.", "They race the boat. They always win."]),
+    (Fit::Boat, &[
+        "I ever tell you about the kraken?",
+        "Night run off the Keys. Saw it rip a cargo ship in half.",
+        "Then it ate a container of coke. Swam in circles for an hour.",
+        "Nobody believes me, boss.",
+    ]),
+    (Fit::Boat, &["Got caught in a storm once out past the reef.", "Waves like buildings. Made it home with one engine."]),
+    (Fit::Boat, &["Coast guard's slow on Sundays.", "Good to know, right boss?"]),
+    (Fit::Boat, &["We hit a cargo ship off Port Gellhorn once.", "Climbed the anchor chain at night.", "Crew was asleep. Captain wasn't. Long story."]),
+    (Fit::Boat, &["Bales used to wash up on the Keys.", "Square grouper, we called it. Best fishing ever."]),
+    (Fit::Boat, &["Saw a waterspout swallow a yacht once.", "Spat out a guy in a captain's hat. He was fine. Mad, but fine."]),
+    (Fit::Boat, &["Old timers say there's a sub off the reef.", "Narco sub. Full of cash. Nobody's found it yet."]),
+];
+
+/// What the ride chat may talk about.
+pub(crate) struct RideContext {
+    pub(crate) class: VehicleClass,
+    pub(crate) crew: usize,
+}
+
+fn fits(fit: Fit, ctx: &RideContext, last_job: Option<(bool, u32)>) -> bool {
+    match fit {
+        Fit::Any => true,
+        Fit::Car => !matches!(ctx.class, VehicleClass::Heli | VehicleClass::Boat | VehicleClass::Seaplane | VehicleClass::Plane),
+        Fit::Heli => ctx.class == VehicleClass::Heli,
+        Fit::Boat => matches!(ctx.class, VehicleClass::Boat | VehicleClass::Seaplane),
+        Fit::BigGang => ctx.crew >= 16,
+        Fit::SmallGang => ctx.crew < 6,
+        Fit::AfterWin => last_job.is_some_and(|(won, _)| won),
+        Fit::AfterLoss => last_job.is_some_and(|(won, kia)| !won && kia > 0),
+    }
+}
+
+/// The entry of `RIDE_CHAT` to tell next: a fitting one not told lately (random among them).
+fn ride_pick(ctx: &RideContext, last_job: Option<(bool, u32)>, told: &[u16], seed: u64) -> Option<usize> {
+    let fitting: Vec<usize> = (0..RIDE_CHAT.len()).filter(|i| fits(RIDE_CHAT[*i].0, ctx, last_job)).collect();
+    let fresh: Vec<usize> = fitting.iter().copied().filter(|i| !told.contains(&(*i as u16))).collect();
+    let from = if fresh.is_empty() { &fitting } else { &fresh };
+    (!from.is_empty()).then(|| from[(mix64(seed) % from.len() as u64) as usize])
+}
+
+/// Once a second during a ride: the driver or pilot makes small talk now and then (a line, or a
+/// story told over a few lines), fitting the vehicle and how the gang is doing. Ambient priority:
+/// never cuts into anything else, and off with Crew speech.
+pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, ride_started_ms: u64, ctx: &RideContext, now: u64) {
+    if !on {
+        talk.ride_queue.clear();
+        return;
+    }
+    if let Some(&(due, line)) = talk.ride_queue.first() {
+        if now >= due {
+            talk.ride_queue.remove(0);
+            say_ambient(g, talk, drv, driver_name(seed), line);
+        }
+        return;
+    }
+    let since = now.saturating_sub(ride_started_ms);
+    if since < RIDE_CHAT_FIRST_MS {
+        return;
+    }
+    let gap = RIDE_CHAT_GAP_MS + mix64(seed ^ talk.ride_last_ms) % 20_000;
+    if talk.ride_last_ms > ride_started_ms && now.saturating_sub(talk.ride_last_ms) < gap {
+        return;
+    }
+    talk.ride_last_ms = now;
+    let Some(i) = ride_pick(ctx, talk.last_job, &talk.ride_told, seed ^ now) else { return };
+    talk.ride_told.push(i as u16);
+    // Remember about two thirds of the pool, so a long session cycles through it all.
+    let keep = (RIDE_CHAT.len() * 2 / 3).max(1);
+    if talk.ride_told.len() > keep {
+        talk.ride_told.remove(0);
+    }
+    let lines = RIDE_CHAT[i].1;
+    say_ambient(g, talk, drv, driver_name(seed), lines[0]);
+    for (k, l) in lines.iter().enumerate().skip(1) {
+        talk.ride_queue.push((now + RIDE_STORY_LINE_MS * k as u64, l));
+    }
+}
+
+/// The ride ended: a story still being told stops.
+pub(crate) fn ride_over(talk: &mut Talk) {
+    talk.ride_queue.clear();
+}
+
+fn say_ambient(g: &Game<'_>, talk: &mut Talk, h: Option<ScriptHandle>, name: &str, text: &str) {
+    let Some(p) = h.and_then(|h| g.ped_from_handle(h)) else { return };
+    let opts = SayOpts::new().style(STYLE).name(name).priority(Priority::Ambient);
+    if speech::say(g, &p, text, opts).is_ok() {
+        talk.sent += 1;
+        viper::log!("crime-syndicate: speech [{name}] {text:?} (ride chat)");
+    }
 }
 
 // ---- Soldiers --------------------------------------------------------------------------------
@@ -433,6 +623,32 @@ mod tests {
             }
         }
         assert!(GREET_CAR.contains(&"Hey boss, where to?") && GREET_CAR.contains(&"Ready when you are."));
+    }
+
+    #[test]
+    fn ride_chat_fits_and_never_repeats_soon() {
+        for (_, lines) in RIDE_CHAT {
+            assert!((1..=4).contains(&lines.len()));
+            for l in *lines {
+                assert!(l.len() <= 64 && l.is_ascii(), "{l}");
+            }
+        }
+        let boat = RideContext { class: VehicleClass::Boat, crew: 3 };
+        let heli = RideContext { class: VehicleClass::Heli, crew: 30 };
+        // Boat-only and car-only chat never comes up in a helicopter.
+        for s in 0..500u64 {
+            let i = ride_pick(&heli, None, &[], s).unwrap();
+            assert!(!matches!(RIDE_CHAT[i].0, Fit::Boat | Fit::Car | Fit::SmallGang | Fit::AfterWin | Fit::AfterLoss));
+        }
+        // A whole fitting pool is told before anything comes again.
+        let mut told: Vec<u16> = Vec::new();
+        let fitting = (0..RIDE_CHAT.len()).filter(|i| fits(RIDE_CHAT[*i].0, &boat, Some((true, 0)))).count();
+        assert!(fitting >= 30);
+        for s in 0..fitting as u64 {
+            let i = ride_pick(&boat, Some((true, 0)), &told, s * 7919).unwrap();
+            assert!(!told.contains(&(i as u16)));
+            told.push(i as u16);
+        }
     }
 
     #[test]

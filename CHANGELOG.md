@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.3.11
+
+- **Your driver takes the GPS route**: Ride to Waypoint used to drive in 350 m legs ending on a road
+  near the straight line to the waypoint, and when no road was found there the leg ended at a point
+  in the water: the car stood still, or drove off the other way to reach a road the line crossed.
+  The driver now gets the road at the waypoint itself and the game plans the whole route, the way
+  the GPS does (checked in the game: a 1.2 km ride from Key Lento over the bridge went the GPS way
+  and arrived). The car keeps its route while it moves instead of being re-ordered every 15 s.
+- **Change the waypoint mid-ride** and the driver or pilot turns for the new one.
+- **Called cars start on a road about 300 m away** and drive to the road by you, instead of
+  appearing in odd spots (in a yard, on a building) and arriving damaged.
+- **Your squad travels with you on jobs you lead**: dispatch with Lead It Yourself and the squad
+  (up to 10) joins you where you stand, rides in your car (every seat that's free, truck beds too;
+  the rest catch up when you get out), follows you into the water, and is your crew at the target.
+  If you don't make it in time they go in without you, as before.
+- **No more stolen rides**: pressing Triangle / F at a gang car or boat whose driver is at the wheel
+  always seats you as the VIP, also while it is still pulling up or right after a ride, and also when
+  the game's own entry started first (playing as Lucia it pulled the driver out).
+- **Two-seaters**: with no back seat, Triangle / F at a waiting sports car gets you the wheel (the
+  driver hands you the keys). The seat beside the driver didn't hold: the game moved you across,
+  pulled you back out and the driver drove off with the car marked stolen.
+- **Sea helicopter**: its back seats are outside on the skids, so you sit up front by the pilot
+  (Lucia no longer rides hanging off the door).
+- **The jet waits at Wild Hog Airfield** on Wild Hog Point: on the runway, facing down it towards
+  the beach (measured in the game: 640 m, nothing in the way at wing height), with no airport
+  security, so no wanted level. The VCIA trespassing fix is gone with it.
+- **Sports car is a road car again** ('96 Infernus, else Thrax, Carbonizzare, Comet S2, Banshee);
+  the Itali RSX with its race livery is the new **Race car** in the Garage.
+- **Ride small talk**: on longer rides the driver or pilot chats now and then: small talk, gang
+  talk that follows how the gang is doing (its size, the last job won or lost), personal stories
+  and tall tales (ask the boat driver about the kraken; pilots have seen things over the Glades), different for cars, helicopters and boats,
+  and no repeats until the pool is used up. Off with Crew speech.
+- **Rounded speech bubbles** (VIper 38a1e8dd): the bubbles and the subtitle box have rounded
+  corners and a smooth pointer.
+
 ## v0.3.10
 
 - **The plane waits at Vice City International**: called planes are rolled out at the east end of
