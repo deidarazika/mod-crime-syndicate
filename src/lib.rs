@@ -81,6 +81,8 @@ mod context;
 mod talk;
 /// v0.3.12: crew requests (accept / refuse) and crew morale.
 mod favours;
+/// v0.3.12: the game's bank account (the Syndicate Safe pays into it).
+mod bank;
 use context::*;
 mod natives;
 
@@ -115,6 +117,10 @@ const STORE_GARAGE_TUNE: &str = "syndicate.garage_tune";
 const STORE_CREW_MARKERS: &str = "syndicate.crew_markers";
 const STORE_SPEECH: &str = "syndicate.speech";
 const STORE_MORALE: &str = "syndicate.morale";
+const STORE_LAST_CALLED: &str = "syndicate.last_called";
+/// v0.3.12: "<fund 0/1>,<next bill minute>,<last party minute>" and fallen veterans' names ("|").
+const STORE_FUND: &str = "syndicate.fund";
+const STORE_FALLEN: &str = "syndicate.fallen";
 const STORE_MORALE_DAY: &str = "syndicate.morale_day";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
@@ -198,6 +204,10 @@ const PAGE_INVEST: u32 = 9;
 const PAGE_GARAGE: u32 = 10;
 const PAGE_COLOURS: u32 = 11;
 const PAGE_REQUESTS: u32 = 12;
+const PAGE_CREW: u32 = 13;
+const PAGE_BACKUP: u32 = 14;
+const PAGE_ORDERS: u32 = 15;
+const PAGE_SETTINGS: u32 = 16;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -206,27 +216,35 @@ const ROW_GARAGE_WHEEL: usize = 2;
 const ROW_GARAGE_TUNE: usize = 3;
 
 // Main page row indices.
-const ROW_MAIN_STATUS: usize = 0;
-/// v0.3.12: crew requests and morale.
-const ROW_MAIN_REQUESTS: usize = 1;
-const ROW_MAIN_SCAN: usize = 2;
-const ROW_MAIN_PROSPECTS: usize = 3;
-const ROW_MAIN_DISPATCH: usize = 4;
-const ROW_MAIN_ROSTER: usize = 5;
-const ROW_MAIN_MANAGERS: usize = 6;
-const ROW_MAIN_BACKUP_CALL: usize = 7;
-const ROW_MAIN_BACKUP_DISMISS: usize = 8;
-const ROW_MAIN_STANCE: usize = 9;
-const ROW_MAIN_LETHALITY: usize = 10;
-const ROW_MAIN_FENCES: usize = 11;
-const ROW_MAIN_SAFE: usize = 12;
-const ROW_MAIN_INVEST: usize = 13;
-const ROW_MAIN_GARAGE: usize = 14;
-const ROW_MAIN_COLOURS: usize = 15;
-const ROW_MAIN_NOTIFY: usize = 16;
-const ROW_MAIN_SPEECH: usize = 17;
-const ROW_MAIN_OPS_LOG: usize = 18;
-const ROW_MAIN_DEBUG: usize = 19;
+// v0.3.12: the top level in groups, one page of 10 (tester's layout): money and the main
+// actions first, settings and Debug last.
+const ROW_MAIN_SAFE: usize = 0;
+const ROW_MAIN_DISPATCH: usize = 1;
+const ROW_MAIN_GARAGE: usize = 2;
+const ROW_MAIN_MANAGERS: usize = 3;
+const ROW_MAIN_CREW: usize = 4;
+const ROW_MAIN_BACKUP: usize = 5;
+const ROW_MAIN_ORDERS: usize = 6;
+const ROW_MAIN_INVEST: usize = 7;
+const ROW_MAIN_SETTINGS: usize = 8;
+const ROW_MAIN_DEBUG: usize = 9;
+// Crew page.
+const ROW_CREW_REQUESTS: usize = 0;
+const ROW_CREW_ROSTER: usize = 1;
+const ROW_CREW_PROSPECTS: usize = 2;
+const ROW_CREW_OPS_LOG: usize = 3;
+// Backup page.
+const ROW_BACKUP_CALL: usize = 0;
+const ROW_BACKUP_DISMISS: usize = 1;
+const ROW_BACKUP_STANCE: usize = 2;
+// Orders page.
+const ROW_ORDERS_LETHALITY: usize = 0;
+const ROW_ORDERS_FENCES: usize = 1;
+// Settings page.
+const ROW_SET_COLOURS: usize = 0;
+const ROW_SET_NOTIFY: usize = 1;
+const ROW_SET_SPEECH: usize = 2;
+const ROW_SET_KEYS: usize = 3;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -1996,6 +2014,10 @@ struct ModState {
     /// v0.3.8: a waiting chauffeured vehicle right by the boss (the enter button boards it).
     ride_near: Option<ScriptHandle>,
     ride_enter_down: bool,
+    /// v0.3.12: the garage vehicle called last (saved): first row of the Garage page.
+    last_called: Option<usize>,
+    /// v0.3.12: when the enter button went down at a waiting ride (0: not pressed).
+    ride_press_ms: u64,
     /// When the boss first reached a led job that could not be set up yet (retried a while).
     lead_arrive_since: Option<u64>,
     /// The car the "no seat for everyone" note was given for.
@@ -2017,6 +2039,12 @@ struct ModState {
     favour_last_ms: u64,
     favour_last_kind: Option<favours::FavourKind>,
     favour_prompt_up: bool,
+    /// v0.3.12: the family fund (saved): on, the next weekly bill (game minute); the last party;
+    /// fallen veterans waiting for a funeral.
+    fund_on: bool,
+    fund_next_min: u64,
+    party_min: u64,
+    fallen: Vec<String>,
     favour_pad_held: u16,
     favour_answered_ms: u64,
     /// v0.3.12: "Ask the driver" during a ride: (driver's name, offered until), asks left this trip.
@@ -2083,6 +2111,8 @@ impl Default for ModState {
             boss_foot_since_ms: 0,
             ride_near: None,
             ride_enter_down: false,
+            ride_press_ms: 0,
+            last_called: None,
             lead_arrive_since: None,
             seat_note_car: None,
             crew_markers: true,
@@ -2096,6 +2126,10 @@ impl Default for ModState {
             favour_last_ms: 0,
             favour_last_kind: None,
             favour_prompt_up: false,
+            fund_on: false,
+            fund_next_min: 0,
+            party_min: 0,
+            fallen: Vec::new(),
             favour_pad_held: 0,
             favour_answered_ms: 0,
             chat_offer: None,
@@ -2367,6 +2401,18 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(raw) = store.get(STORE_HANGOUTS) {
         st.hangouts = decode_hangouts(&raw);
     }
+    if let Some(raw) = store.get(STORE_FUND) {
+        let mut it = raw.split(',').map(|x| x.trim().parse::<u64>().unwrap_or(0));
+        st.fund_on = it.next().unwrap_or(0) != 0;
+        st.fund_next_min = it.next().unwrap_or(0);
+        st.party_min = it.next().unwrap_or(0);
+    }
+    if let Some(raw) = store.get(STORE_FALLEN) {
+        st.fallen = raw.split('|').map(str::trim).filter(|n| !n.is_empty()).map(String::from).take(6).collect();
+    }
+    if let Some(v) = store.get_i64(STORE_LAST_CALLED) {
+        st.last_called = usize::try_from(v).ok().filter(|i| *i < GARAGE.len());
+    }
     if let Some(v) = store.get_i64(STORE_MORALE) {
         st.morale = (v.clamp(0, 100) as u8).max(favours::MORALE_FLOOR);
     }
@@ -2412,6 +2458,9 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_CREW_MARKERS, st.crew_markers as u8);
     let _ = store.set(STORE_SPEECH, st.speech as u8);
     let _ = store.set(STORE_MORALE, st.morale);
+    let _ = store.set(STORE_FUND, format!("{},{},{}", st.fund_on as u8, st.fund_next_min, st.party_min));
+    let _ = store.set(STORE_FALLEN, st.fallen.iter().map(|n| sanitize_field(n).replace('|', "/")).collect::<Vec<_>>().join("|"));
+    let _ = store.set(STORE_LAST_CALLED, st.last_called.map_or(-1i64, |i| i as i64));
     let _ = store.set(STORE_MORALE_DAY, st.morale_day_min);
     let _ = store.save();
 }
@@ -3428,16 +3477,21 @@ fn prune_backup(g: &Game<'_>, st: &mut ModState) {
         }
     }
     let mut lost: Vec<String> = Vec::new();
+    let mut vets: Vec<(String, bool, u16)> = Vec::new();
     st.soldiers.retain(|s| {
         if kia.contains(&s.id) {
             lost.push(s.codename.clone());
+            vets.push((s.codename.clone(), s.elite, s.missions_done));
             false
         } else {
             true
         }
     });
-    // v0.3.12: the crew takes every death hard.
+    // v0.3.12: the crew takes every death hard; a veteran waits for a funeral.
     favours::add_morale(st, -6 * lost.len() as i32);
+    for (name, elite, done) in vets {
+        favours::mourn(st, &name, elite, done);
+    }
     for name in &lost {
         st.push_log(format!("[KIA] {name} died in the street"));
     }
@@ -3501,6 +3555,8 @@ fn action_pay_bail(g: &Game<'_>, state: &Rc<RefCell<ModState>>, sid: u32) -> Res
     let SoldierStatus::Imprisoned { bail_cost } = s.status else {
         return g.notify(&format!("{} is not in jail.", s.codename));
     };
+    // v0.3.12: the family fund's legal fund pays half.
+    let bail_cost = favours::bail_with_fund(bail_cost, st.fund_on);
     let cash = me.cash().unwrap_or(0);
     if cash < bail_cost {
         return g.notify(&format!(
@@ -3714,6 +3770,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         let mut st = state.borrow_mut();
         favours::tick_morale(&mut st);
         favours::tick_open(g, &mut st, now);
+        favours::tick_fund(g, &mut st);
     }
 
     // 1c. Scouting gang hangouts around the boss.
@@ -3842,6 +3899,26 @@ fn action_collect_safe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()
     let mut st = state.borrow_mut();
     if st.safe == 0 {
         return g.notify("The Syndicate Safe is empty.");
+    }
+    // v0.3.12: the whole Safe goes into your bank account (BuckMe), which has no $20,000 cap;
+    // only when the bank refuses it, what fits goes to the wallet as before.
+    let amount = st.safe.min(i64::MAX as u64) as i64;
+    let before = me.wallet().map(|w| w.bank).ok();
+    match bank::active_inventory().ok_or(viper::Error::NotFound).and_then(|inv| bank::add_currency_to_bank(inv.inv, amount)) {
+        Ok(added) if added > 0 => {
+            st.safe -= added as u64;
+            let left = st.safe;
+            viper::log!("crime-syndicate: safe -> bank {added} (bank before {before:?}), {left} left");
+            st.push_log(format!("[SAFE] {} to your bank account (left {})", fmt_money(added as u64), fmt_money(left)));
+            save_store(g, &st);
+            drop(st);
+            return g.notify(&format!(
+                "Moved {} from the Syndicate Safe to your bank account{}.",
+                fmt_money(added as u64),
+                if left > 0 { format!(" ({} left)", fmt_money(left)) } else { String::new() }
+            ));
+        }
+        r => viper::log!("crime-syndicate: safe -> bank refused ({r:?}): to the wallet instead"),
     }
     let room = WALLET_CAP.saturating_sub(me.cash().unwrap_or(WALLET_CAP)) as u64;
     let take = st.safe.min(room) as u32;
@@ -4002,6 +4079,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
         let mut jailed_names: Vec<String> = Vec::new();
         let mut kia_names: Vec<String> = Vec::new();
         let mut kia_ids: Vec<u32> = Vec::new();
+        let mut fallen: Vec<(String, bool, u16)> = Vec::new();
 
         for s in &mut st.soldiers {
             if !mission.soldier_ids.contains(&s.id) {
@@ -4015,6 +4093,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                     }
                     CasualtyKind::Kia => {
                         kia_names.push(s.codename.clone());
+                        fallen.push((s.codename.clone(), s.elite, s.missions_done));
                         kia_ids.push(s.id);
                     }
                 }
@@ -4024,6 +4103,9 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
         }
         st.soldiers.retain(|s| !kia_ids.contains(&s.id));
         let _ = favours::after_job(&mut st, &mission.soldier_ids, false, kia_ids.len(), jailed_names.len(), seed);
+        for (name, elite, done) in fallen {
+            favours::mourn(&mut st, &name, elite, done);
+        }
 
         let mut summary_parts: Vec<String> = Vec::new();
         if !jailed_names.is_empty() {
@@ -4224,6 +4306,32 @@ fn remaining_label(return_at_min: u64, now_min: u64) -> String {
     fmt_game_span(return_at_min.saturating_sub(now_min))
 }
 
+/// v0.3.12: the rows of the Crew Requests page, in order (the page and its events both use it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReqAct {
+    Morale,
+    Yes,
+    No,
+    NoneOpen,
+    Fund,
+    Party,
+    Funeral(usize),
+}
+
+fn request_actions(st: &ModState) -> Vec<ReqAct> {
+    let mut v = vec![ReqAct::Morale];
+    if st.favour.is_some() {
+        v.extend([ReqAct::Yes, ReqAct::No]);
+    } else {
+        v.push(ReqAct::NoneOpen);
+    }
+    v.extend([ReqAct::Fund, ReqAct::Party]);
+    if !st.fallen.is_empty() {
+        v.extend((0..favours::FUNERALS.len()).map(ReqAct::Funeral));
+    }
+    v
+}
+
 struct SyndicateMenu {
     state: Rc<RefCell<ModState>>,
     last_refresh_ms: u64,
@@ -4237,108 +4345,170 @@ impl SyndicateMenu {
         }
     }
 
+    /// v0.3.12: the page title carries the status line (Rep, crew, jobs out).
+    fn main_title(&self) -> String {
+        let st = self.state.borrow();
+        format!("Rep {} | Crew {}/{}", st.rep, st.soldiers.len(), max_soldiers_for_rep(st.rep))
+    }
+
     fn build_main_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
-        let avail = st.available_soldier_count();
         let cap_s = max_soldiers_for_rep(st.rep);
-        let status = format!("Rep {} | Crew {}/{}", st.rep, st.soldiers.len(), cap_s);
-        let backup_detail = format!("{}/{}", st.street_backup_count(), st.max_backup);
-        let prospects_detail = format!("{} found", st.scanned.len());
-        let managers_detail = format!("{}/{}", st.managers.len(), total_manager_slots_for_rep(st.rep));
-
+        let jailed = st.soldiers.iter().filter(|s| matches!(s.status, SoldierStatus::Imprisoned { .. })).count();
+        let mgr_running = st.active_missions.iter().filter(|m| m.manager_id.is_some()).count();
+        let owned = (0..GARAGE.len()).filter(|i| garage_owned(st.garage, *i)).count();
+        let crew_detail = match (st.favour.is_some(), jailed) {
+            (true, _) => String::from("1 request"),
+            (false, 0) => format!("{}/{}", st.soldiers.len(), cap_s),
+            (false, j) => format!("{j} jailed"),
+        };
         vec![
-            Row::action(status).detail(format!("{} jobs out", st.active_missions.len())).description(format!(
-                "{} ({:+}) | {} available | Morale {} | Lifetime earnings {} ({} ops)",
-                alignment_label(st.alignment),
-                st.alignment,
-                avail,
-                st.morale,
-                fmt_money(st.total_earned),
-                st.total_ops
-            )),
+            Row::action("Syndicate Safe")
+                .detail(if st.safe > 0 { fmt_money(st.safe) } else { String::from("Empty") })
+                .description("Your share that did not fit in the $20,000 wallet. Select to move it all to your bank account (BuckMe). Purchases pay from here first."),
+            Row::submenu("Dispatch Squad Mission")
+                .detail(format!("{} out", st.active_missions.len()))
+                .description("Send 1-10 soldiers to your waypoint or a district, or lead the job yourself. Jobs take in-game hours."),
+            Row::submenu("Garage")
+                .detail(format!("{owned}/{} owned", GARAGE.len()))
+                .description("Call your cars, boat and aircraft (the last one you called is at the top), buy more, rides."),
+            Row::submenu("Operations Managers")
+                .detail(format!("{}/{} ({mgr_running} running)", st.managers.len(), total_manager_slots_for_rep(st.rep)))
+                .description("Up to 6 job managers plus up to 2 Recruiters who keep bringing in soldiers (by Rep)."),
+            Row::submenu("Crew")
+                .detail(crew_detail)
+                .description(format!(
+                    "Requests and morale ({} {}), roster and bailouts, scan and recruit, the crew chat. {} ({:+}), {} available, lifetime {} ({} ops).",
+                    favours::morale_label(st.morale),
+                    st.morale,
+                    alignment_label(st.alignment),
+                    st.alignment,
+                    st.available_soldier_count(),
+                    fmt_money(st.total_earned),
+                    st.total_ops
+                )),
+            Row::submenu("Backup")
+                .detail(format!("{}/{}", st.street_backup_count(), st.max_backup))
+                .description(format!("Call backup ({}), send them home ({}), their stance.", st.keys.backup, st.keys.dismiss)),
+            Row::submenu("Orders")
+                .detail(st.lethality.label())
+                .description("Standing orders for the whole crew: the Lethality Directive and a fence for each kind of loot."),
+            Row::submenu("Investments")
+                .detail(format!("{}/{} tiers", st.upgrades.armory + st.upgrades.intel + st.upgrades.fronts, UPGRADE_MAX * 3))
+                .description("Armory (better odds and guns), Intel Network (shorter jobs), Front Businesses (bigger scores)."),
+            Row::submenu("Settings")
+                .description("Gang colour, notifications, crew speech, keys."),
+            Row::submenu("Debug")
+                .detail(format!("Rep {}", st.rep))
+                .description("Testing tools: Rep, unlock tiers, finish jobs, skip job time, release jailed crew, log your position."),
+        ]
+    }
+
+    fn build_crew_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let jailed = st.soldiers.iter().filter(|s| matches!(s.status, SoldierStatus::Imprisoned { .. })).count();
+        vec![
             Row::submenu(if st.favour.is_some() { "Crew Request (1 open)" } else { "Crew Requests" })
                 .detail(format!("Morale {}", st.morale))
                 .description("Answer what your people ask of you (yes pays, no hurts morale), and see crew morale."),
-            Row::action(format!("Scan Nearby NPCs ({})", st.keys.scan))
-                .detail("<= 12m")
-                .description("Scans nearby living human NPCs for Soldiers & Operations Managers."),
-            Row::submenu("Scan & Recruit")
-                .detail(prospects_detail)
-                .description("Inspect scanned dossiers and recruit willing soldiers or managers."),
-            Row::submenu("Dispatch Squad Mission")
-                .detail(format!("{} active", st.active_missions.len()))
-                .description("Send 1-10 soldiers to your waypoint or a district, or lead the job yourself. Jobs take in-game hours."),
-            Row::submenu("Crew Roster & Bailouts")
-                .detail(format!("{}/{}", st.soldiers.len(), cap_s))
+            Row::submenu(if jailed > 0 { format!("Roster ({jailed} jailed)") } else { String::from("Roster & Bailouts") })
+                .detail(format!("{}/{}", st.soldiers.len(), max_soldiers_for_rep(st.rep)))
                 .description("Each soldier's page: call them, send them home, pay bail or cut them loose."),
-            Row::submenu("Operations Managers")
-                .detail(managers_detail)
-                .description("Up to 6 job managers plus up to 2 Recruiters who keep bringing in soldiers (by Rep)."),
+            Row::submenu("Scan & Recruit")
+                .detail(format!("{} found", st.scanned.len()))
+                .description(format!("Scan the people within 12 m ({}) and recruit willing soldiers or managers.", st.keys.scan)),
+            Row::submenu("Crew Group Chat (Ops Log)")
+                .detail(format!("{} msgs", st.ops_log.len()))
+                .description("Recent dispatches, payouts, bailouts, requests and manager reports."),
+        ]
+    }
+
+    fn build_backup_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        vec![
             Row::action(format!("Call Backup ({})", st.keys.backup))
-                .detail(backup_detail)
+                .detail(format!("{}/{}", st.street_backup_count(), st.max_backup))
                 .description("Spawns Available soldiers next to you, armed; they follow you and ride along."),
-            Row::action(format!("Send Backup Home ({})", st.keys.dismiss))
-                .description("Your followers walk off and are Available again."),
+            Row::action(format!("Send Backup Home ({})", st.keys.dismiss)).description("Your followers walk off and are Available again."),
             Row::action("Backup Stance")
                 .detail(if st.hang_out { "Hang Out" } else { "Reinforcements" })
                 .description("Reinforcements fight back when you get hurt; Hang Out only follows you."),
+        ]
+    }
+
+    fn build_orders_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        vec![
             Row::action("Lethality Directive")
                 .detail(st.lethality.label())
                 .description("Shifts mission odds, KIA vs jail risk, and Professional/Ruthless Alignment."),
             Row::submenu("Fences (per loot)")
-                .detail("Drugs / Jewelry / Bills / Ransom")
+                .detail("4 kinds")
                 .description("Pick who buys each kind of loot: Tyrone, Yasmani, a street fence, a broker or a collector."),
-            Row::action("Syndicate Safe")
-                .detail(if st.safe > 0 { format!("{} - Collect", fmt_money(st.safe)) } else { String::from("Empty") })
-                .description("Your share that did not fit in the $20,000 wallet. Select to take what fits. Purchases pay from here first."),
-            Row::submenu("Gang Investments")
-                .detail(format!("{}/{} tiers", st.upgrades.armory + st.upgrades.intel + st.upgrades.fronts, UPGRADE_MAX * 3))
-                .description("Armory (better odds and guns), Intel Network (shorter jobs), Front Businesses (bigger scores)."),
-            Row::submenu("Garage")
-                .detail(format!("{}/{} owned", (0..GARAGE.len()).filter(|i| garage_owned(st.garage, *i)).count(), GARAGE.len()))
-                .description("Buy cars, a boat and aircraft: shorter trips, bigger scores. Owned ones are brought to you."),
+        ]
+    }
+
+    fn build_settings_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        vec![
             Row::submenu("Gang Colour")
                 .detail(gang_colour_name(st.colour))
-                .description("The colour gang vehicles are painted in."),
+                .description("The colour gang vehicles are painted in, and crew markers."),
             Row::action("Notifications")
                 .detail(st.notify.label())
                 .description("Everything / Digest (manager news bundled every few minutes) / Quiet (own jobs only)."),
             Row::action("Crew speech")
                 .detail(if st.speech { "On" } else { "Off" })
-                .description("Drivers, pilots, soldiers and managers say short lines over their heads (or as subtitles): greetings, reports, fight callouts."),
-            Row::submenu("Crew Group Chat (Ops Log)")
-                .detail(format!("{} msgs", st.ops_log.len()))
-                .description("Recent dispatches, payouts, bailouts, and manager reports."),
-            Row::submenu("Debug")
-                .detail(format!("Rep {}", st.rep))
-                .description("Testing tools: Rep, unlock tiers, finish jobs, skip job time, release jailed crew."),
+                .description("Drivers, pilots, soldiers and managers say short lines over their heads (or as subtitles): greetings, reports, requests, fight callouts."),
+            Row::action("Keys").detail(format!("{} / {} / {}", st.keys.scan, st.keys.backup, st.keys.dismiss)).description(
+                "Scan / Call Backup / Send Home. Requests: D-pad right or Y = yes, D-pad left or N = no; D-pad down or K asks the driver. At a waiting gang vehicle: tap Triangle / F to ride, hold it to drive. Rebind keys in the launcher's mod settings.",
+            ),
         ]
     }
 
-    /// v0.3.12: the open request (yes / no) and crew morale.
+    /// v0.3.12: the open request (yes / no), crew morale and what raises it.
     fn build_request_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         let m = st.morale;
-        let mut rows = vec![Row::action(format!("Crew morale {m}/100"))
-            .detail(favours::morale_label(m))
-            .description(format!(
-                "Job odds {:+}. Walk-off chance after a job {}%. Wins +2, failed jobs -3, every soldier lost -6, jailed -3; drifts toward 55. Saying yes to requests raises it, no lowers it.",
-                favours::morale_odds_bonus(m),
-                favours::betrayal_chance_pct(m, false)
-            ))];
-        match &st.favour {
-            Some(f) => {
-                let (up, down) = f.kind.morale();
-                rows.push(
+        let crew = st.soldiers.len();
+        request_actions(&st)
+            .into_iter()
+            .map(|a| match a {
+                ReqAct::Morale => Row::action(format!("Crew morale {m}/100")).detail(favours::morale_label(m)).description(format!(
+                    "Job odds {:+}. Walk-off chance after a job {}%. Floor {}. Wins +2, failed jobs -3, every soldier lost -6, jailed -3; drifts toward 55. Yes to a request raises it, no lowers it.",
+                    favours::morale_odds_bonus(m),
+                    favours::betrayal_chance_pct(m, st.fund_on),
+                    favours::morale_floor(&st)
+                )),
+                ReqAct::Yes => {
+                    let f = st.favour.as_ref().expect("listed only when open");
+                    let (up, _) = f.kind.morale();
                     Row::action(format!("Yes: {}", f.kind.yes_label()))
                         .detail(fmt_money(f.cost as u64))
-                        .description(format!("{} asks: {}. Pays {} (Safe first, then wallet), morale {up:+}.", f.asker, f.kind.summary(), fmt_money(f.cost as u64))),
-                );
-                rows.push(Row::action("No").description(format!("Turn {} down: morale {down:+}.", f.asker)));
-            }
-            None => rows.push(Row::action("No open request").description("Your drivers and pilots ask now and then during rides.")),
-        }
-        rows
+                        .description(format!("{} asks: {}. Pays {} (Safe first, then wallet), morale {up:+}.", f.asker, f.kind.summary(), fmt_money(f.cost as u64)))
+                }
+                ReqAct::No => {
+                    let f = st.favour.as_ref().expect("listed only when open");
+                    Row::action("No").description(format!("Turn {} down: morale {:+}.", f.asker, f.kind.morale().1))
+                }
+                ReqAct::NoneOpen => Row::action("No open request").description("Your drivers and pilots ask now and then during rides."),
+                ReqAct::Fund => Row::action("Family fund")
+                    .detail(if st.fund_on { "On" } else { "Off" })
+                    .description(format!(
+                        "Healthcare, housing and a legal fund for your crew: {} a month for {crew} soldiers, billed weekly. Morale never under 45, walk-off chance halved, bail half price.",
+                        fmt_money(favours::family_fund_monthly(crew) as u64)
+                    )),
+                ReqAct::Party => Row::action("All-night party")
+                    .detail(fmt_money(favours::party_price(crew) as u64))
+                    .description(format!("The whole crew, all night: morale +{}. Once a game day.", favours::PARTY_MORALE)),
+                ReqAct::Funeral(t) => {
+                    let (label, price, up) = favours::FUNERALS[t];
+                    Row::action(format!("Funeral: {label}"))
+                        .detail(fmt_money(price as u64))
+                        .description(format!("For {} ({} waiting): morale +{up}.", st.fallen.first().map_or("", |n| n.as_str()), st.fallen.len()))
+                }
+            })
+            .collect()
     }
 
     fn build_debug_rows(&self) -> Vec<Row> {
@@ -4430,7 +4600,7 @@ impl SyndicateMenu {
                     (true, None) => String::from("Call"),
                 };
                 let how = match it.class {
-                    VehicleClass::Car => "A gang driver brings it and waits at the wheel: press Triangle / F by it to ride in the back to your waypoint, or Take the Wheel.",
+                    VehicleClass::Car => "A gang driver brings it and waits at the wheel: tap Triangle / F by it to ride in the back to your waypoint, hold it to drive yourself.",
                     VehicleClass::Boat => "A gang driver brings it to the water near you (stand on a shore or dock) and waits: press Triangle / F by it to go aboard and be taken to your waypoint.",
                     VehicleClass::Heli => "A gang pilot flies it in and lands on flat, open ground near you, off the road, with room for the rotor; the pilot waits: press Triangle / F by it to get in, and they fly you to your waypoint.",
                     VehicleClass::Seaplane => "Moored on open water near you (stand on a shore or dock); it takes off and lands on water.",
@@ -4441,6 +4611,14 @@ impl SyndicateMenu {
                 Row::action(it.label).detail(detail).description(format!("{}{}: {} {}", it.label, model, how, what))
             })
             .collect();
+        // v0.3.12: the vehicle called last, again in one press (first row).
+        if let Some(i) = st.last_called.filter(|i| garage_owned(st.garage, *i)) {
+            rows.insert(
+                0,
+                Row::action(format!("Call again: {}", GARAGE[i].label))
+                    .description("The vehicle you called last, called again (same as its row below)."),
+            );
+        }
         rows.push(Row::action("Ride to Waypoint").description(
             "With a called car or the helicopter near you and its driver or pilot still around: you ride as a passenger to your map waypoint (the car follows the roads, the helicopter flies there and lands).",
         ));
@@ -4448,7 +4626,7 @@ impl SyndicateMenu {
             "Sitting in a gang car you called: it goes straight to your map waypoint.",
         ));
         rows.push(Row::action("Take the Wheel").description(
-            "Puts you at the wheel of the called vehicle within 30 m (the driver gets out).",
+            "Puts you at the wheel of the called vehicle within 30 m (the driver gets out). Holding Triangle / F by it does the same.",
         ));
         rows.push(
             Row::action("Vehicles")
@@ -4514,10 +4692,14 @@ impl SyndicateMenu {
 
     fn build_prospect_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
+        // v0.3.12: the scan itself is the first row here (it was a separate top-level row).
+        let mut rows = vec![Row::action(format!("Scan Nearby ({})", st.keys.scan))
+            .detail("12 m")
+            .description("Scans the living people within 12 m for soldiers and Operations Managers.")];
         if st.scanned.is_empty() {
-            return vec![Row::action(format!("No prospects - press {}", st.keys.scan))];
+            return rows;
         }
-        st.scanned
+        rows.extend(st.scanned
             .iter()
             .map(|p| {
                 let d = p.profile.disposition;
@@ -4534,8 +4716,8 @@ impl SyndicateMenu {
                         "Stats: CMB {} | STL {} | DRV {} | Cut {}%",
                         p.profile.combat, p.profile.stealth, p.profile.driving, p.profile.cut_pct
                     ))
-            })
-            .collect()
+            }));
+        rows
     }
 
     fn build_dispatch_rows(&self) -> Vec<Row> {
@@ -4771,7 +4953,17 @@ impl SyndicateMenu {
             return;
         };
         let rows = match page_id {
-            PAGE_MAIN => self.build_main_rows(),
+            PAGE_MAIN => {
+                let t = self.main_title();
+                if let Some(p) = m.page_mut() {
+                    p.title = t;
+                }
+                self.build_main_rows()
+            }
+            PAGE_CREW => self.build_crew_rows(),
+            PAGE_BACKUP => self.build_backup_rows(),
+            PAGE_ORDERS => self.build_orders_rows(),
+            PAGE_SETTINGS => self.build_settings_rows(),
             PAGE_PROSPECTS => self.build_prospect_rows(),
             PAGE_DISPATCH => {
                 self.state.borrow_mut().last_waypoint = g.waypoint();
@@ -4799,11 +4991,7 @@ impl MenuHandler for SyndicateMenu {
     fn open(&mut self, g: &Game<'_>) -> Result<Page> {
         self.last_refresh_ms = g.now_ms();
         self.state.borrow_mut().last_waypoint = g.waypoint();
-        Ok(Page::new(
-            PAGE_MAIN,
-            "Crime Syndicate",
-            self.build_main_rows(),
-        ))
+        Ok(Page::new(PAGE_MAIN, self.main_title(), self.build_main_rows()))
     }
 
     fn event(&mut self, g: &Game<'_>, m: &mut Menu, event: Event) -> Result<()> {
@@ -4813,71 +5001,101 @@ impl MenuHandler for SyndicateMenu {
 
         match page {
             PAGE_MAIN => match row {
-                ROW_MAIN_STATUS => {}
-                ROW_MAIN_REQUESTS => {
-                    m.push(Page::new(PAGE_REQUESTS, "Crew Requests", self.build_request_rows()));
-                    return Ok(());
-                }
-                ROW_MAIN_SCAN => {
-                    action_scan_nearby(g, &self.state, false)?;
-                }
-                ROW_MAIN_PROSPECTS => {
-                    m.push(Page::new(PAGE_PROSPECTS, "Scan & Recruit", self.build_prospect_rows()));
-                    return Ok(());
-                }
+                ROW_MAIN_SAFE => action_collect_safe(g, &self.state)?,
                 ROW_MAIN_DISPATCH => {
                     self.state.borrow_mut().last_waypoint = g.waypoint();
                     m.push(Page::new(PAGE_DISPATCH, "Dispatch", self.build_dispatch_rows()));
-                    return Ok(());
-                }
-                ROW_MAIN_ROSTER => {
-                    m.push(Page::new(PAGE_ROSTER, "Crew Roster", self.build_roster_rows()));
-                    return Ok(());
-                }
-                ROW_MAIN_MANAGERS => {
-                    m.push(Page::new(PAGE_MANAGERS, "Managers", self.build_manager_rows()));
-                    return Ok(());
-                }
-                ROW_MAIN_BACKUP_CALL => {
-                    call_backup(g, &self.state, None)?;
-                }
-                ROW_MAIN_BACKUP_DISMISS => {
-                    let n = dismiss_street_backup(g, &self.state, None, false);
-                    let _ = g.notify(&format!("Sent {} soldier(s) home.", n));
-                }
-                ROW_MAIN_STANCE => {
-                    let mut st = self.state.borrow_mut();
-                    st.hang_out = !st.hang_out;
-                    st.fighting_until_ms = 0;
-                }
-                ROW_MAIN_LETHALITY => {
-                    let mut st = self.state.borrow_mut();
-                    st.lethality = st.lethality.cycle();
-                    save_store(g, &st);
-                }
-                ROW_MAIN_FENCES => {
-                    m.push(Page::new(PAGE_FENCES, "Fences (per loot)", self.build_fence_rows()));
-                    return Ok(());
-                }
-                ROW_MAIN_SAFE => action_collect_safe(g, &self.state)?,
-                ROW_MAIN_INVEST => {
-                    m.push(Page::new(PAGE_INVEST, "Investments", self.build_invest_rows()));
                     return Ok(());
                 }
                 ROW_MAIN_GARAGE => {
                     m.push(Page::new(PAGE_GARAGE, "Garage", self.build_garage_rows()));
                     return Ok(());
                 }
-                ROW_MAIN_COLOURS => {
+                ROW_MAIN_MANAGERS => {
+                    m.push(Page::new(PAGE_MANAGERS, "Managers", self.build_manager_rows()));
+                    return Ok(());
+                }
+                ROW_MAIN_CREW => {
+                    m.push(Page::new(PAGE_CREW, "Crew", self.build_crew_rows()));
+                    return Ok(());
+                }
+                ROW_MAIN_BACKUP => {
+                    m.push(Page::new(PAGE_BACKUP, "Backup", self.build_backup_rows()));
+                    return Ok(());
+                }
+                ROW_MAIN_ORDERS => {
+                    m.push(Page::new(PAGE_ORDERS, "Orders", self.build_orders_rows()));
+                    return Ok(());
+                }
+                ROW_MAIN_INVEST => {
+                    m.push(Page::new(PAGE_INVEST, "Investments", self.build_invest_rows()));
+                    return Ok(());
+                }
+                ROW_MAIN_SETTINGS => {
+                    m.push(Page::new(PAGE_SETTINGS, "Settings", self.build_settings_rows()));
+                    return Ok(());
+                }
+                ROW_MAIN_DEBUG => {
+                    m.push(Page::new(PAGE_DEBUG, "Debug", self.build_debug_rows()));
+                    return Ok(());
+                }
+                _ => {}
+            },
+            PAGE_CREW => match row {
+                ROW_CREW_REQUESTS => {
+                    m.push(Page::new(PAGE_REQUESTS, "Crew Requests", self.build_request_rows()));
+                    return Ok(());
+                }
+                ROW_CREW_ROSTER => {
+                    m.push(Page::new(PAGE_ROSTER, "Crew Roster", self.build_roster_rows()));
+                    return Ok(());
+                }
+                ROW_CREW_PROSPECTS => {
+                    m.push(Page::new(PAGE_PROSPECTS, "Scan & Recruit", self.build_prospect_rows()));
+                    return Ok(());
+                }
+                ROW_CREW_OPS_LOG => {
+                    m.push(Page::new(PAGE_OPS_LOG, "Ops Log", self.build_ops_log_rows()));
+                    return Ok(());
+                }
+                _ => {}
+            },
+            PAGE_BACKUP => match row {
+                ROW_BACKUP_CALL => call_backup(g, &self.state, None)?,
+                ROW_BACKUP_DISMISS => {
+                    let n = dismiss_street_backup(g, &self.state, None, false);
+                    let _ = g.notify(&format!("Sent {} soldier(s) home.", n));
+                }
+                ROW_BACKUP_STANCE => {
+                    let mut st = self.state.borrow_mut();
+                    st.hang_out = !st.hang_out;
+                    st.fighting_until_ms = 0;
+                }
+                _ => {}
+            },
+            PAGE_ORDERS => match row {
+                ROW_ORDERS_LETHALITY => {
+                    let mut st = self.state.borrow_mut();
+                    st.lethality = st.lethality.cycle();
+                    save_store(g, &st);
+                }
+                ROW_ORDERS_FENCES => {
+                    m.push(Page::new(PAGE_FENCES, "Fences (per loot)", self.build_fence_rows()));
+                    return Ok(());
+                }
+                _ => {}
+            },
+            PAGE_SETTINGS => match row {
+                ROW_SET_COLOURS => {
                     m.push(Page::new(PAGE_COLOURS, "Gang Colour", self.build_colour_rows()));
                     return Ok(());
                 }
-                ROW_MAIN_NOTIFY => {
+                ROW_SET_NOTIFY => {
                     let mut st = self.state.borrow_mut();
                     st.notify = st.notify.cycle();
                     save_store(g, &st);
                 }
-                ROW_MAIN_SPEECH => {
+                ROW_SET_SPEECH => {
                     let mut st = self.state.borrow_mut();
                     st.speech = !st.speech;
                     if !st.speech {
@@ -4885,14 +5103,7 @@ impl MenuHandler for SyndicateMenu {
                     }
                     save_store(g, &st);
                 }
-                ROW_MAIN_OPS_LOG => {
-                    m.push(Page::new(PAGE_OPS_LOG, "Ops Log", self.build_ops_log_rows()));
-                    return Ok(());
-                }
-                ROW_MAIN_DEBUG => {
-                    m.push(Page::new(PAGE_DEBUG, "Debug", self.build_debug_rows()));
-                    return Ok(());
-                }
+                ROW_SET_KEYS => {}
                 _ => {}
             },
             PAGE_DEBUG => debug_action(g, &self.state, row)?,
@@ -4902,6 +5113,19 @@ impl MenuHandler for SyndicateMenu {
                 }
             }
             PAGE_GARAGE => {
+                let again = {
+                    let st = self.state.borrow();
+                    st.last_called.filter(|i| garage_owned(st.garage, *i))
+                };
+                let row = match (again, row) {
+                    (Some(i), 0) => {
+                        action_garage_row(g, &self.state, i)?;
+                        self.refresh_current_page(g, m);
+                        return Ok(());
+                    }
+                    (Some(_), r) => r - 1,
+                    (None, r) => r,
+                };
                 match row.checked_sub(GARAGE.len()) {
                     None => action_garage_row(g, &self.state, row)?,
                     Some(ROW_GARAGE_RIDE) => action_ride(g, &self.state)?,
@@ -4949,9 +5173,10 @@ impl MenuHandler for SyndicateMenu {
                     save_store(g, &st);
                 }
             }
-            PAGE_PROSPECTS => {
-                recruit_prospect_at(g, &self.state, row)?;
-            }
+            PAGE_PROSPECTS => match row {
+                0 => action_scan_nearby(g, &self.state, false)?,
+                r => recruit_prospect_at(g, &self.state, r - 1)?,
+            },
             PAGE_DISPATCH => match row {
                 ROW_DISP_MISSION => {
                     let mut st = self.state.borrow_mut();
@@ -5019,10 +5244,13 @@ impl MenuHandler for SyndicateMenu {
             }
             PAGE_OPS_LOG => {}
             PAGE_REQUESTS => {
-                let open = self.state.borrow().favour.is_some();
-                match row {
-                    1 if open => favours::answer_yes(g, &self.state)?,
-                    2 if open => favours::answer_no(g, &self.state)?,
+                let act = request_actions(&self.state.borrow()).get(row).copied();
+                match act {
+                    Some(ReqAct::Yes) => favours::answer_yes(g, &self.state)?,
+                    Some(ReqAct::No) => favours::answer_no(g, &self.state)?,
+                    Some(ReqAct::Fund) => favours::action_toggle_fund(g, &self.state)?,
+                    Some(ReqAct::Party) => favours::action_party(g, &self.state)?,
+                    Some(ReqAct::Funeral(t)) => favours::action_funeral(g, &self.state, t)?,
                     _ => {}
                 }
             }
@@ -5222,6 +5450,29 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             }
             (Some("yes"), _, _) => favours::answer_yes(g, state),
             (Some("chat"), _, _) => favours::ask_driver(g, state),
+            (Some("collect"), _, _) => action_collect_safe(g, state),
+            (Some("fund"), _, _) => favours::action_toggle_fund(g, state),
+            (Some("party"), _, _) => favours::action_party(g, state),
+            (Some("funeral"), Some(t), _) => favours::action_funeral(g, state, t.parse().unwrap_or(0)),
+            (Some("fallen"), Some(n), _) => {
+                favours::mourn(&mut state.borrow_mut(), n, true, 5);
+                Ok(())
+            }
+            (Some("fundbill"), _, _) => {
+                let mut st = state.borrow_mut();
+                st.fund_next_min = st.clock.minutes;
+                Ok(())
+            }
+            (Some("bank"), Some(n), _) => {
+                let r = bank::active_inventory().ok_or(viper::Error::NotFound).and_then(|inv| bank::add_currency_to_bank(inv.inv, n.parse().unwrap_or(1000)));
+                viper::log!("crime-syndicate: bank test {n}: {r:?}");
+                Ok(())
+            }
+            (Some("money"), _, _) => {
+                let w = g.player().and_then(|p| p.wallet());
+                viper::log!("crime-syndicate: money {w:?} safe {}", state.borrow().safe);
+                Ok(())
+            }
             // `jack`: the nearest stranger stands in for Lucia and walks to the driver's door of the
             // first called vehicle (`guard_partner` must seat them as a passenger instead).
             (Some("jack"), _, _) => {
@@ -5672,6 +5923,18 @@ fn register(m: &mut Mod) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_top_level_fits_one_page() {
+        let menu = SyndicateMenu::new(Rc::new(RefCell::new(ModState::default())));
+        let rows = menu.build_main_rows();
+        assert_eq!(rows.len(), viper::menu::VISIBLE_ROWS, "the top level is one page of 10");
+        let title = menu.main_title();
+        assert!(viper::menu::drawable(&title) && title.len() <= 24, "{title}");
+        for page in [menu.build_crew_rows(), menu.build_backup_rows(), menu.build_orders_rows(), menu.build_settings_rows(), menu.build_request_rows()] {
+            assert!(page.len() <= viper::menu::VISIBLE_ROWS);
+        }
+    }
 
     #[test]
     fn menu_key_hint_uses_bound_key_or_points_to_launcher() {

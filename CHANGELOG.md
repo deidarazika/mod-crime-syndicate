@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.3.13
+
+Ideas & playtesting: deidara zika.
+
+- **The menu fits on one page**: ten rows, grouped (your layout): Syndicate Safe (the amount, one
+  press), Dispatch Squad Mission (jobs out), Garage (owned count), Operations Managers (how many
+  running), Crew (requests, jailed count), Backup, Orders, Investments, Settings, Debug. Rep and
+  crew size are in the title. Crew holds Crew Requests, Roster & Bailouts (with the jailed count),
+  Scan & Recruit (the scan is its first row now) and the crew chat; Backup holds Call, Send Home
+  and the stance; Orders the Lethality Directive and Fences; Settings Gang Colour, Notifications,
+  Crew speech and a Keys reference. The hotkeys stay as they are.
+- **Garage: the last vehicle you called is the first row** ("Call again: ...").
+- **Tap or hold at a waiting gang vehicle**: tap Triangle / F to ride in the back as the VIP; hold
+  it and the driver says a word, gets out the normal way (nobody shoved) and you take the wheel.
+  Garage > Take the Wheel is still there.
+- **Syndicate Safe to the bank**: the Safe row moves the whole Safe into your bank account
+  (BuckMe), which has no $20,000 cap. If the game doesn't take the deposit (seen on an early-story
+  save with no bank balance yet), what fits goes to your wallet as before.
+- **Morale you can work on** (Crew > Crew Requests): a **family fund** (healthcare, housing and a
+  legal fund: $25,000 + $4,000 per soldier a month, billed weekly from the Safe, then the wallet)
+  keeps morale at 45 or more, halves the walk-off chance and halves bail; unpaid, it stops and
+  morale drops 10. An **all-night party** ($100,000 + $5,000 per soldier, once a game day) gives
+  +30. **Funerals** for fallen veterans (elite, or 3+ jobs): simple burial $50,000 (+8), church
+  service $150,000 (+15), procession $400,000 (+25); a crew member by you says a few words.
+
 ## v0.3.12
 
 Ideas & playtesting: deidara zika.

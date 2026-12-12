@@ -58,15 +58,215 @@ pub(crate) fn morale_drift(morale: u8, floor: u8) -> u8 {
 
 /// What a finished job does to morale, and whether a soldier walks off (the index into the squad).
 /// `roll` is any random number.
+#[cfg(test)]
 pub(crate) fn job_morale(morale: u8, succeeded: bool, kia: usize, jailed: usize, squad: usize, roll: u64) -> (i32, Option<usize>) {
+    job_morale_fund(morale, succeeded, kia, jailed, squad, roll, false)
+}
+
+/// [`job_morale`] with the family fund (it halves the walk-off chance).
+pub(crate) fn job_morale_fund(morale: u8, succeeded: bool, kia: usize, jailed: usize, squad: usize, roll: u64, fund: bool) -> (i32, Option<usize>) {
     let delta = if succeeded { 2 } else { -3 } - 6 * kia as i32 - 3 * jailed as i32;
-    let walk = (succeeded && squad > 0 && (roll % 100) < betrayal_chance_pct(morale, false) as u64)
+    let walk = (succeeded && squad > 0 && (roll % 100) < betrayal_chance_pct(morale, fund) as u64)
         .then(|| ((roll / 100) % squad as u64) as usize);
     (delta, walk)
 }
 
 pub(crate) fn add_morale(st: &mut ModState, delta: i32) {
-    st.morale = morale_after(st.morale, delta, MORALE_FLOOR);
+    st.morale = morale_after(st.morale, delta, morale_floor(st));
+}
+
+// ---- What morale costs (from the planned Spend Millions page, kept in step with it) ------------
+
+const WEEK_MIN: u64 = 7 * DAY_MIN;
+/// The family fund raises the morale floor this much.
+const FUND_FLOOR: u8 = 35;
+
+/// Morale never falls below this: 10, 45 with the family fund.
+pub(crate) fn morale_floor(st: &ModState) -> u8 {
+    MORALE_FLOOR + if st.fund_on { FUND_FLOOR } else { 0 }
+}
+
+/// The family fund's monthly cost for a crew of `crew`: healthcare, housing and a legal fund.
+pub(crate) fn family_fund_monthly(crew: usize) -> u32 {
+    25_000 + 4_000 * crew as u32
+}
+
+/// Billed weekly: a quarter of the month.
+pub(crate) fn family_fund_weekly(crew: usize) -> u32 {
+    family_fund_monthly(crew) / 4
+}
+
+/// Bail with the family fund's legal fund (half).
+pub(crate) fn bail_with_fund(cost: u32, fund: bool) -> u32 {
+    if fund {
+        cost / 2
+    } else {
+        cost
+    }
+}
+
+/// A soldier is mourned with a funeral when they were a veteran: elite or 3+ jobs.
+pub(crate) fn is_veteran(elite: bool, missions_done: u16) -> bool {
+    elite || missions_done >= 3
+}
+
+pub(crate) const FUNERALS: [(&str, u32, i32); 3] = [("Simple burial", 50_000, 8), ("Church service", 150_000, 15), ("Procession", 400_000, 25)];
+/// Fallen veterans waiting for a funeral, at most.
+const FALLEN_MAX: usize = 6;
+
+/// The all-night party: price for a crew of `crew`, morale +30, once a game day.
+pub(crate) fn party_price(crew: usize) -> u32 {
+    100_000 + 5_000 * crew as u32
+}
+pub(crate) const PARTY_MORALE: i32 = 30;
+
+/// A soldier died (their morale hit is counted with the job or the street death): a veteran
+/// waits for a funeral.
+pub(crate) fn mourn(st: &mut ModState, name: &str, elite: bool, missions_done: u16) {
+    if is_veteran(elite, missions_done) {
+        st.fallen.push(String::from(name));
+        if st.fallen.len() > FALLEN_MAX {
+            st.fallen.remove(0);
+        }
+    }
+}
+
+/// Once a second: the family fund's weekly bill (Safe first, then the wallet). Unpaid, the fund
+/// stops and morale drops.
+pub(crate) fn tick_fund(g: &Game<'_>, st: &mut ModState) {
+    if !st.fund_on {
+        return;
+    }
+    let now_min = st.clock.minutes;
+    if st.fund_next_min == 0 || st.fund_next_min > now_min + WEEK_MIN {
+        st.fund_next_min = now_min + WEEK_MIN;
+        return;
+    }
+    if now_min < st.fund_next_min {
+        return;
+    }
+    st.fund_next_min = now_min + WEEK_MIN;
+    let bill = family_fund_weekly(st.soldiers.len());
+    match empire::spend(g, st, bill) {
+        Ok(()) => {
+            st.push_log(format!("[FUND] Weekly {}", fmt_money(bill as u64)));
+            let _ = g.notify(&format!("Family fund: this week's {} paid.", fmt_money(bill as u64)));
+        }
+        Err(_) => {
+            st.fund_on = false;
+            add_morale(st, -10);
+            st.push_log(format!("[FUND] Couldn't pay {}: fund stopped", fmt_money(bill as u64)));
+            let _ = g.notify(&format!(
+                "Couldn't pay the family fund this week ({}): it stopped. Crew morale {} (-10).",
+                fmt_money(bill as u64),
+                st.morale
+            ));
+        }
+    }
+}
+
+/// Crew > Crew Requests > Family fund: on (the first week up front) / off.
+pub(crate) fn action_toggle_fund(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    let crew = st.soldiers.len();
+    if !st.fund_on {
+        let first = family_fund_weekly(crew);
+        if let Err(msg) = empire::spend(g, &mut st, first) {
+            drop(st);
+            return g.notify(&msg);
+        }
+        st.fund_on = true;
+        st.fund_next_min = st.clock.minutes + WEEK_MIN;
+        let floor = morale_floor(&st);
+        st.morale = st.morale.max(floor);
+        st.push_log(format!("[FUND] On ({} a month)", fmt_money(family_fund_monthly(crew) as u64)));
+    } else {
+        st.fund_on = false;
+        st.push_log(String::from("[FUND] Off"));
+    }
+    let on = st.fund_on;
+    let floor = morale_floor(&st);
+    save_store(g, &st);
+    drop(st);
+    g.notify(&if on {
+        format!(
+            "Family fund on: {} a month for your crew of {crew} (healthcare, housing, a legal fund), billed weekly. Morale never falls under {floor}, the walk-off chance is halved and bail is half price.",
+            fmt_money(family_fund_monthly(crew) as u64)
+        )
+    } else {
+        String::from("Family fund off. Morale can fall further, and bail is full price again.")
+    })
+}
+
+/// Says one of `lines` from a crew member near the boss (a follower), if one is around.
+fn speak_near(g: &Game<'_>, st: &mut ModState, lines: &[&str], seed: u64) -> bool {
+    let Ok(me) = g.player() else { return false };
+    let Ok(mp) = me.position() else { return false };
+    let on = st.speech;
+    let who = st.backup_members.iter().find_map(|b| {
+        let p = g.ped_from_handle(b.handle)?;
+        (is_ped_living(&p) && p.position().is_ok_and(|q| q.distance(mp) < 25.0)).then_some((p, b.soldier_id))
+    });
+    let Some((p, sid)) = who else { return false };
+    let name = st.soldiers.iter().find(|s| s.id == sid).map(|s| s.codename.clone()).unwrap_or_default();
+    let line = lines[(mix64(seed) % lines.len() as u64) as usize];
+    talk::say(g, &mut st.talk, on, &p, &name, line, viper::speech::Priority::High, viper::speech::Mode::Auto)
+}
+
+/// Crew > Crew Requests > All-night party: morale +30, once a game day.
+pub(crate) fn action_party(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    let now_min = st.clock.minutes;
+    if st.party_min != 0 && now_min < st.party_min + DAY_MIN {
+        drop(st);
+        return g.notify("The crew is still sleeping off the last party. One a day.");
+    }
+    let price = party_price(st.soldiers.len());
+    if let Err(msg) = empire::spend(g, &mut st, price) {
+        drop(st);
+        return g.notify(&msg);
+    }
+    st.party_min = now_min.max(1);
+    add_morale(&mut st, PARTY_MORALE);
+    let m = st.morale;
+    st.push_log(format!("[PARTY] All night ({})", fmt_money(price as u64)));
+    let spoke = speak_near(g, &mut st, &["Best night ever, boss!", "Now THAT was a party.", "We ride for you, boss!"], g.now_ms());
+    save_store(g, &st);
+    drop(st);
+    let msg = format!("All-night party for the whole crew: {}. Morale {m}.", fmt_money(price as u64));
+    if spoke {
+        g.notify(&msg)
+    } else {
+        g.subtitle(&msg, 5000).map(|_| ())
+    }
+}
+
+/// Crew > Crew Requests > a funeral for the first fallen veteran.
+pub(crate) fn action_funeral(g: &Game<'_>, state: &Rc<RefCell<ModState>>, tier: usize) -> Result<()> {
+    let Some(&(label, price, morale)) = FUNERALS.get(tier) else { return Ok(()) };
+    let mut st = state.borrow_mut();
+    let Some(name) = st.fallen.first().cloned() else {
+        drop(st);
+        return g.notify("No fallen veteran waits for a funeral.");
+    };
+    if let Err(msg) = empire::spend(g, &mut st, price) {
+        drop(st);
+        return g.notify(&msg);
+    }
+    st.fallen.remove(0);
+    add_morale(&mut st, morale);
+    let m = st.morale;
+    st.push_log(format!("[FUNERAL] {label} for {name} ({})", fmt_money(price as u64)));
+    let rip = format!("Rest easy, {name}.");
+    let spoke = speak_near(g, &mut st, &[rip.as_str(), "We won't forget.", "Gone too soon."], g.now_ms());
+    save_store(g, &st);
+    drop(st);
+    let msg = format!("{label} for {name}: {}. The crew saw you pay your respects. Morale {m}.", fmt_money(price as u64));
+    if spoke {
+        g.notify(&msg)
+    } else {
+        g.subtitle(&msg, 5000).map(|_| ())
+    }
 }
 
 /// Once a second: a game day's drift.
@@ -76,21 +276,24 @@ pub(crate) fn tick_morale(st: &mut ModState) {
         st.morale_day_min = now_min.max(1);
     } else if now_min >= st.morale_day_min + DAY_MIN {
         st.morale_day_min = now_min;
-        st.morale = morale_drift(st.morale, MORALE_FLOOR);
+        st.morale = morale_drift(st.morale, morale_floor(st));
     }
 }
 
 /// After a job: morale moves, and at low morale one of the squad may walk off. Returns a note.
 pub(crate) fn after_job(st: &mut ModState, squad: &[u32], succeeded: bool, kia: usize, jailed: usize, seed: u64) -> Option<String> {
     let roll = mix64(seed ^ 0x5EED_B7A1);
-    let (delta, walk) = job_morale(st.morale, succeeded, kia, jailed, squad.len(), roll);
+    let (delta, walk) = job_morale_fund(st.morale, succeeded, kia, jailed, squad.len(), roll, st.fund_on);
     add_morale(st, delta);
     let sid = walk.and_then(|i| squad.get(i).copied())?;
     let idx = st.soldiers.iter().position(|s| s.id == sid)?;
     let name = st.soldiers.remove(idx).codename;
     add_morale(st, -5);
     st.push_log(format!("[BETRAYAL] {name} walked off after the job (morale {})", st.morale));
-    Some(format!("{name} walked off after the job: crew morale is low ({}). Saying yes to your people's requests keeps them loyal.", st.morale))
+    Some(format!(
+        "{name} walked off after the job: crew morale is low ({}). Saying yes to your people's requests, a party, funerals and the family fund keep them loyal.",
+        st.morale
+    ))
 }
 
 pub(crate) fn morale_label(m: u8) -> &'static str {

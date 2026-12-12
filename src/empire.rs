@@ -513,6 +513,8 @@ const BOARD_HELI_M: f32 = 11.0;
 const PARTNER_GUARD_M: f32 = 12.0;
 /// v0.3.12: Lucia this close to the vehicle the boss rides in as the VIP is seated beside them.
 const PARTNER_FOLLOW_IN_M: f32 = 8.0;
+/// v0.3.12: holding the enter button this long at a waiting gang vehicle takes the wheel.
+const HOLD_TAKE_WHEEL_MS: u64 = 650;
 /// Lucia (the partner) this close to the boss boards with them, in the seat beside theirs.
 const PARTNER_BOARD_M: f32 = 30.0;
 /// Ride to Waypoint / Take the Wheel reach this far from the boss.
@@ -983,6 +985,7 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
         }
     };
     st.push_log(format!("[GARAGE] Called {}", item.label));
+    st.last_called = Some(idx);
     st.deliveries.push(d);
     drop(st);
     let _ = g.subtitle(&msg, 6000);
@@ -1509,6 +1512,52 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
     seat_at_wheel(g, vh, 0)
 }
 
+/// v0.3.12: holding the enter button at a waiting gang vehicle: the driver says a word and gets out
+/// the normal way (no warp, nobody shoved), then the boss is seated at the wheel.
+pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: ScriptHandle) -> Result<()> {
+    let now = g.now_ms();
+    let mut st = state.borrow_mut();
+    let on = st.speech;
+    let mut talk = core::mem::take(&mut st.talk);
+    let Some(d) = st.deliveries.iter_mut().find(|d| d.vehicle == Some(vh)) else {
+        st.talk = talk;
+        return Ok(());
+    };
+    let Some(v) = g.vehicle_from_handle(vh) else {
+        st.talk = talk;
+        return Ok(());
+    };
+    secure_vehicle(g, &v, "take the wheel");
+    let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| p.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address()));
+    if let Some(p) = &drv {
+        crate::talk::driver_handover(g, &mut talk, on, d.driver, d.started_ms);
+        let _ = p.clear_tasks();
+        let _ = p.leave_vehicle(&v);
+    }
+    d.stage = DeliveryStage::Arrived;
+    d.stage_ms = now;
+    st.talk = talk;
+    drop(st);
+    wheel_when_free(g, vh, 0);
+    Ok(())
+}
+
+/// Seats the boss at the wheel once the driver's seat is free (the driver climbing out), up to ~5 s.
+fn wheel_when_free(g: &Game<'_>, vh: ScriptHandle, tries: u32) {
+    let free = g.vehicle_from_handle(vh).is_some_and(|v| v.is_seat_free(Seat::Driver).unwrap_or(false));
+    if free || tries >= 25 {
+        if let Ok(me) = g.player() {
+            let _ = me.clear_tasks();
+        }
+        let _ = seat_at_wheel(g, vh, 0);
+        return;
+    }
+    g.after(200, move |g| {
+        wheel_when_free(g, vh, tries + 1);
+        Ok(())
+    });
+}
+
 /// Seats the boss at the wheel of `vh`. The game now and then refuses the seat for a moment
 /// (headless test 2026-12-10: refused, then a seat-in 2 s later held), so it tries again.
 fn seat_at_wheel(g: &Game<'_>, vh: ScriptHandle, attempt: u32) -> Result<()> {
@@ -1827,7 +1876,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         item.label.to_ascii_lowercase()
                     ),
                     _ => format!(
-                        "Your {} is here (green blip). The driver waits: press Triangle / F next to it to get in the back, and with a waypoint set they take you there. Garage > Take the Wheel to drive yourself.",
+                        "Your {} is here (green blip). The driver waits: tap Triangle / F by it to ride in the back (with a waypoint set they take you there), hold it to drive yourself.",
                         item.label.to_ascii_lowercase()
                     ),
                 });
@@ -2283,23 +2332,53 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         let down = viper::controls::pressed(g, viper::controls::ENTER);
         let was = st.ride_enter_down;
         st.ride_enter_down = down;
-        // v0.3.11: the press itself, or the game's own entry already under way (a press this
-        // poll did not see: playing as Lucia the entry started and pulled the driver out).
+        let now = g.now_ms();
+        // v0.3.12: tap = in as the VIP, hold = the driver steps out and the boss takes the wheel.
+        // While the press is decided the game's own entry (walking to the driver's door, which
+        // pulls the driver out) is held off.
+        if down && !was {
+            st.ride_press_ms = now;
+        }
+        if st.ride_press_ms != 0 {
+            if let Ok(me) = g.player() {
+                if me.vehicle().ok().flatten().is_none() {
+                    let _ = me.clear_tasks();
+                }
+            }
+            let held = now.saturating_sub(st.ride_press_ms);
+            if down && held >= HOLD_TAKE_WHEEL_MS {
+                st.ride_press_ms = 0;
+                st.ride_near = None;
+                drop(st);
+                viper::log!("crime-syndicate: enter held {held} ms at a waiting ride: the driver steps out for the boss");
+                let _ = take_wheel_gently(g, state, vh);
+                return;
+            }
+            if !down {
+                st.ride_press_ms = 0;
+                st.ride_near = None;
+                drop(st);
+                viper::log!("crime-syndicate: enter tapped ({held} ms) at a waiting ride: in as the VIP");
+                board_as_passenger(g, state, vh);
+            }
+            return;
+        }
+        // v0.3.11: the game's own entry already under way (a press this poll did not see:
+        // playing as Lucia the entry started and pulled the driver out).
         let entering = g.player().ok().is_some_and(|p| {
             p.vehicle().ok().flatten().is_none() && p.task_of(TaskKind::ENTER_VEHICLE).map(|t| t.status(g).is_active()).unwrap_or(false)
         });
-        if !entering && (!down || was) {
+        if !entering {
             return;
         }
-        if entering {
-            viper::log!("crime-syndicate: the game's own entry started at a waiting ride: VIP boarding instead");
-        }
+        viper::log!("crime-syndicate: the game's own entry started at a waiting ride: VIP boarding instead");
         st.ride_near = None;
         drop(st);
         board_as_passenger(g, state, vh);
         return;
     }
     st.ride_enter_down = false;
+    st.ride_press_ms = 0;
     let Some(vh) = st.boat_near else {
         st.enter_down_ms = 0;
         return;
@@ -2393,9 +2472,9 @@ pub(crate) fn guard_partner(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
 /// The hint shown as the boss reaches a waiting vehicle.
 fn board_hint(class: VehicleClass) -> String {
     match class {
-        VehicleClass::Heli => String::from("Press Triangle / F to get in. Set a waypoint and your pilot flies you there (Garage > Ride to Waypoint)."),
-        VehicleClass::Boat | VehicleClass::Seaplane => String::from("Press Triangle / F to get aboard. Set a waypoint and your driver takes you there over the water."),
-        _ => String::from("Press Triangle / F to get in the back. Set a waypoint and your driver takes you there; Garage > Take the Wheel to drive yourself."),
+        VehicleClass::Heli => String::from("Tap Triangle / F to get in: with a waypoint set your pilot flies you there. Hold it to fly yourself."),
+        VehicleClass::Boat | VehicleClass::Seaplane => String::from("Tap Triangle / F to get aboard: with a waypoint set your driver takes you there. Hold it to take the wheel."),
+        _ => String::from("Tap Triangle / F to get in the back: with a waypoint set your driver takes you there. Hold it and the driver hands you the wheel."),
     }
 }
 
@@ -3108,6 +3187,9 @@ fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: Acti
     // v0.3.12: morale (no walk-offs after a fight the boss led).
     if !matches!(outcome, LeadOutcome::Idle) {
         let _ = crate::favours::after_job(&mut st, &[], matches!(outcome, LeadOutcome::Won), dead_names.len(), 0, now);
+    }
+    for s in squad.iter().filter(|s| dead.contains(&s.id)) {
+        crate::favours::mourn(&mut st, &s.codename, s.elite, s.missions_done);
     }
     match outcome {
         LeadOutcome::Won => {
