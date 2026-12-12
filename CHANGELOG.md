@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.16
+
+- **Shorter store description**: the mod store now shows a short summary that fits on screen;
+  the full feature list is in the README.
+
 ## v0.3.15
 
 Ideas & playtesting: deidara zika.
