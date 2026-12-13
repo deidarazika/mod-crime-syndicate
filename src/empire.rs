@@ -187,6 +187,114 @@ pub(crate) fn effective_call_cost(idx: usize, debug_free: bool) -> u32 {
     GARAGE.get(idx).map_or(0, |it| it.call_cost)
 }
 
+/// v0.5.8: Dedicated recurring "Pequod"-style specialist drivers & pilots per vehicle category.
+/// Calling any vehicle in a category always brings the same familiar named specialist in an
+/// authentic GTA VI model fitting that vehicle (pilot, street racer, private chauffeur, boat
+/// captain, or off-road mechanic).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpecialistRole {
+    /// Helicopter, Sea Helicopter, Plane, Seaplane.
+    AirPilot,
+    /// Sports car, Hypercar, Race car.
+    StreetWheelman,
+    /// Luxury SUV & Manager Briefing SUV.
+    Chauffeur,
+    /// Speedboat.
+    BoatCaptain,
+    /// Off-road pickup & Muscle car.
+    HeavyDriver,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SpecialistProfile {
+    pub(crate) role: SpecialistRole,
+    pub(crate) name: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) model_hash: u64,
+    pub(crate) fallback_model_hash: u64,
+    pub(crate) female: bool,
+}
+
+pub(crate) const SPECIALIST_PILOT: SpecialistProfile = SpecialistProfile {
+    role: SpecialistRole::AirPilot,
+    name: "Vega",
+    title: "Syndicate Pilot",
+    model_hash: 0x4C77_34F5_0820_B5A9,          // s_m_x_aa_airplanepilot_00
+    fallback_model_hash: 0x6CDD_53B4_F85A_54FC, // s_m_x_aa_navypilot_00
+    female: false,
+};
+
+pub(crate) const SPECIALIST_RACER: SpecialistProfile = SpecialistProfile {
+    role: SpecialistRole::StreetWheelman,
+    name: "Rico",
+    title: "Street Wheelman",
+    model_hash: 0xBA94_58B2_C1AD_3E81,          // cs_lc_racer_01 (Liberty City Racer)
+    fallback_model_hash: 0x2A46_C0F1_601B_77E7, // a_m_y_aa_motocrosscity_casual_mixed_mid_00
+    female: false,
+};
+
+pub(crate) const SPECIALIST_CHAUFFEUR: SpecialistProfile = SpecialistProfile {
+    role: SpecialistRole::Chauffeur,
+    name: "Marco",
+    title: "Private Chauffeur",
+    model_hash: 0xAADE_160E_72B2_19A9,          // s_m_x_aa_driverprivate_00
+    fallback_model_hash: 0x7220_3D01_DECD_2655, // s_m_x_aa_valet_00
+    female: false,
+};
+
+pub(crate) const SPECIALIST_CAPTAIN: SpecialistProfile = SpecialistProfile {
+    role: SpecialistRole::BoatCaptain,
+    name: "Morales",
+    title: "Boat Captain",
+    model_hash: 0xB35E_B2F9_B8AC_2DD7,          // s_m_x_aa_driverferry_00
+    fallback_model_hash: 0x5206_B59D_2760_907A, // s_m_x_aa_marinastaff_00
+    female: false,
+};
+
+pub(crate) const SPECIALIST_HEAVY: SpecialistProfile = SpecialistProfile {
+    role: SpecialistRole::HeavyDriver,
+    name: "Carmen",
+    title: "Heavy & Off-Road Driver",
+    model_hash: 0xB6B7_E518_4CB6_3070,          // s_f_x_aa_genmech_00 (female mechanic)
+    fallback_model_hash: 0x8B33_4A8E_4B5B_476B, // s_m_x_aa_genmech_00
+    female: true,
+};
+
+pub(crate) const ALL_SPECIALISTS: [SpecialistProfile; 5] = [
+    SPECIALIST_PILOT,
+    SPECIALIST_RACER,
+    SPECIALIST_CHAUFFEUR,
+    SPECIALIST_CAPTAIN,
+    SPECIALIST_HEAVY,
+];
+
+/// Maps every Garage item index deterministically to its dedicated recurring specialist!
+pub(crate) fn specialist_for_garage_item(idx: usize) -> SpecialistProfile {
+    match idx {
+        0 | 1 => SPECIALIST_HEAVY,                     // Off-road pickup, Muscle car -> Carmen
+        2 => SPECIALIST_CHAUFFEUR,                     // Luxury SUV -> Marco
+        3 | 7 | 10 => SPECIALIST_RACER,                // Sports car, Hypercar, Race car -> Rico
+        4 => SPECIALIST_CAPTAIN,                       // Speedboat -> Morales
+        5 | 6 | 8 | 9 => SPECIALIST_PILOT,             // Heli, Plane, Seaplane, Sea heli -> Vega
+        _ => SPECIALIST_CHAUFFEUR,
+    }
+}
+
+/// Looks up a recurring specialist by ped model hash (primary or fallback).
+pub(crate) fn specialist_for_model_hash(hash: u64) -> Option<SpecialistProfile> {
+    ALL_SPECIALISTS
+        .iter()
+        .copied()
+        .find(|s| s.model_hash == hash || s.fallback_model_hash == hash)
+}
+
+/// Resolves a live ped to its recurring specialist profile when its model matches.
+pub(crate) fn specialist_for_ped(g: &Game<'_>, ped_h: Option<ScriptHandle>) -> Option<SpecialistProfile> {
+    let p = ped_h.and_then(|h| g.ped_from_handle(h))?;
+    let hash = p.model().ok()?.hash();
+    specialist_for_model_hash(hash)
+}
+
 /// Words that mark a model the gang should not get (service, trailer, wreck...).
 const NOT_GANG_WORDS: &[&str] = &["police", "sheriff", "trailer", "lifeguard", "coast guard", "news", "ambulance", "fire", "army", "military"];
 
@@ -296,6 +404,111 @@ pub(crate) fn spend(g: &Game<'_>, st: &mut ModState, amount: u32) -> core::resul
     }
     st.safe -= from_safe;
     Ok(())
+}
+
+/// v0.5.8: breakdown of a 3-tier request payment (`Wallet -> BuckMe Bank -> Gang Vault`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PaymentBreakdown {
+    pub(crate) from_wallet: u64,
+    pub(crate) from_buckme: u64,
+    pub(crate) from_vault: u64,
+}
+
+impl PaymentBreakdown {
+    pub(crate) fn summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.from_wallet > 0 {
+            parts.push(format!("Wallet {}", fmt_money(self.from_wallet)));
+        }
+        if self.from_buckme > 0 {
+            parts.push(format!("BuckMe {}", fmt_money(self.from_buckme)));
+        }
+        if self.from_vault > 0 {
+            parts.push(format!("Vault {}", fmt_money(self.from_vault)));
+        }
+        if parts.is_empty() {
+            String::from("$0")
+        } else {
+            parts.join(" + ")
+        }
+    }
+}
+
+/// v0.5.8: pure 3-tier payment planner for driver/pilot crew requests in strict fallback order:
+/// 1) Player Wallet cash -> 2) BuckMe Bank -> 3) Gang Vault (`st.safe`).
+/// Returns `None` when the combined total across all three sources is less than `cost`.
+pub(crate) fn plan_request_payment(cost: u64, wallet: u64, buckme: u64, vault: u64) -> Option<PaymentBreakdown> {
+    let total = wallet.saturating_add(buckme).saturating_add(vault);
+    if total < cost {
+        return None;
+    }
+    let from_wallet = wallet.min(cost);
+    let rem1 = cost - from_wallet;
+    let from_buckme = buckme.min(rem1);
+    let from_vault = rem1 - from_buckme;
+    Some(PaymentBreakdown { from_wallet, from_buckme, from_vault })
+}
+
+/// v0.5.8: pays a driver/pilot crew request using the strict 3-tier fallback chain:
+/// **(1) Player Wallet -> (2) BuckMe Bank -> (3) Gang Vault**.
+/// Deducts NOTHING and returns `Err(msg)` when all three together cannot cover `amount`.
+pub(crate) fn spend_request_chain(g: &Game<'_>, st: &mut ModState, amount: u32) -> core::result::Result<PaymentBreakdown, String> {
+    let me = g.player().map_err(|_| String::from("Not in the world."))?;
+    let inv_opt = crate::bank::active_inventory();
+    let (wallet, buckme, unified) = if let Some(ref inv) = inv_opt {
+        let uni = crate::bank::is_unified_currency(inv.inv);
+        let w = crate::bank::read_slot_balance(inv.inv, crate::bank::SLOT_WALLET_CASH).max(0) as u64;
+        let b = if uni { 0 } else { crate::bank::read_bank_balance(inv.inv).max(0) as u64 };
+        (w, b, uni)
+    } else {
+        (me.cash().unwrap_or(0) as u64, 0, false)
+    };
+    let vault = st.safe;
+    let Some(plan) = plan_request_payment(amount as u64, wallet, buckme, vault) else {
+        let total = wallet.saturating_add(buckme).saturating_add(vault);
+        return Err(format!(
+            "Need {} — Wallet {} + BuckMe {} + Gang Vault {} = {}.",
+            fmt_money(amount as u64),
+            fmt_money(wallet),
+            fmt_money(buckme),
+            fmt_money(vault),
+            fmt_money(total)
+        ));
+    };
+
+    // 1. Deduct from Player Wallet cash first.
+    if plan.from_wallet > 0 {
+        let ok = if let Some(ref inv) = inv_opt {
+            crate::bank::remove_currency_from_slot(inv.inv, crate::bank::SLOT_WALLET_CASH, plan.from_wallet as i64).is_ok()
+        } else {
+            false
+        };
+        if !ok && me.remove_item(Item::CURRENCY_CASH, plan.from_wallet as u32).is_err() {
+            return Err(String::from("Could not take the cash from your wallet."));
+        }
+    }
+    // 2. Deduct any remainder from BuckMe Bank (non-unified saves).
+    if plan.from_buckme > 0 && !unified {
+        if let Some(ref inv) = inv_opt {
+            let target = buckme.saturating_sub(plan.from_buckme) as i64;
+            if crate::bank::set_bank_balance(inv.inv, target).is_err() {
+                if plan.from_wallet > 0 {
+                    let _ = crate::bank::add_currency_to_slot(inv.inv, crate::bank::SLOT_WALLET_CASH, plan.from_wallet as i64);
+                }
+                return Err(String::from("BuckMe bank refused the withdrawal."));
+            }
+        }
+    }
+    // 3. Deduct any final remainder from Gang Vault (`st.safe`).
+    if plan.from_vault > 0 {
+        st.safe = st.safe.saturating_sub(plan.from_vault);
+    }
+    viper::log!(
+        "crime-syndicate: request payment {} deducted: {}",
+        fmt_money(amount as u64),
+        plan.summary()
+    );
+    Ok(plan)
 }
 
 pub(crate) fn action_buy_upgrade(g: &Game<'_>, state: &Rc<RefCell<ModState>>, kind: UpgradeKind) -> Result<()> {
@@ -1957,18 +2170,24 @@ pub(crate) fn forget_delivery(g: &Game<'_>, d: &Delivery, boss_car: Option<usize
 }
 
 /// Spawns the delivery's vehicle at `at` (and a driver unless `parked`).
-fn spawn_delivery(g: &Game<'_>, st: &ModState, d: &mut Delivery, at: Vec3, heading: f32, with_driver: bool) -> Result<()> {
+fn spawn_delivery(g: &Game<'_>, _st: &ModState, d: &mut Delivery, at: Vec3, heading: f32, with_driver: bool) -> Result<()> {
     if !g.request_model(d.model)? {
         return Err(viper::Error::ModelStreaming);
     }
-    // A gang member drives (a soldier's own face when it's in memory), never a guard or a cop.
+    // v0.5.8: Always spawn the dedicated recurring "Pequod"-style specialist for this vehicle class!
     let driver_model = with_driver.then(|| {
-        let preferred = st
-            .soldiers
-            .iter()
-            .find(|s| matches!(s.status, SoldierStatus::Available))
-            .map_or(0, |s| s.model_hash);
-        pick_gang_model(g, preferred, d.item)
+        let spec = specialist_for_garage_item(d.item);
+        let primary = Model::from_hash(spec.model_hash);
+        if g.request_model(primary).is_ok() {
+            primary
+        } else {
+            let fb = Model::from_hash(spec.fallback_model_hash);
+            if g.request_model(fb).is_ok() {
+                fb
+            } else {
+                pick_gang_model(g, 0, d.item)
+            }
+        }
     });
     if let Some(m) = driver_model {
         if !g.request_model(m)? {
@@ -2714,20 +2933,119 @@ fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
     let _ = g.release_model(m);
 }
 
+/// v0.5.8: cleanly and PERMANENTLY dismisses a syndicate driver/pilot when the boss takes over
+/// the vehicle (hold Triangle/Y, Take the Wheel, or handover):
+/// - Cancels any queued dialogue for that driver immediately
+/// - Clears `d.driver = None` and sets `d.boss_took_wheel = true` so NO recovery/AI task can ever
+///   re-seat them in `Seat::Driver`
+/// - Tasks them out of the vehicle (gracefully or warp), releases `keep_calm`, and sends them
+///   walking away from the vehicle so they NEVER climb back in!
+fn dismiss_driver_permanently(
+    g: &Game<'_>,
+    talk: &mut crate::talk::Talk,
+    drv_h: Option<ScriptHandle>,
+    v: &Vehicle<'_>,
+    warp: bool,
+    say_handover: bool,
+    speech_on: bool,
+    seed: u64,
+) {
+    let Some(dh) = drv_h else { return };
+    crate::talk::cancel_speaker(talk, dh);
+    let Some(drv) = g.ped_from_handle(dh) else { return };
+    let in_veh = drv.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
+    if in_veh && say_handover {
+        crate::talk::driver_handover(g, talk, speech_on, Some(dh), seed);
+    }
+    let _ = natives::clear_tasks_in_seat(g, &drv);
+    let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+    let veh_pos = v.position().unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+    let vh = v.handle().ok();
+    if in_veh {
+        let _ = if warp { drv.leave_vehicle_warp(v) } else { drv.leave_vehicle(v) };
+    }
+    // Release calm-block + walk cleanly away once out of the door (and retry at 3.4 s so a
+    // dismissed driver NEVER hangs around or climbs back into the driver's seat!).
+    let walk_away = move |g: &Game<'_>| {
+        let Some(p) = g.ped_from_handle(dh) else { return };
+        if !is_ped_living(&p) {
+            return;
+        }
+        natives::stop_calm(g, &p);
+        let away = if let Ok(pp) = p.position() {
+            let (dx, dy) = (pp.x - veh_pos.x, pp.y - veh_pos.y);
+            let len = sqrt_f32(dx * dx + dy * dy);
+            if len > 0.5 {
+                Vec3::new(pp.x + dx / len * 35.0, pp.y + dy / len * 35.0, pp.z)
+            } else {
+                Vec3::new(pp.x + 28.0, pp.y + 18.0, pp.z)
+            }
+        } else {
+            Vec3::new(veh_pos.x + 28.0, veh_pos.y + 18.0, veh_pos.z)
+        };
+        if p.go_to(away, Gait::Walk).is_err() {
+            let _ = p.wander();
+        }
+        viper::log!("crime-syndicate: dismissed driver {:#x} walking away cleanly", p.address());
+    };
+    let send_away = move |g: &Game<'_>, force_eject: bool| {
+        let Some(p) = g.ped_from_handle(dh) else { return };
+        if !is_ped_living(&p) {
+            return;
+        }
+        let still_in = vh
+            .and_then(|h| g.vehicle_from_handle(h))
+            .is_some_and(|veh| p.vehicle().ok().flatten().is_some_and(|cv| cv.address() == veh.address()));
+        if still_in {
+            if !force_eject {
+                return;
+            }
+            // Force-eject cleanly: `clear_tasks()` (`CLEAR_PED_TASKS_IMMEDIATELY`) removes the ped
+            // from the seat, teleport steps them beside the door, then 400 ms later we start walk_away
+            // so nothing overwrites the exit on the same tick!
+            let _ = p.clear_tasks();
+            let side = vh
+                .and_then(|h| g.vehicle_from_handle(h))
+                .and_then(|veh| veh.position().ok())
+                .unwrap_or(veh_pos)
+                + Vec3::new(-2.8, 0.0, 0.2);
+            let _ = p.teleport(side);
+            g.after(400, move |g| {
+                walk_away(g);
+                Ok(())
+            });
+            return;
+        }
+        walk_away(g);
+    };
+    if warp {
+        g.after(400, move |g| {
+            send_away(g, true);
+            Ok(())
+        });
+    } else {
+        g.after(1_800, move |g| {
+            send_away(g, false);
+            Ok(())
+        });
+        g.after(3_600, move |g| {
+            send_away(g, true);
+            Ok(())
+        });
+    }
+}
+
 /// The driver gets out and the vehicle is the boss's. `now_out`: at once (the boss is close),
 /// else with the normal exit.
-fn hand_over(g: &Game<'_>, d: &mut Delivery, v: &Vehicle<'_>, now_out: bool, now: u64) {
+fn hand_over(g: &Game<'_>, talk: &mut crate::talk::Talk, d: &mut Delivery, v: &Vehicle<'_>, now_out: bool, now: u64) {
     secure_vehicle(g, v, "handed over");
     // A pilot without a task lifts off again: the engine goes off first (it is down by now).
     if GARAGE[d.item].class == VehicleClass::Heli {
         let _ = v.set_engine_on(false, true, false);
     }
-    if let Some(drv) = d.driver.and_then(|h| g.ped_from_handle(h)) {
-        let _ = drv.clear_tasks();
-        make_friendly(g, &drv);
-        let _ = if now_out { drv.leave_vehicle_warp(v) } else { drv.leave_vehicle(v) };
-    }
-    d.stage = DeliveryStage::Arrived;
+    let drv_h = d.driver.take();
+    dismiss_driver_permanently(g, talk, drv_h, v, now_out, false, false, d.started_ms);
+    d.stage = DeliveryStage::Parked;
     d.stage_ms = now;
     d.boss_took_wheel = true;
     d.ride_ms = None;
@@ -3114,18 +3432,22 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
     };
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
     secure_vehicle(g, &v, "take the wheel");
-    if let Some(drv) = d.driver.and_then(|h| g.ped_from_handle(h)) {
-        if drv.vehicle().ok().flatten().map(|x| x.address()) == Some(v.address()) {
-            crate::talk::driver_handover(g, &mut talk, on, d.driver, d.started_ms);
-            let _ = drv.clear_tasks();
-            let _ = drv.leave_vehicle_warp(&v);
-        }
-    }
-    if matches!(d.stage, DeliveryStage::Driving | DeliveryStage::Waiting | DeliveryStage::Taxi) {
-        d.stage = DeliveryStage::Arrived;
+    let drv_h = d.driver.take();
+    let started_ms = d.started_ms;
+    if matches!(d.stage, DeliveryStage::Driving | DeliveryStage::Waiting | DeliveryStage::Taxi | DeliveryStage::Arrived) {
+        d.stage = DeliveryStage::Parked;
         d.stage_ms = now;
     }
     d.boss_took_wheel = true;
+    d.ride_ms = None;
+    let vh_opt = d.vehicle;
+    dismiss_driver_permanently(g, &mut talk, drv_h, &v, true, true, on, started_ms);
+    if st.locked_ride == vh_opt {
+        st.locked_ride = None;
+    }
+    if st.ride_near == vh_opt {
+        st.ride_near = None;
+    }
     st.talk = talk;
     drop(st);
     // A pending walk-in task would take the boss straight back out of the seat.
@@ -3134,13 +3456,17 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
     seat_at_wheel(g, vh, 0)
 }
 
-/// v0.3.12: holding the enter button at a waiting gang vehicle: the driver says a word and gets out
-/// the normal way (no warp, nobody shoved), then the boss is seated at the wheel.
+/// v0.3.12 / v0.5.8: holding the enter button at a waiting gang vehicle: the driver says a word,
+/// steps out cleanly, and is permanently dismissed to walk away (NEVER climbing back in!), then
+/// the boss climbs into the driver's seat.
 pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: ScriptHandle) -> Result<()> {
     let now = g.now_ms();
     let mut st = state.borrow_mut();
     if st.locked_ride == Some(vh) {
         st.locked_ride = None;
+    }
+    if st.ride_near == Some(vh) {
+        st.ride_near = None;
     }
     let on = st.speech;
     let mut talk = core::mem::take(&mut st.talk);
@@ -3154,15 +3480,13 @@ pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh:
     };
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
     secure_vehicle(g, &v, "take the wheel");
-    let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| p.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address()));
-    if let Some(p) = &drv {
-        crate::talk::driver_handover(g, &mut talk, on, d.driver, d.started_ms);
-        let _ = p.clear_tasks();
-        let _ = p.leave_vehicle(&v);
-    }
-    d.stage = DeliveryStage::Arrived;
+    let drv_h = d.driver.take();
+    let started_ms = d.started_ms;
+    d.stage = DeliveryStage::Parked;
     d.stage_ms = now;
     d.boss_took_wheel = true;
+    d.ride_ms = None;
+    dismiss_driver_permanently(g, &mut talk, drv_h, &v, false, true, on, started_ms);
     st.talk = talk;
     crate::favours::boss_line(g, &mut st, crate::favours::BossMoment::TakeWheel);
     drop(st);
@@ -3729,6 +4053,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
                 let seated = drv.as_ref().and_then(|p| p.vehicle().ok().flatten()).is_some_and(|x| x.address() == v.address());
                 if !seated {
+                    if let Some(dh) = d.driver.take() {
+                        crate::talk::cancel_speaker(&mut talk, dh);
+                    }
                     secure_vehicle(g, &v, "driver out");
                     d.stage = DeliveryStage::Arrived;
                     d.stage_ms = now;
@@ -3750,8 +4077,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     }
                 }
                 let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
-                // v0.3.12: the last line of a request asked as the ride ended.
-                crate::talk::ride_queue_tick(g, &mut talk, on, d.driver, d.started_ms, now);
+                // v0.3.12 / v0.5.8: the last line of a request asked as the ride ended (cancelled
+                // immediately if driver left the vehicle or is > 30 m away).
+                crate::talk::ride_queue_tick(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, now);
                 // v0.3.12: trouble by the vehicle (the boss wanted close by, or a fight next to
                 // it) for too long and the driver takes off with it.
                 if boss_car != Some(v.address()) {
@@ -3815,7 +4143,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let gone = d.gone_since_ms != 0 && dist > WAIT_AREA_M && now.saturating_sub(d.gone_since_ms) > WAIT_GONE_MS;
                 if gone || now.saturating_sub(d.stage_ms) > WAIT_MAX_MS {
                     viper::log!("crime-syndicate: {} parked for the boss ({})", item.label, if gone { "boss left the area" } else { "waited 20 minutes" });
-                    hand_over(g, d, &v, false, now);
+                    hand_over(g, &mut talk, d, &v, false, now);
                 }
                 true
             }
@@ -3895,7 +4223,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         viper::log!("crime-syndicate: ride: the boss got out, the driver waits");
                         wait_for_orders(g, d, &v, item.class, None, now);
                     } else {
-                        hand_over(g, d, &v, false, now);
+                        hand_over(g, &mut talk, d, &v, false, now);
                     }
                     return true;
                 };
@@ -3940,16 +4268,18 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     yacht_via_boat: st.heist.yacht_owned && st.heist.yacht_approach == crate::heist::YachtApproach::Speedboat,
                     yacht_via_heli: st.heist.yacht_owned && st.heist.yacht_approach == crate::heist::YachtApproach::SeaHeli,
                     jet_owned: st.heist.jet_owned,
+                    role: Some(specialist_for_garage_item(d.item).role),
                 };
-                // v0.3.12: a chat may be a request for the boss instead (answered yes / no).
+                // v0.3.12 / v0.5.8: a chat may be a request for the boss instead (answered yes / no),
+                // scoped to `d.vehicle` and <= 30 m so shoved-out drivers stop talking immediately!
                 if d.bail != Bail::None {
                     // v0.3.15: no small talk during the bail-out.
                 } else if crate::talk::ride_slot_due(&talk, d.started_ms, ride_ms, now) && crate::favours::should_ask(st, ride_ms, d.started_ms ^ now, now) {
                     let f = crate::favours::new_favour(st, drv_name, d.driver, d.started_ms ^ now, now);
-                    crate::talk::ride_ask(g, &mut talk, on, d.driver, d.started_ms, crate::favours::ask_lines(&f), now);
+                    crate::talk::ride_ask(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, crate::favours::ask_lines(&f), now);
                     crate::favours::open(st, f, ride_ms);
                 } else {
-                    crate::talk::ride_chat(g, &mut talk, on, d.driver, d.started_ms, ride_ms, &ctx, now);
+                    crate::talk::ride_chat(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, ride_ms, &ctx, now);
                 }
                 // v0.3.15: an ask counts once the driver's line is out.
                 if core::mem::take(&mut talk.asked_said) {
@@ -4315,7 +4645,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             == Some(v.address());
                         if drv_seated && boss_car == Some(v.address()) {
                             crate::talk::driver_taxi(g, &mut talk, on, d.driver, d.started_ms, true);
-                            hand_over(g, d, &v, false, now);
+                            hand_over(g, &mut talk, d, &v, false, now);
                         } else {
                             d.stage = DeliveryStage::Parked;
                             d.stage_ms = now;
@@ -6275,5 +6605,49 @@ mod land_watch_tests {
         let (mz_wps, mz_z) = heli_plan_no_fly_detours(mz_a, mz_b, 1).expect("must detour Mile Zero");
         assert_eq!(mz_z, "Mile Zero Air Station");
         assert_polyline_clear(mz_a, mz_b, &mz_wps);
+    }
+
+    #[test]
+    fn request_payment_chain_deducts_wallet_then_buckme_then_vault_or_refuses() {
+        // 1. Wallet alone covers it.
+        assert_eq!(
+            plan_request_payment(3_000, 5_000, 50_000, 100_000),
+            Some(PaymentBreakdown { from_wallet: 3_000, from_buckme: 0, from_vault: 0 })
+        );
+        // 2. Wallet + BuckMe covers it (Vault untouched).
+        assert_eq!(
+            plan_request_payment(8_000, 2_000, 10_000, 100_000),
+            Some(PaymentBreakdown { from_wallet: 2_000, from_buckme: 6_000, from_vault: 0 })
+        );
+        // 3. Wallet + BuckMe + Gang Vault all needed in exact priority order.
+        let split = plan_request_payment(12_000, 1_500, 4_500, 10_000).unwrap();
+        assert_eq!(split, PaymentBreakdown { from_wallet: 1_500, from_buckme: 4_500, from_vault: 6_000 });
+        assert_eq!(split.summary(), "Wallet $1,500 + BuckMe $4,500 + Vault $6,000");
+        // 4. Unified save (BuckMe == 0): Wallet -> Gang Vault.
+        assert_eq!(
+            plan_request_payment(5_000, 1_000, 0, 10_000),
+            Some(PaymentBreakdown { from_wallet: 1_000, from_buckme: 0, from_vault: 4_000 })
+        );
+        // 5. Insufficient combined funds -> None (deduct nothing!).
+        assert_eq!(plan_request_payment(10_000, 1_000, 2_000, 6_999), None);
+    }
+
+    #[test]
+    fn every_garage_item_maps_to_recurring_specialist() {
+        assert_eq!(specialist_for_garage_item(0).name, "Carmen");
+        assert_eq!(specialist_for_garage_item(1).name, "Carmen");
+        assert_eq!(specialist_for_garage_item(2).name, "Marco");
+        assert_eq!(specialist_for_garage_item(3).name, "Rico");
+        assert_eq!(specialist_for_garage_item(4).name, "Morales");
+        assert_eq!(specialist_for_garage_item(5).name, "Vega");
+        assert_eq!(specialist_for_garage_item(9).name, "Vega");
+        assert_eq!(specialist_for_garage_item(10).name, "Rico");
+        for i in 0..GARAGE.len() {
+            let s = specialist_for_garage_item(i);
+            assert_ne!(s.model_hash, 0);
+            assert_ne!(s.fallback_model_hash, 0);
+            assert_eq!(specialist_for_model_hash(s.model_hash), Some(s));
+            assert_eq!(specialist_for_model_hash(s.fallback_model_hash), Some(s));
+        }
     }
 }

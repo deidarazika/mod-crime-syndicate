@@ -6546,6 +6546,65 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 }
                 Ok(())
             }
+            (Some("test_v058"), _, _) => {
+                // v0.5.8 live headless verification:
+                // 1) Check every recurring Pequod-style specialist model loads/requests cleanly.
+                // 2) Test Wallet -> BuckMe -> Gang Vault refusal when broke (speaks frustrated line!).
+                // 3) Test take_wheel_gently permanently dismisses active driver (never re-enters!).
+                for spec in empire::ALL_SPECIALISTS {
+                    let m = Model::from_hash(spec.model_hash);
+                    let req = g.request_model(m);
+                    let fb = g.request_model(Model::from_hash(spec.fallback_model_hash));
+                    viper::log!(
+                        "crime-syndicate: test_v058 specialist {} ({:?}) primary={:#x} req={:?} fb={:?}",
+                        spec.name, spec.role, spec.model_hash, req, fb
+                    );
+                }
+                // Test broke-boss frustrated refusal (cost > Wallet + BuckMe + Vault)
+                let saved_safe = state.borrow().safe;
+                {
+                    let mut st = state.borrow_mut();
+                    st.safe = 100;
+                    st.favour = Some(favours::Favour {
+                        kind: favours::FavourKind::GarageDebt,
+                        cost: 999_999_999,
+                        asker: "Rico",
+                        asker_ped: None,
+                        asked_ms: g.now_ms(),
+                        seed: 42,
+                    });
+                }
+                let _ = favours::answer_yes(g, state);
+                let still_open = state.borrow().favour.is_some();
+                let safe_after_refusal = state.borrow().safe;
+                viper::log!(
+                    "crime-syndicate: test_v058 broke_refusal still_open={still_open} safe_unchanged={}",
+                    safe_after_refusal == 100
+                );
+                state.borrow_mut().safe = saved_safe;
+                state.borrow_mut().favour = None;
+                // Test take_wheel_gently on any active car delivery
+                let car_vh = state
+                    .borrow()
+                    .deliveries
+                    .iter()
+                    .rev()
+                    .find(|d| GARAGE[d.item].class == empire::VehicleClass::Car)
+                    .and_then(|d| d.vehicle);
+                if let Some(vh) = car_vh {
+                    let _ = empire::take_wheel_gently(g, state, vh);
+                    let (drv_none, took) = state
+                        .borrow()
+                        .deliveries
+                        .iter()
+                        .find(|d| d.vehicle == Some(vh))
+                        .map_or((false, false), |d| (d.driver.is_none(), d.boss_took_wheel));
+                    viper::log!(
+                        "crime-syndicate: test_v058 take_wheel_gently drv_cleared={drv_none} boss_took_wheel={took}"
+                    );
+                }
+                Ok(())
+            }
             (Some("prep_seasparrow_foot"), which, _) => {
                 // v0.5.7 real-gamepad headless test setup: puts piloted Sea Sparrow (or 2-seat car)
                 // cleanly on flat ground 3.5 m beside player, re-seating pilot/driver after settle
@@ -6793,7 +6852,8 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 let lines = favours::ask_lines(&f);
                 let on = st.speech;
                 let mut talk = core::mem::take(&mut st.talk);
-                talk::ride_ask(g, &mut talk, on, ped, st.deliveries.first().map_or(now, |d| d.started_ms), lines, now);
+                let veh_h = st.deliveries.first().and_then(|d| d.vehicle);
+                talk::ride_ask(g, &mut talk, on, ped, veh_h, st.deliveries.first().map_or(now, |d| d.started_ms), lines, now);
                 st.talk = talk;
                 favours::open(&mut st, f, 1);
                 Ok(())

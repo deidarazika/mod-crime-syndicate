@@ -935,7 +935,15 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
         return g.notify("No gang Luxury SUV model found for the manager meetup.");
     };
     let _ = g.request_model(model);
-    let driver_model = Model::from_hash(gang_model_hash(now ^ 0xD123));
+    let driver_model = {
+        let primary = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
+        if g.request_model(primary).is_ok() {
+            primary
+        } else {
+            let fb = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.fallback_model_hash);
+            if g.request_model(fb).is_ok() { fb } else { Model::from_hash(gang_model_hash(now ^ 0xD123)) }
+        }
+    };
     let _ = g.request_model(driver_model);
 
     // Detect if Jason/Lucia's partner is active nearby so BOTH rear cabin seats stay free!

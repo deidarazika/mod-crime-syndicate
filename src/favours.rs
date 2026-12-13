@@ -317,10 +317,29 @@ pub(crate) enum FavourKind {
     Funeral,
     Rent,
     Lawyer,
+    /// v0.5.8: shop lien / custom parts for the crew's personal ride.
+    GarageDebt,
+    /// v0.5.8: underground street race / air-show buy-in.
+    TrackEntry,
+    /// v0.5.8: overdue marina slip / hangar clearance fee.
+    HarborSlip,
+    /// v0.5.8: rival shakedown on a relative's bodega / diner.
+    FamilyBusiness,
 }
 
 impl FavourKind {
-    pub(crate) const ALL: [FavourKind; 6] = [Self::Recruit, Self::Bail, Self::Surgery, Self::Funeral, Self::Rent, Self::Lawyer];
+    pub(crate) const ALL: [FavourKind; 10] = [
+        Self::Recruit,
+        Self::Bail,
+        Self::Surgery,
+        Self::Funeral,
+        Self::Rent,
+        Self::Lawyer,
+        Self::GarageDebt,
+        Self::TrackEntry,
+        Self::HarborSlip,
+        Self::FamilyBusiness,
+    ];
 
     /// Cost range (dollars).
     fn cost_range(self) -> (u32, u32) {
@@ -331,6 +350,10 @@ impl FavourKind {
             Self::Funeral => (4_000, 9_000),
             Self::Rent => (2_000, 5_000),
             Self::Lawyer => (5_000, 12_000),
+            Self::GarageDebt => (3_000, 7_500),
+            Self::TrackEntry => (2_500, 6_500),
+            Self::HarborSlip => (3_500, 8_500),
+            Self::FamilyBusiness => (4_500, 11_000),
         }
     }
 
@@ -343,6 +366,10 @@ impl FavourKind {
             Self::Funeral => (5, -5),
             Self::Rent => (3, -3),
             Self::Lawyer => (4, -4),
+            Self::GarageDebt => (4, -3),
+            Self::TrackEntry => (3, -2),
+            Self::HarborSlip => (4, -3),
+            Self::FamilyBusiness => (5, -4),
         }
     }
 
@@ -355,18 +382,26 @@ impl FavourKind {
             Self::Funeral => "Pay for the funeral",
             Self::Rent => "Cover the rent",
             Self::Lawyer => "Pay the lawyer",
+            Self::GarageDebt => "Clear the shop bill",
+            Self::TrackEntry => "Front the buy-in",
+            Self::HarborSlip => "Pay the dock fee",
+            Self::FamilyBusiness => "Save the family shop",
         }
     }
 
     /// What was asked, for the menu and the log.
     pub(crate) fn summary(self) -> &'static str {
         match self {
-            Self::Recruit => "his cousin wants to join the crew",
-            Self::Bail => "bail for his cousin",
-            Self::Surgery => "his ma's surgery",
-            Self::Funeral => "his uncle's funeral",
-            Self::Rent => "his sister's back rent",
-            Self::Lawyer => "a lawyer for his brother",
+            Self::Recruit => "their cousin wants to join the crew",
+            Self::Bail => "bail for their cousin",
+            Self::Surgery => "their ma's surgery",
+            Self::Funeral => "their uncle's funeral",
+            Self::Rent => "their sister's back rent",
+            Self::Lawyer => "a lawyer for their brother",
+            Self::GarageDebt => "a mechanic lien on their personal ride",
+            Self::TrackEntry => "an underground race buy-in",
+            Self::HarborSlip => "dock & hangar clearance fees",
+            Self::FamilyBusiness => "saving their uncle's bodega",
         }
     }
 
@@ -397,6 +432,22 @@ impl FavourKind {
                 String::from("My little brother's got court next week."),
                 format!("A real lawyer's {cost}. Public defender's a joke, boss."),
             ],
+            Self::GarageDebt => [
+                String::from("Boss, a crooked shop put a lien on my personal ride."),
+                format!("Need {cost} to clear the parts bill before they strip it."),
+            ],
+            Self::TrackEntry => [
+                String::from("Midnight street-circuit buy-in is tonight, boss."),
+                format!("Entry's {cost}. Front me and I'll fly our colors out front."),
+            ],
+            Self::HarborSlip => [
+                String::from("Harbor master's threatening to impound our spare slip."),
+                format!("{cost} keeps the dockmaster smiling and off our logs, boss."),
+            ],
+            Self::FamilyBusiness => [
+                String::from("Rival hoods are squeezing my uncle's bodega, boss."),
+                format!("{cost} covers his arrears and puts our people on the door."),
+            ],
         };
         v.into_iter().collect()
     }
@@ -405,6 +456,10 @@ impl FavourKind {
         match self {
             Self::Recruit => &["He won't let you down, boss.", "I'll tell him tonight. Thanks, boss."],
             Self::Surgery => &["You're good people, boss. Ma will light a candle for you.", "I won't forget this, boss."],
+            Self::GarageDebt => &["Saved my baby, boss! I owe you big.", "First tune-up is on me, boss!"],
+            Self::TrackEntry => &["Watch me smoke 'em tonight, boss!", "Our name's going on top of the board!"],
+            Self::HarborSlip => &["Dock's locked in, boss. Smooth sailing.", "Harbor master won't say a word now."],
+            Self::FamilyBusiness => &["My uncle's in tears, boss. You saved the shop.", "Best boss in Leonida. Free cafecito for life!"],
             _ => &["Thank you, boss. Really.", "I won't forget this, boss.", "Family won't forget this, boss."],
         }
     }
@@ -412,10 +467,20 @@ impl FavourKind {
     fn hurt(self) -> &'static [&'static str] {
         match self {
             Self::Recruit => &["Your call, boss. I'll tell him.", "Okay. He'll be disappointed."],
+            Self::TrackEntry => &["Alright, boss. Maybe next weekend.", "Fair enough. I'll sit this one out."],
             _ => &["...Okay, boss. I understand.", "Right. I'll figure something out.", "Sure, boss. Forget I asked."],
         }
     }
 }
+
+/// v0.5.8: frustrated lines spoken when the boss accepts a request but Wallet, BuckMe, and the
+/// Gang Vault are ALL too dry to cover it!
+pub(crate) const BROKE_LINES: &[&str] = &[
+    "Seriously, boss? Wallet, BuckMe, and the Vault are all dry?!",
+    "Come on, boss... you don't have enough in your wallet, BuckMe, or the Vault!",
+    "You're running a syndicate and we're flat broke?! Forget I asked!",
+    "Not even BuckMe can cover it? Man, what are we doing out here, boss?!",
+];
 
 /// An open request.
 #[derive(Clone, Debug)]
@@ -728,16 +793,23 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
             return g.notify(&format!("The crew is full ({cap}). Earn Rep or cut someone loose first, or say no."));
         }
     }
-    if let Err(e) = empire::spend(g, &mut st, f.cost) {
-        drop(st);
-        viper::log!("crime-syndicate: request: yes refused, not enough money: {e}");
-        return g.notify(&format!("Not enough money for that. {e}"));
-    }
+    // v0.5.8: strict 3-tier request payment chain:
+    // (1) Player Wallet -> (2) BuckMe Bank -> (3) Gang Vault -> else frustrated refusal!
+    let paid = match empire::spend_request_chain(g, &mut st, f.cost) {
+        Ok(plan) => plan,
+        Err(e) => {
+            viper::log!("crime-syndicate: request: yes refused (broke across Wallet/BuckMe/Vault): {e}");
+            say_back(g, &mut st, &f, BROKE_LINES);
+            drop(st);
+            return g.notify(&format!("Not enough funds — {e}"));
+        }
+    };
     st.favour = None;
     st.favour_answered_ms = g.now_ms();
     talk::drop_request_lines(&mut st.talk);
     let (up, _) = f.kind.morale();
     add_morale(&mut st, up);
+    let paid_via = paid.summary();
     let mut msg = match f.kind {
         FavourKind::Recruit => {
             let p = roll_recruiter_find(f.seed, st.rep, gang_model_hash(f.seed));
@@ -757,21 +829,21 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
                 missions_done: 0,
                 status: SoldierStatus::Available,
             });
-            st.push_log(format!("[RECRUIT {}] +Soldier {} (his cousin, {})", f.asker, p.codename, fmt_money(f.cost as u64)));
+            st.push_log(format!("[RECRUIT {}] +Soldier {} (their cousin, {} via {})", f.asker, p.codename, fmt_money(f.cost as u64), paid_via));
             format!(
-                "{}'s cousin {} joined the crew (CMB {} STL {} DRV {}, cut {}%) for {}.",
+                "{}'s cousin {} joined the crew (CMB {} STL {} DRV {}, cut {}%) — paid {}.",
                 f.asker,
                 p.codename,
                 p.combat,
                 p.stealth,
                 p.driving,
                 p.cut_pct,
-                fmt_money(f.cost as u64)
+                paid_via
             )
         }
         k => {
-            st.push_log(format!("[REQUEST] Paid {} for {}: {}", fmt_money(f.cost as u64), f.asker, k.summary()));
-            format!("Paid {} ({}).", fmt_money(f.cost as u64), k.summary())
+            st.push_log(format!("[REQUEST] Paid {} ({}) for {}: {}", fmt_money(f.cost as u64), paid_via, f.asker, k.summary()));
+            format!("Paid {} ({}) for {}.", fmt_money(f.cost as u64), paid_via, k.summary())
         }
     };
     msg.push_str(&format!(" Morale {} ({up:+}).", st.morale));

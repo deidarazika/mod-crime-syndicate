@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use viper::speech::{self, Mode, Priority, SayOpts, Style};
 use viper::{Game, Ped, ScriptHandle, Vec3};
 
-use crate::empire::{gang_colour, VehicleClass};
+use crate::empire::{gang_colour, SpecialistRole, VehicleClass};
 use crate::mix64;
 
 /// The style key every crew line uses (name tag in the gang colour).
@@ -39,6 +39,14 @@ const MAN_DOWN_GAP_MS: u64 = 6_000;
 /// Maximum characters per single speech bubble chunk (comfortably fits `viper::speech`'s
 /// 360px × 4-line box without ever clipping to "…").
 pub(crate) const BUBBLE_MAX_CHARS: usize = 74;
+/// v0.5.8: maximum distance (metres) a driver/pilot may be from the boss and still speak queued
+/// ride/request lines — once shoved out or > 30 m away, their remaining lines are cancelled!
+pub(crate) const DRIVER_TALK_MAX_M: f32 = 30.0;
+
+/// v0.5.8: pure proximity & vehicle-occupancy gate for driver/pilot dialogue.
+pub(crate) fn should_keep_driver_speech(alive: bool, in_expected_veh: bool, dist_m: f32) -> bool {
+    alive && in_expected_veh && dist_m <= DRIVER_TALK_MAX_M
+}
 
 /// Queued speech-bubble chunk waiting for the current speaker's bubble to finish reading time.
 #[derive(Clone, Debug)]
@@ -49,6 +57,10 @@ struct SpeechChunk {
     prio: Priority,
     mode: Mode,
     also_subtitle: bool,
+    /// When set, the speaker must still be alive, seated in this vehicle, and `<= DRIVER_TALK_MAX_M`
+    /// from the player — otherwise all remaining chunks for this speaker are cancelled!
+    veh: Option<ScriptHandle>,
+    max_dist: Option<f32>,
 }
 
 /// Runtime speech state (cooldowns, coordinated multi-chunk bubble sequencer, and fight tracking).
@@ -69,10 +81,14 @@ pub(crate) struct Talk {
     ride_last_ms: u64,
     ride_queue: Vec<(u64, String, Priority)>,
     ride_told: Vec<u16>,
+    /// v0.5.8: active driver & vehicle owning `ride_queue` so shoved-out/distant drivers stop talking.
+    ride_speaker: Option<ScriptHandle>,
+    ride_veh: Option<ScriptHandle>,
     /// v0.5.7: coordinated multi-chunk speech-bubble queue so long lines split cleanly across
     /// sequential bubbles and other NPCs never talk over or get ahead of the current speaker!
     seq_queue: Vec<SpeechChunk>,
     seq_busy_until_ms: u64,
+    seq_active_ped: Option<ScriptHandle>,
     /// v0.3.12: the boss asked the driver to talk (the next chat comes now).
     pub(crate) chat_now: bool,
     /// v0.3.15: the boss's ask got a line out (the ride counts it as one of its asks). An ask
@@ -162,6 +178,50 @@ pub(crate) fn is_speaking(talk: &Talk, now: u64) -> bool {
     !talk.seq_queue.is_empty() || now < talk.seq_busy_until_ms
 }
 
+/// v0.5.8: immediately cancels ALL queued speech-bubble chunks and ride-story lines for `ped`
+/// (e.g. when a driver is dismissed, shoved out of their vehicle, dies, or falls > 30 m behind).
+pub(crate) fn cancel_speaker(talk: &mut Talk, ped: ScriptHandle) {
+    talk.seq_queue.retain(|c| c.ped != ped);
+    if talk.seq_active_ped == Some(ped) {
+        talk.seq_active_ped = None;
+        talk.seq_busy_until_ms = 0;
+    }
+    if talk.ride_speaker == Some(ped) {
+        talk.ride_queue.clear();
+        talk.ride_speaker = None;
+        talk.ride_veh = None;
+    }
+}
+
+/// Live check: is `ped_h` alive, still seated inside `expected_veh` (if specified), and within
+/// `max_dist` metres of the player?
+fn speaker_in_range(g: &Game<'_>, ped_h: ScriptHandle, expected_veh: Option<ScriptHandle>, max_dist: Option<f32>) -> bool {
+    let Some(p) = g.ped_from_handle(ped_h) else {
+        return false;
+    };
+    let alive = crate::is_ped_living(&p);
+    let in_veh = match expected_veh {
+        Some(vh) => g
+            .vehicle_from_handle(vh)
+            .is_some_and(|v| p.vehicle().ok().flatten().is_some_and(|cv| cv.address() == v.address())),
+        None => true,
+    };
+    let dist_m = match max_dist {
+        Some(_) => {
+            let Ok(me) = g.player() else { return false };
+            match (me.position().ok(), p.position().ok()) {
+                (Some(a), Some(b)) => a.distance(b),
+                _ => f32::MAX,
+            }
+        }
+        None => 0.0,
+    };
+    match max_dist {
+        Some(limit) => should_keep_driver_speech(alive, in_veh, dist_m) && dist_m <= limit,
+        None => alive && in_veh,
+    }
+}
+
 impl Talk {
     /// A new led fight: forget what the last one looked like.
     pub(crate) fn new_fight(&mut self) {
@@ -240,8 +300,13 @@ pub(crate) fn driver_name_for(seed: u64, female: bool) -> &'static str {
     pick(pool, seed ^ 0xD71E)
 }
 
-/// Resolves the driver/pilot's name directly from their ped model's actual gender.
+/// Resolves the driver/pilot's name: recurring "Pequod"-style specialists always use their
+/// dedicated name (`Vega`, `Rico`, `Marco`, `Morales`, `Carmen`), falling back to a gender-matched
+/// name from the ped's actual rig!
 pub(crate) fn driver_name_of(g: &Game<'_>, drv: Option<ScriptHandle>, seed: u64) -> &'static str {
+    if let Some(spec) = crate::empire::specialist_for_ped(g, drv) {
+        return spec.name;
+    }
     let female = drv
         .and_then(|h| g.ped_from_handle(h))
         .is_some_and(|p| crate::ped_is_female(&p));
@@ -315,12 +380,35 @@ pub(crate) fn say_coordinated(
     mode: Mode,
     also_subtitle: bool,
 ) -> bool {
+    say_coordinated_scoped(g, talk, on, ped, name, text, prio, mode, also_subtitle, None, None)
+}
+
+/// v0.5.8: coordinated multi-chunk speech with optional vehicle-occupancy + distance guard
+/// (used for drivers/pilots so if they are removed/shoved out or fall > 30 m away, every
+/// remaining chunk is cancelled immediately!).
+pub(crate) fn say_coordinated_scoped(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    ped: &Ped<'_>,
+    name: &str,
+    text: &str,
+    prio: Priority,
+    mode: Mode,
+    also_subtitle: bool,
+    veh: Option<ScriptHandle>,
+    max_dist: Option<f32>,
+) -> bool {
     let chunks = split_speech_chunks(text, BUBBLE_MAX_CHARS);
     if chunks.is_empty() {
         return false;
     }
     let now = g.now_ms();
     let handle = ped.handle().unwrap_or(ScriptHandle::NONE);
+    if (veh.is_some() || max_dist.is_some()) && !speaker_in_range(g, handle, veh, max_dist) {
+        cancel_speaker(talk, handle);
+        return false;
+    }
     let busy = is_speaking(talk, now);
 
     if !busy {
@@ -328,6 +416,7 @@ pub(crate) fn say_coordinated(
         let ok = say_raw(g, talk, on, ped, name, first, prio, mode, also_subtitle);
         let dur = chunk_read_ms(first) + 400;
         talk.seq_busy_until_ms = now + dur;
+        talk.seq_active_ped = Some(handle);
         for chunk in chunks.into_iter().skip(1) {
             talk.seq_queue.push(SpeechChunk {
                 ped: handle,
@@ -336,6 +425,8 @@ pub(crate) fn say_coordinated(
                 prio,
                 mode,
                 also_subtitle,
+                veh,
+                max_dist,
             });
         }
         return ok;
@@ -351,24 +442,43 @@ pub(crate) fn say_coordinated(
                 prio,
                 mode,
                 also_subtitle,
+                veh,
+                max_dist,
             });
         }
     }
     true
 }
 
-/// v0.5.7: advances the coordinated multi-chunk speech-bubble queue (called at 4 Hz from `lib.rs`).
+/// v0.5.7 / v0.5.8: advances the coordinated multi-chunk speech-bubble queue (called at 4 Hz from
+/// `lib.rs`), automatically dropping queued lines from any driver/pilot who died, left their
+/// vehicle, or fell > 30 m away!
 pub(crate) fn tick_speech_queue(g: &Game<'_>, talk: &mut Talk, on: bool, now: u64) {
     if talk.seq_queue.is_empty() || now < talk.seq_busy_until_ms {
         return;
     }
-    let next = talk.seq_queue.remove(0);
-    let dur = chunk_read_ms(&next.text) + 400;
-    talk.seq_busy_until_ms = now + dur;
-    if let Some(p) = g.ped_from_handle(next.ped) {
-        let _ = say_raw(g, talk, on, &p, &next.name, &next.text, next.prio, next.mode, next.also_subtitle);
-    } else if next.also_subtitle {
-        let _ = g.subtitle(&format!("{}: {}", next.name, next.text), chunk_read_ms(&next.text) as u32);
+    while !talk.seq_queue.is_empty() {
+        let next = talk.seq_queue.remove(0);
+        if (next.veh.is_some() || next.max_dist.is_some())
+            && !speaker_in_range(g, next.ped, next.veh, next.max_dist)
+        {
+            viper::log!(
+                "crime-syndicate: cancelled queued driver dialogue for {} (removed or > {:.0} m away)",
+                next.name,
+                next.max_dist.unwrap_or(DRIVER_TALK_MAX_M)
+            );
+            cancel_speaker(talk, next.ped);
+            continue;
+        }
+        let dur = chunk_read_ms(&next.text) + 400;
+        talk.seq_busy_until_ms = now + dur;
+        talk.seq_active_ped = Some(next.ped);
+        if let Some(p) = g.ped_from_handle(next.ped) {
+            let _ = say_raw(g, talk, on, &p, &next.name, &next.text, next.prio, next.mode, next.also_subtitle);
+        } else if next.also_subtitle {
+            let _ = g.subtitle(&format!("{}: {}", next.name, next.text), chunk_read_ms(&next.text) as u32);
+        }
+        return;
     }
 }
 
@@ -480,6 +590,8 @@ enum Fit {
     YachtViaHeli,
     /// v0.4.0: heli pilot reminiscing after stealing the P-996 LAZER from Mile Zero.
     JetOwnedHeli,
+    /// v0.5.8: signature banter & multi-part stories for each recurring Pequod-style specialist!
+    Role(SpecialistRole),
 }
 
 /// The ride chat: one line, or a story of a few lines said one after another.
@@ -595,6 +707,90 @@ const RIDE_CHAT: &[(Fit, &[&str])] = &[
         "Our crew really stole a military jet and lived to brag.",
         "Wild Hog Airfield never had a bird like that before.",
     ]),
+    // v0.5.8: Signature banter & expanded multi-part stories per recurring "Pequod"-style specialist!
+    // AirPilot (Vega)
+    (Fit::Role(SpecialistRole::AirPilot), &[
+        "Vega on standby, boss. Callsigns change, my birds don't.",
+        "You call for airlift, I'm already spooling the turbines.",
+    ]),
+    (Fit::Role(SpecialistRole::AirPilot), &[
+        "Flew medevac out of Port Gellhorn before I joined you.",
+        "Lost a tail rotor in a tropical squall once.",
+        "Auto-rotated right onto a Waffle Shack parking lot.",
+        "Manager still gives me free coffee when I buzz the sign.",
+    ]),
+    (Fit::Role(SpecialistRole::AirPilot), &[
+        "ATC at VCIA knows my transponder by heart now.",
+        "I swing wide of their tower, they pretend not to see me.",
+        "Everybody goes home happy and nobody scrambles jets.",
+    ]),
+    (Fit::Role(SpecialistRole::AirPilot), &[
+        "I keep spare chutes packed behind your seat, boss.",
+        "Checked the ripcords myself this morning. Smooth as silk.",
+    ]),
+    // StreetWheelman (Rico)
+    (Fit::Role(SpecialistRole::StreetWheelman), &[
+        "Rico behind the wheel, boss. Fresh slicks on all four.",
+        "Say the word and I'll shave five minutes off the GPS.",
+    ]),
+    (Fit::Role(SpecialistRole::StreetWheelman), &[
+        "Used to run midnight pink-slips back in Liberty City.",
+        "Cops boxed me on the Algonquin Bridge with four cruisers.",
+        "Dropped two gears, split a box truck and a taxi at 140.",
+        "Moved down to Vice City the next morning. Never looked back.",
+    ]),
+    (Fit::Role(SpecialistRole::StreetWheelman), &[
+        "Tuned the suspension for Vice Beach speed bumps myself.",
+        "Thing corners like it's glued to rails now, boss.",
+    ]),
+    (Fit::Role(SpecialistRole::StreetWheelman), &[
+        "Saw a tourist stall a rented supercar in the Drive-Thru.",
+        "Offered to park it for him. Almost kept the keys too.",
+    ]),
+    // Chauffeur (Marco)
+    (Fit::Role(SpecialistRole::Chauffeur), &[
+        "Marco at your service, boss. Fresh leather and cold water.",
+        "Tinted glass is spotless. Nobody sees in, you see it all.",
+    ]),
+    (Fit::Role(SpecialistRole::Chauffeur), &[
+        "Drove a crooked senator around Starfish Island for years.",
+        "Heard every dirty deal in Leonida from the front seat.",
+        "Never repeated a word. That's why I drive for you now.",
+    ]),
+    (Fit::Role(SpecialistRole::Chauffeur), &[
+        "Kept the SUV stocked with spare mags under the armrest.",
+        "Classy on the outside, ready for a firefight underneath.",
+    ]),
+    // BoatCaptain (Morales)
+    (Fit::Role(SpecialistRole::BoatCaptain), &[
+        "Captain Morales at the helm, boss. Bilge dry, tanks full.",
+        "Tide's with us today. She'll plane in three seconds flat.",
+    ]),
+    (Fit::Role(SpecialistRole::BoatCaptain), &[
+        "Thirty years running ferries and freight out of the Keys.",
+        "Can read a sandbar in pitch black by the smell of the surf.",
+        "Coast Guard cutter tried chasing me into Mangrove Creek.",
+        "They ran aground. I waved and idled right out to open sea.",
+    ]),
+    (Fit::Role(SpecialistRole::BoatCaptain), &[
+        "Rebuilt the twin outboards last night with race impellers.",
+        "Hold onto your hat if you tell me to open her up, boss.",
+    ]),
+    // HeavyDriver (Carmen)
+    (Fit::Role(SpecialistRole::HeavyDriver), &[
+        "Carmen on the stick, boss. Welded the bullbar extra thick.",
+        "Roadblock or mud pit, this rig chews straight through it.",
+    ]),
+    (Fit::Role(SpecialistRole::HeavyDriver), &[
+        "Grew up turning wrenches in my dad's shop near Ambrosia.",
+        "First truck I built had a salvaged V8 and tractor tires.",
+        "Pulled a deputy's cruiser out of a canal with a tow chain.",
+        "He tore up my speeding ticket right there on the hood.",
+    ]),
+    (Fit::Role(SpecialistRole::HeavyDriver), &[
+        "Swapped the leaf springs and armored the oil pan, boss.",
+        "You could jump a levee in this thing and not spill coffee.",
+    ]),
 ];
 
 /// What the ride chat may talk about.
@@ -604,6 +800,7 @@ pub(crate) struct RideContext {
     pub(crate) yacht_via_boat: bool,
     pub(crate) yacht_via_heli: bool,
     pub(crate) jet_owned: bool,
+    pub(crate) role: Option<SpecialistRole>,
 }
 
 fn fits(fit: Fit, ctx: &RideContext, last_job: Option<(bool, u32)>) -> bool {
@@ -619,6 +816,7 @@ fn fits(fit: Fit, ctx: &RideContext, last_job: Option<(bool, u32)>) -> bool {
         Fit::YachtViaBoat => matches!(ctx.class, VehicleClass::Boat | VehicleClass::Seaplane) && ctx.yacht_via_boat,
         Fit::YachtViaHeli => ctx.class == VehicleClass::Heli && ctx.yacht_via_heli,
         Fit::JetOwnedHeli => ctx.class == VehicleClass::Heli && ctx.jet_owned,
+        Fit::Role(r) => ctx.role == Some(r),
     }
 }
 
@@ -633,15 +831,33 @@ fn ride_pick(ctx: &RideContext, last_job: Option<(bool, u32)>, told: &[u16], see
 /// Once a second during a ride: the driver or pilot makes small talk now and then (a line, or a
 /// story told over a few lines), fitting the vehicle and how the gang is doing. Ambient priority:
 /// never cuts into anything else, and off with Crew speech.
-pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, ride_started_ms: u64, ctx: &RideContext, now: u64) {
+/// v0.5.8: tracks `veh` so if the driver is shoved out or > 30 m away, queued lines stop at once!
+pub(crate) fn ride_chat(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    drv: Option<ScriptHandle>,
+    veh: Option<ScriptHandle>,
+    seed: u64,
+    ride_started_ms: u64,
+    ctx: &RideContext,
+    now: u64,
+) {
     if !on {
         talk.ride_queue.clear();
         return;
     }
-    if ride_queue_step(g, talk, drv, seed, now) || !ride_slot_due(talk, seed, ride_started_ms, now) {
+    if ride_queue_step(g, talk, drv, veh, seed, now) || !ride_slot_due(talk, seed, ride_started_ms, now) {
+        return;
+    }
+    let Some(drv_h) = drv else { return };
+    if !speaker_in_range(g, drv_h, veh, Some(DRIVER_TALK_MAX_M)) {
+        cancel_speaker(talk, drv_h);
         return;
     }
     talk.ride_last_ms = now;
+    talk.ride_speaker = Some(drv_h);
+    talk.ride_veh = veh;
     let asked = core::mem::take(&mut talk.chat_now);
     let Some(i) = ride_pick(ctx, talk.last_job, &talk.ride_told, seed ^ now) else { return };
     talk.ride_told.push(i as u16);
@@ -655,7 +871,9 @@ pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scr
     if asked {
         // Asked for: said at low priority (an ambient line is dropped when the driver spoke a
         // moment ago), and counted only once it is out.
-        let said = drv.and_then(|h| g.ped_from_handle(h)).is_some_and(|p| say(g, talk, true, &p, name, lines[0], Priority::Low, Mode::Auto));
+        let said = g.ped_from_handle(drv_h).is_some_and(|p| {
+            say_coordinated_scoped(g, talk, true, &p, name, lines[0], Priority::Low, Mode::Auto, false, veh, Some(DRIVER_TALK_MAX_M))
+        });
         if !said {
             viper::log!("crime-syndicate: ask the driver: no line went out (not counted)");
             talk.ride_told.pop();
@@ -673,16 +891,28 @@ pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scr
 }
 
 /// A story still being told: its next line when due. True while one is being told.
-fn ride_queue_step(g: &Game<'_>, talk: &mut Talk, drv: Option<ScriptHandle>, seed: u64, now: u64) -> bool {
+/// v0.5.8: immediately drops all remaining queued lines if the driver died, left `veh`, or is > 30 m away!
+fn ride_queue_step(g: &Game<'_>, talk: &mut Talk, drv: Option<ScriptHandle>, veh: Option<ScriptHandle>, seed: u64, now: u64) -> bool {
     let Some((due, _, _)) = talk.ride_queue.first() else { return false };
+    let expected_veh = veh.or(talk.ride_veh);
+    let active_drv = drv.or(talk.ride_speaker);
+    let still_ok = active_drv.is_some_and(|h| speaker_in_range(g, h, expected_veh, Some(DRIVER_TALK_MAX_M)));
+    if !still_ok {
+        if let Some(h) = active_drv {
+            viper::log!("crime-syndicate: dropped queued driver ride dialogue (driver removed or > 30 m away)");
+            cancel_speaker(talk, h);
+        } else {
+            talk.ride_queue.clear();
+        }
+        return false;
+    }
     if now >= *due {
         let (_, line, prio) = talk.ride_queue.remove(0);
-        let name = driver_name_of(g, drv, seed);
+        let name = driver_name_of(g, active_drv, seed);
         if prio == Priority::Ambient {
-            // (Only ever the first line of a story; the rest go at low priority.)
-            say_ambient(g, talk, drv, name, &line);
-        } else if let Some(p) = drv.and_then(|h| g.ped_from_handle(h)) {
-            say(g, talk, true, &p, name, &line, prio, Mode::Auto);
+            say_ambient(g, talk, active_drv, name, &line);
+        } else if let Some(p) = active_drv.and_then(|h| g.ped_from_handle(h)) {
+            say_coordinated_scoped(g, talk, true, &p, name, &line, prio, Mode::Auto, false, expected_veh, Some(DRIVER_TALK_MAX_M));
         }
     }
     true
@@ -703,19 +933,34 @@ pub(crate) fn ride_slot_due(talk: &Talk, seed: u64, ride_started_ms: u64, now: u
     !(talk.ride_last_ms > ride_started_ms && now.saturating_sub(talk.ride_last_ms) < gap)
 }
 
-/// v0.3.12: the driver asks the boss for something (a crew request): the lines one after another
-/// at normal priority (they are not chatter, so they are said even with ambient speech off), in
-/// the ride's chat slot.
-pub(crate) fn ride_ask(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, lines: Vec<String>, now: u64) {
+/// v0.3.12 / v0.5.8: the driver asks the boss for something (a crew request), scoped to `veh`
+/// and `<= 30 m` so shoved-out drivers immediately stop talking.
+pub(crate) fn ride_ask(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    drv: Option<ScriptHandle>,
+    veh: Option<ScriptHandle>,
+    seed: u64,
+    lines: Vec<String>,
+    now: u64,
+) {
     talk.ride_last_ms = now;
+    talk.ride_speaker = drv;
+    talk.ride_veh = veh;
     let asked = core::mem::take(&mut talk.chat_now);
     if !on {
         return;
     }
+    let Some(drv_h) = drv else { return };
+    if !speaker_in_range(g, drv_h, veh, Some(DRIVER_TALK_MAX_M)) {
+        cancel_speaker(talk, drv_h);
+        return;
+    }
     let mut it = lines.into_iter();
-    if let (Some(first), Some(p)) = (it.next(), drv.and_then(|h| g.ped_from_handle(h))) {
+    if let (Some(first), Some(p)) = (it.next(), g.ped_from_handle(drv_h)) {
         let name = driver_name_of(g, drv, seed);
-        let said = say(g, talk, on, &p, name, &first, Priority::Normal, Mode::Auto);
+        let said = say_coordinated_scoped(g, talk, on, &p, name, &first, Priority::Normal, Mode::Auto, false, veh, Some(DRIVER_TALK_MAX_M));
         talk.asked_said |= asked && said;
     }
     for (k, l) in it.enumerate() {
@@ -728,10 +973,11 @@ pub(crate) fn drop_request_lines(talk: &mut Talk) {
     talk.ride_queue.retain(|(_, _, p)| *p < Priority::Normal);
 }
 
-/// The ride chat's story queue is told outside a ride too (a request's last line after arrival).
-pub(crate) fn ride_queue_tick(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, now: u64) {
+/// The ride chat's story queue is told outside a ride too (a request's last line after arrival),
+/// strictly guarded by driver living + seated in `veh` + `<= 30 m`.
+pub(crate) fn ride_queue_tick(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, veh: Option<ScriptHandle>, seed: u64, now: u64) {
     if on {
-        ride_queue_step(g, talk, drv, seed, now);
+        ride_queue_step(g, talk, drv, veh, seed, now);
     }
 }
 
@@ -988,12 +1234,12 @@ mod tests {
                 assert!(l.len() <= 64 && l.is_ascii(), "{l}");
             }
         }
-        let boat = RideContext { class: VehicleClass::Boat, crew: 3, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false };
-        let heli = RideContext { class: VehicleClass::Heli, crew: 30, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false };
+        let boat = RideContext { class: VehicleClass::Boat, crew: 3, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::BoatCaptain) };
+        let heli = RideContext { class: VehicleClass::Heli, crew: 30, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::AirPilot) };
         // Boat-only and car-only chat never comes up in a helicopter.
         for s in 0..500u64 {
             let i = ride_pick(&heli, None, &[], s).unwrap();
-            assert!(!matches!(RIDE_CHAT[i].0, Fit::Boat | Fit::Car | Fit::SmallGang | Fit::AfterWin | Fit::AfterLoss | Fit::YachtViaBoat | Fit::YachtViaHeli | Fit::JetOwnedHeli));
+            assert!(!matches!(RIDE_CHAT[i].0, Fit::Boat | Fit::Car | Fit::SmallGang | Fit::AfterWin | Fit::AfterLoss | Fit::YachtViaBoat | Fit::YachtViaHeli | Fit::JetOwnedHeli | Fit::Role(SpecialistRole::BoatCaptain | SpecialistRole::StreetWheelman | SpecialistRole::Chauffeur | SpecialistRole::HeavyDriver)));
         }
         // A whole fitting pool is told before anything comes again.
         let mut told: Vec<u16> = Vec::new();
@@ -1008,9 +1254,9 @@ mod tests {
 
     #[test]
     fn heist_reminiscence_lines_match_chosen_approach() {
-        let boat_after_speedboat = RideContext { class: VehicleClass::Boat, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false };
-        let heli_after_speedboat = RideContext { class: VehicleClass::Heli, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false };
-        let heli_after_seaheli = RideContext { class: VehicleClass::Heli, crew: 50, yacht_via_boat: false, yacht_via_heli: true, jet_owned: true };
+        let boat_after_speedboat = RideContext { class: VehicleClass::Boat, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::BoatCaptain) };
+        let heli_after_speedboat = RideContext { class: VehicleClass::Heli, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::AirPilot) };
+        let heli_after_seaheli = RideContext { class: VehicleClass::Heli, crew: 50, yacht_via_boat: false, yacht_via_heli: true, jet_owned: true, role: Some(SpecialistRole::AirPilot) };
 
         assert!(RIDE_CHAT.iter().any(|(f, _)| *f == Fit::YachtViaBoat && fits(*f, &boat_after_speedboat, None)));
         assert!(!RIDE_CHAT.iter().any(|(f, _)| *f == Fit::YachtViaBoat && fits(*f, &heli_after_speedboat, None)));
@@ -1088,5 +1334,61 @@ mod tests {
         t.seq_busy_until_ms = 5_000;
         assert!(is_speaking(&t, 4_999));
         assert!(!is_speaking(&t, 5_000));
+    }
+
+    #[test]
+    fn driver_dialogue_cancels_when_driver_removed_or_too_far() {
+        assert!(should_keep_driver_speech(true, true, 5.0));
+        assert!(should_keep_driver_speech(true, true, DRIVER_TALK_MAX_M));
+        assert!(!should_keep_driver_speech(true, true, DRIVER_TALK_MAX_M + 0.1));
+        assert!(!should_keep_driver_speech(true, false, 3.0));
+        assert!(!should_keep_driver_speech(false, true, 3.0));
+
+        let mut t = Talk::default();
+        let drv = ScriptHandle([101, 0]);
+        let other = ScriptHandle([202, 0]);
+        t.ride_speaker = Some(drv);
+        t.ride_veh = Some(ScriptHandle([303, 0]));
+        t.ride_queue.push((5_000, String::from("Still talking..."), Priority::Low));
+        t.seq_active_ped = Some(drv);
+        t.seq_busy_until_ms = 9_000;
+        t.seq_queue.push(SpeechChunk {
+            ped: drv,
+            name: String::from("Rico"),
+            text: String::from("Second chunk"),
+            prio: Priority::Low,
+            mode: Mode::Auto,
+            also_subtitle: false,
+            veh: Some(ScriptHandle([303, 0])),
+            max_dist: Some(DRIVER_TALK_MAX_M),
+        });
+        t.seq_queue.push(SpeechChunk {
+            ped: other,
+            name: String::from("Vance"),
+            text: String::from("Manager line stays"),
+            prio: Priority::Normal,
+            mode: Mode::Auto,
+            also_subtitle: false,
+            veh: None,
+            max_dist: None,
+        });
+
+        cancel_speaker(&mut t, drv);
+        assert!(t.ride_queue.is_empty());
+        assert_eq!(t.ride_speaker, None);
+        assert_eq!(t.seq_busy_until_ms, 0);
+        assert_eq!(t.seq_queue.len(), 1);
+        assert_eq!(t.seq_queue[0].ped, other);
+    }
+
+    #[test]
+    fn specialist_role_stories_exist_for_every_specialist() {
+        for spec in crate::empire::ALL_SPECIALISTS {
+            let count = RIDE_CHAT
+                .iter()
+                .filter(|(f, _)| *f == Fit::Role(spec.role))
+                .count();
+            assert!(count >= 3, "specialist {:?} ({}) needs >= 3 signature stories, got {count}", spec.role, spec.name);
+        }
     }
 }

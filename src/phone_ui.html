@@ -415,7 +415,7 @@
 const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let state = {
-  version: "0.5.7",
+  version: "0.5.8",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -644,6 +644,17 @@ function statBars(c, st, d) {
   </div>`;
 }
 
+const SQUAD_NAMES = [
+  "Alpha Squad",
+  "Bravo Squad",
+  "Charlie Squad",
+  "Delta Squad",
+  "Echo Squad",
+  "Foxtrot Squad",
+];
+const SQUAD_SIZE = 16;
+const crewSectionsOpen = { managers: false };
+
 function renderCrew() {
   const s = state;
   let out = `<div class="sec-title">Scanned Prospects <span class="sec-sub">${s.prospects.length} nearby</span></div>`;
@@ -669,18 +680,26 @@ function renderCrew() {
   if (!s.managers.length) {
     out += `<div class="empty">${s.mgrSlots === 0 ? "Unlock Managers at 250 Rep (Current: " + s.rep + ")" : "Scan NPCs to recruit Operations Managers & Recruiters."}</div>`;
   } else {
-    out += s.managers.map((m, i) => `
-      <div class="unit">
-        <div class="unit-head">
-          <div class="unit-name">${esc(m.name)}</div>
-          <span class="pill op">${esc(m.order)}</span>
+    const mgrOpen = !!crewSectionsOpen.managers;
+    const mgrArrow = mgrOpen ? "\u25BE" : "\u25B8";
+    out += `<button class="btn rowbtn" data-act="ui_toggle_section" data-sec="managers">
+      <div><div>${mgrArrow} Managers Roster (${s.managers.length})</div><div class="btn-sub">${mgrOpen ? "Tap to collapse" : "Tap to expand &amp; assign orders"}</div></div>
+      <span class="btn-val gold">${mgrOpen ? "HIDE" : "SHOW"}</span>
+    </button>`;
+    if (mgrOpen) {
+      out += s.managers.map((m, i) => `
+        <div class="unit">
+          <div class="unit-head">
+            <div class="unit-name">${esc(m.name)}</div>
+            <span class="pill op">${esc(m.order)}</span>
+          </div>
+          <div class="row">
+            <span class="btn-sub">Cut ${m.cut}% &bull; ${m.ops} done &bull; ${esc(m.note)}</span>
+            <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Order</button>
+          </div>
         </div>
-        <div class="row">
-          <span class="btn-sub">Cut ${m.cut}% &bull; ${m.ops} done &bull; ${esc(m.note)}</span>
-          <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Order</button>
-        </div>
-      </div>
-    `).join("");
+      `).join("");
+    }
   }
 
   out += `<div class="sec-title">Morale &amp; Welfare <span class="sec-sub">${s.morale}/100 (${esc(s.moraleLabel)})</span></div>
@@ -689,31 +708,55 @@ function renderCrew() {
       <button class="btn sm gold" data-act="throw_party"><span>All-Night Party</span><span class="btn-sub">+30 Morale (${esc(s.partyLabel)})</span></button>
     </div>`;
 
-  out += `<div class="sec-title">Crew Roster <span class="sec-sub">${s.crewCount} / ${s.crewCap}</span></div>`;
+  out += `<div class="sec-title">Crew Roster by Squad <span class="sec-sub">${s.crewCount} / ${s.crewCap}</span></div>`;
   if (!s.soldiers.length) {
     out += `<div class="empty">No soldiers recruited yet. Scan nearby NPCs to build your gang!</div>`;
   } else {
-    out += s.soldiers.map(u => {
-      const pCls = u.state === "avail" ? "avail" : u.state === "backup" ? "backup" : u.state === "op" ? "op" : "jail";
-      return `
-        <div class="unit">
-          <div class="unit-head">
-            <div class="unit-name">${esc(u.name)}${u.elite ? ' <span class="pill elite">ELITE</span>' : ""}</div>
-            <span class="pill ${pCls}">${esc(u.status)}</span>
-          </div>
-          ${statBars(u.cmb, u.stl, u.drv)}
-          <div class="row">
-            <span class="btn-sub">Cut ${u.cut}% &bull; ${u.ops} ops</span>
-            <div class="actions-row">
-              ${u.state === "avail" ? `<button class="btn sm green" data-act="soldier_call" data-id="${u.id}">Call</button>` : ""}
-              ${u.state === "backup" ? `<button class="btn sm" data-act="soldier_home" data-id="${u.id}">Home</button>` : ""}
-              ${u.state === "jail" ? `<button class="btn sm gold" data-act="soldier_bail" data-id="${u.id}">Bail $${u.bail}</button>` : ""}
-              <button class="btn sm" data-act="soldier_cut" data-id="${u.id}">Cut</button>
+    const squadCount = Math.ceil(s.soldiers.length / SQUAD_SIZE);
+    for (let sq = 0; sq < squadCount; sq++) {
+      const members = s.soldiers.slice(sq * SQUAD_SIZE, (sq + 1) * SQUAD_SIZE);
+      const secKey = "squad_" + sq;
+      const isOpen = !!crewSectionsOpen[secKey];
+      const arrow = isOpen ? "\u25BE" : "\u25B8";
+      const sqName = SQUAD_NAMES[sq] || ("Squad " + (sq + 1));
+      const nAvail = members.filter(u => u.state === "avail").length;
+      const nJail = members.filter(u => u.state === "jail").length;
+      const nOp = members.filter(u => u.state === "op").length;
+      const nBkp = members.filter(u => u.state === "backup").length;
+      const meta = [
+        nAvail ? nAvail + " avail" : "",
+        nBkp ? nBkp + " backup" : "",
+        nOp ? nOp + " op" : "",
+        nJail ? nJail + " jail" : "",
+      ].filter(Boolean).join(" \u2022 ") || "All ready";
+      out += `<button class="btn rowbtn" data-act="ui_toggle_section" data-sec="${secKey}">
+        <div><div>${arrow} ${esc(sqName)} (${members.length})</div><div class="btn-sub">${esc(meta)}</div></div>
+        <span class="btn-val ${nJail ? "gold" : "green"}">${isOpen ? "HIDE" : "OPEN"}</span>
+      </button>`;
+      if (isOpen) {
+        out += members.map(u => {
+          const pCls = u.state === "avail" ? "avail" : u.state === "backup" ? "backup" : u.state === "op" ? "op" : "jail";
+          return `
+            <div class="unit">
+              <div class="unit-head">
+                <div class="unit-name">${esc(u.name)}${u.elite ? ' <span class="pill elite">ELITE</span>' : ""}</div>
+                <span class="pill ${pCls}">${esc(u.status)}</span>
+              </div>
+              ${statBars(u.cmb, u.stl, u.drv)}
+              <div class="row">
+                <span class="btn-sub">Cut ${u.cut}% &bull; ${u.ops} ops</span>
+                <div class="actions-row">
+                  ${u.state === "avail" ? `<button class="btn sm green" data-act="soldier_call" data-id="${u.id}">Call</button>` : ""}
+                  ${u.state === "backup" ? `<button class="btn sm" data-act="soldier_home" data-id="${u.id}">Home</button>` : ""}
+                  ${u.state === "jail" ? `<button class="btn sm gold" data-act="soldier_bail" data-id="${u.id}">Bail $${u.bail}</button>` : ""}
+                  <button class="btn sm" data-act="soldier_cut" data-id="${u.id}">Cut</button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      `;
-    }).join("");
+          `;
+        }).join("");
+      }
+    }
   }
   return out;
 }
@@ -1013,7 +1056,7 @@ let focusedEl = null;
 
 function btnKey(el) {
   if (!el || !el.dataset) return null;
-  return (el.dataset.act || "") + ":" + (el.dataset.id || el.dataset.idx || "");
+  return (el.dataset.act || "") + ":" + (el.dataset.sec || el.dataset.id || el.dataset.idx || "");
 }
 
 function viewButtons() {
@@ -1089,6 +1132,11 @@ function render(preserveFocus) {
     b.addEventListener("click", () => {
       setFocused(b, false);
       const act = b.dataset.act;
+      if (act === "ui_toggle_section" && b.dataset.sec) {
+        crewSectionsOpen[b.dataset.sec] = !crewSectionsOpen[b.dataset.sec];
+        render(true);
+        return;
+      }
       const extra = {};
       if (b.dataset.idx != null) extra.idx = parseInt(b.dataset.idx, 10);
       if (b.dataset.id != null) extra.id = parseInt(b.dataset.id, 10);

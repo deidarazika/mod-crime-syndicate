@@ -11,9 +11,9 @@ use viper::phone::{json_escape, json_get_i64, json_get_str, PhoneApp, PhoneAppIn
 
 const PHONE_UI_HTML: &str = include_str!("phone_ui.html");
 
-const MAX_PHONE_SOLDIERS: usize = 14;
+const MAX_PHONE_SOLDIERS: usize = 96;
 const MAX_PHONE_PROSPECTS: usize = 8;
-const MAX_PHONE_MANAGERS: usize = 8;
+const MAX_PHONE_MANAGERS: usize = 16;
 const MAX_PHONE_ACTIVE_OPS: usize = 6;
 const MAX_PHONE_CHAT: usize = 14;
 
@@ -1073,6 +1073,9 @@ mod tests {
         assert!(json.contains("\"stage\":\"Cruising briefing\""));
         assert!(json.contains("\"lastCalledIdx\":5"));
         assert!(json.contains("\"Call $5,000\""));
+        // v0.5.8: all 96 soldiers are serialized for collapsible Squad dropdowns in SYNDICATE OS!
+        assert!(json.contains("#1\""));
+        assert!(json.contains("#96\""));
     }
 
     #[test]
@@ -1125,5 +1128,9 @@ mod tests {
         // v0.5.5: tab switching goes exclusively through `viper-nav` (`prev`/`next`), never a
         // duplicate `msg.type === "tab"` message that could skip 2 tabs at once.
         assert!(!PHONE_UI_HTML.contains("msg.type === \"tab\""));
+        // v0.5.8: collapsible Managers & Squad dropdowns in the Crew tab.
+        assert!(PHONE_UI_HTML.contains("ui_toggle_section"));
+        assert!(PHONE_UI_HTML.contains("Alpha Squad"));
+        assert!(PHONE_UI_HTML.contains("Foxtrot Squad"));
     }
 }

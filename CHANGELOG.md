@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.5.8
+
+Ideas & playtesting: deidara zika.
+
+- **Driver/Pilot Request Payment Chain (`Wallet -> BuckMe Bank -> Gang Vault -> Frustrated Refusal`)**:
+  - Accepting a driver or pilot's crew request now deducts strictly in order: **(1) Player Wallet cash**,
+    then **(2) BuckMe Bank**, then **(3) Gang Vault (`Safe`)** — showing the exact payment breakdown.
+  - If all three accounts together can't cover the request, nothing is deducted and the driver delivers
+    a frustrated spoken refusal line about not having enough money!
+- **Cancel Driver Dialogue When Removed or > 30 m Away**:
+  - Driver/pilot ride banter, stories, and multi-chunk speech bubbles now track the driver's vehicle
+    and distance (`<= 30 m`). If a driver is dismissed, shoved out, dies, or falls > 30 m behind,
+    all remaining queued dialogue for that driver is cancelled immediately.
+- **Holding Triangle / Y to Take Over Vehicle Properly Dismisses Driver**:
+  - Holding `Triangle / Y` (or using `Take the Wheel`) now permanently dismisses the driver out of
+    active-driver state, clears their vehicle ownership handle, cancels pending dialogue, releases
+    calm-lock, and tasks them to step out and walk cleanly away so they NEVER climb back into the
+    driver's seat.
+- **Dedicated Recurring Named "Pequod"-Style Drivers & Pilots per Vehicle Class**:
+  - Every vehicle category now summons the same familiar recurring specialist in a fitting GTA VI
+    ped model: **Vega** (aviation pilot — choppers, Sea Sparrow & planes), **Rico** (Liberty City
+    street racer — sports, hypercar & race car), **Marco** (private suited chauffeur — Luxury SUV &
+    Manager Briefing SUV), **Morales** (mariner/captain — speedboat), and **Carmen** (gearhead
+    mechanic — off-road pickup & muscle car).
+- **Expanded Driver Banter, Multi-Part Stories & 10 Varied Request Types**:
+  - Added signature multi-part stories and banter for every specialist, plus 4 brand-new crew request
+    types (`GarageDebt`, `TrackEntry`, `HarborSlip`, and `FamilyBusiness`) with tailored Jason &
+    Lucia dialogue replies.
+- **SYNDICATE OS Crew Tab — Collapsible Managers & Squad Dropdowns**:
+  - Added collapsible `▸ / ▾` dropdowns in the 3D Phone's **Crew** tab for **Managers** AND divided
+    all up to 96 soldiers into clean collapsible **Squad** dropdowns (*Alpha Squad* through
+    *Foxtrot Squad*, 16 soldiers each) with live availability counts.
+
 ## v0.5.7
 
 Ideas & playtesting: deidara zika.
