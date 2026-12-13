@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.3.18
+
+Ideas & playtesting: deidara zika.
+
+- **Faster, steadier helicopter landings & sway-to-bailout**: helicopter pickups and destination
+  drop-offs now descend cleanly without the ~15 m terrain-clearance floor or 3-second landing task
+  resets that made pilots sway laterally for minutes over the pad. Pickup helicopters spawn lower
+  and glide down on approach; if trees or obstacles still keep a destination landing from
+  descending steadily, the pilot aborts after ~16 s and climbs straight into the parachute
+  bail-out. Rotor clearance checks now scan both trunk and canopy height.
+- **Helicopter no-fly zone avoidance**: when your wanted level is below 3 (and your waypoint isn't
+  inside the restricted area), gang pilots now detour around Leonida State Prison, Mile Zero Air
+  Station, and Vice City International Airport instead of flying straight across restricted
+  airspace for instant 4-star wanted levels.
+- **Controller hotkey for the Crime Syndicate menu**: press `LB + D-pad Up` (`L1 + D-pad Up` on
+  PlayStation) to open Crime Syndicate's menu directly on a controller (in addition to VIper's
+  shared `View/Create + D-pad Down` chord). Configurable and persisted under `Settings ->
+  Controller menu` (`LB/L1 + D-pad Up`, `RB/R1 + D-pad Up`, `LB/L1 + RB/R1 (hold)`, or `Off`).
+- **Button prompt style setting**: new persisted `Settings -> Button prompts` option (`Auto`,
+  `PlayStation`, `Xbox`, `Keyboard`) switches all Crime Syndicate button/key prompts, notifications,
+  and menu help text to match your chosen glyphs (`Triangle / L1 / Create`, `Y / LB / View`, or
+  `F / K / Y / N`).
+- **Jason & Lucia backseat boarding**: playing as Lucia with Jason following (and vice versa) now
+  treats your partner symmetrically across all garage vehicles — the gang driver holds at the wheel
+  while your partner walks into the backseat beside you (instead of driving off while they jog
+  behind on foot or putting them in the front passenger seat).
+- **Steady highway driving**: chained multi-leg road routing (`<= 450 m` legs re-ordered 110 m
+  before each leg's end, fanned road-node lookup for curved highways/interchanges, and on-road
+  stall recovery without off-road backtracking) stops gang drivers from halting mid-highway.
+
 ## v0.3.17
 
 Ideas & playtesting: deidara zika.

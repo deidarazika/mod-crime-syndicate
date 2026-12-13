@@ -51,6 +51,10 @@ const DO_SCREEN_FADE_IN: u64 = 0;
 /// its lane and the road network. v0.3.15: also steers around stationary cars (0x8) and objects
 /// (0x20) and changes lanes around obstructions (0x80000): cars arrived scratched.
 pub(crate) const ROAD_DRIVING: u32 = 0x0010_4083 | 0x8 | 0x20 | 0x8_0000;
+/// v0.3.18: highway/traffic recovery driving flags when a car has been standing on a road for two
+/// consecutive checks: steers around vehicles (0x4 | 0x8 | 0x20 | 0x80000) without stalling on a
+/// frozen light/phantom blocker (drops 0x80).
+pub(crate) const ROAD_DRIVING_UNSTUCK: u32 = (ROAD_DRIVING & !0x80) | 0x4;
 /// v0.3.15: a boat keeps 0.3.14's flags and swerves around other vehicles (0x4).
 pub(crate) const BOAT_DRIVING: u32 = 0x0010_4083 | 0x4;
 /// The boat mission "go to the coordinate".
@@ -117,7 +121,9 @@ const HELI_GOTO: i32 = 4;
 /// Behaviour flag: land when the destination is reached.
 const HELI_LAND_ON_ARRIVAL: i32 = 32;
 
-/// The pilot flies the helicopter to `at` (and lands there with `HELI_LAND`).
+/// The pilot flies the helicopter to `at` (and lands there with `HELI_LAND_ON_ARRIVAL`).
+/// v0.3.18: `minHeightAboveTerrain = 0` (was 15, which kept the heli hovering/swaying ~15 m off
+/// the ground instead of settling cleanly onto its skids).
 pub(crate) fn heli_to(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec3, speed: f32) -> Option<()> {
     let mission = HELI_GOTO;
     let mut a = Args::new();
@@ -130,7 +136,7 @@ pub(crate) fn heli_to(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec
         .f32(speed)
         .f32(4.0)
         .f32(-1.0)
-        .i32(15)
+        .i32(0)
         .f32(-1.0)
         .i32(HELI_LAND_ON_ARRIVAL)
         .vec3(Vec3::new(0.0, 0.0, 0.0))
@@ -139,7 +145,15 @@ pub(crate) fn heli_to(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec
 }
 
 /// v0.3.15: the pilot flies to `at` and holds there (no landing): `at.z` is the height.
+/// Uses the game's default terrain clearance (`-1`, ~15 m); for low vertical descent onto a pad
+/// use [`heli_fly_alt`] with `min_height = 0`.
 pub(crate) fn heli_fly(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec3, speed: f32) -> Option<()> {
+    heli_fly_alt(g, pilot, heli, at, speed, -1)
+}
+
+/// v0.3.18: like [`heli_fly`], with an explicit `min_height` above terrain (`0` lets the pilot
+/// descend smoothly below 15 m AGL toward a landing spot without hitting the 15 m floor).
+pub(crate) fn heli_fly_alt(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec3, speed: f32, min_height: i32) -> Option<()> {
     let mut a = Args::new();
     a.handle(pilot.handle().ok()?)
         .handle(heli.handle().ok()?)
@@ -150,7 +164,7 @@ pub(crate) fn heli_fly(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Ve
         .f32(speed)
         .f32(4.0)
         .f32(-1.0)
-        .i32(-1)
+        .i32(min_height)
         .f32(-1.0)
         .i32(0)
         .vec3(Vec3::new(0.0, 0.0, 0.0))

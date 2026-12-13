@@ -20,6 +20,8 @@ const VK_F: u8 = 0x46;
 
 /// Buttons that went down since the last [`take`] (XInput-style bits).
 static PRESSED: AtomicU16 = AtomicU16::new(0);
+/// Buttons currently held on the game's pad device (updated every 8 ms).
+static HELD_NOW: AtomicU16 = AtomicU16::new(0);
 /// 0 = not started, 1 = running, 2 = unavailable (no thread API), 3 = stopped.
 static STATE: AtomicU8 = AtomicU8::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -51,6 +53,15 @@ pub(crate) fn reads() -> usize {
     READS.load(Ordering::Relaxed)
 }
 
+/// Currently held controller buttons from the 8 ms reader (`0` if not running).
+pub(crate) fn held_now() -> u16 {
+    if STATE.load(Ordering::Acquire) == 1 {
+        HELD_NOW.load(Ordering::Relaxed) & !KEY_F
+    } else {
+        0
+    }
+}
+
 /// Stops the thread and waits for it (hot reload: the code must not run after the DLL goes).
 pub(crate) fn stop() {
     if STATE.load(Ordering::Acquire) != 1 {
@@ -75,6 +86,7 @@ unsafe extern "system" fn run(_: *mut core::ffi::c_void) -> u32 {
         if down != 0 {
             PRESSED.fetch_or(down, Ordering::AcqRel);
         }
+        HELD_NOW.store(now, Ordering::Relaxed);
         held = now;
         READS.fetch_add(1, Ordering::Relaxed);
         viper_rt::sys::sleep_ms(PERIOD_MS);

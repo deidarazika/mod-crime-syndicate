@@ -87,6 +87,9 @@ mod bank;
 mod padlatch;
 /// v0.3.17: parachutes with their pack through the game's own give.
 mod chute;
+/// v0.3.18: player-selectable button prompt style (`Auto` / `Keyboard` / `PlayStation` / `Xbox`)
+/// and configurable controller hotkey for the Crime Syndicate mod menu.
+mod prompts;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
 use context::*;
@@ -128,6 +131,10 @@ const STORE_LAST_CALLED: &str = "syndicate.last_called";
 const STORE_FUND: &str = "syndicate.fund";
 const STORE_FALLEN: &str = "syndicate.fallen";
 const STORE_MORALE_DAY: &str = "syndicate.morale_day";
+/// v0.3.18: persisted prompt glyph style (`0=Auto, 1=Keyboard, 2=PlayStation, 3=Xbox`) and
+/// controller menu hotkey chord (`0=LB+Up, 1=RB+Up, 2=LB+RB hold, 3=Off`).
+const STORE_PROMPT_STYLE: &str = "syndicate.prompt_style";
+const STORE_PAD_MENU_CHORD: &str = "syndicate.pad_menu_chord";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -248,7 +255,9 @@ const ROW_ORDERS_FENCES: usize = 1;
 const ROW_SET_COLOURS: usize = 0;
 const ROW_SET_NOTIFY: usize = 1;
 const ROW_SET_SPEECH: usize = 2;
-const ROW_SET_KEYS: usize = 3;
+const ROW_SET_PROMPTS: usize = 3;
+const ROW_SET_PAD_MENU: usize = 4;
+const ROW_SET_KEYS: usize = 5;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -1665,14 +1674,10 @@ fn bound_menu_key(raw: Option<&str>) -> Option<String> {
     Some(String::from(v))
 }
 
-/// The one-time hint telling the player how to open the Crew menu.
+/// Test helper: the one-time hint telling the player how to open the Crew menu (Keyboard default).
+#[cfg(test)]
 fn menu_key_hint(key: Option<&str>) -> String {
-    match key {
-        Some(k) => format!("Crime Syndicate: press {k} to open the Crew menu."),
-        None => String::from(
-            "Crime Syndicate: no key opens the Crew menu yet. Bind one in the VIper launcher's Key Bindings tab.",
-        ),
-    }
+    prompts::ResolvedStyle::Keyboard.menu_open_hint(key, prompts::PadMenuChord::LbUp)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2093,6 +2098,18 @@ struct ModState {
     partner_test: Option<ScriptHandle>,
     /// v0.3.15: the vehicle Lucia was sent into (any free seat) and when.
     partner_entry: Option<(ScriptHandle, u64)>,
+    /// v0.3.18: persisted button prompt style (`Auto` / `Keyboard` / `PlayStation` / `Xbox`).
+    prompt_style: prompts::PromptStyle,
+    /// v0.3.18: last resolved style (refreshed whenever Game is available, used by menu builders).
+    resolved_style: prompts::ResolvedStyle,
+    /// v0.3.18: persisted direct controller menu hotkey (`LB+Up`, `RB+Up`, `LB+RB hold`, `Off`).
+    pad_menu_chord: prompts::PadMenuChord,
+    /// v0.3.18: edge/hold state for `pad_menu_chord`.
+    pad_chord_det: prompts::PadChordDetector,
+    /// v0.3.18: configured keyboard menu key (for Settings -> Keys description).
+    menu_key: Option<String>,
+    /// v0.3.18: last styled prompt line sent via `help_text` when explicit style differs from bus.
+    last_styled_prompt: String,
 }
 
 impl Default for ModState {
@@ -2179,6 +2196,12 @@ impl Default for ModState {
             chat_asked_ms: 0,
             partner_test: None,
             partner_entry: None,
+            prompt_style: prompts::PromptStyle::Auto,
+            resolved_style: prompts::ResolvedStyle::Keyboard,
+            pad_menu_chord: prompts::PadMenuChord::LbUp,
+            pad_chord_det: prompts::PadChordDetector::default(),
+            menu_key: None,
+            last_styled_prompt: String::new(),
         }
     }
 }
@@ -2259,13 +2282,47 @@ fn is_ped_human(g: &Game<'_>, ped: &Ped<'_>) -> bool {
         .unwrap_or(true)
 }
 
-/// v0.3.15: the enter button's name for the device the player used last ("Triangle" or "Y" on a
-/// controller, "F" on the keyboard), so hints name only the button in use.
-pub(crate) fn enter_button(g: &Game<'_>) -> &'static str {
-    use viper::button_prompt::{glyph, GlyphStyle, InputDevice};
-    match g.input_device() {
-        InputDevice::Keyboard => "F",
-        InputDevice::Controller => glyph(viper::PadButton::Y, if ps_names(g) { GlyphStyle::PlayStation } else { GlyphStyle::Xbox }),
+/// v0.3.18: atomic mirror of `ModState::prompt_style` so helpers with only `&Game` resolve prompts
+/// without borrowing `RefCell<ModState>`.
+static PROMPT_STYLE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// v0.3.18: resolves the player's chosen button prompt style (`Settings -> Button prompts`),
+/// falling back to the last active input device (+ PlayStation prompts mod check) on `Auto`.
+pub(crate) fn prompt_style(g: &Game<'_>) -> prompts::ResolvedStyle {
+    let setting = prompts::PromptStyle::from_u8(PROMPT_STYLE.load(core::sync::atomic::Ordering::Relaxed));
+    let device = if padlatch::held_now() != 0 {
+        viper::button_prompt::InputDevice::Controller
+    } else {
+        g.input_device()
+    };
+    prompts::ResolvedStyle::resolve(setting, device, ps_names(g))
+}
+
+/// v0.3.18: polls Crime Syndicate's configurable controller menu hotkey (`Settings -> Controller
+/// menu`, default `LB/L1 + D-pad Up`) from XInput/bus (`read_game_pad`), game pad devices
+/// (`read_game_devices`), and the 8 ms latch thread (`padlatch`), and opens the mod menu via
+/// `g.open_menu()`.
+fn poll_pad_menu_hotkey(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
+    if g.text_prompt_open() {
+        return;
+    }
+    let now = viper_rt::sys::now_ms();
+    let held = viper_rt::pad::read_game_pad(now).buttons
+        | viper_rt::pad::read_game_devices().map_or(0, |p| p.buttons)
+        | padlatch::held_now();
+    let (chord, mask) = {
+        let st = state.borrow();
+        (st.pad_menu_chord, st.pad_menu_chord.mask())
+    };
+    if mask == 0 {
+        return;
+    }
+    let latched = padlatch::take(mask).unwrap_or(0);
+    let fire = state.borrow_mut().pad_chord_det.update(chord, held, latched, now);
+    if fire {
+        let label = prompt_style(g).pad_chord(chord);
+        viper::log!("crime-syndicate: controller menu hotkey ({label}) -> opening menu");
+        g.open_menu();
     }
 }
 
@@ -2479,6 +2536,14 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_MORALE_DAY) {
         st.morale_day_min = v.max(0) as u64;
     }
+    if let Some(v) = store.get_i64(STORE_PROMPT_STYLE) {
+        st.prompt_style = prompts::PromptStyle::from_u8(v.clamp(0, 3) as u8);
+    }
+    PROMPT_STYLE.store(st.prompt_style.to_u8(), core::sync::atomic::Ordering::Relaxed);
+    st.resolved_style = prompt_style(g);
+    if let Some(v) = store.get_i64(STORE_PAD_MENU_CHORD) {
+        st.pad_menu_chord = prompts::PadMenuChord::from_u8(v.clamp(0, 3) as u8);
+    }
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -2522,6 +2587,8 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_FALLEN, st.fallen.iter().map(|n| sanitize_field(n).replace('|', "/")).collect::<Vec<_>>().join("|"));
     let _ = store.set(STORE_LAST_CALLED, st.last_called.map_or(-1i64, |i| i as i64));
     let _ = store.set(STORE_MORALE_DAY, st.morale_day_min);
+    let _ = store.set(STORE_PROMPT_STYLE, st.prompt_style.to_u8());
+    let _ = store.set(STORE_PAD_MENU_CHORD, st.pad_menu_chord.to_u8());
     let _ = store.save();
 }
 
@@ -4715,6 +4782,7 @@ impl SyndicateMenu {
 
     fn build_settings_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
+        let style = st.resolved_style;
         vec![
             Row::submenu("Gang Colour")
                 .detail(gang_colour_name(st.colour))
@@ -4725,9 +4793,18 @@ impl SyndicateMenu {
             Row::action("Crew speech")
                 .detail(if st.speech { "On" } else { "Off" })
                 .description("Drivers, pilots, soldiers and managers say short lines over their heads (or as subtitles): greetings, reports, requests, fight callouts."),
-            Row::action("Keys").detail(format!("{} / {} / {}", st.keys.scan, st.keys.backup, st.keys.dismiss)).description(
-                "Scan / Call Backup / Send Home. Requests: D-pad right or Y = yes, D-pad left or N = no; D-pad down or K asks the driver. At a waiting gang vehicle: tap Triangle / F to ride, hold it to drive. Rebind keys in the launcher's mod settings.",
-            ),
+            Row::action("Button prompts")
+                .detail(st.prompt_style.label())
+                .description("Choose which button or key names Crime Syndicate shows: Auto (last device used), PlayStation (Triangle / L1), Xbox (Y / LB), or Keyboard (F / K)."),
+            Row::action("Controller menu")
+                .detail(style.pad_chord(st.pad_menu_chord))
+                .description(format!(
+                    "Direct controller shortcut to open Crime Syndicate's menu (VIper's {} also opens it). Select to cycle.",
+                    style.viper_chord()
+                )),
+            Row::action("Keys")
+                .detail(format!("{} / {} / {}", st.keys.scan, st.keys.backup, st.keys.dismiss))
+                .description(style.keys_desc(st.menu_key.as_deref(), st.pad_menu_chord)),
         ]
     }
 
@@ -4864,13 +4941,7 @@ impl SyndicateMenu {
                     (true, Some(_)) => String::from("Parked"),
                     (true, None) => String::from("Call"),
                 };
-                let how = match it.class {
-                    VehicleClass::Car => "A gang driver brings it and waits at the wheel: tap Triangle / F by it to ride in the back to your waypoint, hold it to drive yourself.",
-                    VehicleClass::Boat => "A gang driver brings it to the water near you (stand on a shore or dock) and waits: press Triangle / F by it to go aboard and be taken to your waypoint.",
-                    VehicleClass::Heli => "A gang pilot flies it in and lands on flat, open ground near you, off the road, with room for the rotor; the pilot waits: press Triangle / F by it to get in, and they fly you to your waypoint.",
-                    VehicleClass::Seaplane => "Moored on open water near you (stand on a shore or dock); it takes off and lands on water.",
-                    VehicleClass::Plane => "Rolled out on the runway at Wild Hog Airfield on Wild Hog Point when you get there (green blip, waypoint set).",
-                };
+                let how = st.resolved_style.garage_desc(it.class);
                 let model = st.garage_models.get(i).and_then(|m| m.as_ref()).map(|m| format!(" ({})", m.1)).unwrap_or_default();
                 let what = if owned { "Owned. Select to call it." } else { "Select to buy." };
                 Row::action(it.label).detail(detail).description(format!("{}{}: {} {}", it.label, model, how, what))
@@ -4890,9 +4961,7 @@ impl SyndicateMenu {
         rows.push(Row::action("Skip the Trip").description(
             "Sitting in a gang car you called: it goes straight to your map waypoint.",
         ));
-        rows.push(Row::action("Take the Wheel").description(
-            "Puts you at the wheel of the called vehicle within 30 m (the driver gets out). Holding Triangle / F by it does the same.",
-        ));
+        rows.push(Row::action("Take the Wheel").description(st.resolved_style.take_wheel_desc()));
         rows.push(
             Row::action("Vehicles")
                 .detail(if st.garage_tuned { "Upgraded" } else { "Street" })
@@ -5217,6 +5286,7 @@ impl SyndicateMenu {
         let Some(page_id) = m.page().map(|p| p.id) else {
             return;
         };
+        self.state.borrow_mut().resolved_style = prompt_style(g);
         let rows = match page_id {
             PAGE_MAIN => {
                 let t = self.main_title();
@@ -5264,7 +5334,11 @@ impl SyndicateMenu {
 impl MenuHandler for SyndicateMenu {
     fn open(&mut self, g: &Game<'_>) -> Result<Page> {
         self.last_refresh_ms = g.now_ms();
-        self.state.borrow_mut().last_waypoint = g.waypoint();
+        {
+            let mut st = self.state.borrow_mut();
+            st.last_waypoint = g.waypoint();
+            st.resolved_style = prompt_style(g);
+        }
         let rows = self.build_main_rows();
         viper::log!(
             "crime-syndicate: menu opened: {:?} [{}]",
@@ -5291,6 +5365,7 @@ impl MenuHandler for SyndicateMenu {
                     return Ok(());
                 }
                 ROW_MAIN_GARAGE => {
+                    self.state.borrow_mut().resolved_style = prompt_style(g);
                     m.push(Page::new(PAGE_GARAGE, "Garage", self.build_garage_rows()));
                     return Ok(());
                 }
@@ -5315,6 +5390,7 @@ impl MenuHandler for SyndicateMenu {
                     return Ok(());
                 }
                 ROW_MAIN_SETTINGS => {
+                    self.state.borrow_mut().resolved_style = prompt_style(g);
                     m.push(Page::new(PAGE_SETTINGS, "Settings", self.build_settings_rows()));
                     return Ok(());
                 }
@@ -5385,6 +5461,29 @@ impl MenuHandler for SyndicateMenu {
                         let _ = viper::speech::clear_mine(g);
                     }
                     save_store(g, &st);
+                }
+                ROW_SET_PROMPTS => {
+                    let mut st = self.state.borrow_mut();
+                    st.prompt_style = st.prompt_style.cycle();
+                    PROMPT_STYLE.store(st.prompt_style.to_u8(), core::sync::atomic::Ordering::Relaxed);
+                    st.resolved_style = prompt_style(g);
+                    save_store(g, &st);
+                    viper::log!(
+                        "crime-syndicate: button prompts set to {} (resolved {:?})",
+                        st.prompt_style.label(),
+                        st.resolved_style
+                    );
+                }
+                ROW_SET_PAD_MENU => {
+                    let mut st = self.state.borrow_mut();
+                    st.pad_menu_chord = st.pad_menu_chord.cycle();
+                    st.resolved_style = prompt_style(g);
+                    save_store(g, &st);
+                    viper::log!(
+                        "crime-syndicate: controller menu hotkey set to {:?} ({})",
+                        st.pad_menu_chord,
+                        st.resolved_style.pad_chord(st.pad_menu_chord)
+                    );
                 }
                 ROW_SET_KEYS => {}
                 _ => {}
@@ -5975,6 +6074,51 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 Ok(me) => me.set_wanted_level(n.parse().unwrap_or(0)),
                 Err(e) => Err(e),
             },
+            // v0.3.18 quicktest helpers for button prompt style & controller menu hotkey.
+            (Some("promptstyle"), Some(mode), _) => {
+                let ps = match mode {
+                    "auto" => prompts::PromptStyle::Auto,
+                    "kb" | "keyboard" => prompts::PromptStyle::Keyboard,
+                    "ps" | "playstation" => prompts::PromptStyle::PlayStation,
+                    "xbox" => prompts::PromptStyle::Xbox,
+                    _ => prompts::PromptStyle::Auto,
+                };
+                let mut st = state.borrow_mut();
+                st.prompt_style = ps;
+                PROMPT_STYLE.store(ps.to_u8(), core::sync::atomic::Ordering::Relaxed);
+                let resolved = prompt_style(g);
+                st.resolved_style = resolved;
+                save_store(g, &st);
+                let chord = st.pad_menu_chord;
+                let mk = st.menu_key.clone();
+                drop(st);
+                viper::log!(
+                    "crime-syndicate: promptstyle -> {} (resolved {:?}): ride_hint={:?}, bail_hint={:?}, pad_chord={:?}, keys_desc={:?}",
+                    ps.label(),
+                    resolved,
+                    resolved.ride_wait_hint(VehicleClass::Heli),
+                    resolved.bail_jump_hint(),
+                    resolved.pad_chord(chord),
+                    resolved.keys_desc(mk.as_deref(), chord)
+                );
+                Ok(())
+            }
+            (Some("padchord"), Some(mode), _) => {
+                let chord = match mode {
+                    "lb_up" => prompts::PadMenuChord::LbUp,
+                    "rb_up" => prompts::PadMenuChord::RbUp,
+                    "lb_rb" => prompts::PadMenuChord::LbRb,
+                    "off" => prompts::PadMenuChord::Off,
+                    _ => prompts::PadMenuChord::LbUp,
+                };
+                let mut st = state.borrow_mut();
+                st.pad_menu_chord = chord;
+                st.resolved_style = prompt_style(g);
+                let label = st.resolved_style.pad_chord(chord);
+                save_store(g, &st);
+                viper::log!("crime-syndicate: padchord -> {:?} ({label})", chord);
+                Ok(())
+            }
             _ => {
                 viper::log!("crime-syndicate: quicktest: unknown line");
                 Ok(())
@@ -6201,6 +6345,7 @@ fn register(m: &mut Mod) {
 
     m.mod_menu(SyndicateMenu::new(Rc::clone(&state)));
     let menu_key = bound_menu_key(m.key_setting("menu"));
+    state.borrow_mut().menu_key = menu_key.clone();
 
     // The one-time move off the old Alt+O / Alt+I / Alt+U defaults runs before the keys are bound,
     // so a moved key works from this start on.
@@ -6270,6 +6415,7 @@ fn register(m: &mut Mod) {
             let pad_st = Rc::clone(&st);
             g.every(50, move |g| {
                 favours::poll_pad(g, &pad_st);
+                poll_pad_menu_hotkey(g, &pad_st);
                 Ok(viper::Flow::Continue)
             });
             let tick_st = Rc::clone(&st);
@@ -6285,9 +6431,12 @@ fn register(m: &mut Mod) {
             // repeats each game start (they cannot open the menu at all until they bind one).
             if g.store().get_i64(STORE_MENU_HINT_SHOWN).unwrap_or(0) == 0 {
                 let key = menu_key.clone();
+                let hint_st = Rc::clone(&st);
                 g.after(MENU_HINT_DELAY_MS, move |g| {
-                    g.notify(&menu_key_hint(key.as_deref()))?;
-                    if key.is_some() {
+                    let chord = hint_st.borrow().pad_menu_chord;
+                    let msg = prompt_style(g).menu_open_hint(key.as_deref(), chord);
+                    g.notify(&msg)?;
+                    if key.is_some() || chord != prompts::PadMenuChord::Off {
                         let store = g.store();
                         let _ = store.set(STORE_MENU_HINT_SHOWN, 1i64);
                         let _ = store.save();

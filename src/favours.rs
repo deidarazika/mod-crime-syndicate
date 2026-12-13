@@ -517,9 +517,10 @@ pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         st.favour.as_ref().and_then(|f| prompt_labels(f, now))
     };
     let mut st = state.borrow_mut();
-    match labels {
+    let mut parts: Vec<String> = Vec::new();
+    match &labels {
         Some((yes, no)) => {
-            let a = g.offer_prompt(PROMPT_YES, &yes);
+            let a = g.offer_prompt(PROMPT_YES, yes);
             let b = g.offer_prompt(PROMPT_NO, no);
             if !st.favour_prompt_up {
                 st.favour_prompt_up = true;
@@ -533,6 +534,29 @@ pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 g.withdraw_prompt(PROMPT_NO);
             }
         }
+    }
+    // v0.3.18: if the player explicitly chose Keyboard / PlayStation / Xbox in Settings -> Button
+    // prompts and that differs from VIper's auto-detected device (e.g. DualSense where XInput only
+    // sees Keyboard, or testing Xbox/PS prompts on keyboard), show the styled prompt line so glyphs
+    // always match their chosen setting while keeping `offer_prompt` active for key/bus handling.
+    let explicit = st.prompt_style != crate::prompts::PromptStyle::Auto;
+    let style = crate::prompt_style(g);
+    let bus_is_pad = g.input_device() == viper::button_prompt::InputDevice::Controller;
+    if explicit && style.is_controller() != bus_is_pad {
+        if let Some((yes, no)) = &labels {
+            parts.push(format!("{} {yes}", style.prompt_token(style.yes(), "Y")));
+            parts.push(format!("{} {no}", style.prompt_token(style.no(), "N")));
+        }
+        if let Some((name, left)) = chat {
+            parts.push(format!("{} Ask {name} what's new ({left} left)", style.prompt_token(style.ask(), "K")));
+        }
+    }
+    let styled_line = parts.join("   ");
+    if styled_line != st.last_styled_prompt {
+        if !styled_line.is_empty() {
+            let _ = g.help_text(&styled_line, 12_000);
+        }
+        st.last_styled_prompt = styled_line;
     }
 }
 
