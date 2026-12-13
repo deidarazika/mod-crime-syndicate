@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.19
+
+Ideas & playtesting: deidara zika.
+
+- **Outside third-person helicopter passenger camera**: when riding as a backseat passenger in a
+  gang-piloted helicopter, Crime Syndicate now enables GTA VI's own outside third-person
+  follow-helicopter camera behind the chopper (keeping native camera orbit, collision, and
+  first-person toggle intact) instead of the cramped interior cabin view right above your head.
+  Restores the game default immediately when you exit, bail out, or take the controls, and can be
+  toggled anytime under `Settings -> Heli passenger camera` (`Outside (3rd person)` / `Game
+  default`, persisted across saves).
+
 ## v0.3.18
 
 Ideas & playtesting: deidara zika.

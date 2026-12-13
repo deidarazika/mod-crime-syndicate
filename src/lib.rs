@@ -90,6 +90,8 @@ mod chute;
 /// v0.3.18: player-selectable button prompt style (`Auto` / `Keyboard` / `PlayStation` / `Xbox`)
 /// and configurable controller hotkey for the Crime Syndicate mod menu.
 mod prompts;
+/// v0.3.19: outside third-person camera behind gang helicopters when riding as a passenger.
+mod helicam;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
 use context::*;
@@ -135,6 +137,8 @@ const STORE_MORALE_DAY: &str = "syndicate.morale_day";
 /// controller menu hotkey chord (`0=LB+Up, 1=RB+Up, 2=LB+RB hold, 3=Off`).
 const STORE_PROMPT_STYLE: &str = "syndicate.prompt_style";
 const STORE_PAD_MENU_CHORD: &str = "syndicate.pad_menu_chord";
+/// v0.3.19: persisted outside third-person passenger camera for gang helicopters (`1=Outside`, `0=Game default`).
+const STORE_HELI_CAM: &str = "syndicate.heli_cam";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -257,7 +261,8 @@ const ROW_SET_NOTIFY: usize = 1;
 const ROW_SET_SPEECH: usize = 2;
 const ROW_SET_PROMPTS: usize = 3;
 const ROW_SET_PAD_MENU: usize = 4;
-const ROW_SET_KEYS: usize = 5;
+const ROW_SET_HELI_CAM: usize = 5;
+const ROW_SET_KEYS: usize = 6;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -2110,6 +2115,8 @@ struct ModState {
     menu_key: Option<String>,
     /// v0.3.18: last styled prompt line sent via `help_text` when explicit style differs from bus.
     last_styled_prompt: String,
+    /// v0.3.19: use outside third-person follow camera while riding as a gang helicopter passenger.
+    heli_outside_cam: bool,
 }
 
 impl Default for ModState {
@@ -2202,6 +2209,7 @@ impl Default for ModState {
             pad_chord_det: prompts::PadChordDetector::default(),
             menu_key: None,
             last_styled_prompt: String::new(),
+            heli_outside_cam: true,
         }
     }
 }
@@ -2544,6 +2552,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_PAD_MENU_CHORD) {
         st.pad_menu_chord = prompts::PadMenuChord::from_u8(v.clamp(0, 3) as u8);
     }
+    if let Some(v) = store.get_i64(STORE_HELI_CAM) {
+        st.heli_outside_cam = v != 0;
+    }
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -2589,6 +2600,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_MORALE_DAY, st.morale_day_min);
     let _ = store.set(STORE_PROMPT_STYLE, st.prompt_style.to_u8());
     let _ = store.set(STORE_PAD_MENU_CHORD, st.pad_menu_chord.to_u8());
+    let _ = store.set(STORE_HELI_CAM, st.heli_outside_cam as u8);
     let _ = store.save();
 }
 
@@ -4017,6 +4029,29 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
     g.notify(&msg)
 }
 
+/// v0.3.19: keep the outside third-person follow camera active while the player rides as a
+/// backseat passenger in a gang helicopter (and restore the game default immediately on exit,
+/// driver takeover, bail-out, or when toggled off in Settings).
+fn update_heli_passenger_cam(g: &Game<'_>, st: &ModState) {
+    let Ok(me) = g.player() else { return };
+    let (in_gang_heli, is_driver, bailing_out) = match me.vehicle().ok().flatten() {
+        Some(v) => {
+            let vh = v.handle().ok();
+            let deliv = vh.and_then(|h| {
+                st.deliveries.iter().find(|d| d.vehicle == Some(h) && GARAGE[d.item].class == VehicleClass::Heli)
+            });
+            let is_drv = v.driver().ok().flatten().is_some_and(|p| p.address() == me.address());
+            match deliv {
+                Some(d) => (true, is_drv, matches!(d.bail, Bail::Follow | Bail::Regroup)),
+                None => (false, is_drv, false),
+            }
+        }
+        None => (false, false, false),
+    };
+    let enable = helicam::should_enable_outside_cam(st.heli_outside_cam, in_gang_heli, is_driver, bailing_out);
+    helicam::set_outside_cam(&me, enable);
+}
+
 // -------------------------------------------------------------------------------------------------
 // Periodic Tick Loop (1000ms)
 // -------------------------------------------------------------------------------------------------
@@ -4802,6 +4837,9 @@ impl SyndicateMenu {
                     "Direct controller shortcut to open Crime Syndicate's menu (VIper's {} also opens it). Select to cycle.",
                     style.viper_chord()
                 )),
+            Row::action("Heli passenger camera")
+                .detail(if st.heli_outside_cam { "Outside (3rd person)" } else { "Game default" })
+                .description("Use the normal outside third-person follow camera behind the helicopter when riding as a passenger (still lets you toggle first-person). Game default keeps the interior cabin view."),
             Row::action("Keys")
                 .detail(format!("{} / {} / {}", st.keys.scan, st.keys.backup, st.keys.dismiss))
                 .description(style.keys_desc(st.menu_key.as_deref(), st.pad_menu_chord)),
@@ -5485,6 +5523,16 @@ impl MenuHandler for SyndicateMenu {
                         st.resolved_style.pad_chord(st.pad_menu_chord)
                     );
                 }
+                ROW_SET_HELI_CAM => {
+                    let mut st = self.state.borrow_mut();
+                    st.heli_outside_cam = !st.heli_outside_cam;
+                    save_store(g, &st);
+                    update_heli_passenger_cam(g, &st);
+                    viper::log!(
+                        "crime-syndicate: heli passenger camera set to {}",
+                        if st.heli_outside_cam { "Outside (3rd person)" } else { "Game default" }
+                    );
+                }
                 ROW_SET_KEYS => {}
                 _ => {}
             },
@@ -6119,6 +6167,60 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 viper::log!("crime-syndicate: padchord -> {:?} ({label})", chord);
                 Ok(())
             }
+            (Some("helicam"), mode, _) => {
+                {
+                    let mut st = state.borrow_mut();
+                    match mode {
+                        Some("on") => {
+                            st.heli_outside_cam = true;
+                            save_store(g, &st);
+                        }
+                        Some("off") => {
+                            st.heli_outside_cam = false;
+                            save_store(g, &st);
+                        }
+                        _ => {}
+                    }
+                    update_heli_passenger_cam(g, &st);
+                }
+                let st = state.borrow();
+                let (in_heli, is_drv, prop_set, heli_pos) = match g.player() {
+                    Ok(me) => {
+                        let veh = me.vehicle().ok().flatten();
+                        let vh = veh.as_ref().and_then(|v| v.handle().ok());
+                        let in_h = vh.is_some_and(|h| {
+                            st.deliveries.iter().any(|d| d.vehicle == Some(h) && GARAGE[d.item].class == VehicleClass::Heli)
+                        });
+                        let drv = veh.as_ref().is_some_and(|v| {
+                            v.driver().ok().flatten().is_some_and(|p| p.address() == me.address())
+                        });
+                        let hp = veh.as_ref().and_then(|v| v.position().ok());
+                        (in_h, drv, helicam::is_set(&me), hp)
+                    }
+                    Err(_) => (false, false, false, None),
+                };
+                let gp = g.gameplay_camera();
+                let rc = g.rendered_camera();
+                let dg = heli_pos.map_or(-1.0, |hp| gp.position.distance(hp));
+                let dr = heli_pos.map_or(-1.0, |hp| rc.position.distance(hp));
+                viper::log!(
+                    "crime-syndicate: helicam setting={} in_gang_heli={} is_driver={} prop={} dist_gp={:.2} dist_rc={:.2} gp=({:.1},{:.1},{:.1}) rc=({:.1},{:.1},{:.1}) heli={:?}",
+                    st.heli_outside_cam,
+                    in_heli,
+                    is_drv,
+                    prop_set,
+                    dg,
+                    dr,
+                    gp.position.x,
+                    gp.position.y,
+                    gp.position.z,
+                    rc.position.x,
+                    rc.position.y,
+                    rc.position.z,
+                    heli_pos.map(|p| (p.x as i32, p.y as i32, p.z as i32)),
+                );
+                Ok(())
+            }
             _ => {
                 viper::log!("crime-syndicate: quicktest: unknown line");
                 Ok(())
@@ -6402,6 +6504,7 @@ fn register(m: &mut Mod) {
             g.every(100, move |g| {
                 poll_boat_boarding(g, &board_st);
                 guard_partner(g, &board_st);
+                update_heli_passenger_cam(g, &board_st.borrow());
                 Ok(viper::Flow::Continue)
             });
             let prompt_st = Rc::clone(&st);
@@ -6452,6 +6555,9 @@ fn register(m: &mut Mod) {
         let st = Rc::clone(&state);
         m.on_unload(move |g| {
             padlatch::stop();
+            if let Ok(me) = g.player() {
+                helicam::set_outside_cam(&me, false);
+            }
             if let Some(id) = st.borrow_mut().tick_task.take() {
                 g.cancel(id);
             }
