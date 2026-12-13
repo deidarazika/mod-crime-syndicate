@@ -2,7 +2,7 @@
 id = "crime-syndicate"
 dll = "viper_crime_syndicate.dll"
 name = "Crime Syndicate"
-description = "Run your own gang. Recruit NPCs as soldiers (O), call armed backup (I), send them home (U). Send crews on gang raids, jewelry heists, convoy hits and ransom ops, or lead the job yourself. Spend gang money on an armory, intel, front businesses and a garage: gang drivers and pilots bring cars, boats, helicopters and planes and take you to your waypoint as the VIP. Operations managers and recruiters, payday and the Syndicate Safe, crew morale, crew requests and crew speech. Full feature list in the README. Ideas & playtesting: deidara zika."
+description = "Run your own gang: recruit up to 96 soldiers, call armed backup, send squads on timed ops or lead raids yourself, and run multi-step High-Risk Ops (The Yacht Job & Military Jet Heist) with cruising Manager SUV briefings. Earn a permanent Luxury Yacht off Vice Beach (with Sea Sparrow, deck armory & spawn point) and an owned P-996 LAZER. Ideas & playtesting: deidara zika."
 license = "GPL-3.0-or-later"
 abi = 2
 ui = "viper_crime_syndicate.ui.html"

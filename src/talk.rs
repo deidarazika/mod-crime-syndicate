@@ -259,6 +259,12 @@ enum Fit {
     /// Only after the last job was a win / a loss (somebody died).
     AfterWin,
     AfterLoss,
+    /// v0.4.0: boat captain reminiscing after taking the Yacht via Speedboat.
+    YachtViaBoat,
+    /// v0.4.0: heli pilot reminiscing after taking the Yacht via Sea Helicopter.
+    YachtViaHeli,
+    /// v0.4.0: heli pilot reminiscing after stealing the P-996 LAZER from Mile Zero.
+    JetOwnedHeli,
 }
 
 /// The ride chat: one line, or a story of a few lines said one after another.
@@ -341,12 +347,48 @@ const RIDE_CHAT: &[(Fit, &[&str])] = &[
     (Fit::Boat, &["Bales used to wash up on the Keys.", "Square grouper, we called it. Best fishing ever."]),
     (Fit::Boat, &["Saw a waterspout swallow a yacht once.", "Spat out a guy in a captain's hat. He was fine. Mad, but fine."]),
     (Fit::Boat, &["Old timers say there's a sub off the reef.", "Narco sub. Full of cash. Nobody's found it yet."]),
+    // v0.4.0: High-Risk Ops reminiscence matching the insertion craft the boss picked!
+    (Fit::YachtViaBoat, &[
+        "Still can't believe we took that yacht by speedboat, boss.",
+        "Half the hull was airborne over the wake. Best run ever.",
+    ]),
+    (Fit::YachtViaBoat, &[
+        "Harbor Patrol still thinks their radar glitched that night.",
+        "Low and fast under the chop. Nobody saw us coming.",
+    ]),
+    (Fit::YachtViaBoat, &[
+        "Every captain on the dock talks about our yacht raid.",
+        "Fast boat, midnight waves, billionaire out of a boat.",
+    ]),
+    (Fit::YachtViaHeli, &[
+        "Dropping our crew on that yacht deck by Sea Sparrow?",
+        "Still the cleanest air insert I've ever flown, boss.",
+    ]),
+    (Fit::YachtViaHeli, &[
+        "You remember security's faces when we came over the stern?",
+        "Rotors loud, zero warning. That yacht is ours for good.",
+    ]),
+    (Fit::YachtViaHeli, &[
+        "Love seeing our yacht anchored off Ocean Beach from up here.",
+        "Worth every dime we spent rigging that Sea Sparrow.",
+    ]),
+    (Fit::JetOwnedHeli, &[
+        "Still wild we walked out of Mile Zero with a P-996 LAZER.",
+        "Radar jammer had the whole base scrambling blind, boss.",
+    ]),
+    (Fit::JetOwnedHeli, &[
+        "Our crew really stole a military jet and lived to brag.",
+        "Wild Hog Airfield never had a bird like that before.",
+    ]),
 ];
 
 /// What the ride chat may talk about.
 pub(crate) struct RideContext {
     pub(crate) class: VehicleClass,
     pub(crate) crew: usize,
+    pub(crate) yacht_via_boat: bool,
+    pub(crate) yacht_via_heli: bool,
+    pub(crate) jet_owned: bool,
 }
 
 fn fits(fit: Fit, ctx: &RideContext, last_job: Option<(bool, u32)>) -> bool {
@@ -359,6 +401,9 @@ fn fits(fit: Fit, ctx: &RideContext, last_job: Option<(bool, u32)>) -> bool {
         Fit::SmallGang => ctx.crew < 6,
         Fit::AfterWin => last_job.is_some_and(|(won, _)| won),
         Fit::AfterLoss => last_job.is_some_and(|(won, kia)| !won && kia > 0),
+        Fit::YachtViaBoat => matches!(ctx.class, VehicleClass::Boat | VehicleClass::Seaplane) && ctx.yacht_via_boat,
+        Fit::YachtViaHeli => ctx.class == VehicleClass::Heli && ctx.yacht_via_heli,
+        Fit::JetOwnedHeli => ctx.class == VehicleClass::Heli && ctx.jet_owned,
     }
 }
 
@@ -725,12 +770,12 @@ mod tests {
                 assert!(l.len() <= 64 && l.is_ascii(), "{l}");
             }
         }
-        let boat = RideContext { class: VehicleClass::Boat, crew: 3 };
-        let heli = RideContext { class: VehicleClass::Heli, crew: 30 };
+        let boat = RideContext { class: VehicleClass::Boat, crew: 3, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false };
+        let heli = RideContext { class: VehicleClass::Heli, crew: 30, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false };
         // Boat-only and car-only chat never comes up in a helicopter.
         for s in 0..500u64 {
             let i = ride_pick(&heli, None, &[], s).unwrap();
-            assert!(!matches!(RIDE_CHAT[i].0, Fit::Boat | Fit::Car | Fit::SmallGang | Fit::AfterWin | Fit::AfterLoss));
+            assert!(!matches!(RIDE_CHAT[i].0, Fit::Boat | Fit::Car | Fit::SmallGang | Fit::AfterWin | Fit::AfterLoss | Fit::YachtViaBoat | Fit::YachtViaHeli | Fit::JetOwnedHeli));
         }
         // A whole fitting pool is told before anything comes again.
         let mut told: Vec<u16> = Vec::new();
@@ -741,6 +786,19 @@ mod tests {
             assert!(!told.contains(&(i as u16)));
             told.push(i as u16);
         }
+    }
+
+    #[test]
+    fn heist_reminiscence_lines_match_chosen_approach() {
+        let boat_after_speedboat = RideContext { class: VehicleClass::Boat, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false };
+        let heli_after_speedboat = RideContext { class: VehicleClass::Heli, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false };
+        let heli_after_seaheli = RideContext { class: VehicleClass::Heli, crew: 50, yacht_via_boat: false, yacht_via_heli: true, jet_owned: true };
+
+        assert!(RIDE_CHAT.iter().any(|(f, _)| *f == Fit::YachtViaBoat && fits(*f, &boat_after_speedboat, None)));
+        assert!(!RIDE_CHAT.iter().any(|(f, _)| *f == Fit::YachtViaBoat && fits(*f, &heli_after_speedboat, None)));
+        assert!(!RIDE_CHAT.iter().any(|(f, _)| *f == Fit::YachtViaHeli && fits(*f, &heli_after_speedboat, None)));
+        assert!(RIDE_CHAT.iter().any(|(f, _)| *f == Fit::YachtViaHeli && fits(*f, &heli_after_seaheli, None)));
+        assert!(RIDE_CHAT.iter().any(|(f, _)| *f == Fit::JetOwnedHeli && fits(*f, &heli_after_seaheli, None)));
     }
 
     #[test]

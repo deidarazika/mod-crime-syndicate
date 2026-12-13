@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.4.0
+
+Ideas & playtesting: deidara zika.
+
+- **High-Risk Ops — Op 1: The Yacht Job** (unlocks at 25+ soldiers & 10+ successful ops, or via
+  `Debug -> Unlock High-Risk Ops`):
+  - **Manager SUV Cruising Briefing**: open `Operations Managers -> Meet up with Managers`
+    (repeatable anytime; saying "Maybe later" never cancels the heist). A gang driver brings a
+    full-size SUV (`Declasse Granger 3600LX`) with 3 managers — or 2 when Jason/Lucia's partner is
+    nearby so both of you get backseats. Climb in and the driver cruises automatically with no
+    waypoint needed while you talk through 4 interactive Jason/Lucia dialogue beats.
+  - **Multi-Step Prep & Genuine High Risk**: choose your insertion craft (`Speedboat` $85K / +10%
+    odds or `Sea Helicopter` $220K / +20% odds), `Train Elite Squad` ($150K / +16% odds, promotes
+    6 veterans to Elite), and `Harbor Patrol Bribe & Coastal Intel` ($120K / +14% odds). Commits
+    12 soldiers for ~8 game hours with capped max odds (80%) and real soldier KIA/jail risk even on
+    wins.
+  - **Reward — Owned Luxury Yacht**: awards $1.25M to the Syndicate Safe, +500 Rep, and a permanent
+    anchored Luxury Yacht (`Calder Marquis`) off Ocean Beach / Vice Beach with a persistent map
+    blip (`Syndicate Yacht`), parked amphibious `Sea Sparrow` moored beside the stern, 4 deck
+    armory weapon stations (`Duke 556`, `AdB PD-90`, `Goodwin Comshot 12`, `Fairview FF-SR` &
+    `Frag Grenades`), **Travel to Yacht**, **Ride to Yacht (Boat / Sea Heli)** pilot/captain
+    shortcut, and a persisted **Spawn on Yacht** toggle (on game start and after respawning).
+- **High-Risk Ops — Op 2: Military Jet Heist** (unlocks at 50+ soldiers & 30+ successful ops):
+  - Same cruising Manager SUV briefing with tailored Mile Zero Air Station dialogue, 3 prep steps
+    (`Airfield Inside Man & Security Keycards` $250K, `Train Elite Air-Raid Squad` $300K, `Radar
+    Jammer & Extraction Chopper` $350K), 20 committed soldiers (~12 game hours), max 78% odds with
+    heavy casualty risk, awarding $2.5M + **Owned Military Jet (`Hauners P-996 LAZER`)** callable
+    onto Wild Hog Airfield's runway ($10,000 call-in fee) + quick travel option.
+- **Heist Reminiscence Ride Dialogue**: after taking the Luxury Yacht, your boat captains reminisce
+  about the midnight speedboat raid if you chose Speedboat, while helicopter pilots reminisce about
+  the Sea Sparrow deck insert if you chose Sea Helicopter (and about stealing the `P-996 LAZER`
+  after completing the Military Jet Heist).
+- **Vehicle Call-In Costs**: calling owned gang vehicles now charges balanced gang-bank call-in
+  fees ($250–$500 cars/SUVs, $1,000–$1,500 sports/hypercars/speedboat, $5,000 helicopters, $10,000
+  planes/seaplane/military jet), clearly shown on each Garage row (with a temporary `Debug -> Free
+  Vehicle Calls` toggle for testing).
+
 ## v0.3.19
 
 Ideas & playtesting: deidara zika.

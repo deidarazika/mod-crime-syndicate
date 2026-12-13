@@ -153,6 +153,8 @@ pub(crate) struct GarageItem {
     pub(crate) label: &'static str,
     pub(crate) class: VehicleClass,
     pub(crate) price: u32,
+    /// v0.4.0: gang bank fee charged each time this vehicle is called in.
+    pub(crate) call_cost: u32,
     /// Names the game shows for the model, best first (matched against the game's catalog).
     pub(crate) names: &'static [&'static str],
 }
@@ -162,19 +164,28 @@ pub(crate) struct GarageItem {
 /// four-door). New items are appended, so the owned-bit of each old item stays the same.
 /// v0.3.11: the sports car is a road car again (the Itali RSX comes in a race livery, ads all over:
 /// it is the new Race car), and the hypercar leads with the Emerus.
+/// v0.4.0: balanced per-call fees (`call_cost`) deducted from Syndicate Safe / wallet.
 pub(crate) const GARAGE: [GarageItem; 11] = [
-    GarageItem { label: "Off-road pickup", class: VehicleClass::Car, price: 12_000, names: &["Caracara 4x4", "Sandking XL", "Montagne Pickup"] },
-    GarageItem { label: "Muscle car", class: VehicleClass::Car, price: 20_000, names: &["Gauntlet Hellfire", "Dominator GT", "'69 Gauntlet Custom", "Dominator"] },
-    GarageItem { label: "Luxury SUV", class: VehicleClass::Car, price: 35_000, names: &["Baller ST-D", "Rebla GTS", "Dubsta", "Baller"] },
-    GarageItem { label: "Sports car", class: VehicleClass::Car, price: 90_000, names: &["'96 Infernus", "Thrax", "Carbonizzare", "Comet S2", "Banshee"] },
-    GarageItem { label: "Speedboat", class: VehicleClass::Boat, price: 60_000, names: &["S23 CCS", "Tao", "Speeder", "Jetmax"] },
-    GarageItem { label: "Helicopter", class: VehicleClass::Heli, price: 250_000, names: &["SuperVolito", "Volatus", "Swift", "Maverick", "Buzzard"] },
-    GarageItem { label: "Plane", class: VehicleClass::Plane, price: 350_000, names: &["Nimbus", "Mammatus", "Dodo"] },
-    GarageItem { label: "Hypercar", class: VehicleClass::Car, price: 300_000, names: &["Emerus", "Zorrusso", "Thrax", "Tempesta"] },
-    GarageItem { label: "Seaplane", class: VehicleClass::Seaplane, price: 280_000, names: &["Dodo", "Mallard"] },
-    GarageItem { label: "Sea helicopter", class: VehicleClass::Heli, price: 220_000, names: &["Sea Sparrow"] },
-    GarageItem { label: "Race car", class: VehicleClass::Car, price: 150_000, names: &["Itali RSX"] },
+    GarageItem { label: "Off-road pickup", class: VehicleClass::Car, price: 12_000, call_cost: 250, names: &["Caracara 4x4", "Sandking XL", "Montagne Pickup"] },
+    GarageItem { label: "Muscle car", class: VehicleClass::Car, price: 20_000, call_cost: 350, names: &["Gauntlet Hellfire", "Dominator GT", "'69 Gauntlet Custom", "Dominator"] },
+    GarageItem { label: "Luxury SUV", class: VehicleClass::Car, price: 35_000, call_cost: 500, names: &["Baller ST-D", "Rebla GTS", "Dubsta", "Baller"] },
+    GarageItem { label: "Sports car", class: VehicleClass::Car, price: 90_000, call_cost: 1_000, names: &["'96 Infernus", "Thrax", "Carbonizzare", "Comet S2", "Banshee"] },
+    GarageItem { label: "Speedboat", class: VehicleClass::Boat, price: 60_000, call_cost: 1_500, names: &["S23 CCS", "Tao", "Speeder", "Jetmax"] },
+    GarageItem { label: "Helicopter", class: VehicleClass::Heli, price: 250_000, call_cost: 5_000, names: &["SuperVolito", "Volatus", "Swift", "Maverick", "Buzzard"] },
+    GarageItem { label: "Plane", class: VehicleClass::Plane, price: 350_000, call_cost: 10_000, names: &["Nimbus", "Mammatus", "Dodo"] },
+    GarageItem { label: "Hypercar", class: VehicleClass::Car, price: 300_000, call_cost: 1_500, names: &["Emerus", "Zorrusso", "Thrax", "Tempesta"] },
+    GarageItem { label: "Seaplane", class: VehicleClass::Seaplane, price: 280_000, call_cost: 10_000, names: &["Dodo", "Mallard"] },
+    GarageItem { label: "Sea helicopter", class: VehicleClass::Heli, price: 220_000, call_cost: 5_000, names: &["Sea Sparrow"] },
+    GarageItem { label: "Race car", class: VehicleClass::Car, price: 150_000, call_cost: 1_500, names: &["Itali RSX"] },
 ];
+
+/// Pure helper returning the effective call-in fee for `idx` (0 when Debug free calls are enabled).
+pub(crate) fn effective_call_cost(idx: usize, debug_free: bool) -> u32 {
+    if debug_free {
+        return 0;
+    }
+    GARAGE.get(idx).map_or(0, |it| it.call_cost)
+}
 
 /// Words that mark a model the gang should not get (service, trailer, wreck...).
 const NOT_GANG_WORDS: &[&str] = &["police", "sheriff", "trailer", "lifeguard", "coast guard", "news", "ambulance", "fire", "army", "military"];
@@ -595,9 +606,9 @@ impl Delivery {
 /// v0.3.12: 100 m in from the NE threshold and 5 m left of the centreline (65 m further down the
 /// runway than 0.3.11's spot, which had a cluster of props within a wingspan: 31 objects in the
 /// wingspan box there, none ahead of this one; the ground is flat across the runway here).
-const AIRSTRIP: (f32, f32, f32) = (-7151.3, 3476.8, 6.3);
+pub(crate) const AIRSTRIP: (f32, f32, f32) = (-7151.3, 3476.8, 6.3);
 /// Facing SW (139.4 degrees), in radians.
-const AIRSTRIP_HEADING: f32 = 2.433;
+pub(crate) const AIRSTRIP_HEADING: f32 = 2.433;
 const AIRSTRIP_PLACE_M: f32 = 300.0;
 /// Parked aircraft this close to the plane's spot are moved off the runway first.
 const AIRSTRIP_CLEAR_M: f32 = 16.0;
@@ -651,7 +662,7 @@ const PARTNER_FOLLOW_IN_M: f32 = 8.0;
 /// v0.3.12: holding the enter button this long at a waiting gang vehicle takes the wheel.
 const HOLD_TAKE_WHEEL_MS: u64 = 650;
 /// Lucia (the partner) this close to the boss boards with them, in the seat beside theirs.
-const PARTNER_BOARD_M: f32 = 30.0;
+pub(crate) const PARTNER_BOARD_M: f32 = 30.0;
 /// Ride to Waypoint / Take the Wheel reach this far from the boss.
 const RIDE_REACH_M: f32 = 30.0;
 /// A driver who handed the car over and is still this close comes back for Ride to Waypoint.
@@ -817,7 +828,7 @@ fn ring_point(c: Vec3, angle: f32, dist: f32) -> (f32, f32) {
 /// v0.3.11: where a called car starts: a road node about 300 m from the boss (on the road, in
 /// its lane's direction, dry), the way the game's own traffic starts; else the old spot.
 /// v0.3.15: about 180 m (the wait was getting long, deidara zika 2026-12-12).
-fn car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
+pub(crate) fn car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
     let off = (seed % 16) as usize;
     for r in [180.0f32, 160.0, 200.0, 140.0, 120.0] {
         for k in 0..16 {
@@ -917,7 +928,7 @@ fn near_drop_spot(g: &Game<'_>, me: Vec3) -> Option<(Vec3, f32)> {
 }
 
 /// The water point closest to `c` within `max_r` m, and one about `far` m away.
-fn water_near(g: &Game<'_>, c: Vec3, radii: &[f32]) -> Option<Vec3> {
+pub(crate) fn water_near(g: &Game<'_>, c: Vec3, radii: &[f32]) -> Option<Vec3> {
     for &r in radii {
         for k in 0..16 {
             let angle = k as f32 * core::f32::consts::TAU / 16.0;
@@ -1445,7 +1456,7 @@ fn heli_start(_g: &Game<'_>, dest: Vec3, seed: u64) -> Vec3 {
 /// Paints `v` in the gang colour. Only once the vehicle has a drawable (its tint reads back):
 /// the tint command on a vehicle that is not set up yet (just spawned, or out of render range)
 /// crashed the game (2026-12-10). Returns whether it is done (or there is nothing to paint).
-fn paint(st: &ModState, v: &Vehicle<'_>) -> bool {
+pub(crate) fn paint(st: &ModState, v: &Vehicle<'_>) -> bool {
     let Some((r, gg, b)) = gang_colour(st.colour) else { return true };
     if v.tint().is_err() {
         return false;
@@ -1457,7 +1468,7 @@ fn paint(st: &ModState, v: &Vehicle<'_>) -> bool {
 /// last item of every customisation slot (0.3.4 to 0.3.7) made the body vanish (one item, slot 103
 /// on the Dominator GT, leaves only the brake calipers and the plate; seen in game on 2026-12-11)
 /// and another took the plate off, so the parts are left as the vehicle came.
-fn tune(v: &Vehicle<'_>, label: &str) {
+pub(crate) fn tune(v: &Vehicle<'_>, label: &str) {
     let _ = v.set_power_percent(TUNE_POWER_PCT);
     let _ = v.set_tyres_can_burst(false);
     viper::log!("crime-syndicate: {label} upgraded: power +{TUNE_POWER_PCT}%, run-flat tyres");
@@ -1532,12 +1543,21 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
         VehicleClass::Plane => Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2),
     };
     let stage = if item.class == VehicleClass::Plane { DeliveryStage::AtAirstrip } else { DeliveryStage::Loading };
+    let call_fee = effective_call_cost(idx, st.debug_free_calls);
+    if call_fee > 0 {
+        if let Err(msg) = spend(g, &mut st, call_fee) {
+            drop(st);
+            return g.notify(&format!("Need {} to call {}: {msg}", fmt_money(call_fee as u64), item.label));
+        }
+        save_store(g, &st);
+    }
+    let fee_tag = if call_fee > 0 { format!(" ({})", fmt_money(call_fee as u64)) } else { String::new() };
     let mut d = Delivery::new(idx, model, stage, dest, now);
     let msg = match item.class {
-        VehicleClass::Car => format!("A gang driver is bringing your {} ({}).", item.label.to_ascii_lowercase(), label),
-        VehicleClass::Boat => format!("Your speedboat ({}) is being brought to the water near you.", label),
-        VehicleClass::Heli => format!("A gang pilot is flying your helicopter ({}) in to land near you (green blip).", label),
-        VehicleClass::Seaplane => format!("Your seaplane ({}) is being moored on the water near you.", label),
+        VehicleClass::Car => format!("A gang driver is bringing your {} ({}){}.", item.label.to_ascii_lowercase(), label, fee_tag),
+        VehicleClass::Boat => format!("Your speedboat ({}) is being brought to the water near you{}.", label, fee_tag),
+        VehicleClass::Heli => format!("A gang pilot is flying your helicopter ({}) in to land near you (green blip){}.", label, fee_tag),
+        VehicleClass::Seaplane => format!("Your seaplane ({}) is being moored on the water near you{}.", label, fee_tag),
         VehicleClass::Plane => {
             if let Ok(b) = g.add_blip(BlipType::LOCATION, dest) {
                 let _ = g.set_blip_style(b, BlipType::GREEN, true);
@@ -1547,12 +1567,12 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
             let _ = g.set_waypoint(dest);
             let km = me_pos.distance(dest) / 1000.0;
             format!(
-                "Your plane ({}) is at Wild Hog Airfield on Wild Hog Point, at the northeast end of the runway ({:.1} km, green blip, waypoint set). It is rolled out when you get there.",
-                label, km
+                "Your plane ({}) is at Wild Hog Airfield on Wild Hog Point, at the northeast end of the runway ({:.1} km, green blip, waypoint set){}. It is rolled out when you get there.",
+                label, km, fee_tag
             )
         }
     };
-    st.push_log(format!("[GARAGE] Called {}", item.label));
+    st.push_log(format!("[GARAGE] Called {}{}", item.label, fee_tag));
     st.last_called = Some(idx);
     st.deliveries.push(d);
     drop(st);
@@ -1607,7 +1627,7 @@ fn spawn_delivery(g: &Game<'_>, st: &ModState, d: &mut Delivery, at: Vec3, headi
 /// Makes `p` a calm gang member: the player's side, no fighting the boss, no reacting to what
 /// goes on around them (a driver who sees the boss climb in no longer shouts "get out"), and a
 /// careful driver.
-fn make_friendly(g: &Game<'_>, p: &Ped<'_>) {
+pub(crate) fn make_friendly(g: &Game<'_>, p: &Ped<'_>) {
     make_crew(g, p);
     natives::keep_calm(g, p);
     natives::good_driver(g, p);
@@ -2957,7 +2977,13 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if on && boss_car == Some(v.address()) && d.bail == Bail::None {
                     st.chat_offer = Some((crate::talk::driver_name(d.started_ms), now + 1_500));
                 }
-                let ctx = crate::talk::RideContext { class: item.class, crew: st.soldiers.len() };
+                let ctx = crate::talk::RideContext {
+                    class: item.class,
+                    crew: st.soldiers.len(),
+                    yacht_via_boat: st.heist.yacht_owned && st.heist.yacht_approach == crate::heist::YachtApproach::Speedboat,
+                    yacht_via_heli: st.heist.yacht_owned && st.heist.yacht_approach == crate::heist::YachtApproach::SeaHeli,
+                    jet_owned: st.heist.jet_owned,
+                };
                 // v0.3.12: a chat may be a request for the boss instead (answered yes / no).
                 if d.bail != Bail::None {
                     // v0.3.15: no small talk during the bail-out.
@@ -3541,7 +3567,7 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
 /// when playing as Jason. Checks `test` first, then `GET_SECONDARY_PLAYER_PED`, and falls back to
 /// the nearest living protagonist ped (other than the player) within 45 m so hangout/follow calls
 /// work even if the secondary-player handle isn't populated.
-fn partner_ped<'a>(g: &'a Game<'a>, test: Option<ScriptHandle>) -> Option<Ped<'a>> {
+pub(crate) fn partner_ped<'a>(g: &'a Game<'a>, test: Option<ScriptHandle>) -> Option<Ped<'a>> {
     if let Some(p) = test.or_else(|| crate::secondary_player_ped_handle(g)).and_then(|h| g.ped_from_handle(h)) {
         return Some(p);
     }

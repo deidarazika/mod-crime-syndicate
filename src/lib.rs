@@ -92,6 +92,8 @@ mod chute;
 mod prompts;
 /// v0.3.19: outside third-person camera behind gang helicopters when riding as a passenger.
 mod helicam;
+/// v0.4.0: High-Risk Ops (The Yacht Job & Military Jet Heist), Manager SUV briefing, and owned rewards.
+mod heist;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
 use context::*;
@@ -223,6 +225,10 @@ const PAGE_CREW: u32 = 13;
 const PAGE_BACKUP: u32 = 14;
 const PAGE_ORDERS: u32 = 15;
 const PAGE_SETTINGS: u32 = 16;
+const PAGE_HIGH_RISK: u32 = 17;
+const PAGE_BRIEFING: u32 = 18;
+const PAGE_YACHT: u32 = 19;
+const PAGE_JET: u32 = 20;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -280,6 +286,10 @@ const ROW_DBG_OWN_GARAGE: usize = 11;
 const ROW_DBG_CHECK_CALLED: usize = 12;
 const ROW_DBG_RESET_INVEST: usize = 13;
 const ROW_DBG_LOG_POS: usize = 14;
+const ROW_DBG_UNLOCK_HEISTS: usize = 15;
+const ROW_DBG_FREE_CALLS: usize = 16;
+const ROW_DBG_OWN_YACHT: usize = 17;
+const ROW_DBG_OWN_JET: usize = 18;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -295,6 +305,7 @@ const ROW_DISP_SIZE: usize = 2;
 const ROW_DISP_LEAD: usize = 3;
 const ROW_DISP_PREVIEW: usize = 4;
 const ROW_DISP_LAUNCH: usize = 5;
+const ROW_DISP_HIGH_RISK: usize = 6;
 
 // Verified GTA VI 1.0.2.1 protagonist model hashes.
 const JASON_MODEL: Model = Model::from_hash(0xFBF1_DAE4_1545_B75D);
@@ -2117,6 +2128,18 @@ struct ModState {
     last_styled_prompt: String,
     /// v0.3.19: use outside third-person follow camera while riding as a gang helicopter passenger.
     heli_outside_cam: bool,
+    /// v0.4.0: successful mission count (for High-Risk Ops unlock thresholds).
+    successful_ops: u32,
+    /// v0.4.0: persisted High-Risk Ops state (Yacht Job & Military Jet Heist).
+    heist: heist::HeistState,
+    /// v0.4.0: active Manager SUV briefing session (transient).
+    meeting: Option<heist::MeetingRuntime>,
+    /// v0.4.0: live owned Luxury Yacht world entities & blip (transient).
+    yacht_world: heist::YachtWorld,
+    /// v0.4.0: live owned Military Jet airfield rollout state (transient).
+    lazer_world: heist::LazerWorld,
+    /// v0.4.0: Debug toggle to waive vehicle call-in fees while testing (transient).
+    debug_free_calls: bool,
 }
 
 impl Default for ModState {
@@ -2210,6 +2233,12 @@ impl Default for ModState {
             menu_key: None,
             last_styled_prompt: String::new(),
             heli_outside_cam: true,
+            successful_ops: 0,
+            heist: heist::HeistState::default(),
+            meeting: None,
+            yacht_world: heist::YachtWorld::default(),
+            lazer_world: heist::LazerWorld::default(),
+            debug_free_calls: false,
         }
     }
 }
@@ -2555,6 +2584,14 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_HELI_CAM) {
         st.heli_outside_cam = v != 0;
     }
+    st.successful_ops = match store.get_i64(heist::STORE_SUCCESSFUL_OPS) {
+        Some(v) => v.max(0) as u32,
+        // Upgrade compatibility: veteran players from v0.3.x keep credit for prior completed ops.
+        None => st.total_ops,
+    };
+    if let Some(s) = store.get(heist::STORE_HEIST) {
+        st.heist = heist::HeistState::decode(&s);
+    }
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -2601,6 +2638,8 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_PROMPT_STYLE, st.prompt_style.to_u8());
     let _ = store.set(STORE_PAD_MENU_CHORD, st.pad_menu_chord.to_u8());
     let _ = store.set(STORE_HELI_CAM, st.heli_outside_cam as u8);
+    let _ = store.set(heist::STORE_SUCCESSFUL_OPS, st.successful_ops);
+    let _ = store.set(heist::STORE_HEIST, st.heist.encode());
     let _ = store.save();
 }
 
@@ -3942,9 +3981,13 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
         ROW_DBG_FINISH_JOBS => {
             // Due now; the tick pays them out one per second (the wallet needs a frame to update).
             let now_min = st.clock.minutes;
-            let n = st.active_missions.len();
+            let mut n = st.active_missions.len();
             for m in &mut st.active_missions {
                 m.complete_at_min = now_min;
+            }
+            if let Some(act) = st.heist.active_op.as_mut() {
+                act.complete_at_min = now_min;
+                n += 1;
             }
             format!("[Debug] {} running job(s) come back now.", n)
         }
@@ -4021,6 +4064,34 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             viper::log!("crime-syndicate: {line}");
             format!("{line}. Also in the Ops Log and the mod log.")
         }
+        ROW_DBG_UNLOCK_HEISTS => {
+            st.heist.force_unlocked = !st.heist.force_unlocked;
+            if st.heist.force_unlocked {
+                String::from("[Debug] High-Risk Ops (Yacht Job & Military Jet Heist) force-unlocked!")
+            } else {
+                String::from("[Debug] High-Risk Ops returned to normal unlock thresholds.")
+            }
+        }
+        ROW_DBG_FREE_CALLS => {
+            st.debug_free_calls = !st.debug_free_calls;
+            if st.debug_free_calls {
+                String::from("[Debug] Vehicle call-in fees waived for this session.")
+            } else {
+                String::from("[Debug] Vehicle call-in fees restored.")
+            }
+        }
+        ROW_DBG_OWN_YACHT => {
+            st.heist.force_unlocked = true;
+            st.heist.yacht_accepted = true;
+            st.heist.yacht_owned = true;
+            String::from("[Debug] Owned Luxury Yacht unlocked! Open High-Risk Ops -> The Yacht Job or Garage to travel there.")
+        }
+        ROW_DBG_OWN_JET => {
+            st.heist.force_unlocked = true;
+            st.heist.jet_accepted = true;
+            st.heist.jet_owned = true;
+            String::from("[Debug] Owned Military Jet (P-996 LAZER) unlocked! Call it from High-Risk Ops or Garage.")
+        }
         _ => return Ok(()),
     };
     st.push_log(msg.clone());
@@ -4094,7 +4165,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         finish_mission(g, state, mission);
     }
 
-    // 1b. Led jobs (the boss in the fight) and vehicle deliveries.
+    // 1b. Led jobs (the boss in the fight), vehicle deliveries, and High-Risk Ops / Yacht / Lazer.
     {
         let mut st = state.borrow_mut();
         let pz = g.player().ok().and_then(|p| p.position().ok()).map_or(0.0, |p| p.z);
@@ -4109,9 +4180,13 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         }
     }
     tick_lead(g, state, now);
+    heist::tick_high_risk_ops(g, state, now);
     {
         let mut st = state.borrow_mut();
         tick_deliveries(g, &mut st, now);
+        heist::tick_meeting(g, &mut st, now);
+        heist::tick_yacht_world(g, &mut st, now);
+        heist::tick_lazer_world(g, &mut st, now);
     }
 
     // 1b2. v0.3.12: crew morale's daily drift and unanswered requests.
@@ -4352,6 +4427,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
     let mgr_ped = mission.manager_id.and_then(|id| talk::manager_near(g, &st.manager_peds, id, talk::MANAGER_NEAR_M));
 
     if res.succeeded {
+        st.successful_ops = st.successful_ops.saturating_add(1);
         st.rep = st.rep.saturating_add(res.rep_delta);
         st.total_earned = st.total_earned.saturating_add(res.net_payout as u64);
         for s in &mut st.soldiers {
@@ -4931,6 +5007,18 @@ impl SyndicateMenu {
                 .description("Sets Armory, Intel Network and Front Businesses back to level 0 (no refund), to test them from the start."),
             Row::action("Log My Position")
                 .description("Shows where you stand (x, y, z, heading) and writes it to the Ops Log and the mod log, to send exact spots."),
+            Row::action("Unlock High-Risk Ops")
+                .detail(if st.heist.force_unlocked { "Unlocked" } else { "Normal" })
+                .description("Force-unlock both High-Risk Ops (The Yacht Job & Military Jet Heist) immediately for testing."),
+            Row::action("Free Vehicle Calls")
+                .detail(if st.debug_free_calls { "On (free)" } else { "Off (fees)" })
+                .description("Waive vehicle call-in fees in Garage and Military Jet for this session."),
+            Row::action("Debug: Own Luxury Yacht Now")
+                .detail(if st.heist.yacht_owned { "Owned" } else { "Grant" })
+                .description("Grants Luxury Yacht ownership immediately to test anchorage, Sea Sparrow, deck armory & spawn point."),
+            Row::action("Debug: Own Military Jet Now")
+                .detail(if st.heist.jet_owned { "Owned" } else { "Grant" })
+                .description("Grants Military Jet (P-996 LAZER) ownership immediately to test Wild Hog Airfield rollout."),
         ]
     }
 
@@ -4970,6 +5058,7 @@ impl SyndicateMenu {
             .map(|(i, it)| {
                 let owned = garage_owned(st.garage, i);
                 let on_way = st.deliveries.iter().find(|d| d.item == i).map(|d| d.stage);
+                let fee = empire::effective_call_cost(i, st.debug_free_calls);
                 let detail = match (owned, on_way) {
                     (false, _) => format!("Buy {}", fmt_money(it.price as u64)),
                     (true, Some(DeliveryStage::Loading | DeliveryStage::Seating | DeliveryStage::Driving)) => String::from("On its way"),
@@ -4977,19 +5066,36 @@ impl SyndicateMenu {
                     (true, Some(DeliveryStage::Taxi | DeliveryStage::Skipping)) => String::from("Riding"),
                     (true, Some(DeliveryStage::AtAirstrip)) => String::from("At airstrip"),
                     (true, Some(_)) => String::from("Parked"),
-                    (true, None) => String::from("Call"),
+                    (true, None) => {
+                        if fee > 0 {
+                            format!("Call {}", fmt_money(fee as u64))
+                        } else {
+                            String::from("Call (free)")
+                        }
+                    }
                 };
                 let how = st.resolved_style.garage_desc(it.class);
                 let model = st.garage_models.get(i).and_then(|m| m.as_ref()).map(|m| format!(" ({})", m.1)).unwrap_or_default();
-                let what = if owned { "Owned. Select to call it." } else { "Select to buy." };
+                let what = if owned {
+                    if fee > 0 {
+                        format!("Owned. Call-in fee {} (Safe first, then wallet).", fmt_money(fee as u64))
+                    } else {
+                        String::from("Owned. Select to call it.")
+                    }
+                } else {
+                    String::from("Select to buy.")
+                };
                 Row::action(it.label).detail(detail).description(format!("{}{}: {} {}", it.label, model, how, what))
             })
             .collect();
         // v0.3.12: the vehicle called last, again in one press (first row).
         if let Some(i) = st.last_called.filter(|i| garage_owned(st.garage, *i)) {
+            let fee = empire::effective_call_cost(i, st.debug_free_calls);
+            let det = if fee > 0 { fmt_money(fee as u64) } else { String::from("Free") };
             rows.insert(
                 0,
                 Row::action(format!("Call again: {}", GARAGE[i].label))
+                    .detail(det)
                     .description("The vehicle you called last, called again (same as its row below)."),
             );
         }
@@ -5007,6 +5113,22 @@ impl SyndicateMenu {
                     "Upgraded: called vehicles come out of the gang's shop with more engine power (+30%), run-flat tyres and the gang colour. Street: stock.",
                 ),
         );
+        if st.heist.yacht_owned {
+            rows.push(
+                Row::submenu("Syndicate Yacht")
+                    .detail("Ocean Beach")
+                    .description("Travel to your Luxury Yacht, send your boat/Sea Heli there, set it as your spawn point, or arm up from the deck."),
+            );
+        }
+        if st.heist.jet_owned {
+            let jet_fee = if st.debug_free_calls { 0 } else { heist::LAZER_CALL_COST };
+            let det = if jet_fee > 0 { format!("Call {}", fmt_money(jet_fee as u64)) } else { String::from("Call (free)") };
+            rows.push(
+                Row::action("Military Jet (P-996 LAZER)")
+                    .detail(det)
+                    .description("Scrambles your stolen P-996 LAZER onto Wild Hog Airfield's runway (green blip & waypoint)."),
+            );
+        }
         rows.push(Row::action(format!(
             "Trips -{}% | Score +{}%",
             garage_travel_cut_pct(st.garage),
@@ -5180,6 +5302,17 @@ impl SyndicateMenu {
                 } else {
                     "Sends the squad out now (an off-screen job on the game clock)."
                 }),
+            Row::submenu("High-Risk Ops (Yacht / Jet)")
+                .detail(if st.heist.yacht_owned && st.heist.jet_owned {
+                    String::from("Both owned")
+                } else if st.heist.active_op.is_some() {
+                    String::from("In progress")
+                } else if heist::is_yacht_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked) {
+                    String::from("Available")
+                } else {
+                    format!("{}/25 crew", st.soldiers.len())
+                })
+                .description("Major multi-step heists with real casualty risk: Steal a Luxury Yacht (25 crew, 10 wins) and Steal a Military Jet (50 crew, 30 wins)."),
         ]
     }
 
@@ -5264,48 +5397,265 @@ impl SyndicateMenu {
         let st = self.state.borrow();
         let now_min = st.clock.minutes;
         let cap = total_manager_slots_for_rep(st.rep);
+        let yacht_open = heist::is_yacht_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
+        let jet_open = heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
+        let meet_detail = if let Some(ref mt) = st.meeting {
+            match mt.stage {
+                heist::MeetingStage::Cruising => String::from("Open Briefing"),
+                heist::MeetingStage::WaitingForBoss => String::from("SUV here"),
+                heist::MeetingStage::PullingOver => String::from("Pulling over"),
+                _ => String::from("SUV en route"),
+            }
+        } else if jet_open && st.heist.yacht_owned && !st.heist.jet_owned {
+            String::from("Military Jet")
+        } else if yacht_open {
+            String::from("Yacht Job")
+        } else {
+            format!("25 crew, 10 wins")
+        };
+        let mut rows: Vec<Row> = vec![
+            Row::action("Meet up with Managers")
+                .detail(meet_detail)
+                .description("Calls a gang SUV with 3 managers (2 if your partner is nearby) to cruise around and brief you on High-Risk Ops. Always repeatable."),
+            Row::submenu("High-Risk Ops")
+                .detail(if st.heist.active_op.is_some() {
+                    String::from("Running")
+                } else if yacht_open {
+                    String::from("Open")
+                } else {
+                    String::from("Locked")
+                })
+                .description("View prep checklists, odds, launch The Yacht Job or Military Jet Heist, or manage your owned Yacht & P-996 LAZER."),
+        ];
         if st.managers.is_empty() {
             let hint = if cap == 0 {
                 format!("Unlock Managers at {} Rep (Current: {})", REP_MANAGER_UNLOCK, st.rep)
             } else {
                 format!("Scan NPCs with {} to find an Operations Manager!", st.keys.scan)
             };
-            return vec![Row::action(hint)];
+            rows.push(Row::action(hint));
+            return rows;
         }
         let job_slots = max_managers_for_rep(st.rep);
-        let mut rows: Vec<Row> = st
-            .managers
-            .iter()
-            .map(|m| {
-                let state = match m.order {
-                    ManagerOrder::Idle => String::from("Idle"),
-                    ManagerOrder::Recruiting => {
-                        if m.ready_at_min > now_min {
-                            format!("next recruit in {}", remaining_label(m.ready_at_min, now_min))
-                        } else {
-                            String::from("looking for recruits")
-                        }
+        rows.extend(st.managers.iter().map(|m| {
+            let state = match m.order {
+                ManagerOrder::Idle => String::from("Idle"),
+                ManagerOrder::Recruiting => {
+                    if m.ready_at_min > now_min {
+                        format!("next recruit in {}", remaining_label(m.ready_at_min, now_min))
+                    } else {
+                        String::from("looking for recruits")
                     }
-                    _ => match st.active_missions.iter().find(|j| j.manager_id == Some(m.id)) {
-                        Some(j) => format!("crew out, back in {}", remaining_label(j.complete_at_min, now_min)),
-                        None if m.ready_at_min > now_min => {
-                            format!("resting {}", remaining_label(m.ready_at_min, now_min))
-                        }
-                        None => String::from("waiting for idle soldiers"),
-                    },
-                };
-                Row::action(m.codename.clone())
-                    .detail(m.order.label())
-                    .description(format!(
-                        "Cut {}% | {} done | {} - select to change order",
-                        m.cut_pct, m.ops_managed, state
-                    ))
-            })
-            .collect();
+                }
+                _ => match st.active_missions.iter().find(|j| j.manager_id == Some(m.id)) {
+                    Some(j) => format!("crew out, back in {}", remaining_label(j.complete_at_min, now_min)),
+                    None if m.ready_at_min > now_min => {
+                        format!("resting {}", remaining_label(m.ready_at_min, now_min))
+                    }
+                    None => String::from("waiting for idle soldiers"),
+                },
+            };
+            Row::action(m.codename.clone())
+                .detail(m.order.label())
+                .description(format!(
+                    "Cut {}% | {} done | {} - select to change order",
+                    m.cut_pct, m.ops_managed, state
+                ))
+        }));
         rows.push(Row::action(format!("Slots: {} jobs + {} recruit", job_slots, max_recruiters_for_rep(st.rep))).description(
             "Job managers run one job at a time and rest between jobs; the Recruiter brings in a soldier every few game hours.",
         ));
         rows
+    }
+
+    fn build_high_risk_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let y_open = heist::is_yacht_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
+        let j_open = heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
+        let y_det = if st.heist.yacht_owned {
+            String::from("Yacht Owned")
+        } else if st.heist.active_op.as_ref().is_some_and(|a| a.op == heist::HighRiskOp::Yacht) {
+            String::from("In progress")
+        } else if !y_open {
+            format!("{}/25 crew, {}/10 wins", st.soldiers.len(), st.successful_ops)
+        } else if !st.heist.yacht_accepted {
+            String::from("Meet managers")
+        } else {
+            format!("Prep {}/3 ({}%)", st.heist.yacht_preps_done(), heist::yacht_odds(&st.heist, &st.upgrades, st.morale))
+        };
+        let j_det = if st.heist.jet_owned {
+            String::from("Lazer Owned")
+        } else if st.heist.active_op.as_ref().is_some_and(|a| a.op == heist::HighRiskOp::MilitaryJet) {
+            String::from("In progress")
+        } else if !j_open {
+            format!("{}/50 crew, {}/30 wins", st.soldiers.len(), st.successful_ops)
+        } else if !st.heist.jet_accepted {
+            String::from("Meet managers")
+        } else {
+            format!("Prep {}/3 ({}%)", st.heist.jet_preps_done(), heist::jet_odds(&st.heist, &st.upgrades, st.morale))
+        };
+        let mut rows = Vec::new();
+        if let Some(ref mt) = st.meeting {
+            rows.push(
+                Row::submenu("Manager Briefing (Reply)")
+                    .detail(mt.op.short_label())
+                    .description("Jump into the live SUV briefing dialogue with your managers."),
+            );
+        }
+        rows.push(
+            Row::submenu("Op 1: The Yacht Job")
+                .detail(y_det)
+                .description("Steal a Luxury Yacht off Ocean Beach ($1.25M + permanent Yacht, Sea Sparrow, deck armory & spawn point). Unlocks at 25 crew & 10 wins."),
+        );
+        rows.push(
+            Row::submenu("Op 2: Military Jet Heist")
+                .detail(j_det)
+                .description("Raid Mile Zero Air Station for a P-996 LAZER ($2.5M + owned fighter jet at Wild Hog Airfield). Extreme casualty risk! Unlocks at 50 crew & 30 wins."),
+        );
+        rows.push(
+            Row::action("Meet Managers: Yacht Briefing")
+                .detail(if y_open { "Call SUV" } else { "Locked" })
+                .description("Summon the Manager SUV to cruise and discuss The Yacht Job (always repeatable)."),
+        );
+        rows.push(
+            Row::action("Meet Managers: Jet Briefing")
+                .detail(if j_open { "Call SUV" } else { "Locked" })
+                .description("Summon the Manager SUV to cruise and discuss the Military Jet Heist (always repeatable)."),
+        );
+        rows
+    }
+
+    fn build_briefing_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let Some(ref mt) = st.meeting else {
+            return vec![Row::action("No active manager briefing").description("Pick Meet up with Managers to call the gang SUV.")];
+        };
+        let intro = heist::briefing_intro(mt.op, mt.beat);
+        let mut rows = vec![
+            Row::action(format!("Briefing ({}/4): {}", mt.beat + 1, mt.op.short_label()))
+                .detail(match mt.stage {
+                    heist::MeetingStage::Cruising => "Cruising",
+                    heist::MeetingStage::WaitingForBoss => "Climb in SUV",
+                    heist::MeetingStage::PullingOver => "Pulling over",
+                    _ => "En route",
+                })
+                .description(intro),
+        ];
+        for ch in heist::briefing_choices(mt.op, mt.beat) {
+            rows.push(Row::action(ch.label).description(format!("Managers: \"{intro}\" Select to respond.")));
+        }
+        rows
+    }
+
+    fn build_yacht_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        if st.heist.yacht_owned {
+            let heli_det = if st.yacht_world.sea_heli.is_some() { "Moored ready" } else { "Spawns at yacht" };
+            return vec![
+                Row::action("Travel to Yacht")
+                    .detail("Ocean Beach")
+                    .description("Head straight onto your anchored Luxury Yacht deck off Ocean Beach (brings your partner along)."),
+                Row::action("Ride to Yacht (Boat / Sea Heli)")
+                    .detail("Pilot/Captain")
+                    .description("Sets Yacht waypoint and sends your gang Speedboat or Sea Helicopter straight to your yacht."),
+                Row::action("Spawn on Yacht")
+                    .detail(if st.heist.yacht_spawn_point { "On" } else { "Off" })
+                    .description("When On, you spawn directly on your Luxury Yacht deck on game start and after respawning."),
+                Row::action("Arm Up (Deck Armory)")
+                    .detail("4 guns + nades")
+                    .description("Grab Duke 556, AdB PD-90, Goodwin Comshot 12, Fairview FF-SR & Frag Grenades (also scattered on deck to walk over)."),
+                Row::action("Parked Sea Sparrow")
+                    .detail(heli_det)
+                    .description("Your amphibious Sea Sparrow stays moored beside the yacht's stern whenever the yacht is loaded."),
+            ];
+        }
+        let odds = heist::yacht_odds(&st.heist, &st.upgrades, st.morale);
+        let sb_det = match st.heist.yacht_approach {
+            heist::YachtApproach::Speedboat => String::from("Staged"),
+            heist::YachtApproach::SeaHeli => String::from("Switch free"),
+            heist::YachtApproach::None => format!("{} (+10%)", fmt_money(heist::COST_APPROACH_SPEEDBOAT as u64)),
+        };
+        let sh_det = match st.heist.yacht_approach {
+            heist::YachtApproach::SeaHeli => String::from("Staged"),
+            heist::YachtApproach::Speedboat => format!("Upgrade {}", fmt_money((heist::COST_APPROACH_SEA_HELI - heist::COST_APPROACH_SPEEDBOAT) as u64)),
+            heist::YachtApproach::None => format!("{} (+20%)", fmt_money(heist::COST_APPROACH_SEA_HELI as u64)),
+        };
+        let launch_det = if let Some(ref act) = st.heist.active_op {
+            if act.op == heist::HighRiskOp::Yacht {
+                format!("{} left", remaining_label(act.complete_at_min, st.clock.minutes))
+            } else {
+                String::from("Other op active")
+            }
+        } else {
+            format!("{odds}% | 12 crew")
+        };
+        vec![
+            Row::action("Meet up with Managers")
+                .detail(if st.heist.yacht_accepted { "Accepted" } else { "Briefing" })
+                .description("Ride with your managers in the gang SUV to review and green-light The Yacht Job (always repeatable)."),
+            Row::action("Prep 1a: Speedboat Approach")
+                .detail(sb_det)
+                .description("Stage fast speedboats for a low-profile night raid (+10% heist odds, cheaper option)."),
+            Row::action("Prep 1b: Sea Helicopter Approach")
+                .detail(sh_det)
+                .description("Rig a Sea Sparrow air insertion onto the yacht (+20% heist odds, higher cost)."),
+            Row::action("Prep 2: Train Elite Squad")
+                .detail(if st.heist.yacht_elite_trained { String::from("Done (+16%)") } else { format!("{} (+16%)", fmt_money(heist::COST_YACHT_ELITE as u64)) })
+                .description("Drills 6 veteran soldiers into an Elite Unit (requires 12+ crew, +16% odds)."),
+            Row::action("Prep 3: Harbor Patrol Bribe")
+                .detail(if st.heist.yacht_patrol_bribed { String::from("Done (+14%)") } else { format!("{} (+14%)", fmt_money(heist::COST_YACHT_BRIBE as u64)) })
+                .description("Pays off Harbor Patrol and taps the yacht's transponder (+14% odds)."),
+            Row::action(">> LAUNCH THE YACHT JOB <<")
+                .detail(launch_det)
+                .description(format!(
+                    "Commits 12 Available soldiers for ~8h ({odds}% odds, max 80%). Real KIA/jail risk even on wins! Reward: $1.25M + Owned Luxury Yacht."
+                )),
+        ]
+    }
+
+    fn build_jet_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        if st.heist.jet_owned {
+            let fee = if st.debug_free_calls { 0 } else { heist::LAZER_CALL_COST };
+            let det = if fee > 0 { fmt_money(fee as u64) } else { String::from("Free") };
+            return vec![
+                Row::action("Call Military Jet (P-996 LAZER)")
+                    .detail(det)
+                    .description("Rolls your stolen P-996 LAZER onto Wild Hog Airfield's runway with a green blip and waypoint."),
+                Row::action("Travel to Military Jet")
+                    .detail("Wild Hog Airfield")
+                    .description("Head straight to Wild Hog Airfield where your P-996 LAZER waits on the runway."),
+            ];
+        }
+        let odds = heist::jet_odds(&st.heist, &st.upgrades, st.morale);
+        let launch_det = if let Some(ref act) = st.heist.active_op {
+            if act.op == heist::HighRiskOp::MilitaryJet {
+                format!("{} left", remaining_label(act.complete_at_min, st.clock.minutes))
+            } else {
+                String::from("Other op active")
+            }
+        } else {
+            format!("{odds}% | 20 crew")
+        };
+        vec![
+            Row::action("Meet up with Managers")
+                .detail(if st.heist.jet_accepted { "Accepted" } else { "Briefing" })
+                .description("Ride with your managers in the gang SUV to review and green-light the Military Jet Heist."),
+            Row::action("Prep 1: Airfield Inside Man")
+                .detail(if st.heist.jet_inside_man { String::from("Done (+15%)") } else { format!("{} (+15%)", fmt_money(heist::COST_JET_INSIDE_MAN as u64)) })
+                .description("Buys Mile Zero hangar keycards and patrol schedules (+15% heist odds)."),
+            Row::action("Prep 2: Train Elite Air-Raid Squad")
+                .detail(if st.heist.jet_elite_trained { String::from("Done (+18%)") } else { format!("{} (+18%)", fmt_money(heist::COST_JET_ELITE as u64)) })
+                .description("Promotes 8 veterans to Elite for the base assault (requires 20+ crew, +18% odds)."),
+            Row::action("Prep 3: Radar Jammer & Chopper")
+                .detail(if st.heist.jet_radar_jammed { String::from("Done (+17%)") } else { format!("{} (+17%)", fmt_money(heist::COST_JET_RADAR_JAM as u64)) })
+                .description("Blinds SAM batteries and stages an extraction chopper for the ground crew (+17% odds)."),
+            Row::action(">> LAUNCH MILITARY JET HEIST <<")
+                .detail(launch_det)
+                .description(format!(
+                    "Commits 20 Available soldiers for ~12h ({odds}% odds, max 78%). High KIA/jail risk even on wins! Reward: $2.5M + Owned P-996 LAZER."
+                )),
+        ]
     }
 
     fn build_ops_log_rows(&self) -> Vec<Row> {
@@ -5352,6 +5702,10 @@ impl SyndicateMenu {
             PAGE_GARAGE => self.build_garage_rows(),
             PAGE_COLOURS => self.build_colour_rows(),
             PAGE_REQUESTS => self.build_request_rows(),
+            PAGE_HIGH_RISK => self.build_high_risk_rows(),
+            PAGE_BRIEFING => self.build_briefing_rows(),
+            PAGE_YACHT => self.build_yacht_rows(),
+            PAGE_JET => self.build_jet_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -5376,6 +5730,15 @@ impl MenuHandler for SyndicateMenu {
             let mut st = self.state.borrow_mut();
             st.last_waypoint = g.waypoint();
             st.resolved_style = prompt_style(g);
+        }
+        let cruising = self
+            .state
+            .borrow()
+            .meeting
+            .as_ref()
+            .is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
+        if cruising {
+            return Ok(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
         }
         let rows = self.build_main_rows();
         viper::log!(
@@ -5556,6 +5919,10 @@ impl MenuHandler for SyndicateMenu {
                     (Some(_), r) => r - 1,
                     (None, r) => r,
                 };
+                let (yacht_owned, jet_owned) = {
+                    let st = self.state.borrow();
+                    (st.heist.yacht_owned, st.heist.jet_owned)
+                };
                 match row.checked_sub(GARAGE.len()) {
                     None => action_garage_row(g, &self.state, row)?,
                     Some(ROW_GARAGE_RIDE) => action_ride(g, &self.state)?,
@@ -5573,7 +5940,19 @@ impl MenuHandler for SyndicateMenu {
                             "Garage: Street. Called vehicles come stock."
                         })?;
                     }
-                    _ => {}
+                    Some(extra) => {
+                        let mut idx = ROW_GARAGE_TUNE + 1;
+                        if yacht_owned {
+                            if extra == idx {
+                                m.push(Page::new(PAGE_YACHT, "Syndicate Yacht", self.build_yacht_rows()));
+                                return Ok(());
+                            }
+                            idx += 1;
+                        }
+                        if jet_owned && extra == idx {
+                            heist::call_military_jet(g, &self.state)?;
+                        }
+                    }
                 }
             }
             PAGE_COLOURS => {
@@ -5628,6 +6007,10 @@ impl MenuHandler for SyndicateMenu {
                 ROW_DISP_LAUNCH => {
                     action_dispatch_selected_mission(g, &self.state)?;
                 }
+                ROW_DISP_HIGH_RISK => {
+                    m.push(Page::new(PAGE_HIGH_RISK, "High-Risk Ops", self.build_high_risk_rows()));
+                    return Ok(());
+                }
                 _ => {}
             },
             PAGE_ROSTER => {
@@ -5655,21 +6038,156 @@ impl MenuHandler for SyndicateMenu {
                     }
                 }
             }
-            PAGE_MANAGERS => {
-                let mut st = self.state.borrow_mut();
-                if row < st.managers.len() {
-                    let job_slots = max_managers_for_rep(st.rep);
-                    let order = next_manager_order(&st.managers, row, job_slots, max_recruiters_for_rep(st.rep));
-                    let now_min = st.clock.minutes;
-                    let mgr = &mut st.managers[row];
-                    mgr.order = order;
-                    // A new Recruiter starts the wait for the first recruit now.
-                    if order == ManagerOrder::Recruiting {
-                        mgr.ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
+            PAGE_MANAGERS => match row {
+                0 => {
+                    let (cruising, next_op) = {
+                        let st = self.state.borrow();
+                        let cr = st.meeting.as_ref().is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
+                        let op = if st.heist.yacht_owned
+                            && !st.heist.jet_owned
+                            && heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked)
+                        {
+                            heist::HighRiskOp::MilitaryJet
+                        } else {
+                            heist::HighRiskOp::Yacht
+                        };
+                        (cr, op)
+                    };
+                    if cruising {
+                        m.push(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
+                        return Ok(());
                     }
-                    let note = format!("{} -> {}", mgr.codename, order.label());
-                    st.push_log(format!("[MGR] {}", note));
-                    save_store(g, &st);
+                    heist::start_manager_meeting(g, &self.state, next_op)?;
+                }
+                1 => {
+                    m.push(Page::new(PAGE_HIGH_RISK, "High-Risk Ops", self.build_high_risk_rows()));
+                    return Ok(());
+                }
+                r => {
+                    let idx = r - 2;
+                    let mut st = self.state.borrow_mut();
+                    if idx < st.managers.len() {
+                        let job_slots = max_managers_for_rep(st.rep);
+                        let order = next_manager_order(&st.managers, idx, job_slots, max_recruiters_for_rep(st.rep));
+                        let now_min = st.clock.minutes;
+                        let mgr = &mut st.managers[idx];
+                        mgr.order = order;
+                        // A new Recruiter starts the wait for the first recruit now.
+                        if order == ManagerOrder::Recruiting {
+                            mgr.ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
+                        }
+                        let note = format!("{} -> {}", mgr.codename, order.label());
+                        st.push_log(format!("[MGR] {}", note));
+                        save_store(g, &st);
+                    }
+                }
+            },
+            PAGE_HIGH_RISK => {
+                let has_mt = self.state.borrow().meeting.is_some();
+                let r = if has_mt {
+                    if row == 0 {
+                        m.push(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
+                        return Ok(());
+                    }
+                    row - 1
+                } else {
+                    row
+                };
+                match r {
+                    0 => {
+                        let title = if self.state.borrow().heist.yacht_owned { "Syndicate Yacht" } else { "The Yacht Job" };
+                        m.push(Page::new(PAGE_YACHT, title, self.build_yacht_rows()));
+                        return Ok(());
+                    }
+                    1 => {
+                        let title = if self.state.borrow().heist.jet_owned { "Military Jet" } else { "Military Jet Heist" };
+                        m.push(Page::new(PAGE_JET, title, self.build_jet_rows()));
+                        return Ok(());
+                    }
+                    2 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Yacht)?,
+                    3 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
+                    _ => {}
+                }
+            }
+            PAGE_BRIEFING => {
+                if row > 0 {
+                    let _ = heist::choose_briefing_option(g, &self.state, row - 1)?;
+                    if self
+                        .state
+                        .borrow()
+                        .meeting
+                        .as_ref()
+                        .is_none_or(|mt| mt.stage == heist::MeetingStage::PullingOver)
+                    {
+                        m.close();
+                        return Ok(());
+                    }
+                }
+            }
+            PAGE_YACHT => {
+                let owned = self.state.borrow().heist.yacht_owned;
+                if owned {
+                    match row {
+                        0 => heist::travel_to_yacht(g, &self.state)?,
+                        1 => heist::route_to_yacht(g, &self.state)?,
+                        2 => {
+                            let mut st = self.state.borrow_mut();
+                            st.heist.yacht_spawn_point = !st.heist.yacht_spawn_point;
+                            let on = st.heist.yacht_spawn_point;
+                            save_store(g, &st);
+                            drop(st);
+                            g.notify(if on {
+                                "Spawn on Yacht: On. You will spawn on your Luxury Yacht deck on start & respawn."
+                            } else {
+                                "Spawn on Yacht: Off."
+                            })?;
+                        }
+                        3 => heist::arm_up_from_yacht_deck(g)?,
+                        _ => {}
+                    }
+                } else {
+                    match row {
+                        0 => {
+                            let cruising = self.state.borrow().meeting.as_ref().is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
+                            if cruising {
+                                m.push(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
+                                return Ok(());
+                            }
+                            heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Yacht)?;
+                        }
+                        1 => heist::buy_yacht_approach(g, &self.state, heist::YachtApproach::Speedboat)?,
+                        2 => heist::buy_yacht_approach(g, &self.state, heist::YachtApproach::SeaHeli)?,
+                        3 => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::Yacht)?,
+                        4 => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Yacht, 3)?,
+                        5 => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::Yacht)?,
+                        _ => {}
+                    }
+                }
+            }
+            PAGE_JET => {
+                let owned = self.state.borrow().heist.jet_owned;
+                if owned {
+                    match row {
+                        0 => heist::call_military_jet(g, &self.state)?,
+                        1 => heist::travel_to_military_jet(g, &self.state)?,
+                        _ => {}
+                    }
+                } else {
+                    match row {
+                        0 => {
+                            let cruising = self.state.borrow().meeting.as_ref().is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
+                            if cruising {
+                                m.push(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
+                                return Ok(());
+                            }
+                            heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::MilitaryJet)?;
+                        }
+                        1 => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::MilitaryJet, 1)?,
+                        2 => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
+                        3 => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::MilitaryJet, 3)?,
+                        4 => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
+                        _ => {}
+                    }
                 }
             }
             PAGE_OPS_LOG => {}
@@ -5849,6 +6367,98 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 for vm in g.vehicle_models() {
                     viper::log!("crime-syndicate: catalog {} | {} | {:#x}", vm.name, vm.label(), vm.model.hash());
                 }
+                Ok(())
+            }
+            (Some("heist_unlock"), _, _) => {
+                let mut st = state.borrow_mut();
+                st.heist.force_unlocked = true;
+                st.safe = st.safe.max(2_000_000);
+                st.rep = st.rep.max(REP_MAX_TIER);
+                while st.soldiers.len() < 30 {
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    let seed = mix64(g.now_ms() ^ ((id as u64) << 13));
+                    let p = roll_recruiter_find(seed, st.rep, gang_model_hash(seed));
+                    st.soldiers.push(Soldier {
+                        id,
+                        codename: p.codename,
+                        elite: p.disposition == Disposition::EliteSoldier,
+                        combat: p.combat,
+                        stealth: p.stealth,
+                        driving: p.driving,
+                        cut_pct: p.cut_pct,
+                        model_hash: p.model_hash,
+                        look: Vec::new(),
+                        missions_done: 1,
+                        status: SoldierStatus::Available,
+                    });
+                }
+                save_store(g, &st);
+                viper::log!("crime-syndicate: heist_unlock done (crew={}, safe={})", st.soldiers.len(), st.safe);
+                Ok(())
+            }
+            (Some("heist_meet"), which, _) => {
+                let op = if which == Some("jet") { heist::HighRiskOp::MilitaryJet } else { heist::HighRiskOp::Yacht };
+                heist::start_manager_meeting(g, state, op)
+            }
+            (Some("heist_reply"), Some(idx_s), _) => {
+                let idx = idx_s.parse::<usize>().unwrap_or(0);
+                heist::choose_briefing_option(g, state, idx).map(|_| ())
+            }
+            (Some("heist_own_yacht"), _, _) => {
+                {
+                    let mut st = state.borrow_mut();
+                    st.heist.force_unlocked = true;
+                    st.heist.yacht_accepted = true;
+                    st.heist.yacht_owned = true;
+                    save_store(g, &st);
+                }
+                heist::travel_to_yacht(g, state)
+            }
+            (Some("heist_own_jet"), _, _) => {
+                {
+                    let mut st = state.borrow_mut();
+                    st.heist.force_unlocked = true;
+                    st.heist.jet_accepted = true;
+                    st.heist.jet_owned = true;
+                    save_store(g, &st);
+                }
+                heist::call_military_jet(g, state)
+            }
+            (Some("heist_status"), _, _) => {
+                let st = state.borrow();
+                let m_info = st.meeting.as_ref().map(|m| {
+                    let v = m.vehicle.and_then(|h| g.vehicle_from_handle(h));
+                    let seats = v.as_ref().and_then(|x| x.passenger_seats().ok()).unwrap_or(0);
+                    let spd = v.as_ref().and_then(|x| x.speed().ok()).unwrap_or(0.0);
+                    let occ = v.as_ref().and_then(|x| x.occupants().ok()).map_or(0, |o| o.len());
+                    format!(
+                        "op={:?} stage={:?} beat={} mgrs={}/{} seats={} occ={} spd={:.1} veh={:?}",
+                        m.op, m.stage, m.beat, m.managers.len(), m.manager_target_count, seats, occ, spd, v.as_ref().map(|x| x.address())
+                    )
+                });
+                let yv = st.yacht_world.yacht.and_then(|h| g.vehicle_from_handle(h));
+                let hv = st.yacht_world.sea_heli.and_then(|h| g.vehicle_from_handle(h));
+                let wh = g.water_height(Vec3::new(heist::YACHT_ANCHOR.x, heist::YACHT_ANCHOR.y, 1.0)).ok().flatten();
+                let me_p = g.player().and_then(|p| p.position()).ok();
+                let gz = g.raycast(Vec3::new(heist::YACHT_ANCHOR.x, heist::YACHT_ANCHOR.y, 80.0), Vec3::new(heist::YACHT_ANCHOR.x, heist::YACHT_ANCHOR.y, -60.0), Hits::MAP, None).ok().flatten().map(|h| h.position.z);
+                viper::log!(
+                    "crime-syndicate: heist_status me={:?} yacht_owned={} settled={} model={:?} ypos={:?} deck={:?} heli={:?} props={} blip={} wh={:?} seabed={:?} jet_owned={} jet_placed={} meeting={:?}",
+                    me_p.map(|p| (p.x as i32, p.y as i32, p.z as i32)),
+                    st.heist.yacht_owned,
+                    st.yacht_world.yacht_settled,
+                    st.yacht_world.yacht_model_label,
+                    yv.as_ref().and_then(|v| v.position().ok()),
+                    st.yacht_world.deck_pos,
+                    hv.as_ref().and_then(|v| v.position().ok()),
+                    st.yacht_world.deck_props.len(),
+                    st.yacht_world.blip.is_some_and(|b| g.blip_exists(b)),
+                    wh,
+                    gz,
+                    st.heist.jet_owned,
+                    st.lazer_world.placed,
+                    m_info
+                );
                 Ok(())
             }
             (Some("drv"), Some("off"), _) => {
@@ -6571,6 +7181,11 @@ fn register(m: &mut Mod) {
                 for d in core::mem::take(&mut s.deliveries) {
                     forget_delivery(g, &d, mine);
                 }
+                if let Some(mt) = s.meeting.take() {
+                    heist::cleanup_meeting(g, &mt);
+                }
+                heist::cleanup_yacht_world(g, &mut s.yacht_world);
+                heist::cleanup_lazer_world(g, &mut s.lazer_world);
                 for m in s.active_missions.iter_mut() {
                     if let Some(b) = m.target_blip.take() {
                         let _ = g.remove_blip(b);
@@ -6599,8 +7214,36 @@ mod tests {
         assert_eq!(rows.len(), viper::menu::VISIBLE_ROWS, "the top level is one page of 10");
         let title = menu.main_title();
         assert!(viper::menu::drawable(&title) && title.len() <= 24, "{title}");
-        for page in [menu.build_crew_rows(), menu.build_backup_rows(), menu.build_orders_rows(), menu.build_settings_rows(), menu.build_request_rows()] {
+        for page in [
+            menu.build_crew_rows(),
+            menu.build_backup_rows(),
+            menu.build_orders_rows(),
+            menu.build_settings_rows(),
+            menu.build_request_rows(),
+            menu.build_high_risk_rows(),
+            menu.build_briefing_rows(),
+            menu.build_yacht_rows(),
+            menu.build_jet_rows(),
+        ] {
             assert!(page.len() <= viper::menu::VISIBLE_ROWS);
+            for r in &page {
+                assert!(viper::menu::drawable(&r.label), "non-drawable label: {}", r.label);
+                assert!(viper::menu::drawable(&r.detail), "non-drawable detail: {}", r.detail);
+            }
+        }
+    }
+
+    #[test]
+    fn garage_vehicle_call_in_costs_and_debug_override() {
+        assert_eq!(empire::effective_call_cost(0, false), 250);
+        assert_eq!(empire::effective_call_cost(2, false), 500);
+        assert_eq!(empire::effective_call_cost(4, false), 1_500);
+        assert_eq!(empire::effective_call_cost(5, false), 5_000);
+        assert_eq!(empire::effective_call_cost(6, false), 10_000);
+        assert_eq!(empire::effective_call_cost(9, false), 5_000);
+        assert_eq!(empire::effective_call_cost(5, true), 0);
+        for i in 0..GARAGE.len() {
+            assert!(GARAGE[i].call_cost >= 250 && GARAGE[i].call_cost <= 10_000);
         }
     }
 

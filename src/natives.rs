@@ -40,6 +40,10 @@ const IS_PED_IN_COMBAT: u64 = 0x9959_D871_B7A6_0E03;
 const GET_PED_RELATIONSHIP_GROUP_HASH: u64 = 0x9D26_A0FB_8242_2FB7;
 /// (ped, group hash): the group the ped goes back to (a gang model's own gang otherwise).
 const SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH: u64 = 0xAE78_6617_524C_0DF9;
+/// (entity, bool): freezes or unfreezes entity position (used to anchor the owned yacht solidly).
+const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
+/// (entity, bool, bool): enables or disables entity collision (used for deck armory props).
+const SET_ENTITY_COLLISION: u64 = 0xF6BA_C473_0990_7DF6;
 /// () -> bool.
 const IS_SCREEN_FADED_OUT: u64 = 0x20D0_07B8_0AB8_D37F;
 /// The game's screen fade is a timed preset system with no script command found for it yet
@@ -302,4 +306,18 @@ pub(crate) fn fade_in(g: &Game<'_>, ms: u32) -> bool {
 /// Whether the screen is fully faded out.
 pub(crate) fn faded_out(g: &Game<'_>) -> bool {
     call(g, IS_SCREEN_FADED_OUT, &Args::new(), 1).is_some_and(|r| r.bool())
+}
+
+/// Freezes (`true`) or unfreezes (`false`) an entity in place.
+pub(crate) fn freeze_entity(g: &Game<'_>, handle: ScriptHandle, frozen: bool) -> bool {
+    let mut a = Args::new();
+    a.handle(handle).bool(frozen);
+    call(g, FREEZE_ENTITY_POSITION, &a, 0).is_some()
+}
+
+/// Enables or disables entity collision (keeps physics inactive when `false`).
+pub(crate) fn set_entity_collision(g: &Game<'_>, handle: ScriptHandle, enabled: bool) -> bool {
+    let mut a = Args::new();
+    a.handle(handle).bool(enabled).bool(true);
+    call(g, SET_ENTITY_COLLISION, &a, 0).is_some()
 }
