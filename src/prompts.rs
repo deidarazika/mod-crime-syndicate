@@ -127,6 +127,15 @@ impl ResolvedStyle {
         }
     }
 
+    /// v0.5.3: Tell the chauffeur/pilot to pull over and stop cleanly.
+    pub(crate) fn pull_over(self) -> &'static str {
+        match self {
+            Self::Keyboard => "Space",
+            Self::PlayStation => "Square",
+            Self::Xbox => "X",
+        }
+    }
+
     /// VIper's shared controller menu chord name in this style.
     pub(crate) fn viper_chord(self) -> &'static str {
         match self {

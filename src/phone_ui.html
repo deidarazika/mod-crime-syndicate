@@ -173,7 +173,6 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
-    transition: transform 0.08s ease, border-color 0.08s ease, background 0.08s ease, box-shadow 0.08s ease;
     outline: none;
   }
   button.btn.rowbtn { flex-direction: row; justify-content: space-between; align-items: center; gap: 10px; }
@@ -201,13 +200,15 @@
     border-color: rgba(168, 85, 247, 0.58);
   }
   button.btn.sm { padding: 10px 12px; font-size: 16.5px; border-radius: 11px; }
-  button.btn:focus, button.btn.viper-focus, button.btn:hover, .tab:focus, .tab.viper-focus {
-    border-color: var(--gold);
-    background: rgba(245, 185, 66, 0.26);
-    box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.85);
-    transform: translateY(-1px);
+  /* v0.5.3: suppress CEF bridge blue ring & never show yellow selection ring on stale :hover!
+     EXACTLY ONE element carries `.focused` at a time -> zero flicker, zero phantom selections! */
+  .viper-nav-focus { outline: none !important; }
+  button.btn.focused {
+    border-color: var(--gold) !important;
+    background: rgba(245, 185, 66, 0.28);
+    box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.92);
   }
-  button.btn.primary:focus, button.btn.primary.viper-focus {
+  button.btn.primary.focused {
     background: linear-gradient(135deg, #ff4072, #ff2e63);
     box-shadow: 0 0 0 3px var(--gold), 0 6px 20px rgba(255, 46, 99, 0.65);
   }
@@ -414,7 +415,7 @@
 const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let state = {
-  version: "0.5.2",
+  version: "0.5.3",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -533,6 +534,18 @@ function renderHeader() {
   document.getElementById("winsKpi").textContent = state.wins;
 }
 
+function renderRidingBar() {
+  if (!state.riding) return "";
+  return `
+    <div class="card crimson">
+      <button class="btn primary rowbtn" data-act="pull_over">
+        <div><div>Pull Over &amp; Stop</div><div class="btn-sub" style="color:rgba(255,255,255,0.88)">Stop ${esc(state.riding.label)} cleanly</div></div>
+        <span class="btn-val" style="color:#fff">STOP</span>
+      </button>
+    </div>
+  `;
+}
+
 function renderBriefingCard() {
   const mt = state.meeting;
   if (!mt) return "";
@@ -596,6 +609,7 @@ function renderHQ() {
       </div>`;
   }
   return `
+    ${renderRidingBar()}
     ${renderBriefingCard()}
     ${favHtml}
     <div class="sec-title">Quick Actions <span class="sec-sub">${s.totalOps} total ops</span></div>
@@ -917,6 +931,7 @@ function renderGarage() {
        </button>`
     : "";
   return `
+    ${renderRidingBar()}
     ${special}
     <div class="sec-title">Quick Rides &amp; Shop <span class="sec-sub">${s.debugFreeCalls ? "DEBUG FREE CALLS" : "Call-in fees active"}</span></div>
     ${againBtn}
@@ -992,12 +1007,18 @@ function renderComms() {
   `;
 }
 
-let lastStateSig = "";
+let lastBodySig = "";
 let lastFocusKey = null;
+let focusedEl = null;
 
 function btnKey(el) {
   if (!el || !el.dataset) return null;
   return (el.dataset.act || "") + ":" + (el.dataset.id || el.dataset.idx || "");
+}
+
+function viewButtons() {
+  const view = document.getElementById("view");
+  return view ? Array.from(view.querySelectorAll("button.btn")) : [];
 }
 
 function ensureVisibleInView(el) {
@@ -1005,23 +1026,77 @@ function ensureVisibleInView(el) {
   if (!view || !el || !view.contains(el)) return;
   const vr = view.getBoundingClientRect();
   const er = el.getBoundingClientRect();
-  const pad = 18;
+  const pad = 22;
   if (er.top < vr.top + pad) {
-    view.scrollTop -= (vr.top + pad - er.top);
+    view.scrollTop = Math.max(0, view.scrollTop - (vr.top + pad - er.top));
   } else if (er.bottom > vr.bottom - pad) {
-    view.scrollTop += (er.bottom - (vr.bottom - pad));
+    view.scrollTop = Math.min(view.scrollHeight, view.scrollTop + (er.bottom - (vr.bottom - pad)));
   }
-  if (el.scrollIntoView) {
-    try { el.scrollIntoView({ block: "nearest", behavior: "instant" }); } catch (_) {}
+}
+
+function setFocused(el, scroll) {
+  document.querySelectorAll(".focused, .viper-focus, .viper-nav-focus").forEach(n => {
+    n.classList.remove("focused", "viper-focus", "viper-nav-focus");
+  });
+  focusedEl = el || null;
+  if (!el) return;
+  el.classList.add("focused");
+  const k = btnKey(el);
+  if (k) lastFocusKey = k;
+  try { el.focus({ preventScroll: true }); } catch (_) {}
+  if (scroll !== false) ensureVisibleInView(el);
+}
+
+// Deterministic, flicker-free D-Pad / arrow navigation strictly inside `#view`:
+// - left/right step horizontally inside `.grid2`/`.grid3` (or previous/next button)
+// - up/down step cleanly across rows (so `.grid2` Quick Actions steps straight into HQ Investments,
+//   and Garage scrolls smoothly all the way to the very bottom vehicle!).
+function moveFocus(dir) {
+  const btns = viewButtons();
+  if (!btns.length) return;
+  const cur = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
+  const idx = btns.indexOf(cur);
+  let target = null;
+
+  if (dir === "left") {
+    target = btns[(idx <= 0 ? btns.length : idx) - 1];
+  } else if (dir === "right") {
+    target = btns[(idx + 1) % btns.length];
+  } else if (dir === "down" || dir === "up") {
+    const cr = cur.getBoundingClientRect();
+    const cx = cr.left + cr.width / 2;
+    // Find buttons strictly below (or above) the current row.
+    const rowTol = 8;
+    const candidates = btns.filter(b => {
+      if (b === cur) return false;
+      const r = b.getBoundingClientRect();
+      return dir === "down" ? (r.top >= cr.bottom - rowTol) : (r.bottom <= cr.top + rowTol);
+    });
+    if (candidates.length) {
+      // Pick the closest vertical row first, then the button closest horizontally within that row!
+      candidates.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        const dyA = dir === "down" ? Math.max(0, ra.top - cr.bottom) : Math.max(0, cr.top - ra.bottom);
+        const dyB = dir === "down" ? Math.max(0, rb.top - cr.bottom) : Math.max(0, cr.top - rb.bottom);
+        if (Math.abs(dyA - dyB) > 12) return dyA - dyB;
+        const dxA = Math.abs((ra.left + ra.width / 2) - cx);
+        const dxB = Math.abs((rb.left + rb.width / 2) - cx);
+        return dxA - dxB;
+      });
+      target = candidates[0];
+    } else {
+      // Wrap cleanly top <-> bottom of the tab!
+      target = dir === "down" ? btns[0] : btns[btns.length - 1];
+    }
   }
+  if (target) setFocused(target, true);
 }
 
 function render(preserveFocus) {
   const view = document.getElementById("view");
   const savedScroll = preserveFocus ? view.scrollTop : 0;
-  const prevAct = preserveFocus
-    ? (btnKey(document.activeElement) || lastFocusKey)
-    : null;
+  const prevKey = preserveFocus ? (btnKey(focusedEl) || lastFocusKey) : null;
 
   renderHeader();
   document.querySelectorAll(".tab").forEach(el => {
@@ -1035,10 +1110,10 @@ function render(preserveFocus) {
   else if (activeTab === "garage") view.innerHTML = renderGarage();
   else view.innerHTML = renderComms();
 
-  const btns = Array.from(view.querySelectorAll("button.btn"));
+  const btns = viewButtons();
   btns.forEach(b => {
     b.addEventListener("click", () => {
-      lastFocusKey = btnKey(b);
+      setFocused(b, false);
       const act = b.dataset.act;
       const extra = {};
       if (b.dataset.idx != null) extra.idx = parseInt(b.dataset.idx, 10);
@@ -1049,21 +1124,18 @@ function render(preserveFocus) {
 
   view.scrollTop = savedScroll;
 
-  if (prevAct) {
-    const match = btns.find(b => btnKey(b) === prevAct);
+  if (prevKey) {
+    const match = btns.find(b => btnKey(b) === prevKey);
     if (match) {
-      match.focus({ preventScroll: true });
-      match.classList.add("viper-focus");
-      lastFocusKey = prevAct;
-      ensureVisibleInView(match);
+      setFocused(match, false);
       return;
     }
   }
   if (btns.length) {
-    btns[0].focus({ preventScroll: true });
-    btns[0].classList.add("viper-focus");
-    lastFocusKey = btnKey(btns[0]);
+    setFocused(btns[0], false);
     if (!preserveFocus) view.scrollTop = 0;
+  } else {
+    setFocused(null, false);
   }
 }
 
@@ -1082,39 +1154,57 @@ function cycleTab(dir) {
   render(false);
 }
 
-// Keep focused button cleanly visible & scrolled inside #view during D-pad / arrow / pointer nav.
-document.addEventListener("focusin", (e) => {
-  document.querySelectorAll(".viper-focus").forEach(el => {
-    if (el !== e.target) el.classList.remove("viper-focus");
-  });
-  if (e.target && e.target.classList) {
-    e.target.classList.add("viper-focus");
-    const k = btnKey(e.target);
-    if (k) lastFocusKey = k;
-    ensureVisibleInView(e.target);
+// v0.5.3: Intercept CEF bridge's `viper-nav` CustomEvent directly for flicker-free, exact
+// navigation across all 6 tabs (leaving `back` un-cancelled so Circle/B closes the phone!).
+window.addEventListener("viper-nav", (e) => {
+  const dir = e && e.detail && e.detail.dir;
+  if (!dir || dir === "back") return;
+  if (dir === "next") { e.preventDefault(); cycleTab(1); return; }
+  if (dir === "prev") { e.preventDefault(); cycleTab(-1); return; }
+  if (dir === "up" || dir === "down" || dir === "left" || dir === "right") {
+    e.preventDefault();
+    moveFocus(dir);
+    return;
   }
-});
+  if (dir === "select") {
+    e.preventDefault();
+    const btns = viewButtons();
+    const target = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
+    if (target) target.click();
+    return;
+  }
+  if (dir === "home") {
+    e.preventDefault();
+    const btns = viewButtons();
+    const view = document.getElementById("view");
+    if (view) view.scrollTop = 0;
+    if (btns.length) setFocused(btns[0], false);
+  }
+}, true);
 
-// Handle direct nav input events (if host dispatches `window.viper.oninput`).
+// Servo-host fallback nav hook.
 function onHostInput(ev) {
   if (!ev) return;
   const code = typeof ev === "string" ? ev : (ev.nav || ev.code || "");
   if (code === "tab_prev" || code === 8) { cycleTab(-1); return; }
   if (code === "tab_next" || code === 7) { cycleTab(1); return; }
-  const btns = Array.from(document.querySelectorAll("#view button.btn"));
-  if (!btns.length) return;
-  const idx = btns.indexOf(document.activeElement);
-  if (code === "up" || code === 0 || code === "left" || code === 2) {
-    const next = btns[(idx <= 0 ? btns.length : idx) - 1];
-    next.focus({ preventScroll: true });
-    ensureVisibleInView(next);
-  } else if (code === "down" || code === 1 || code === "right" || code === 3) {
-    const next = btns[(idx + 1) % btns.length];
-    next.focus({ preventScroll: true });
-    ensureVisibleInView(next);
-  } else if ((code === "select" || code === 4) && idx >= 0) {
-    btns[idx].click();
+  if (code === "up" || code === 0) { moveFocus("up"); return; }
+  if (code === "down" || code === 1) { moveFocus("down"); return; }
+  if (code === "left" || code === 2) { moveFocus("left"); return; }
+  if (code === "right" || code === 3) { moveFocus("right"); return; }
+  if (code === "select" || code === 4) {
+    const btns = viewButtons();
+    const target = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
+    if (target) target.click();
   }
+}
+
+// Compute a body signature EXCLUDING `clock` so 1-minute game clock ticks update the top status
+// bar in-place WITHOUT ever rebuilding `#view` or flickering the active focus ring!
+function computeBodySig(msg) {
+  const clone = Object.assign({}, msg);
+  delete clone.clock;
+  return JSON.stringify(clone);
 }
 
 // Listen for messages from the Crime Syndicate Rust mod.
@@ -1127,24 +1217,29 @@ function onHostMessage(raw) {
       return;
     }
     if (msg.type === "state") {
-      const sig = typeof raw === "string" ? raw : JSON.stringify(msg);
-      if (sig === lastStateSig) return;
-      lastStateSig = sig;
       state = Object.assign(state, msg);
+      renderHeader();
+      const sig = computeBodySig(msg);
+      if (sig === lastBodySig) return;
+      lastBodySig = sig;
       render(true);
     }
   } catch (_) {}
 }
 
+let bridgeAttached = false;
 function attachBridge() {
-  if (!window.viper) return;
+  if (!window.viper || bridgeAttached) return;
+  bridgeAttached = true;
   window.viper.onmessage = onHostMessage;
   window.viper.oninput = onHostInput;
 }
 
 attachBridge();
 window.addEventListener("viper:ready", attachBridge);
-window.addEventListener("vipermessage", (e) => onHostMessage(e.detail));
+window.addEventListener("vipermessage", (e) => {
+  if (!bridgeAttached) onHostMessage(e.detail);
+});
 
 render(false);
 send("hello");

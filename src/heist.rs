@@ -1313,6 +1313,9 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                 return;
             };
             let boss_in = me.vehicle().ok().flatten().is_some_and(|cv| cv.address() == v.address());
+            if boss_in {
+                st.ride_stop_offer = Some(("Manager SUV", now + 1_500));
+            }
             if !boss_in {
                 // Boss stepped out early: keep meeting repeatable anytime!
                 keep = false;

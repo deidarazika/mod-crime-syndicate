@@ -1102,15 +1102,94 @@ pub(crate) fn water_near(g: &Game<'_>, c: Vec3, radii: &[f32]) -> Option<Vec3> {
     None
 }
 
+/// v0.5.3: pure helper — whether a helicopter item is the amphibious Sea Sparrow.
+pub(crate) fn is_sea_heli_item(idx: usize) -> bool {
+    GARAGE.get(idx).is_some_and(|i| i.label == "Sea helicopter")
+}
+
+/// v0.5.3: pure decision — amphibious Sea Sparrow prefers open water whenever open ocean/bay
+/// water is available nearby (so calling it from a bridge over the sea lands on open water, never
+/// on the highway deck!).
+pub(crate) fn choose_heli_landing_kind(is_sea_heli: bool, has_open_water: bool) -> bool {
+    is_sea_heli && has_open_water
+}
+
+/// v0.5.3: searches for a clean open-water landing spot for the amphibious Sea Sparrow.
+/// Rejects shallow puddles, anything under a bridge deck (upward sky raycast), roads, nearby
+/// traffic/boats, and rotor-height obstacles (bridge pilings/railings).
+fn sea_water_landing_spot(g: &Game<'_>, center: Vec3, radii: &[f32], own: Option<&Vehicle<'_>>) -> Option<Vec3> {
+    let own_e = own.map(|v| v.entity());
+    let skip = own_e.as_ref();
+    let own_at = own.and_then(|v| v.position().ok());
+    let traffic: Vec<Vec3> = g
+        .vehicles()
+        .iter()
+        .filter_map(|v| v.position().ok())
+        .filter(|p| own_at.is_none_or(|o| o.distance(*p) > 0.5))
+        .collect();
+    for &r in radii {
+        for k in 0..16 {
+            if r == 0.0 && k > 0 {
+                break;
+            }
+            let angle = k as f32 * core::f32::consts::TAU / 16.0;
+            let (x, y) = if r == 0.0 { (center.x, center.y) } else { ring_point(center, angle, r) };
+            let Ok(Some(wz)) = g.water_height(Vec3::new(x, y, 5.0)) else { continue };
+            // Must be real open water (seabed/ground at least 1.2 m below surface, not a puddle).
+            let ground = engine::ground_z(Vec3::new(x, y, wz + 30.0));
+            if ground.is_some_and(|gz| gz >= wz - 1.2) {
+                continue;
+            }
+            let at = Vec3::new(x, y, wz + 0.5);
+            // Never pick a spot on/under a bridge or highway road!
+            if natives::on_road(g, Vec3::new(x, y, wz + 1.0)) == Some(true) {
+                continue;
+            }
+            if traffic.iter().any(|p| p.distance(at) < 22.0) {
+                continue;
+            }
+            // Open sky all the way up (+60 m) guarantees we are NOT under a highway bridge deck!
+            if !matches!(
+                g.raycast(Vec3::new(x, y, wz + 1.5), Vec3::new(x, y, wz + 60.0), Hits::EVERYTHING, skip),
+                Ok(None)
+            ) {
+                continue;
+            }
+            // Rotor clearance at +2.6 m and +5.6 m above water (clears bridge pilings & docks).
+            let clear = [2.6f32, 5.6f32].iter().all(|&dz| {
+                let rotor = Vec3::new(x, y, wz + dz);
+                (0..8).all(|i| {
+                    let a = i as f32 * core::f32::consts::TAU / 8.0;
+                    let (ex, ey) = ring_point(rotor, a, ROTOR_CLEAR_M);
+                    matches!(g.raycast(rotor, Vec3::new(ex, ey, rotor.z), Hits::EVERYTHING, skip), Ok(None))
+                })
+            });
+            if clear {
+                viper::log!(
+                    "crime-syndicate: Sea Sparrow open-water landing spot chosen at ({:.0}, {:.0}, {:.1})",
+                    at.x, at.y, at.z
+                );
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
 /// A helicopter landing spot 35-120 m from the boss that it can also take off from (v0.3.4):
 /// flat over the rotor's footprint, open sky, nothing at rotor height within `ROTOR_CLEAR_M`
-/// (trees, poles, walls), dry, not on a road, and no vehicle within 25 m (traffic would hit it).
-/// v0.3.15: the boss on a roof or a tower (a helipad): the spot is searched on that structure
-/// first, close by, without the street-level road and traffic checks (the street is far below).
-/// 0.3.14 only searched 35-120 m out at street level and said "no open area" beside a big helipad
-/// (deidara zika, 2026-12-12).
-fn landing_spot(g: &Game<'_>, me: Vec3) -> Option<Vec3> {
-    if is_elevated(me) {
+/// (trees, poles, walls), dry (or open water first for amphibious Sea Sparrow!), not on a road,
+/// and no vehicle within 25 m (traffic would hit it).
+fn landing_spot_for(g: &Game<'_>, me: Vec3, is_sea_heli: bool) -> Option<Vec3> {
+    if is_sea_heli {
+        let water_spot = sea_water_landing_spot(g, me, &[30.0, 45.0, 65.0, 85.0, 110.0, 140.0], None);
+        if choose_heli_landing_kind(true, water_spot.is_some()) {
+            return water_spot;
+        }
+    }
+    // v0.5.3: a bridge over water is NOT a rooftop helipad (`on_road == true` skips structure search).
+    let on_bridge = natives::on_road(g, me) == Some(true);
+    if is_elevated(me) && !on_bridge {
         if let Some(p) = landing_spot_within(g, me, &[12.0, 16.0, 21.0, 27.0, 34.0], 5.0, true, None) {
             viper::log!("crime-syndicate: the boss is up on a structure: landing spot on it at ({:.0}, {:.0}, {:.1})", p.x, p.y, p.z);
             return Some(p);
@@ -1208,7 +1287,8 @@ fn landing_spot_within(g: &Game<'_>, me: Vec3, radii: &[f32], max_dz: f32, on_st
                 no[6] += 1;
                 continue;
             }
-            if !raised && natives::on_road(g, at) == Some(true) {
+            // v0.5.3: never land on a road/highway deck EVEN when elevated (bridges over water!).
+            if natives::on_road(g, at) == Some(true) {
                 no[7] += 1;
                 continue;
             }
@@ -1252,9 +1332,16 @@ fn landing_spot_within(g: &Game<'_>, me: Vec3, radii: &[f32], max_dz: f32, on_st
 /// closest spot within `HELI_GOAL_M` that is flat, open to the sky and clear of trees, poles and
 /// walls at rotor height. 0.3.14 landed on the waypoint itself, into trees with open ground around
 /// (deidara zika, 2026-12-12).
-fn landing_spot_near(g: &Game<'_>, wp: Vec3, own: &Vehicle<'_>) -> Option<Vec3> {
+fn landing_spot_near_for(g: &Game<'_>, wp: Vec3, own: &Vehicle<'_>, is_sea_heli: bool) -> Option<Vec3> {
+    if is_sea_heli {
+        let water_spot = sea_water_landing_spot(g, wp, &[0.0, 20.0, 35.0, 55.0, 80.0, 110.0, 140.0], Some(own));
+        if choose_heli_landing_kind(true, water_spot.is_some()) {
+            return water_spot;
+        }
+    }
     let rings = [0.0, 15.0, 25.0, 35.0, 50.0, 70.0, 90.0, 120.0, HELI_GOAL_M];
-    landing_spot_within(g, wp, &rings, 14.0, is_elevated(wp), Some(own))
+    let on_bridge = natives::on_road(g, wp) == Some(true);
+    landing_spot_within(g, wp, &rings, 14.0, is_elevated(wp) && !on_bridge, Some(own))
 }
 
 /// v0.5.0: restricted airspace zones that helicopter pilots detour around when the player's
@@ -1667,19 +1754,41 @@ fn landing_spot_still_clear(g: &Game<'_>, at: Vec3, own: &Vehicle<'_>) -> bool {
     })
 }
 
-/// Whether a helicopter is down: nearly still, its origin within 6 m of the ground below it.
-/// v0.3.15: the ground is found with a map ray down that skips the helicopter itself (the ground
-/// probe from just over it read a hover 17 m over a roof as landed, headless 2026-12-12).
-fn heli_landed(g: &Game<'_>, v: &Vehicle<'_>) -> bool {
+/// v0.5.3: pure touchdown detector supporting BOTH dry ground (`Hits::MAP`) and open-water
+/// floatation for the amphibious Sea Sparrow (`water_z`).
+pub(crate) fn heli_touchdown_surface_ok(
+    vp_z: f32,
+    speed: f32,
+    ground_z: Option<f32>,
+    water_z: Option<f32>,
+    is_sea_heli: bool,
+) -> bool {
+    if is_sea_heli {
+        if let Some(wz) = water_z {
+            if speed < 1.8 && (vp_z - wz).abs() <= 2.4 {
+                return true;
+            }
+        }
+    }
+    speed < 1.0 && ground_z.is_some_and(|gz| vp_z - gz < 4.0)
+}
+
+/// Whether a helicopter is down: nearly still on dry ground (or floating calmly on open water for
+/// the amphibious Sea Sparrow!).
+fn heli_landed(g: &Game<'_>, v: &Vehicle<'_>, is_sea_heli: bool) -> bool {
     let Ok(p) = v.position() else { return false };
-    if v.speed().unwrap_or(9.0) >= 1.0 {
-        return false;
-    }
+    let spd = v.speed().unwrap_or(9.0);
     let me = v.entity();
-    match g.raycast(Vec3::new(p.x, p.y, p.z + 0.5), Vec3::new(p.x, p.y, p.z - 30.0), Hits::MAP, Some(&me)) {
-        Ok(Some(hit)) => p.z - hit.position.z < 4.0,
-        _ => false,
-    }
+    let gz = match g.raycast(Vec3::new(p.x, p.y, p.z + 0.5), Vec3::new(p.x, p.y, p.z - 30.0), Hits::MAP, Some(&me)) {
+        Ok(Some(hit)) => Some(hit.position.z),
+        _ => None,
+    };
+    let wz = if is_sea_heli {
+        g.water_height(Vec3::new(p.x, p.y, p.z + 1.0)).ok().flatten()
+    } else {
+        None
+    };
+    heli_touchdown_surface_ok(p.z, spd, gz, wz, is_sea_heli)
 }
 
 /// Where the pilot starts: on the ground at another safe spot 150-260 m out, so the helicopter
@@ -1775,12 +1884,16 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
                 return g.notify("No open water near you for the seaplane. Go to a shore or a dock and call it again.");
             }
         },
-        VehicleClass::Heli => match landing_spot(g, me_pos) {
+        VehicleClass::Heli => match landing_spot_for(g, me_pos, is_sea_heli_item(idx)) {
             Some(p) => p,
             None => {
                 drop(st);
                 viper::log!("crime-syndicate: no landing spot for the helicopter near ({:.0}, {:.0}, {:.1}), elevated {}", me_pos.x, me_pos.y, me_pos.z, is_elevated(me_pos));
-                return g.notify("No safe landing spot near you for the helicopter (it needs flat, open ground off the road with room for the rotor). Try a field, a car park corner or a beach.");
+                return g.notify(if is_sea_heli_item(idx) {
+                    "No clear open water or flat landing spot near you for the Sea Sparrow. Move near open water, a beach, or an open lot."
+                } else {
+                    "No safe landing spot near you for the helicopter (it needs flat, open ground off the road with room for the rotor). Try a field, a car park corner or a beach."
+                });
             }
         },
         VehicleClass::Plane => Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2),
@@ -2366,9 +2479,10 @@ pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
             continue;
         }
         let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { continue };
-        // Parked & waiting on the ground: keep zero velocity so pilot never slides into trees!
+        let sea_heli = is_sea_heli_item(d.item);
+        // Parked & waiting on the ground/water: keep zero velocity so pilot never slides into trees!
         if d.stage == DeliveryStage::Waiting {
-            if heli_landed(g, &v) && v.speed().unwrap_or(0.0) > 0.25 {
+            if heli_landed(g, &v, sea_heli) && v.speed().unwrap_or(0.0) > 0.25 {
                 let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
             }
             continue;
@@ -2384,11 +2498,19 @@ pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
             },
             _ => continue,
         };
-        if heli_landed(g, &v) {
+        if heli_landed(g, &v, sea_heli) {
             continue;
         }
         let (Ok(vp), Ok(vel)) = (v.position(), v.velocity()) else { continue };
-        let roof = is_elevated(spot);
+        let flat = sqrt_f32((vp.x - spot.x) * (vp.x - spot.x) + (vp.y - spot.y) * (vp.y - spot.y));
+        let over = vp.z - spot.z;
+        // v0.5.3: gentle final settle once within 1.5 m AGL/water over the spot — zero velocity
+        // smoothly so touchdown finishes naturally WITHOUT ever teleporting to the ground!
+        if flat <= 8.0 && over <= 1.5 {
+            let _ = v.set_velocity(Vec3::new(vel.x * 0.3, vel.y * 0.3, (vel.z * 0.3).min(0.0)));
+            continue;
+        }
+        let roof = !sea_heli && is_elevated(spot);
         if let Some(new_vel) = heli_damped_landing_velocity(vp, spot, vel, roof) {
             let _ = v.set_velocity(new_vel);
         }
@@ -2818,6 +2940,102 @@ fn skip_jump(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: Option<ScriptHandl
     }
 }
 
+/// v0.5.3: easy "Pull Over & Stop" action triggered by `[X / Square / Space]` or the 3D Phone
+/// `Pull Over & Stop` button whenever the player rides as a passenger in a syndicate vehicle or
+/// the Manager Luxury SUV. Cleanly brakes to a full stop so Lucia/Jason never have to jump out
+/// of a moving vehicle!
+pub(crate) fn action_pull_over(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let now = g.now_ms();
+    let Ok(me) = g.player() else { return Ok(()) };
+    let Some(mine) = me.vehicle()? else { return Ok(()) };
+    let my_addr = mine.address();
+    let wp_now = g.waypoint();
+
+    let mut st_guard = state.borrow_mut();
+    let st = &mut *st_guard;
+    if now.saturating_sub(st.last_pull_over_ms) < 1_000 {
+        return Ok(());
+    }
+
+    // 1. Check active Manager SUV cruising briefing.
+    if let Some(ref mut mt) = st.meeting {
+        if mt.stage == crate::heist::MeetingStage::Cruising
+            && mt.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == my_addr)
+        {
+            st.last_pull_over_ms = now;
+            st.ride_stop_offer = None;
+            if let Some(drv) = mt.driver.and_then(|h| g.ped_from_handle(h)) {
+                let _ = drv.clear_tasks();
+                let _ = drv.stand_still(None);
+            }
+            if let Ok(vel) = mine.velocity() {
+                if let Some(next) = damp_braking_velocity(vel) {
+                    let _ = mine.set_velocity(next);
+                }
+            }
+            mt.stage = crate::heist::MeetingStage::WaitingForBoss;
+            mt.stage_ms = now;
+            drop(st_guard);
+            let _ = g.subtitle("Driver is pulling over the Luxury SUV.", 3500);
+            return g.notify("Pulling over — driver is stopping the Manager SUV.");
+        }
+    }
+
+    // 2. Check active chauffeured / piloted syndicate ride (`DeliveryStage::Taxi`).
+    if let Some(d) = st.deliveries.iter_mut().find(|d| {
+        d.stage == DeliveryStage::Taxi
+            && d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == my_addr)
+    }) {
+        st.last_pull_over_ms = now;
+        st.ride_stop_offer = None;
+        let item = &GARAGE[d.item];
+        let sea_heli = is_sea_heli_item(d.item);
+        let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
+        if item.class == VehicleClass::Heli {
+            let vp = mine.position().unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+            if let Some(spot) = landing_spot_near_for(g, vp, &mine, sea_heli) {
+                d.taxi_to = Some((spot.x, spot.y));
+                d.goal = Some(spot);
+                d.goal_for = Some((spot.x, spot.y));
+                d.done_wp = wp_now;
+                d.detour_queue.clear();
+                d.takeoff_climb_z = None;
+                d.land_watch.reset();
+                d.last_order_ms = 0;
+                if let Some(p) = &drv {
+                    order_drive(g, p, &mine, VehicleClass::Heli, spot, 2.0, &mut d.land_watch, now);
+                }
+                drop(st_guard);
+                let _ = g.subtitle("Pilot is setting down right here.", 3500);
+                return g.notify("Setting down at the nearest clear spot.");
+            }
+            drop(st_guard);
+            return g.notify("No clear spot right below — fly over open ground or water and tap Pull Over again.");
+        }
+        // Car or Boat: immediately clear drive task, start smooth active braking to a full halt!
+        if let Some(p) = &drv {
+            let _ = p.clear_tasks();
+            let _ = p.stand_still(None);
+        }
+        if let Ok(vel) = mine.velocity() {
+            if let Some(next) = damp_braking_velocity(vel) {
+                let _ = mine.set_velocity(next);
+            }
+        }
+        d.taxi_to = None;
+        d.goal = None;
+        d.done_wp = wp_now;
+        d.stage = DeliveryStage::Waiting;
+        d.stage_ms = now;
+        d.ride_ms = None;
+        let label = item.label.to_ascii_lowercase();
+        drop(st_guard);
+        let _ = g.subtitle("Driver is pulling over to a full stop.", 3500);
+        return g.notify(&format!("Pulling over — your {label} is stopping cleanly."));
+    }
+    Ok(())
+}
+
 /// Garage > Take the Wheel: the boss gets in the called car (or boat) at once, the driver out.
 pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
     let me = g.player()?;
@@ -3193,9 +3411,10 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let Some(v) = veh else { return false };
                 let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
                 let Ok(vp) = v.position() else { return true };
-                // v0.3.18 / v0.5.0: phased helicopter approach & landing with no-fly zone detour.
+                // v0.3.18 / v0.5.0 / v0.5.3: phased helicopter approach & landing with no-fly zone detour.
+                let sea_heli = is_sea_heli_item(d.item);
                 let mut heli_verdict = HeliLandVerdict::Ok;
-                if item.class == VehicleClass::Heli && !heli_landed(g, &v) {
+                if item.class == VehicleClass::Heli && !heli_landed(g, &v, sea_heli) {
                     let wanted = me.wanted_level().unwrap_or(0);
                     while let Some(&wp) = d.detour_queue.first() {
                         if dist2d(vp.x, vp.y, wp.x, wp.y) <= NO_FLY_WAYPOINT_REACH_M {
@@ -3295,7 +3514,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 // A helicopter is here when it is down on its spot (not hovering above it).
                 let dist = if item.class == VehicleClass::Heli {
                     let flat = Vec3::new(vp.x, vp.y, target.z).distance(target);
-                    let down = heli_landed(g, &v);
+                    let down = heli_landed(g, &v, sea_heli);
                     if down { flat } else { flat.max(DELIVERY_ARRIVE_M + 1.0) }
                 } else {
                     vp.distance(target).min(vp.distance(me_pos))
@@ -3332,10 +3551,36 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     );
                 } else if parked_near {
                     viper::log!("crime-syndicate: delivery {} parked at the end of the road, {:.0} m from the boss", item.label, dist);
-                } else if dist > DELIVERY_ARRIVE_M && (never_moved || held_up) {
+                } else if item.class == VehicleClass::Heli && heli_verdict != HeliLandVerdict::Ok {
+                    // v0.5.3: NEVER teleport a helicopter onto the ground/road! When a pickup spot
+                    // stalls (obstacles/traffic), pick a fresh clear landing spot (open water first
+                    // for Sea Sparrow) and smoothly fly & descend there instead!
+                    if let Some(fresh) = landing_spot_for(g, me_pos, sea_heli) {
+                        viper::log!(
+                            "crime-syndicate: delivery {} landing stalled ({heli_verdict:?}) -> relocating smoothly to fresh spot ({:.0}, {:.0}, {:.1})",
+                            item.label,
+                            fresh.x,
+                            fresh.y,
+                            fresh.z
+                        );
+                        d.dest = fresh;
+                    } else {
+                        viper::log!(
+                            "crime-syndicate: delivery {} landing stalled ({heli_verdict:?}) -> retrying smooth descent over ({:.0}, {:.0})",
+                            item.label,
+                            d.dest.x,
+                            d.dest.y
+                        );
+                    }
+                    d.land_watch.reset();
+                    d.stage_ms = now;
+                    d.last_order_ms = now;
+                    order_drive(g, &drv, &v, VehicleClass::Heli, d.dest, 2.0, &mut d.land_watch, now);
+                    return true;
+                } else if item.class != VehicleClass::Heli && dist > DELIVERY_ARRIVE_M && (never_moved || held_up) {
                     // The driver can't get through (or the game didn't take the drive order):
-                    // the vehicle is set down cleanly near the boss with flight task cleared & velocity zeroed.
-                    let drop = if matches!(item.class, VehicleClass::Boat | VehicleClass::Heli) {
+                    // cars & boats are set down cleanly near the boss (NEVER helicopters!).
+                    let drop = if item.class == VehicleClass::Boat {
                         Some((d.dest, heading_toward(d.dest, me_pos)))
                     } else {
                         near_drop_spot(g, me_pos)
@@ -3346,18 +3591,12 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             let _ = v.set_position(at);
                             let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                             let _ = v.set_heading(h);
-                            if item.class == VehicleClass::Heli {
-                                let _ = natives::on_ground_properly(g, &v);
-                                let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
-                            }
                             // The driver stays at the wheel (moving the vehicle can leave them behind).
                             if drv.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
                                 let _ = drv.put_in_vehicle(&v, Seat::Driver);
                             }
                             let why = if never_moved {
                                 "the drive order did nothing"
-                            } else if heli_verdict != HeliLandVerdict::Ok {
-                                "heli landing stalled/timed out"
                             } else {
                                 "held up"
                             };
@@ -3445,7 +3684,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 // v0.5.1: a parked helicopter stays cleanly grounded (zero velocity, no forward
                 // flight task). Only settle vertically if unexpectedly lifted > 4 m above pad.
                 if item.class == VehicleClass::Heli {
-                    if heli_landed(g, &v) {
+                    let sea_heli = is_sea_heli_item(d.item);
+                    if heli_landed(g, &v, sea_heli) {
                         if v.speed().unwrap_or(0.0) > 0.25 {
                             let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                         }
@@ -3573,7 +3813,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             && engine::ground_z(Vec3::new(me_pos.x, me_pos.y, me_pos.z + 2.0)).is_some_and(|gz| me_pos.z - gz < 2.5);
                         if standing && now.saturating_sub(d.last_order_ms) >= 5_000 {
                             d.last_order_ms = now;
-                            match landing_spot(g, me_pos) {
+                            match landing_spot_for(g, me_pos, is_sea_heli_item(d.item)) {
                                 Some(spot) => {
                                     viper::log!("crime-syndicate: bail-out: the boss is down; dropping {riders} off at ({:.0}, {:.0})", spot.x, spot.y);
                                     d.dest = spot;
@@ -3638,6 +3878,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if on && boss_car == Some(v.address()) && d.bail == Bail::None {
                     st.chat_offer = Some((drv_name, now + 1_500));
                 }
+                if boss_car == Some(v.address()) && d.bail == Bail::None {
+                    st.ride_stop_offer = Some((item.label, now + 1_500));
+                }
                 let ctx = crate::talk::RideContext {
                     class: item.class,
                     crew: st.soldiers.len(),
@@ -3661,6 +3904,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     viper::log!("crime-syndicate: the driver answered the ask ({} left this trip)", st.chat_asks_left);
                 }
                 // v0.3.15: a helicopter goes for its landing spot near the waypoint, or bails out.
+                let sea_heli = is_sea_heli_item(d.item);
                 if heli {
                     if d.bail != Bail::None {
                         heli_bail_step(g, st, &mut talk, on, d, &v, &drv, vp, now, &mut notes);
@@ -3670,7 +3914,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let flat = |a: Vec3, b: Vec3| sqrt_f32((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
                     let to_wp = flat(vp, wp_ground);
                     if let Some(goal) = d.goal {
-                        if now.saturating_sub(d.goal_checked_ms) >= 5_000 && vp.distance(goal) > 8.0 {
+                        if !sea_heli && now.saturating_sub(d.goal_checked_ms) >= 5_000 && vp.distance(goal) > 8.0 {
                             d.goal_checked_ms = now;
                             if !landing_spot_still_clear(g, goal, &v) {
                                 viper::log!("crime-syndicate: ride: the landing spot at ({:.0}, {:.0}) is no longer clear: looking again", goal.x, goal.y);
@@ -3680,7 +3924,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         }
                     }
                     if let Some(goal) = d.goal {
-                        if !heli_landed(g, &v) {
+                        if !heli_landed(g, &v, sea_heli) {
                             let d_flat = flat(vp, goal);
                             let verdict = d.land_watch.check(d_flat, vp.z, goal.z, now, HELI_TAXI_STALL_MS, HELI_TAXI_LAND_MAX_MS);
                             if verdict != HeliLandVerdict::Ok {
@@ -3698,7 +3942,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         }
                     }
                     if d.goal.is_none() && to_wp <= HELI_GOAL_SEARCH_M {
-                        if let Some(p) = landing_spot_near(g, wp_ground, &v) {
+                        if let Some(p) = landing_spot_near_for(g, wp_ground, &v, sea_heli) {
                             viper::log!(
                                 "crime-syndicate: ride: landing spot {:.0} m from the waypoint at ({:.0}, {:.0}, {:.1})",
                                 flat(p, wp_ground),
@@ -3737,7 +3981,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 // Down and staying down for a few seconds (still settling, it is not landed).
                 let speed_now = v.speed().unwrap_or(0.0);
                 if heli {
-                    let down_now = heli_landed(g, &v);
+                    let down_now = heli_landed(g, &v, sea_heli);
                     match (down_now, d.still_at) {
                         (true, None) => d.still_at = Some((vp, now)),
                         (false, _) => d.still_at = None,
@@ -4203,7 +4447,7 @@ pub(crate) fn should_lockout_enter(
 /// v0.5.2: live per-frame check finding any occupied syndicate vehicle (Manager Luxury SUV or
 /// chauffeured/piloted Garage car/2-seater/chopper/boat/plane) within boarding reach of the
 /// player on foot with at least one free passenger seat.
-fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<(ScriptHandle, bool)> {
+fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<(ScriptHandle, bool, &'static str)> {
     // 1. Check active Manager Luxury SUV first (highest priority for Heist Briefing).
     if let Some(ref mt) = st.meeting {
         if matches!(
@@ -4222,8 +4466,8 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
                         v.is_seat_free(s).unwrap_or(false)
                     })
                     .is_some();
-                    if should_lockout_enter(true, dist, 8.0, spd, drv_in, free_seat) {
-                        return Some((vh, true));
+                    if should_lockout_enter(true, dist, 9.5, spd, drv_in, free_seat) {
+                        return Some((vh, true, "Manager SUV"));
                     }
                 }
             }
@@ -4242,19 +4486,19 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
         let drv_in = is_ped_living(&drv)
             && drv.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
         let reach = match GARAGE[d.item].class {
-            VehicleClass::Heli | VehicleClass::Plane | VehicleClass::Seaplane => BOARD_HELI_M,
+            VehicleClass::Heli | VehicleClass::Plane | VehicleClass::Seaplane => 12.5,
             VehicleClass::Boat => BOAT_BOARD_M,
-            VehicleClass::Car => 7.5,
+            VehicleClass::Car => 9.5,
         };
         let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
         let spd = v.speed().unwrap_or(0.0);
-        let is_sea_heli = GARAGE[d.item].label == "Sea helicopter";
+        let is_sea_heli = is_sea_heli_item(d.item);
         let free_seat = pick_boss_passenger_seat(rideable_seats(&v), false, is_sea_heli, |s| {
             v.is_seat_free(s).unwrap_or(false)
         })
         .is_some();
         if should_lockout_enter(true, dist, reach, spd, drv_in, free_seat) {
-            return Some((vh, false));
+            return Some((vh, false, GARAGE[d.item].label));
         }
     }
     None
@@ -4329,27 +4573,31 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         None
     };
 
-    if let Some((vh, is_meeting_suv)) = live_near {
+    if let Some((vh, is_meeting_suv, ride_label)) = live_near {
         // CRITICAL: Disable GTA VI's native `INPUT_ENTER` on EVERY SINGLE FRAME so carjacking
         // (`CTaskEnterVehicle` targeting Driver/Front Passenger) NEVER EVEN STARTS!
         viper::controls::disable_with_related(g, viper::controls::ENTER);
         state.borrow_mut().ride_near = Some(vh);
 
-        // Show crisp boarding prompt periodically while standing beside the Manager SUV.
-        if is_meeting_suv {
-            let show_prompt = {
-                let mut st = state.borrow_mut();
-                if now.saturating_sub(st.meeting_hint_ms) >= 4_500 {
-                    st.meeting_hint_ms = now;
-                    true
-                } else {
-                    false
-                }
-            };
-            if show_prompt {
-                let btn = crate::prompt_style(g).enter();
-                let _ = g.help_text(&format!("Press {btn} to board back seat (Manager SUV)"), 4500);
+        // Show crisp boarding prompt periodically while standing beside ANY occupied syndicate ride
+        // (Manager SUV, 2-seat sports/hypercar, Sea Sparrow, chopper, etc.).
+        let show_prompt = {
+            let mut st = state.borrow_mut();
+            if now.saturating_sub(st.meeting_hint_ms) >= 4_500 {
+                st.meeting_hint_ms = now;
+                true
+            } else {
+                false
             }
+        };
+        if show_prompt {
+            let btn = crate::prompt_style(g).enter();
+            let msg = if is_meeting_suv {
+                format!("Press {btn} to board back seat (Manager SUV)")
+            } else {
+                format!("Press {btn} to board passenger seat ({ride_label}) — hold to take the wheel")
+            };
+            let _ = g.help_text(&msg, 4500);
         }
 
         // Read physical Triangle/Y (`BTN_Y`) & `F` (`0x46`) directly (works while INPUT_ENTER is disabled!).
@@ -4386,8 +4634,9 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
 
         // Extra safety net: if an un-managed `TaskKind::ENTER_VEHICLE` somehow started (e.g. player
-        // pressed Enter from 8.5 m out and walked into range), cancel it immediately and seat them!
-        let our_pending = state.borrow().pending_board.is_some_and(|(h, _, _)| h == vh);
+        // pressed Enter from 9.5 m out and walked into range), cancel it immediately and seat them!
+        let our_pending = st.pending_board.is_some_and(|(h, _, _)| h == vh);
+        drop(st);
         if !our_pending {
             let entering = me
                 .task_of(TaskKind::ENTER_VEHICLE)
@@ -5685,6 +5934,25 @@ mod land_watch_tests {
         }
         assert!(steps >= 4 && steps <= 7, "should take ~0.4-0.7 s to halt smoothly, took {steps} ticks");
         assert!(v.x.abs() < 0.16 && v.y.abs() < 0.16);
+    }
+
+    #[test]
+    fn sea_sparrow_prefers_open_water_and_recognizes_water_touchdown() {
+        // Sea Sparrow with open water nearby MUST choose water (never highway bridge deck).
+        assert!(choose_heli_landing_kind(true, true));
+        // Sea Sparrow far inland (no open water) falls back to dry land.
+        assert!(!choose_heli_landing_kind(true, false));
+        // Regular land helicopter never chooses open water.
+        assert!(!choose_heli_landing_kind(false, true));
+
+        // Sea Sparrow floating calmly on open ocean (no dry ground hit, water at z=0.2) -> landed!
+        assert!(heli_touchdown_surface_ok(0.8, 0.9, None, Some(0.2), true));
+        // Sea Sparrow still 12 m over water -> NOT landed.
+        assert!(!heli_touchdown_surface_ok(12.2, 0.5, None, Some(0.2), true));
+        // Regular helicopter hovering over water -> NOT landed.
+        assert!(!heli_touchdown_surface_ok(0.8, 0.5, None, Some(0.2), false));
+        // Regular helicopter settled on dry ground -> landed!
+        assert!(heli_touchdown_surface_ok(10.8, 0.4, Some(9.5), None, false));
     }
 
     #[test]

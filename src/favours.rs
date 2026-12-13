@@ -441,6 +441,8 @@ const ASK_PCT: u64 = 60;
 pub(crate) const PROMPT_YES: &str = "syndicate_yes";
 /// v0.3.12: "Ask the driver" during a ride, this many times a trip.
 pub(crate) const PROMPT_CHAT: &str = "syndicate_chat";
+/// v0.5.3: easy "Pull Over & Stop" passenger prompt while chauffeured.
+pub(crate) const PROMPT_STOP: &str = "syndicate_stop";
 pub(crate) const CHAT_ASKS_PER_RIDE: u8 = 3;
 pub(crate) const PROMPT_NO: &str = "syndicate_no";
 
@@ -500,9 +502,11 @@ pub(crate) fn prompt_labels(f: &Favour, now: u64) -> Option<(String, &'static st
 /// Every 250 ms: the prompts for an open request (or none), and "Ask the driver" during a ride.
 pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let now = g.now_ms();
-    let chat = {
+    let (chat, stop_ride) = {
         let st = state.borrow();
-        st.chat_offer.filter(|(_, until)| *until > now && st.chat_asks_left > 0).map(|(name, _)| (name, st.chat_asks_left))
+        let c = st.chat_offer.filter(|(_, until)| *until > now && st.chat_asks_left > 0).map(|(name, _)| (name, st.chat_asks_left));
+        let r = st.ride_stop_offer.filter(|(_, until)| *until > now).map(|(lbl, _)| lbl);
+        (c, r)
     };
     match chat {
         Some((name, left)) => {
@@ -510,6 +514,14 @@ pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
         None => {
             g.withdraw_prompt(PROMPT_CHAT);
+        }
+    }
+    match stop_ride {
+        Some(_) => {
+            let _ = g.offer_prompt(PROMPT_STOP, "Pull over & stop");
+        }
+        None => {
+            g.withdraw_prompt(PROMPT_STOP);
         }
     }
     let labels = {
@@ -550,6 +562,9 @@ pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         if let Some((name, left)) = chat {
             parts.push(format!("{} Ask {name} what's new ({left} left)", style.prompt_token(style.ask(), "K")));
         }
+        if stop_ride.is_some() {
+            parts.push(format!("{} Pull over & stop", style.prompt_token(style.pull_over(), "Space")));
+        }
     }
     let styled_line = parts.join("   ");
     if styled_line != st.last_styled_prompt {
@@ -565,24 +580,42 @@ pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
 /// keyboard pad). The prompt's own button reading covers XInput pads and the keyboard; whichever
 /// sees the press first answers, the other finds the request gone and stays quiet.
 pub(crate) fn poll_pad(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
-    let (up, chat) = {
+    let now = g.now_ms();
+    let (up, chat, stop_up) = {
         let st = state.borrow();
-        (st.favour_prompt_up, st.chat_offer.is_some_and(|(_, until)| until > g.now_ms()) && st.chat_asks_left > 0)
+        (
+            st.favour_prompt_up,
+            st.chat_offer.is_some_and(|(_, until)| until > now) && st.chat_asks_left > 0,
+            st.ride_stop_offer.is_some_and(|(_, until)| until > now),
+        )
     };
-    // v0.3.15: presses the latch thread saw between ticks (a tap shorter than the gap between two
-    // ticks was lost), plus what this tick sees go down.
-    let latched = crate::padlatch::take(viper_rt::pad::BTN_DPAD_RIGHT | viper_rt::pad::BTN_DPAD_LEFT | viper_rt::pad::BTN_DPAD_DOWN).unwrap_or(0);
-    let buttons = if up || chat { viper_rt::pad::read_game_devices().map_or(0, |p| p.buttons) } else { 0 };
+    // v0.3.15/v0.5.3: presses the latch thread saw between ticks (a tap shorter than the gap between
+    // two ticks was lost), plus what this tick sees go down.
+    let want_mask = viper_rt::pad::BTN_DPAD_RIGHT
+        | viper_rt::pad::BTN_DPAD_LEFT
+        | viper_rt::pad::BTN_DPAD_DOWN
+        | viper_rt::pad::BTN_X
+        | crate::padlatch::KEY_SPACE;
+    let latched = crate::padlatch::take(want_mask).unwrap_or(0);
+    let any = up || chat || stop_up;
+    let mut buttons = if any { viper_rt::pad::read_game_devices().map_or(0, |p| p.buttons) } else { 0 };
+    if stop_up && viper_rt::keys::read_game_keyboard().vk_down(0x20) {
+        buttons |= crate::padlatch::KEY_SPACE;
+    }
     let pressed = {
         let mut st = state.borrow_mut();
         let was = st.favour_pad_held;
         st.favour_pad_held = buttons;
-        if up || chat {
+        if any {
             (buttons & !was) | latched
         } else {
             0
         }
     };
+    if stop_up && pressed & (viper_rt::pad::BTN_X | crate::padlatch::KEY_SPACE) != 0 {
+        viper::log!("crime-syndicate: ride: Pull over & stop triggered");
+        let _ = crate::empire::action_pull_over(g, state);
+    }
     if chat && pressed & viper_rt::pad::BTN_DPAD_DOWN != 0 {
         viper::log!("crime-syndicate: ride: D-pad down (game pad device)");
         let _ = ask_driver(g, state);

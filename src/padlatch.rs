@@ -16,7 +16,11 @@ use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, AtomicUsize, Ordering}
 
 /// The F key's bit among the latched presses (a bit no XInput button uses).
 pub(crate) const KEY_F: u16 = 0x0400;
+/// v0.5.3: the Space key's bit for "Pull Over & Stop" while riding as a passenger.
+pub(crate) const KEY_SPACE: u16 = 0x0800;
 const VK_F: u8 = 0x46;
+const VK_SPACE: u8 = 0x20;
+const KEY_BITS: u16 = KEY_F | KEY_SPACE;
 
 /// Buttons that went down since the last [`take`] (XInput-style bits).
 static PRESSED: AtomicU16 = AtomicU16::new(0);
@@ -56,7 +60,7 @@ pub(crate) fn reads() -> usize {
 /// Currently held controller buttons from the 8 ms reader (`0` if not running).
 pub(crate) fn held_now() -> u16 {
     if STATE.load(Ordering::Acquire) == 1 {
-        HELD_NOW.load(Ordering::Relaxed) & !KEY_F
+        HELD_NOW.load(Ordering::Relaxed) & !KEY_BITS
     } else {
         0
     }
@@ -78,9 +82,13 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 unsafe extern "system" fn run(_: *mut core::ffi::c_void) -> u32 {
     let mut held: u16 = 0;
     while !STOP.load(Ordering::Acquire) {
-        let mut now = viper_rt::pad::read_game_devices().map_or(0, |p| p.buttons) & !KEY_F;
-        if viper_rt::keys::read_game_keyboard().vk_down(VK_F) {
+        let mut now = viper_rt::pad::read_game_devices().map_or(0, |p| p.buttons) & !KEY_BITS;
+        let kb = viper_rt::keys::read_game_keyboard();
+        if kb.vk_down(VK_F) {
             now |= KEY_F;
+        }
+        if kb.vk_down(VK_SPACE) {
+            now |= KEY_SPACE;
         }
         let down = now & !held;
         if down != 0 {

@@ -2174,6 +2174,9 @@ struct ModState {
     chat_offer: Option<(&'static str, u64)>,
     chat_asks_left: u8,
     chat_asked_ms: u64,
+    /// v0.5.3: "Pull over & stop" prompt while riding as a passenger (`(vehicle_label, offered_until)`).
+    ride_stop_offer: Option<(&'static str, u64)>,
+    last_pull_over_ms: u64,
     /// Quick test `jack`: a ped that stands in for Lucia in `guard_partner`.
     partner_test: Option<ScriptHandle>,
     /// v0.3.15: the vehicle Lucia was sent into (any free seat) and when.
@@ -2296,6 +2299,8 @@ impl Default for ModState {
             chat_offer: None,
             chat_asks_left: 0,
             chat_asked_ms: 0,
+            ride_stop_offer: None,
+            last_pull_over_ms: 0,
             partner_test: None,
             partner_entry: None,
             prompt_style: prompts::PromptStyle::Auto,
@@ -6534,6 +6539,51 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 }
                 Ok(())
             }
+            (Some("test_2seat_board"), which, _) => {
+                // v0.5.3 headless proof: move player beside the driver's door of an active 2-seat
+                // delivery (sports car or Sea Sparrow), verify INPUT_ENTER lockout + passenger
+                // boarding seats player cleanly in Seat::Passenger(0) with ZERO driver displacement!
+                let want_heli = which == Some("heli") || which == Some("seasparrow");
+                let vh = state.borrow().deliveries.iter().rev().find(|d| {
+                    if want_heli {
+                        empire::is_sea_heli_item(d.item)
+                    } else {
+                        GARAGE[d.item].class == VehicleClass::Car
+                    }
+                }).and_then(|d| d.vehicle);
+                if let (Some(vh), Ok(me)) = (vh, g.player()) {
+                    if let Some(v) = g.vehicle_from_handle(vh) {
+                        if let Ok(vp) = v.position() {
+                            let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                            let _ = me.set_position(vp + Vec3::new(-1.8, 0.0, 0.2));
+                        }
+                        if let Some(d) = state.borrow_mut().deliveries.iter_mut().find(|d| d.vehicle == Some(vh)) {
+                            d.stage = empire::DeliveryStage::Waiting;
+                        }
+                        let before_occ: Vec<(Seat, usize)> = v
+                            .occupants()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(s, p)| (s, p.address()))
+                            .collect();
+                        board_as_passenger(g, state, vh);
+                        let after_occ: Vec<(Seat, usize)> = v
+                            .occupants()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(s, p)| (s, p.address()))
+                            .collect();
+                        let me_addr = me.address();
+                        let me_seat = after_occ.iter().find(|(_, a)| *a == me_addr).map(|(s, _)| *s);
+                        viper::log!(
+                            "crime-syndicate: test_2seat_board heli={want_heli} me={:#x} me_seat={me_seat:?} seats={} before={before_occ:?} after={after_occ:?}",
+                            me_addr,
+                            v.passenger_seats().unwrap_or(0)
+                        );
+                    }
+                }
+                Ok(())
+            }
             (Some("heist_reply"), Some(idx_s), _) => {
                 let idx = idx_s.parse::<usize>().unwrap_or(0);
                 heist::choose_briefing_option(g, state, idx).map(|_| ())
@@ -7240,6 +7290,8 @@ fn register(m: &mut Mod) {
         m.button_prompt(ButtonPrompt::new(favours::PROMPT_NO, PadButton::Left, Key::N).priority(70), move |g| favours::answer_no(g, &st));
         let st = Rc::clone(&state);
         m.button_prompt(ButtonPrompt::new(favours::PROMPT_CHAT, PadButton::Down, Key::K).priority(55), move |g| favours::ask_driver(g, &st));
+        let st = Rc::clone(&state);
+        m.button_prompt(ButtonPrompt::new(favours::PROMPT_STOP, PadButton::X, Key::Space).priority(56), move |g| empire::action_pull_over(g, &st));
     }
 
     {

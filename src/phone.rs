@@ -63,6 +63,7 @@ pub(crate) enum PhoneAction {
     GarageSkip,
     GarageWheel,
     GarageTune,
+    PullOver,
     CycleColour,
     PaintCar,
     ToggleHeliCam,
@@ -127,6 +128,7 @@ impl PhoneAction {
             "garage_skip" => Some(Self::GarageSkip),
             "garage_wheel" => Some(Self::GarageWheel),
             "garage_tune" => Some(Self::GarageTune),
+            "pull_over" => Some(Self::PullOver),
             "cycle_colour" => Some(Self::CycleColour),
             "paint_car" => Some(Self::PaintCar),
             "toggle_helicam" => Some(Self::ToggleHeliCam),
@@ -560,6 +562,14 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     }
     j.push('}');
 
+    // v0.5.3: active chauffeured ride indicator for the 3D phone "Pull Over & Stop" banner.
+    j.push_str(",\"riding\":");
+    if let Some((lbl, _)) = st.ride_stop_offer {
+        j.push_str(&format!("{{\"label\":\"{}\"}}", json_escape(lbl)));
+    } else {
+        j.push_str("null");
+    }
+
     // Encrypted Ops Log (capped)
     j.push_str(",\"chat\":[");
     for (i, line) in st.ops_log.iter().take(MAX_PHONE_CHAT).enumerate() {
@@ -771,6 +781,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::GarageRide => empire::action_ride(g, &self.state),
             PhoneAction::GarageSkip => empire::action_skip_trip(g, &self.state),
             PhoneAction::GarageWheel => empire::action_take_wheel(g, &self.state),
+            PhoneAction::PullOver => empire::action_pull_over(g, &self.state),
             PhoneAction::GarageTune => {
                 let mut st = self.state.borrow_mut();
                 st.garage_tuned = !st.garage_tuned;
@@ -1081,6 +1092,7 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"jet_launch"}"#), Some(PhoneAction::JetLaunch));
         assert_eq!(PhoneAction::parse(r#"{"action":"jet_call"}"#), Some(PhoneAction::JetCall));
         assert_eq!(PhoneAction::parse(r#"{"action":"garage_call","idx":9}"#), Some(PhoneAction::GarageCall(9)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"pull_over"}"#), Some(PhoneAction::PullOver));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_helicam"}"#), Some(PhoneAction::ToggleHeliCam));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_phone_mode"}"#), Some(PhoneAction::TogglePhoneMode));
         assert_eq!(PhoneAction::parse(r#"{"action":"dbg","idx":15}"#), Some(PhoneAction::DebugAction(15)));
@@ -1100,10 +1112,13 @@ mod tests {
         assert!(PHONE_UI_HTML.contains("window.viper.oninput"));
         assert!(PHONE_UI_HTML.contains("window.viper.onmessage"));
         assert!(PHONE_UI_HTML.contains("viper-focus"));
-        // v0.5.2: bottom tab buttons stay out of spatial D-Pad Up/Down so tall tabs (Garage) scroll
-        // cleanly to the very last item, and fonts are scaled up for crisp 512x1024 legibility.
+        // v0.5.2/v0.5.3: bottom tab buttons stay out of spatial D-Pad Up/Down, custom viper-nav
+        // handler prevents flickering/phantom outlines, and fonts are scaled up for 512x1024.
         assert!(PHONE_UI_HTML.contains("class=\"tab\" tabindex=\"-1\" data-tab=\"garage\""));
         assert!(PHONE_UI_HTML.contains("ensureVisibleInView"));
         assert!(PHONE_UI_HTML.contains("font-size: 18.5px"));
+        assert!(PHONE_UI_HTML.contains("viper-nav"));
+        assert!(PHONE_UI_HTML.contains("data-act=\"pull_over\""));
+        assert!(PHONE_UI_HTML.contains("data-act=\"buy_upgrade\""));
     }
 }

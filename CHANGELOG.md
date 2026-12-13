@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.5.3
+
+Ideas & playtesting: deidara zika.
+
+- **3D Phone UI Zero-Flicker Navigation, Full Tab Scrolling & HQ Investments**:
+  - Added a direct `viper-nav` navigation handler inside `SYNDICATE OS` (`phone_ui.html`) that
+    guarantees **exactly one** `.focused` button at all times, removes phantom `:hover` yellow
+    outlines left behind by synthetic clicks, suppresses the blue CEF bridge outline clash, and
+    stops 1-minute game-clock ticks from rebuilding the tab DOM (header updates in-place -> zero
+    yellow outline flickering!).
+  - Row-aware D-Pad Up/Down & Left/Right navigation steps cleanly from HQ Quick Actions straight
+    into **every HQ Investment** and scrolls smoothly all the way to the very bottom item on all 6
+    tabs (including every vehicle in **Garage**).
+- **Removed Helicopter Teleport-to-Ground + Sea Sparrow Open-Water Landing**:
+  - Removed the `set_position` ground-teleport fallback for helicopters so a helicopter never
+    teleports onto a highway/road and gets destroyed; if a pickup spot stalls, the pilot smoothly
+    relocates to a fresh clear landing zone and descends cleanly via velocity damping.
+  - Amphibious **Sea Sparrow** now prefers **open water** whenever open ocean/bay water is nearby
+    (checking open sky so it never lands under a bridge deck or on a highway bridge, and properly
+    recognizing open-water floatation as landed!).
+- **Easy "Pull Over & Stop" Passenger Control (`X / Square / Space` + 3D Phone Button)**:
+  - While riding as a passenger in any chauffeured car, boat, chopper, or the Manager Luxury SUV,
+    a crisp **`Pull over & stop`** prompt (`Square` PlayStation / `X` Xbox / `Space` Keyboard) and
+    a top **`Pull Over & Stop`** button in `SYNDICATE OS` immediately tell the driver/pilot to
+    brake smoothly to a complete halt (or set down the chopper) so Lucia/Jason can step out cleanly
+    instead of jumping from a moving vehicle.
+- **2-Seat & 4-Seat Passenger Boarding Expanded & Verified**:
+  - Expanded per-frame `INPUT_ENTER` lockout radius (`9.5 m` cars/SUVs, `12.5 m` helis) and added
+    a clear passenger-boarding prompt across all occupied syndicate rides (2-seat sports/hypercars,
+    2-seat Sea Sparrow, and 4-seat Manager Luxury SUV).
+
 ## v0.5.2
 
 Ideas & playtesting: deidara zika.
