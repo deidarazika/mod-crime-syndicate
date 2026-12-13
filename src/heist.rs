@@ -1190,24 +1190,26 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                 return;
             };
             let vp = v.position().unwrap_or(me_pos);
-            let dist = vp.distance(me_pos);
             let boss_in = me.vehicle().ok().flatten().is_some_and(|cv| cv.address() == v.address());
+            let live = empire::live_pickup_decision(vp, m.dest, me_pos);
             if boss_in {
                 m.stage = MeetingStage::Cruising;
                 m.stage_ms = now;
                 m.last_order_ms = 0;
-            } else if dist <= 18.0 || now.saturating_sub(m.stage_ms) > 45_000 {
+            } else if live == empire::LivePickupAction::StopHere || now.saturating_sub(m.stage_ms) > 45_000 {
                 if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
                     let _ = drv.clear_tasks();
                     let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                 }
                 m.stage = MeetingStage::WaitingForBoss;
                 m.stage_ms = now;
-                let _ = g.notify("Your managers pulled up in the SUV. Climb in the back for the briefing.");
-            } else if now.saturating_sub(m.last_order_ms) >= 5_000 {
+                let _ = g.notify("Your managers pulled up in the Luxury SUV. Climb in the back for the briefing.");
+            } else if (live == empire::LivePickupAction::Retarget && now.saturating_sub(m.last_order_ms) >= 2_000)
+                || now.saturating_sub(m.last_order_ms) >= 4_500
+            {
                 if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
                     let dest = natives::road_node_near(g, me_pos).map_or(me_pos, |(p, _)| p);
-                    m.dest = dest;
+                    m.dest = me_pos;
                     let _ = natives::drive_on_roads(g, &drv, &v, dest, 17.0, 8.0);
                     m.last_order_ms = now;
                 }

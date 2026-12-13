@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.5.1
+
+Ideas & playtesting: deidara zika.
+
+- **Helicopter Vertical Takeoff Climb & Parked Ground Hold (No Tree Crashes)**:
+  - Before cruising forward from any landing pad, helicopter pilots now climb straight vertically
+    (`+45 m` AGL) over the pad first so they clear surrounding palms, trees, and buildings cleanly.
+  - On landing / drop-off, the pilot now clears active flight tasks, cuts engine throttle, and holds
+    zero velocity on the skids so the chopper stays planted on the pad instead of flying straight
+    forward into a tree after touchdown.
+- **Two-Seat Vehicles Passenger Boarding (Never Shoves Driver/Pilot Out)**:
+  - Removed the old 2-seat car wheel-handover override and extended Enter Vehicle interception to
+    cover ALL chauffeured and piloted syndicate vehicles (2-seat sports/hyper/race cars, 2-seat
+    choppers like the Sea Sparrow, boats, planes, and 4-seat SUVs). Pressing Enter beside any
+    occupied syndicate vehicle now cleanly seats Jason or Lucia into the first free passenger seat
+    (`Seat::Passenger(0)` on 2-seaters, rear seats on 4-seaters) while keeping the driver/pilot
+    firmly in `Seat::Driver`.
+- **Faster Vehicle Call-Ins (Half Spawn Distance + Continuous Live Player Tracking)**:
+  - Cut initial spawn distances roughly in half for called cars (`~55-80 m` road nodes, down from
+    `180 m`), helicopters (`140 m`, down from `280 m`), and boats (`~45-70 m`, down from `120 m`).
+  - En-route cars and the Manager Luxury SUV now track your **live** position continuously: moving
+    more than `8 m` retargets the driver immediately, and walking within `15 m` of the oncoming car
+    makes the driver stop right beside you instead of driving past to the stale call-in spot.
+
 ## v0.5.0
 
 Ideas & playtesting: deidara zika.

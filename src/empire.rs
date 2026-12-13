@@ -448,6 +448,10 @@ pub(crate) struct Delivery {
     pub(crate) partner_wait_ms: u64,
     /// v0.5.0: active sequential no-fly detour waypoints (cleared when waypoint moves or ride ends).
     pub(crate) detour_queue: Vec<Vec3>,
+    /// v0.5.1: target altitude (world Z) for vertical helicopter takeoff climb before forward cruise.
+    pub(crate) takeoff_climb_z: Option<f32>,
+    /// v0.5.1: timestamp when vertical takeoff climb started (for safety timeout).
+    pub(crate) takeoff_climb_ms: u64,
 }
 
 /// v0.3.18: current helicopter landing phase (prevents re-issuing `TASK_HELI_MISSION` every 3 s
@@ -596,6 +600,8 @@ impl Delivery {
             land_watch: HeliLandWatch::default(),
             partner_wait_ms: 0,
             detour_queue: Vec::new(),
+            takeoff_climb_z: None,
+            takeoff_climb_ms: 0,
         }
     }
 }
@@ -622,10 +628,9 @@ const DELIVERY_ARRIVE_M: f32 = 18.0;
 /// road (the boss stands off it): the car is here.
 const ROAD_END_ARRIVE_M: f32 = 120.0;
 const ROAD_END_WAIT_MS: u64 = 6_000;
-/// v0.3.12: the boss on foot this close to a car on its way in: the driver stops there.
-const BOSS_STOPS_CAR_M: f32 = 16.0;
-/// v0.3.12: a called helicopter starts this far out and this high and flies in.
-const HELI_START_M: f32 = 280.0;
+/// v0.3.12 / v0.5.1: a called helicopter starts half as far out (~140 m, was 280 m) so pickups
+/// arrive briskly.
+const HELI_START_M: f32 = 140.0;
 /// v0.3.18: lowered from 150 m to 65 m so pickup helicopters don't have to descend 165 vertical
 /// meters like an elevator before touching down (still clears buildings/trees cleanly).
 const HELI_START_UP_M: f32 = 65.0;
@@ -828,19 +833,18 @@ fn ring_point(c: Vec3, angle: f32, dist: f32) -> (f32, f32) {
     (c.x - approx_sin(angle) * dist, c.y + approx_cos(angle) * dist)
 }
 
-/// v0.3.11: where a called car starts: a road node about 300 m from the boss (on the road, in
-/// its lane's direction, dry), the way the game's own traffic starts; else the old spot.
-/// v0.3.15: about 180 m (the wait was getting long, deidara zika 2026-12-12).
+/// v0.3.11 / v0.5.1: where a called car starts: a road node ~55–80 m from the boss (cut in half
+/// from 180 m so called-in vehicles arrive promptly instead of taking minutes).
 pub(crate) fn car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
     let off = (seed % 16) as usize;
-    for r in [180.0f32, 160.0, 200.0, 140.0, 120.0] {
+    for r in [70.0f32, 60.0, 80.0, 55.0, 90.0] {
         for k in 0..16 {
             let angle = ((k + off) % 16) as f32 * core::f32::consts::TAU / 16.0;
             let (x, y) = ring_point(me, angle, r);
             let probe = Vec3::new(x, y, resolve_ground_z(g, x, y, me.z));
             let Some((n, h)) = natives::road_node_near_typed(g, probe, 0) else { continue };
             let d = n.distance(me);
-            if !(100.0..=230.0).contains(&d) || (n.z - me.z).abs() > 30.0 {
+            if !(45.0..=110.0).contains(&d) || (n.z - me.z).abs() > 25.0 {
                 continue;
             }
             if matches!(g.water_height(Vec3::new(n.x, n.y, n.z + 1.0)), Ok(Some(w)) if w > n.z - 0.5) {
@@ -851,11 +855,11 @@ pub(crate) fn car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
         }
     }
     let at = far_road_spot(g, me, seed);
-    viper::log!("crime-syndicate: no road node 100-230 m out: car starts at ({:.0}, {:.0})", at.x, at.y);
+    viper::log!("crime-syndicate: no road node 45-110 m out: car starts at ({:.0}, {:.0})", at.x, at.y);
     (at, heading_toward(at, me))
 }
 
-/// A spot on a road 120-240 m from the boss: behind a world car there, else a ring point.
+/// A spot on a road 50-110 m from the boss: behind a world car there, else a ring point.
 fn far_road_spot(g: &Game<'_>, me: Vec3, seed: u64) -> Vec3 {
     let mine = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
     let mut best: Option<(Vec3, f32)> = None;
@@ -865,13 +869,13 @@ fn far_road_spot(g: &Game<'_>, me: Vec3, seed: u64) -> Vec3 {
         }
         let Ok(p) = v.position() else { continue };
         let d = p.distance(me);
-        if !(120.0..=240.0).contains(&d) || (p.z - me.z).abs() > 25.0 {
+        if !(50.0..=110.0).contains(&d) || (p.z - me.z).abs() > 20.0 {
             continue;
         }
         let h = v.heading().unwrap_or(0.0);
         // 9 m behind it, on its lane.
         let at = Vec3::new(p.x + approx_sin(h) * 9.0, p.y - approx_cos(h) * 9.0, p.z);
-        if best.is_none_or(|(_, bd)| (d - 170.0).abs() < (bd - 170.0).abs()) {
+        if best.is_none_or(|(_, bd)| (d - 70.0).abs() < (bd - 70.0).abs()) {
             best = Some((at, d));
         }
     }
@@ -879,7 +883,7 @@ fn far_road_spot(g: &Game<'_>, me: Vec3, seed: u64) -> Vec3 {
         return Vec3::new(at.x, at.y, resolve_ground_z(g, at.x, at.y, at.z));
     }
     let angle = (seed % 628) as f32 / 100.0;
-    let (x, y) = ring_point(me, angle, 150.0);
+    let (x, y) = ring_point(me, angle, 75.0);
     Vec3::new(x, y, resolve_ground_z(g, x, y, me.z))
 }
 
@@ -1856,11 +1860,11 @@ fn water_line(g: &Game<'_>, a: Vec3, b: Vec3) -> bool {
     })
 }
 
-/// Where the boat starts: open water 45-140 m from `dest` with a straight run over water to it
-/// (so the driver never heads over a beach), about 120 m out first (v0.3.15: was 190).
+/// Where the boat starts: open water 35-80 m from `dest` with a straight run over water to it
+/// (halved in v0.5.1 from 120 m so boats reach the boss promptly).
 fn boat_start(g: &Game<'_>, dest: Vec3) -> Option<Vec3> {
     let mut open = 0;
-    for r in [120.0f32, 100.0, 80.0, 140.0, 60.0, 45.0] {
+    for r in [60.0f32, 50.0, 70.0, 45.0, 80.0, 35.0] {
         for k in 0..16 {
             let angle = k as f32 * core::f32::consts::TAU / 16.0;
             let (x, y) = ring_point(dest, angle, r);
@@ -2046,12 +2050,104 @@ pub(crate) fn heli_damped_landing_velocity(vp: Vec3, spot: Vec3, cur_vel: Vec3, 
     ))
 }
 
-/// v0.5.0: 10 Hz landing stabilizer called from the fast tick loop (`g.every(100, ...)`).
-/// Actively damps lateral pendulum sway and drives crisp vertical touchdown on gang helicopters
-/// once overhead their landing pad.
+/// v0.5.1: vertical helicopter takeoff climb target (pure, unit-tested).
+/// Before applying any forward cruise velocity from the ground/roof, the pilot climbs straight
+/// vertically to `ground_z + 45 m` so trees/palms/buildings around the pad are cleared cleanly.
+pub(crate) fn heli_takeoff_climb_target(vp: Vec3, ground_z: f32, active_climb_z: Option<f32>) -> Option<f32> {
+    const TAKEOFF_CLEAR_AGL: f32 = 45.0;
+    const TAKEOFF_TRIGGER_AGL: f32 = 28.0;
+    match active_climb_z {
+        Some(cz) => {
+            if vp.z >= cz - 4.0 {
+                None
+            } else {
+                Some(cz)
+            }
+        }
+        None => {
+            if vp.z - ground_z < TAKEOFF_TRIGGER_AGL {
+                Some(ground_z + TAKEOFF_CLEAR_AGL)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// v0.5.1: continuous live player tracking for en-route pickup vehicles (pure, unit-tested).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LivePickupAction {
+    /// Vehicle is already within 15 m of the player's LIVE position: stop right beside them!
+    StopHere,
+    /// Player moved > 8 m from the current drive destination: retarget immediately!
+    Retarget,
+    /// Keep driving on the current leg.
+    KeepGoing,
+}
+
+pub(crate) fn live_pickup_decision(veh_pos: Vec3, dest: Vec3, player_pos: Vec3) -> LivePickupAction {
+    if veh_pos.distance(player_pos) <= 15.0 {
+        LivePickupAction::StopHere
+    } else if player_pos.distance(dest) > 8.0 {
+        LivePickupAction::Retarget
+    } else {
+        LivePickupAction::KeepGoing
+    }
+}
+
+/// v0.5.1: unified boss passenger seat selector across ALL syndicate vehicles (2-seat cars,
+/// 4-seat cars/SUVs, Sea Sparrow, SuperVolito, boats, planes, Manager Luxury SUV).
+/// Always returns a passenger seat (starting with `Seat::Passenger(0)` on 2-seaters or
+/// backseat `1`/`2` on 4-seaters) — NEVER `Seat::Driver` and NEVER exterior running boards!
+pub(crate) fn pick_boss_passenger_seat<F>(
+    rideable_passenger_seats: u32,
+    is_meeting: bool,
+    is_sea_heli: bool,
+    mut is_free: F,
+) -> Option<Seat>
+where
+    F: FnMut(Seat) -> bool,
+{
+    if rideable_passenger_seats == 0 {
+        return None;
+    }
+    if is_sea_heli {
+        return is_free(Seat::Passenger(0)).then_some(Seat::Passenger(0));
+    }
+    if is_meeting {
+        return [2u8, 1, 0]
+            .into_iter()
+            .filter(|&i| (i as u32) < rideable_passenger_seats.min(3))
+            .map(Seat::Passenger)
+            .find(|s| is_free(*s));
+    }
+    let order: &[u8] = if rideable_passenger_seats == 1 {
+        &[0]
+    } else {
+        &[1, 2, 0, 3, 4, 5]
+    };
+    order
+        .iter()
+        .copied()
+        .filter(|&i| (i as u32) < rideable_passenger_seats)
+        .map(Seat::Passenger)
+        .find(|s| is_free(*s))
+}
+
+/// v0.5.0 / v0.5.1: 10 Hz landing stabilizer & parked-heli ground hold called from the fast loop.
+/// Actively damps lateral pendulum sway during `Descend`/`Touchdown` AND holds landed helicopters
+/// stationary on their skids in `Waiting` so they never creep/fly forward into trees!
 pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
     for d in &st.deliveries {
         if GARAGE[d.item].class != VehicleClass::Heli || d.bail != Bail::None || !d.detour_queue.is_empty() {
+            continue;
+        }
+        let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { continue };
+        // Parked & waiting on the ground: keep zero velocity so pilot never slides into trees!
+        if d.stage == DeliveryStage::Waiting {
+            if heli_landed(g, &v) && v.speed().unwrap_or(0.0) > 0.25 {
+                let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+            }
             continue;
         }
         if d.land_watch.phase == HeliLandPhase::Approach {
@@ -2065,7 +2161,6 @@ pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
             },
             _ => continue,
         };
-        let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { continue };
         if heli_landed(g, &v) {
             continue;
         }
@@ -2273,6 +2368,8 @@ fn wait_for_orders(g: &Game<'_>, d: &mut Delivery, v: &Vehicle<'_>, class: Vehic
     d.land_watch.reset();
     d.partner_wait_ms = 0;
     d.detour_queue.clear();
+    d.takeoff_climb_z = None;
+    d.takeoff_climb_ms = 0;
     if done_wp.is_some() {
         d.done_wp = done_wp;
     }
@@ -2914,13 +3011,27 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         }
                     }
                 }
+                // v0.5.1: continuous live player tracking for en-route cars — if the player walked
+                // up to meet the car (<= 15 m), pull over immediately; if they moved > 8 m from
+                // the call-in spot, retarget the live position right away!
+                let live_action = if item.class == VehicleClass::Car && boss_car.is_none() {
+                    live_pickup_decision(vp, d.dest, me_pos)
+                } else {
+                    LivePickupAction::KeepGoing
+                };
+                if live_action == LivePickupAction::Retarget {
+                    d.dest = me_pos;
+                    d.last_leg = None;
+                    if now.saturating_sub(d.last_order_ms) >= 2_000 {
+                        d.last_order_ms = 0;
+                    }
+                }
                 let target = if matches!(item.class, VehicleClass::Boat | VehicleClass::Heli) {
                     d.dest
                 } else {
-                    // v0.3.11: to the road by the boss (the route planner's way), when there is one.
-                    match d.last_leg.filter(|l| l.distance(me_pos) < 45.0) {
+                    match d.last_leg.filter(|l| l.distance(me_pos) < 18.0) {
                         Some(n) => n,
-                        None => natives::road_node_near(g, me_pos).map(|(n, _)| n).filter(|n| n.distance(me_pos) < 45.0).unwrap_or(me_pos),
+                        None => natives::road_node_near(g, me_pos).map(|(n, _)| n).filter(|n| n.distance(me_pos) < 35.0).unwrap_or(me_pos),
                     }
                 };
                 // A helicopter is here when it is down on its spot (not hovering above it).
@@ -2929,7 +3040,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let down = heli_landed(g, &v);
                     if down { flat } else { flat.max(DELIVERY_ARRIVE_M + 1.0) }
                 } else {
-                    vp.distance(target)
+                    vp.distance(target).min(vp.distance(me_pos))
                 };
                 let Some(drv) = drv else {
                     secure_vehicle(g, &v, "driver lost");
@@ -2950,16 +3061,15 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     && dist <= ROAD_END_ARRIVE_M
                     && d.still_at.is_some_and(|(_, t)| now.saturating_sub(t) >= ROAD_END_WAIT_MS);
                 let held_up = now.saturating_sub(d.stage_ms) > DELIVERY_STUCK_MS || heli_verdict != HeliLandVerdict::Ok;
-                // v0.3.12: the boss walked up to the car on its way in: the driver stops right there
-                // (they drove on to the road by where the boss had been).
-                let boss_by_it = item.class == VehicleClass::Car && boss_car.is_none() && vp.distance(me_pos) <= BOSS_STOPS_CAR_M;
+                let boss_by_it = live_action == LivePickupAction::StopHere;
                 if boss_by_it {
-                    viper::log!("crime-syndicate: delivery {}: the boss walked up to it, the driver stops", item.label);
+                    let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                    viper::log!("crime-syndicate: delivery {}: within 15 m of live player pos, stopping right beside boss", item.label);
                 } else if parked_near {
                     viper::log!("crime-syndicate: delivery {} parked at the end of the road, {:.0} m from the boss", item.label, dist);
                 } else if dist > DELIVERY_ARRIVE_M && (never_moved || held_up) {
                     // The driver can't get through (or the game didn't take the drive order):
-                    // the car is dropped off near the boss instead, the driver still at the wheel.
+                    // the vehicle is set down cleanly near the boss with flight task cleared & velocity zeroed.
                     let drop = if matches!(item.class, VehicleClass::Boat | VehicleClass::Heli) {
                         Some((d.dest, heading_toward(d.dest, me_pos)))
                     } else {
@@ -2967,12 +3077,13 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     };
                     match drop {
                         Some((at, h)) => {
+                            let _ = drv.clear_tasks();
                             let _ = v.set_position(at);
                             let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                             let _ = v.set_heading(h);
                             if item.class == VehicleClass::Heli {
                                 let _ = natives::on_ground_properly(g, &v);
-                                let _ = natives::heli_to(g, &drv, &v, at, 1.5);
+                                let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                             }
                             // The driver stays at the wheel (moving the vehicle can leave them behind).
                             if drv.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
@@ -3005,20 +3116,16 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         }
                     }
                 } else if dist > DELIVERY_ARRIVE_M {
-                    if item.class == VehicleClass::Car && me_pos.distance(d.dest) > 25.0 {
-                        d.dest = me_pos;
-                        d.last_order_ms = 0;
-                    }
-                    // A car keeps a running order (each new one makes it plan again).
+                    // A car keeps a running order unless live tracking just retargeted it.
                     let moving = item.class == VehicleClass::Car && v.speed().unwrap_or(0.0) > 1.0 && d.last_leg.is_some_and(|l| l.distance(target) < 5.0);
-                    if now.saturating_sub(d.last_order_ms) >= 6_000 && !moving {
+                    if (d.last_order_ms == 0 || now.saturating_sub(d.last_order_ms) >= 4_000) && !moving {
                         if item.class == VehicleClass::Car {
                             d.last_leg = Some(target);
                         }
                         let stop = match item.class {
                             VehicleClass::Boat => 6.0,
                             VehicleClass::Heli => 2.0,
-                            _ => 10.0,
+                            _ => 8.0,
                         };
                         order_drive(g, &drv, &v, item.class, target, stop, &mut d.land_watch, now);
                         d.last_order_ms = now;
@@ -3027,9 +3134,14 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 } else {
                     viper::log!("crime-syndicate: delivery {} drove up to the boss", item.label);
                 }
-                // A pilot keeps the landing task (cleared, they lift off again and wander).
-                if item.class != VehicleClass::Heli {
-                    let _ = drv.clear_tasks();
+                // v0.5.1: clear flight/drive task and zero velocity on arrival for ALL classes
+                // (including helicopters) so the pilot sits cleanly on the pad and never flies
+                // straight forward into a palm tree!
+                let _ = drv.clear_tasks();
+                let _ = drv.stand_still(None);
+                let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                if item.class == VehicleClass::Heli {
+                    let _ = v.set_engine_on(false, true, false);
                 }
                 secure_vehicle(g, &v, "arrived");
                 if core::mem::take(&mut d.drop_off) {
@@ -3057,11 +3169,18 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     d.stage_ms = now;
                     return true;
                 }
-                // A helicopter that lifted off goes back down on its spot.
-                if item.class == VehicleClass::Heli && !heli_landed(g, &v) && now.saturating_sub(d.last_order_ms) >= 6_000 {
-                    if let Some(p) = &drv {
-                        order_drive(g, p, &v, VehicleClass::Heli, d.dest, 2.0, &mut d.land_watch, now);
-                        d.last_order_ms = now;
+                // v0.5.1: a parked helicopter stays cleanly grounded (zero velocity, no forward
+                // flight task). Only settle vertically if unexpectedly lifted > 4 m above pad.
+                if item.class == VehicleClass::Heli {
+                    if heli_landed(g, &v) {
+                        if v.speed().unwrap_or(0.0) > 0.25 {
+                            let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                        }
+                    } else if v.position().is_ok_and(|p| p.z - d.dest.z > 4.0) && now.saturating_sub(d.last_order_ms) >= 6_000 {
+                        if let Some(p) = &drv {
+                            order_drive(g, p, &v, VehicleClass::Heli, d.dest, 2.0, &mut d.land_watch, now);
+                            d.last_order_ms = now;
+                        }
                     }
                 }
                 let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
@@ -3228,6 +3347,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         d.still_at = None;
                         d.land_watch.reset();
                         d.detour_queue.clear();
+                        d.takeoff_climb_z = None;
+                        d.takeoff_climb_ms = 0;
                     }
                 }
                 let Some((tx, ty)) = d.taxi_to else { return true };
@@ -3383,8 +3504,11 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     // here, and leave if there's trouble here for too long.
                     notes.push(String::from("At your waypoint. Set a new one to go on."));
                     wait_for_orders(g, d, &v, item.class, Some((tx, ty)), now);
-                    if item.class != VehicleClass::Heli {
-                        let _ = drv.clear_tasks();
+                    let _ = drv.clear_tasks();
+                    let _ = drv.stand_still(None);
+                    let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                    if item.class == VehicleClass::Heli {
+                        let _ = v.set_engine_on(false, true, false);
                     }
                     return true;
                 }
@@ -3506,6 +3630,34 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         );
                     }
                     if heli {
+                        let _ = v.set_engine_on(true, true, false);
+                        // v0.5.1: vertical takeoff climb phase — always climb straight up (+45 m
+                        // AGL) above the takeoff pad before applying any horizontal cruise so the
+                        // pilot never flies horizontally into trees/buildings!
+                        if d.goal.is_none() {
+                            let ground = engine::terrain_height(vp.x, vp.y).unwrap_or(vp.z).max(0.0);
+                            let timed_out = d.takeoff_climb_ms != 0 && now.saturating_sub(d.takeoff_climb_ms) >= 12_000;
+                            let climb = if timed_out {
+                                None
+                            } else {
+                                heli_takeoff_climb_target(vp, ground, d.takeoff_climb_z)
+                            };
+                            if let Some(cz) = climb {
+                                if d.takeoff_climb_z.is_none() {
+                                    d.takeoff_climb_ms = now;
+                                    viper::log!(
+                                        "crime-syndicate: heli vertical takeoff climb to z={cz:.0} (agl={:.0} m) before cruise",
+                                        vp.z - ground
+                                    );
+                                }
+                                d.takeoff_climb_z = Some(cz);
+                                natives::heli_fly_alt(g, &drv, &v, Vec3::new(vp.x, vp.y, cz), 14.0, 0);
+                                d.last_order_ms = now;
+                                return true;
+                            }
+                            d.takeoff_climb_z = None;
+                            d.takeoff_climb_ms = 0;
+                        }
                         let wanted = me.wanted_level().unwrap_or(0);
                         // Pop reached detour waypoints sequentially before planning/landing.
                         while let Some(&wp) = d.detour_queue.first() {
@@ -3693,13 +3845,13 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     // v0.3.11: also a car or boat still pulling up, or one whose ride just ended, while its
     // driver is at the wheel (the game's own entry pulled the driver out of those: a boat's
     // driver, and Lucia's entry).
+    // v0.5.1: protect ALL syndicate vehicles (2-seaters, 4-seaters, choppers, boats, planes,
+    // Manager SUV) whenever a living friendly driver/pilot sits in Seat::Driver so Enter Vehicle
+    // ALWAYS seats the player in a passenger seat and NEVER drags out the driver/pilot!
     let near_ride = if boss_car.is_none() {
         deliveries
             .iter()
-            .filter(|d| {
-                d.stage == DeliveryStage::Waiting
-                    || (GARAGE[d.item].class != VehicleClass::Heli && matches!(d.stage, DeliveryStage::Driving | DeliveryStage::Arrived))
-            })
+            .filter(|d| matches!(d.stage, DeliveryStage::Waiting | DeliveryStage::Driving | DeliveryStage::Arrived | DeliveryStage::Parked))
             .filter(|d| {
                 let (Some(vh), Some(dh)) = (d.vehicle, d.driver) else { return false };
                 let (Some(v), Some(drv)) = (g.vehicle_from_handle(vh), g.ped_from_handle(dh)) else { return false };
@@ -3707,9 +3859,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
             })
             .filter_map(|d| {
                 let reach = match GARAGE[d.item].class {
-                    VehicleClass::Heli => BOARD_HELI_M,
-                    VehicleClass::Boat | VehicleClass::Seaplane => BOAT_BOARD_M,
-                    _ => BOARD_CAR_M,
+                    VehicleClass::Heli | VehicleClass::Plane | VehicleClass::Seaplane => BOARD_HELI_M,
+                    VehicleClass::Boat => BOAT_BOARD_M,
+                    VehicleClass::Car => BOARD_CAR_M + 1.5,
                 };
                 let h = d.vehicle?;
                 let p = g.vehicle_from_handle(h)?.position().ok()?;
@@ -4092,50 +4244,33 @@ pub(crate) fn vip_seats(v: &Vehicle<'_>) -> Option<(Seat, Option<Seat>)> {
     Some((boss, partner))
 }
 
-/// Seats the boss (and Lucia, when she is close by on foot) as passengers of the waiting vehicle
-/// `vh`; its driver stays at the wheel and the ride starts once a waypoint is set.
+/// Seats the boss (and Lucia/Jason, when close by on foot) as passengers of ANY chauffeured or
+/// piloted syndicate vehicle `vh` (2-seat cars, 4-seat cars/SUVs, choppers, boats, planes, or the
+/// Manager Luxury SUV); its driver/pilot stays cleanly at the wheel/controls!
 pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: ScriptHandle) {
     let Some(v) = g.vehicle_from_handle(vh) else { return };
     let Ok(me) = g.player() else { return };
     let is_meeting = state.borrow().meeting.as_ref().is_some_and(|m| m.vehicle == Some(vh));
-    let Some((mut seat, mut partner_seat)) = (if is_meeting {
-        // Manager Luxury SUV: always prefer rear-right cabin seat (2), then rear-left (1);
-        // NEVER drag the driver or sit on exterior seats (>= 3).
-        let free = |s: Seat| v.is_seat_free(s).unwrap_or(false);
-        let boss = [2u8, 1, 0].into_iter().map(Seat::Passenger).find(|s| free(*s));
-        boss.map(|b| {
-            let ps = [1u8, 2, 0].into_iter().map(Seat::Passenger).find(|s| *s != b && free(*s));
-            (b, ps)
-        })
-    } else {
-        vip_seats(&v)
+    let item = state.borrow().deliveries.iter().find(|d| d.vehicle == Some(vh)).map(|d| d.item);
+    let is_sea_heli = item.is_some_and(|i| GARAGE[i].label == "Sea helicopter");
+    let n_seats = rideable_seats(&v);
+    let Some(seat) = pick_boss_passenger_seat(n_seats, is_meeting, is_sea_heli, |s| {
+        v.is_seat_free(s).unwrap_or(false)
     }) else {
         return;
     };
-    // v0.3.11: the sea helicopter's back seats are outside, on the skids: the boss sits up front by
-    // the pilot. v0.3.15: Lucia gets in after them by her own entry (the free back seat).
-    let item = state.borrow().deliveries.iter().find(|d| d.vehicle == Some(vh)).map(|d| d.item);
-    if item.is_some_and(|i| GARAGE[i].label == "Sea helicopter") {
-        if !v.is_seat_free(Seat::Passenger(0)).unwrap_or(false) {
-            return;
-        }
-        seat = Seat::Passenger(0);
-        partner_seat = None;
-    }
-    // v0.3.11: a two-seater car has no back seat, and the front passenger seat beside a driver
-    // doesn't hold: the game moves the boss across to the wheel, pulls them back out, flags the
-    // car stolen and the driver drives off (seen in game with the '96 Infernus). The driver hands
-    // the keys over instead.
-    let class = item.map(|i| GARAGE[i].class);
-    if !is_meeting && seat == Seat::Passenger(0) && class == Some(VehicleClass::Car) {
-        viper::log!("crime-syndicate: two-seater: the driver hands the boss the wheel instead of a front passenger seat");
-        let _ = g.notify("No back seat in this one: your driver hands you the keys.");
-        let _ = action_take_wheel(g, state);
-        return;
-    }
+    let partner_seat = if is_sea_heli || n_seats <= 1 {
+        None
+    } else {
+        [2u8, 1, 0, 3, 4, 5]
+            .into_iter()
+            .filter(|&i| (i as u32) < n_seats)
+            .map(Seat::Passenger)
+            .find(|s| *s != seat && v.is_seat_free(*s).unwrap_or(false))
+    };
     let me_pos = me.position().unwrap_or(Vec3::new(0.0, 0.0, 0.0));
-    // The driver stays calm and at the wheel (as for Ride to Waypoint): without this, a driver
-    // who saw the boss appear in the back got out (seen on Ohad 2026-12-11).
+    // Keep the driver/pilot calm, friendly, and firmly seated in Seat::Driver (re-seating them if
+    // GTA VI's vanilla enter animation nudged them during the poll interval!).
     let drv = if is_meeting {
         state.borrow().meeting.as_ref().and_then(|m| m.driver).and_then(|h| g.ped_from_handle(h))
     } else {
@@ -4149,6 +4284,9 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     };
     if let Some(drv) = &drv {
         make_friendly(g, drv);
+        if drv.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
+            let _ = drv.put_in_vehicle(&v, Seat::Driver);
+        }
     }
     if is_meeting {
         let mgr_handles: Vec<ScriptHandle> = state
@@ -5024,6 +5162,64 @@ mod land_watch_tests {
         // Sea helicopter (boss up front in Passenger(0)): partner gets Passenger(1).
         let sea = pick_partner_seat_from(3, true, |s| s != Seat::Passenger(0));
         assert_eq!(sea, Some(Seat::Passenger(1)));
+    }
+
+    #[test]
+    fn heli_vertical_takeoff_climbs_before_cruise() {
+        // On ground at z=5 m (ground=5): MUST command straight vertical climb to z=50 m first.
+        let cz = heli_takeoff_climb_target(Vec3::new(0.0, 0.0, 5.5), 5.0, None);
+        assert_eq!(cz, Some(50.0));
+        // Mid-climb at z=30 m: keep climbing to z=50 m.
+        assert_eq!(heli_takeoff_climb_target(Vec3::new(0.0, 0.0, 30.0), 5.0, cz), Some(50.0));
+        // Reached z=46.5 m (>= 50 - 4): vertical climb complete, transition to horizontal cruise!
+        assert_eq!(heli_takeoff_climb_target(Vec3::new(0.0, 0.0, 46.5), 5.0, cz), None);
+        // Already airborne at 40 m AGL: no extra vertical climb needed.
+        assert_eq!(heli_takeoff_climb_target(Vec3::new(0.0, 0.0, 45.0), 5.0, None), None);
+    }
+
+    #[test]
+    fn live_pickup_tracks_moving_player_and_stops_when_meeting_car() {
+        let orig = Vec3::new(100.0, 100.0, 5.0);
+        // Player walked 50 m toward the oncoming car, car is now 12 m from player's LIVE pos:
+        let player_live = Vec3::new(150.0, 100.0, 5.0);
+        let car_near = Vec3::new(162.0, 100.0, 5.0);
+        assert_eq!(live_pickup_decision(car_near, orig, player_live), LivePickupAction::StopHere);
+
+        // Car is 60 m away and player walked 10 m from orig: must retarget immediately!
+        let car_far = Vec3::new(210.0, 100.0, 5.0);
+        assert_eq!(
+            live_pickup_decision(car_far, orig, Vec3::new(110.0, 100.0, 5.0)),
+            LivePickupAction::Retarget
+        );
+        // Player stayed within 8 m of dest and car is still approaching: keep going.
+        assert_eq!(
+            live_pickup_decision(car_far, orig, Vec3::new(103.0, 100.0, 5.0)),
+            LivePickupAction::KeepGoing
+        );
+    }
+
+    #[test]
+    fn two_seat_and_four_seat_boss_boarding_never_kicks_driver() {
+        // 2-seat sports/hypercar/chopper/plane (1 passenger seat): boss gets Seat::Passenger(0).
+        assert_eq!(
+            pick_boss_passenger_seat(1, false, false, |s| s == Seat::Passenger(0)),
+            Some(Seat::Passenger(0))
+        );
+        // 2-seat Sea Sparrow: boss gets Seat::Passenger(0) beside pilot.
+        assert_eq!(
+            pick_boss_passenger_seat(3, false, true, |_| true),
+            Some(Seat::Passenger(0))
+        );
+        // 4-seat Luxury SUV: boss gets backseat (1 or 2), NEVER driver.
+        assert_eq!(
+            pick_boss_passenger_seat(3, false, false, |_| true),
+            Some(Seat::Passenger(1))
+        );
+        // Manager Luxury SUV with managers in 0 & 1: boss gets rear-right cabin seat 2!
+        assert_eq!(
+            pick_boss_passenger_seat(3, true, false, |s| s == Seat::Passenger(2)),
+            Some(Seat::Passenger(2))
+        );
     }
 
     #[test]
