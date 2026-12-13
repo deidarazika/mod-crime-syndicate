@@ -415,7 +415,7 @@
 const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let state = {
-  version: "0.5.3",
+  version: "0.5.4",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -1018,7 +1018,7 @@ function btnKey(el) {
 
 function viewButtons() {
   const view = document.getElementById("view");
-  return view ? Array.from(view.querySelectorAll("button.btn")) : [];
+  return view ? Array.from(view.querySelectorAll("button.btn:not(:disabled)")) : [];
 }
 
 function ensureVisibleInView(el) {
@@ -1026,11 +1026,12 @@ function ensureVisibleInView(el) {
   if (!view || !el || !view.contains(el)) return;
   const vr = view.getBoundingClientRect();
   const er = el.getBoundingClientRect();
-  const pad = 22;
-  if (er.top < vr.top + pad) {
-    view.scrollTop = Math.max(0, view.scrollTop - (vr.top + pad - er.top));
-  } else if (er.bottom > vr.bottom - pad) {
-    view.scrollTop = Math.min(view.scrollHeight, view.scrollTop + (er.bottom - (vr.bottom - pad)));
+  const elTopInView = view.scrollTop + (er.top - vr.top);
+  const desired = elTopInView - Math.max(0, (view.clientHeight - er.height) / 2);
+  const maxScroll = Math.max(0, view.scrollHeight - view.clientHeight);
+  view.scrollTop = Math.max(0, Math.min(maxScroll, desired));
+  if (el.scrollIntoView) {
+    try { el.scrollIntoView({ block: "center", behavior: "instant" }); } catch (_) {}
   }
 }
 
@@ -1047,50 +1048,23 @@ function setFocused(el, scroll) {
   if (scroll !== false) ensureVisibleInView(el);
 }
 
-// Deterministic, flicker-free D-Pad / arrow navigation strictly inside `#view`:
-// - left/right step horizontally inside `.grid2`/`.grid3` (or previous/next button)
-// - up/down step cleanly across rows (so `.grid2` Quick Actions steps straight into HQ Investments,
-//   and Garage scrolls smoothly all the way to the very bottom vehicle!).
+// 100% deterministic linear 1D focus list strictly inside `#view`:
+// guarantees EVERY single button (all HQ Investments, all 11 Garage vehicles, all Crew/Ops/Heist
+// actions) is visited in exact DOM order and scrolled smoothly all the way to the bottom!
 function moveFocus(dir) {
   const btns = viewButtons();
   if (!btns.length) return;
-  const cur = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
-  const idx = btns.indexOf(cur);
-  let target = null;
-
-  if (dir === "left") {
-    target = btns[(idx <= 0 ? btns.length : idx) - 1];
-  } else if (dir === "right") {
-    target = btns[(idx + 1) % btns.length];
-  } else if (dir === "down" || dir === "up") {
-    const cr = cur.getBoundingClientRect();
-    const cx = cr.left + cr.width / 2;
-    // Find buttons strictly below (or above) the current row.
-    const rowTol = 8;
-    const candidates = btns.filter(b => {
-      if (b === cur) return false;
-      const r = b.getBoundingClientRect();
-      return dir === "down" ? (r.top >= cr.bottom - rowTol) : (r.bottom <= cr.top + rowTol);
-    });
-    if (candidates.length) {
-      // Pick the closest vertical row first, then the button closest horizontally within that row!
-      candidates.sort((a, b) => {
-        const ra = a.getBoundingClientRect();
-        const rb = b.getBoundingClientRect();
-        const dyA = dir === "down" ? Math.max(0, ra.top - cr.bottom) : Math.max(0, cr.top - ra.bottom);
-        const dyB = dir === "down" ? Math.max(0, rb.top - cr.bottom) : Math.max(0, cr.top - rb.bottom);
-        if (Math.abs(dyA - dyB) > 12) return dyA - dyB;
-        const dxA = Math.abs((ra.left + ra.width / 2) - cx);
-        const dxB = Math.abs((rb.left + rb.width / 2) - cx);
-        return dxA - dxB;
-      });
-      target = candidates[0];
-    } else {
-      // Wrap cleanly top <-> bottom of the tab!
-      target = dir === "down" ? btns[0] : btns[btns.length - 1];
-    }
+  let idx = focusedEl ? btns.indexOf(focusedEl) : -1;
+  if (idx < 0 && lastFocusKey) {
+    idx = btns.findIndex(b => btnKey(b) === lastFocusKey);
   }
-  if (target) setFocused(target, true);
+  if (idx < 0) {
+    setFocused(btns[0], true);
+    return;
+  }
+  const delta = (dir === "up" || dir === "left") ? -1 : 1;
+  const next = btns[(idx + delta + btns.length) % btns.length];
+  setFocused(next, true);
 }
 
 function render(preserveFocus) {

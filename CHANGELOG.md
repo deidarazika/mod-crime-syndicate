@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.5.4
+
+Ideas & playtesting: deidara zika.
+
+- **True Native Circle / B / Backspace / Right-Click 3D Phone Close (`viper` `1d5001d0`)**:
+  - Updated to `viper` `1d5001d0` which removes `disable_all_for` from the 3D phone path and leaves
+    all 5 game cancel controls (`INPUT_CELLPHONE_CANCEL`, `INPUT_PHONE_CANCEL`,
+    `INPUT_GAME_MENU_CANCEL`, `INPUT_FRONTEND_CANCEL`, `INPUT_SCRIPT_RRIGHT`) plus movement/camera
+    sticks 100% untouched on every frame so Circle / B / Backspace / Right-Click closes `SYNDICATE OS`
+    directly back to gameplay on the very first tap!
+- **Guaranteed Linear 1D `viper-nav` Scrolling Across All 6 Tabs**:
+  - Switched `SYNDICATE OS`'s `viper-nav` handler to a strict linear 1D focus list with centered
+    scroll math (`scrollTop` + `scrollIntoView({ block: 'center', behavior: 'instant' })`) so D-Pad
+    Up/Down visits every single Garage vehicle and every HQ Investment cleanly all the way to the
+    very bottom of every tab.
+  - Tip: update to **VIper Launcher v0.3.6+** so updated mod DLLs apply cleanly on launch.
+
 ## v0.5.3
 
 Ideas & playtesting: deidara zika.
