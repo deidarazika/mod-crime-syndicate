@@ -1120,5 +1120,8 @@ mod tests {
         assert!(PHONE_UI_HTML.contains("viper-nav"));
         assert!(PHONE_UI_HTML.contains("data-act=\"pull_over\""));
         assert!(PHONE_UI_HTML.contains("data-act=\"buy_upgrade\""));
+        // v0.5.5: tab switching goes exclusively through `viper-nav` (`prev`/`next`), never a
+        // duplicate `msg.type === "tab"` message that could skip 2 tabs at once.
+        assert!(!PHONE_UI_HTML.contains("msg.type === \"tab\""));
     }
 }

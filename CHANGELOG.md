@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5.5
+
+Ideas & playtesting: deidara zika.
+
+- **Circle / B Directly Closes 3D Phone + Single-Step L1 / R1 Tab Switching (`viper` `d2748916`)**:
+  - Updated to `viper` `d2748916` removing both `disable_all_for(0)` calls from the 3D phone
+    runtime (which previously blacked out Circle / B / Backspace / Escape for 500 ms!) and adding
+    `INPUT_FRONTEND_RRIGHT` to `PHONE_ALLOWED_CONTROLS`, so Circle / B closes `SYNDICATE OS`
+    natively back to gameplay on the very first tap.
+  - Removed duplicate `{"type":"tab"}` messaging on both framework and `phone_ui.html` sides so
+    `L1 / R1` (`LB / RB` / `Q / E`) switches cleanly by exactly 1 tab per press instead of
+    skipping 2 tabs.
+
 ## v0.5.4
 
 Ideas & playtesting: deidara zika.

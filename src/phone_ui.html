@@ -415,7 +415,7 @@
 const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let state = {
-  version: "0.5.4",
+  version: "0.5.5",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -1186,10 +1186,6 @@ function onHostMessage(raw) {
   try {
     const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!msg) return;
-    if (msg.type === "tab") {
-      cycleTab(msg.dir || 1);
-      return;
-    }
     if (msg.type === "state") {
       state = Object.assign(state, msg);
       renderHeader();
