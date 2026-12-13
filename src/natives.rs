@@ -44,6 +44,8 @@ const SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH: u64 = 0xAE78_6617_524C_0DF9;
 const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
 /// (entity, bool, bool): enables or disables entity collision (used for deck armory props).
 const SET_ENTITY_COLLISION: u64 = 0xF6BA_C473_0990_7DF6;
+/// (vehicle, int lock_state): 1 = unlocked, 2 = locked (prevents native driver/pilot carjacking!).
+const SET_VEHICLE_DOORS_LOCKED: u64 = 0xF8A2_AA26_6908_7595;
 /// () -> bool.
 const IS_SCREEN_FADED_OUT: u64 = 0x20D0_07B8_0AB8_D37F;
 /// The game's screen fade is a timed preset system with no script command found for it yet
@@ -327,4 +329,14 @@ pub(crate) fn set_entity_collision(g: &Game<'_>, handle: ScriptHandle, enabled: 
     let mut a = Args::new();
     a.handle(handle).bool(enabled).bool(true);
     call(g, SET_ENTITY_COLLISION, &a, 0).is_some()
+}
+
+/// v0.5.6: sets a vehicle's door lock state (`1` = unlocked, `2` = locked) via the verified
+/// `SET_VEHICLE_DOORS_LOCKED` native so GTA VI cannot yank a syndicate driver/pilot out of
+/// `Seat::Driver` between mod ticks!
+pub(crate) fn set_vehicle_doors_locked(g: &Game<'_>, v: &Vehicle<'_>, lock_state: i32) -> bool {
+    let Ok(h) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).i32(lock_state);
+    call(g, SET_VEHICLE_DOORS_LOCKED, &a, 0).is_some()
 }

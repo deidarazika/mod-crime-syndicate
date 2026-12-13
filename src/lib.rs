@@ -2215,6 +2215,9 @@ struct ModState {
     pending_board: Option<(ScriptHandle, Seat, u64)>,
     /// v0.5.2: throttle timestamp for Manager SUV back-seat boarding prompt.
     meeting_hint_ms: u64,
+    /// v0.5.6: currently door-locked occupied syndicate ride (prevents GTA VI native carjacking
+    /// between mod ticks; unlocked immediately upon boarding, taking wheel, or walking away).
+    locked_ride: Option<ScriptHandle>,
 }
 
 impl Default for ModState {
@@ -2320,6 +2323,7 @@ impl Default for ModState {
             theft_guard: empire::OwnedVehicleTheftGuard::default(),
             pending_board: None,
             meeting_hint_ms: 0,
+            locked_ride: None,
         }
     }
 }
@@ -7313,7 +7317,7 @@ fn register(m: &mut Mod) {
                 let mut st_ref = board_st.borrow_mut();
                 update_heli_passenger_cam(g, &st_ref);
                 empire::tick_heli_landing_stabilizer(g, &st_ref);
-                empire::tick_pickup_braking(g, &st_ref);
+                empire::tick_pickup_braking(g, &mut st_ref);
                 empire::tick_owned_vehicle_theft_guard(g, &mut st_ref);
                 Ok(viper::Flow::Continue)
             });

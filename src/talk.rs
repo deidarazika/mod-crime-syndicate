@@ -220,8 +220,19 @@ fn class_pool<'a>(class: VehicleClass, car: &'a [&'static str], heli: &'a [&'sta
 
 /// The driver or pilot pulled up (the vehicle is here and waiting).
 pub(crate) fn driver_arrived(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, class: VehicleClass, seed: u64) {
-    let line = pick(class_pool(class, ARRIVE_CAR, ARRIVE_HELI, ARRIVE_BOAT), seed ^ g.now_ms());
-    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), line, Priority::Normal);
+    let line = if class == VehicleClass::Car {
+        "Pulled up for you, boss."
+    } else {
+        pick(class_pool(class, ARRIVE_CAR, ARRIVE_HELI, ARRIVE_BOAT), seed ^ g.now_ms())
+    };
+    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), line, Priority::High);
+}
+
+/// v0.5.6: dedicated arrival line for both regular syndicate drivers and the Manager SUV driver.
+pub(crate) fn say_pulled_up(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64) {
+    let name = driver_name_of(g, drv, seed);
+    say_handle(g, talk, on, drv, name, "Pulled up for you, boss.", Priority::High);
+    let _ = g.subtitle(&format!("{name}: Pulled up for you, boss."), 4500);
 }
 
 /// The boss walked up to the waiting vehicle.

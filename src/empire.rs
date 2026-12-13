@@ -2270,39 +2270,50 @@ pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
     }
 }
 
-/// v0.5.0: critically-damped landing velocity target (pure, unit-tested).
-/// Eliminates RAGE's helicopter lateral pendulum sway during `Descend` / `Touchdown` by
-/// smoothly blending horizontal velocity directly toward `spot` with zero overshoot and keeping
-/// a crisp, steady descent rate down to soft skid contact.
+/// v0.5.0 / v0.5.6: zero-orbit critically-damped landing velocity target (pure, unit-tested).
+/// Engages as soon as the helicopter enters `flat <= 58 m`: kills holding-orbit tangential
+/// velocity by steering straight radially toward `spot` with distance-proportional braking, then
+/// centers dead over `spot` (`flat <= 14 m`) and descends briskly straight down with zero sway!
 pub(crate) fn heli_damped_landing_velocity(vp: Vec3, spot: Vec3, cur_vel: Vec3, roof: bool) -> Option<Vec3> {
     let dx = spot.x - vp.x;
     let dy = spot.y - vp.y;
     let flat = sqrt_f32(dx * dx + dy * dy);
     let over = vp.z - spot.z;
-    if flat > 34.0 || over <= 0.65 || over > 46.0 {
+    if flat > 58.0 || over <= 0.65 || over > 85.0 {
         return None;
     }
-    let gain = if roof { 0.40 } else { 0.52 };
-    let max_lat = if roof { 3.5 } else { 6.0 };
-    let vx_des = (dx * gain).clamp(-max_lat, max_lat);
-    let vy_des = (dy * gain).clamp(-max_lat, max_lat);
-    let vz_des = if flat <= 14.0 {
-        if over > 12.0 {
-            if roof { -3.5 } else { -5.0 }
-        } else if over > 5.0 {
-            if roof { -2.4 } else { -3.2 }
-        } else if over > 2.2 {
-            -1.9
+    let (vx_des, vy_des, vz_des, alpha_xy, alpha_z) = if flat > 14.0 {
+        // Outer direct-capture zone (14..=58 m): kill tangential orbit velocity immediately and
+        // fly straight radially toward `spot` while smoothly descending toward ~10 m AGL.
+        let inv = 1.0 / flat.max(0.001);
+        let speed_des = (flat * 0.42).clamp(2.5, if roof { 8.0 } else { 14.0 });
+        let vx = dx * inv * speed_des;
+        let vy = dy * inv * speed_des;
+        let vz = if over > 22.0 {
+            -3.6
+        } else if over > 11.0 {
+            -2.2
         } else {
-            -1.1
-        }
-    } else if over > 10.0 {
-        -2.2
+            0.0
+        };
+        (vx, vy, vz, 0.45, 0.35)
     } else {
-        0.0
+        // Inner vertical touchdown column (<= 14 m): dead-center lock + crisp straight descent!
+        let gain = if roof { 0.42 } else { 0.56 };
+        let max_lat = if roof { 3.5 } else { 6.0 };
+        let vx = (dx * gain).clamp(-max_lat, max_lat);
+        let vy = (dy * gain).clamp(-max_lat, max_lat);
+        let vz = if over > 12.0 {
+            if roof { -3.8 } else { -5.2 }
+        } else if over > 5.0 {
+            if roof { -2.5 } else { -3.4 }
+        } else if over > 2.2 {
+            -2.0
+        } else {
+            -1.2
+        };
+        (vx, vy, vz, 0.48, 0.40)
     };
-    let alpha_xy = 0.42;
-    let alpha_z = 0.35;
     Some(Vec3::new(
         cur_vel.x + (vx_des - cur_vel.x) * alpha_xy,
         cur_vel.y + (vy_des - cur_vel.y) * alpha_xy,
@@ -2334,26 +2345,28 @@ pub(crate) fn heli_takeoff_climb_target(vp: Vec3, ground_z: f32, active_climb_z:
     }
 }
 
-/// v0.5.1: continuous live player tracking for en-route pickup vehicles (pure, unit-tested).
-/// v0.5.2: distance at which an approaching syndicate car / Manager SUV immediately cuts its
-/// drive task and applies smooth active braking so it stops dead beside the player instead of
-/// rolling past.
-pub(crate) const PICKUP_STOP_M: f32 = 22.0;
+/// v0.5.1 / v0.5.6: vertical-aware live player tracking & immediate stop threshold.
+/// Requires BOTH horizontal distance `<= 18 m` AND `|dz| <= 4.0 m` so overpasses/bridges never
+/// falsely stop the driver above or below you!
+pub(crate) const PICKUP_STOP_M: f32 = 18.0;
+pub(crate) const PICKUP_STOP_MAX_DZ: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LivePickupAction {
-    /// Vehicle is already within `PICKUP_STOP_M` (22 m) of the player's LIVE position: stop right beside them!
+    /// Vehicle is within `18 m` horizontally AND `<= 4 m` vertically of the player's LIVE pos!
     StopHere,
-    /// Player moved > 8 m from the current drive destination: retarget immediately!
+    /// Player moved > 5 m horizontally (or > 3 m vertically) from current drive target: retarget!
     Retarget,
     /// Keep driving on the current leg.
     KeepGoing,
 }
 
 pub(crate) fn live_pickup_decision(veh_pos: Vec3, dest: Vec3, player_pos: Vec3) -> LivePickupAction {
-    if veh_pos.distance(player_pos) <= PICKUP_STOP_M {
+    let flat_to_player = dist2d(veh_pos.x, veh_pos.y, player_pos.x, player_pos.y);
+    let dz_to_player = (veh_pos.z - player_pos.z).abs();
+    if flat_to_player <= PICKUP_STOP_M && dz_to_player <= PICKUP_STOP_MAX_DZ {
         LivePickupAction::StopHere
-    } else if player_pos.distance(dest) > 8.0 {
+    } else if dist2d(player_pos.x, player_pos.y, dest.x, dest.y) > 5.0 || (player_pos.z - dest.z).abs() > 3.0 {
         LivePickupAction::Retarget
     } else {
         LivePickupAction::KeepGoing
@@ -2374,19 +2387,24 @@ pub(crate) fn damp_braking_velocity(vel: Vec3) -> Option<Vec3> {
     }
 }
 
-/// v0.5.2: 10 Hz deterministic pickup braking & arrival catcher (prevents cars moving at 15–20 m/s
-/// from overshooting the player between 1 Hz ticks!). Whenever an approaching car or Manager SUV
-/// crosses within `PICKUP_STOP_M` (22 m) of the player's LIVE position — or is already waiting for
-/// the boss to board — immediately clears its drive task and damps velocity smoothly down to 0!
-pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &ModState) {
+/// v0.5.2 / v0.5.6: 10 Hz deterministic pickup braking & arrival catcher!
+/// The VERY INSTANT (within 100 ms) an approaching syndicate car or Manager SUV enters
+/// `flat <= 18 m && |dz| <= 4.0 m` of the player's LIVE position, immediately clears its drive
+/// task, transitions to `Waiting` / `WaitingForBoss` (so 1 Hz never re-orders driving!), smoothly
+/// brakes speed to 0, and delivers `"Pulled up for you, boss."` right beside you!
+pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
     let boss_in_car = me.vehicle().ok().flatten().is_some();
+    let now = g.now_ms();
+    let speech_on = st.speech;
+    let mut talk = core::mem::take(&mut st.talk);
 
     let brake_one = |v: &Vehicle<'_>, drv_h: Option<ScriptHandle>, clear_task: bool| {
         if clear_task {
             if let Some(drv) = drv_h.and_then(|h| g.ped_from_handle(h)) {
                 let _ = drv.clear_tasks();
+                let _ = drv.stand_still(None);
             }
         }
         if let Ok(vel) = v.velocity() {
@@ -2396,15 +2414,27 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &ModState) {
         }
     };
 
-    for d in &st.deliveries {
+    for d in &mut st.deliveries {
         if GARAGE[d.item].class != VehicleClass::Car {
             continue;
         }
         let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { continue };
         match d.stage {
             DeliveryStage::Driving if !boss_in_car => {
-                if v.position().is_ok_and(|vp| vp.distance(me_pos) <= PICKUP_STOP_M) {
+                if v.position().is_ok_and(|vp| {
+                    live_pickup_decision(vp, d.dest, me_pos) == LivePickupAction::StopHere
+                }) {
                     brake_one(&v, d.driver, true);
+                    secure_vehicle(g, &v, "arrived");
+                    d.stage = DeliveryStage::Waiting;
+                    d.stage_ms = now;
+                    d.land_watch.reset();
+                    crate::talk::say_pulled_up(g, &mut talk, speech_on, d.driver, d.started_ms);
+                    viper::log!(
+                        "crime-syndicate: delivery {} stopped immediately at <= {:.0} m (10 Hz) -> Waiting",
+                        GARAGE[d.item].label,
+                        PICKUP_STOP_M
+                    );
                 }
             }
             DeliveryStage::Waiting => {
@@ -2414,12 +2444,22 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &ModState) {
         }
     }
 
-    if let Some(ref m) = st.meeting {
+    if let Some(ref mut m) = st.meeting {
         if let Some(v) = m.vehicle.and_then(|h| g.vehicle_from_handle(h)) {
             match m.stage {
                 crate::heist::MeetingStage::Approaching if !boss_in_car => {
-                    if v.position().is_ok_and(|vp| vp.distance(me_pos) <= PICKUP_STOP_M) {
+                    if v.position().is_ok_and(|vp| {
+                        live_pickup_decision(vp, m.dest, me_pos) == LivePickupAction::StopHere
+                    }) {
                         brake_one(&v, m.driver, true);
+                        m.stage = crate::heist::MeetingStage::WaitingForBoss;
+                        m.stage_ms = now;
+                        crate::talk::say_pulled_up(g, &mut talk, speech_on, m.driver, m.started_ms);
+                        let _ = g.notify("Your managers pulled up in the Luxury SUV. Climb in the back for the briefing.");
+                        viper::log!(
+                            "crime-syndicate: manager SUV stopped immediately at <= {:.0} m (10 Hz) -> WaitingForBoss",
+                            PICKUP_STOP_M
+                        );
                     }
                 }
                 crate::heist::MeetingStage::WaitingForBoss => {
@@ -2429,6 +2469,7 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &ModState) {
             }
         }
     }
+    st.talk = talk;
 }
 
 /// v0.5.1: unified boss passenger seat selector across ALL syndicate vehicles (2-seat cars,
@@ -2487,9 +2528,6 @@ pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
             }
             continue;
         }
-        if d.land_watch.phase == HeliLandPhase::Approach {
-            continue;
-        }
         let spot = match d.stage {
             DeliveryStage::Driving => d.dest,
             DeliveryStage::Taxi => match d.goal {
@@ -2504,6 +2542,11 @@ pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
         let (Ok(vp), Ok(vel)) = (v.position(), v.velocity()) else { continue };
         let flat = sqrt_f32((vp.x - spot.x) * (vp.x - spot.x) + (vp.y - spot.y) * (vp.y - spot.y));
         let over = vp.z - spot.z;
+        // v0.5.6: capture immediately at <= 58 m (even during Approach!) to kill holding orbits
+        // before GTA VI's pilot can start circling!
+        if flat > 58.0 {
+            continue;
+        }
         // v0.5.3: gentle final settle once within 1.5 m AGL/water over the spot — zero velocity
         // smoothly so touchdown finishes naturally WITHOUT ever teleporting to the ground!
         if flat <= 8.0 && over <= 1.5 {
@@ -2603,7 +2646,7 @@ fn heli_approach_step(
 /// How high over a landing spot a helicopter comes in, how close it has to be to come down, and
 /// how often its approach is ordered again.
 const HELI_OVER_M: f32 = 45.0;
-const HELI_OVER_SPOT_M: f32 = 30.0;
+const HELI_OVER_SPOT_M: f32 = 55.0;
 const HELI_APPROACH_ORDER_MS: u64 = 2_500;
 /// The height over a roof spot from which the landing order takes over (ground spots hand over at
 /// `HELI_GROUND_TOUCHDOWN_M`).
@@ -3066,6 +3109,7 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
         st.talk = talk;
         return Ok(());
     };
+    let _ = natives::set_vehicle_doors_locked(g, &v, 1);
     secure_vehicle(g, &v, "take the wheel");
     if let Some(drv) = d.driver.and_then(|h| g.ped_from_handle(h)) {
         if drv.vehicle().ok().flatten().map(|x| x.address()) == Some(v.address()) {
@@ -3091,6 +3135,9 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
 pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: ScriptHandle) -> Result<()> {
     let now = g.now_ms();
     let mut st = state.borrow_mut();
+    if st.locked_ride == Some(vh) {
+        st.locked_ride = None;
+    }
     let on = st.speech;
     let mut talk = core::mem::take(&mut st.talk);
     let Some(d) = st.deliveries.iter_mut().find(|d| d.vehicle == Some(vh)) else {
@@ -3101,6 +3148,7 @@ pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh:
         st.talk = talk;
         return Ok(());
     };
+    let _ = natives::set_vehicle_doors_locked(g, &v, 1);
     secure_vehicle(g, &v, "take the wheel");
     let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| p.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address()));
     if let Some(p) = &drv {
@@ -3464,7 +3512,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if live_action == LivePickupAction::Retarget {
                     d.dest = me_pos;
                     d.last_leg = None;
-                    if now.saturating_sub(d.last_order_ms) >= 2_000 {
+                    if now.saturating_sub(d.last_order_ms) >= 1_500 {
                         d.last_order_ms = 0;
                     }
                 }
@@ -3506,9 +3554,12 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let target = if matches!(item.class, VehicleClass::Boat | VehicleClass::Heli) {
                     d.dest
                 } else {
-                    match d.last_leg.filter(|l| l.distance(me_pos) < 18.0) {
+                    match d.last_leg.filter(|l| l.distance(me_pos) < 15.0 && (l.z - me_pos.z).abs() <= 4.0) {
                         Some(n) => n,
-                        None => natives::road_node_near(g, me_pos).map(|(n, _)| n).filter(|n| n.distance(me_pos) < 35.0).unwrap_or(me_pos),
+                        None => natives::road_node_near(g, me_pos)
+                            .map(|(n, _)| n)
+                            .filter(|n| n.distance(me_pos) < 22.0 && (n.z - me_pos.z).abs() <= 4.0)
+                            .unwrap_or(me_pos),
                     }
                 };
                 // A helicopter is here when it is down on its spot (not hovering above it).
@@ -3914,7 +3965,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let flat = |a: Vec3, b: Vec3| sqrt_f32((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
                     let to_wp = flat(vp, wp_ground);
                     if let Some(goal) = d.goal {
-                        if !sea_heli && now.saturating_sub(d.goal_checked_ms) >= 5_000 && vp.distance(goal) > 8.0 {
+                        // v0.5.6: once within 55 m capture range, lock the chosen landing spot
+                        // (never re-search & orbit!).
+                        if !sea_heli && flat(vp, goal) > HELI_OVER_SPOT_M && now.saturating_sub(d.goal_checked_ms) >= 5_000 {
                             d.goal_checked_ms = now;
                             if !landing_spot_still_clear(g, goal, &v) {
                                 viper::log!("crime-syndicate: ride: the landing spot at ({:.0}, {:.0}) is no longer clear: looking again", goal.x, goal.y);
@@ -4565,7 +4618,8 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     }
 
     // 2. Live per-frame check for occupied syndicate vehicle within boarding range.
-    let live_near = if boss_veh.is_none() {
+    // Skip for 1.5 s right after seating into a vehicle so a 1-frame settle lag never re-locks it!
+    let live_near = if boss_veh.is_none() && now.saturating_sub(state.borrow().boss_in_car_ms) >= 1_500 {
         me.position()
             .ok()
             .and_then(|mp| find_near_occupied_ride(g, &state.borrow(), mp))
@@ -4574,10 +4628,29 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     };
 
     if let Some((vh, is_meeting_suv, ride_label)) = live_near {
-        // CRITICAL: Disable GTA VI's native `INPUT_ENTER` on EVERY SINGLE FRAME so carjacking
-        // (`CTaskEnterVehicle` targeting Driver/Front Passenger) NEVER EVEN STARTS!
+        // v0.5.6: PERSISTENT door-lock protection (`SET_VEHICLE_DOORS_LOCKED(2)`) while on foot
+        // beside any occupied syndicate vehicle (2-seat car, Sea Sparrow, chopper, Manager SUV).
+        // Unlike `DISABLE_CONTROL_ACTION` (which clears after 16 ms between 8 Hz mod ticks), door
+        // lock persists across EVERY game frame so GTA VI can NEVER yank the pilot/driver out!
+        let prev_locked = {
+            let mut st = state.borrow_mut();
+            let prev = st.locked_ride;
+            st.locked_ride = Some(vh);
+            st.ride_near = Some(vh);
+            prev
+        };
+        if let Some(old_vh) = prev_locked.filter(|&o| o != vh) {
+            if let Some(old_v) = g.vehicle_from_handle(old_vh) {
+                let _ = natives::set_vehicle_doors_locked(g, &old_v, 1);
+            }
+        }
+        if prev_locked != Some(vh) {
+            if let Some(v) = g.vehicle_from_handle(vh) {
+                let locked = natives::set_vehicle_doors_locked(g, &v, 2);
+                viper::log!("crime-syndicate: door-locked occupied {ride_label} ({locked}) for peaceful passenger boarding");
+            }
+        }
         viper::controls::disable_with_related(g, viper::controls::ENTER);
-        state.borrow_mut().ride_near = Some(vh);
 
         // Show crisp boarding prompt periodically while standing beside ANY occupied syndicate ride
         // (Manager SUV, 2-seat sports/hypercar, Sea Sparrow, chopper, etc.).
@@ -4650,7 +4723,13 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         return;
     }
 
-    // Not beside an occupied syndicate ride: handle unmanned boat boarding fallback.
+    // Not beside an occupied syndicate ride: release any persistent door lock immediately!
+    let prev_locked = state.borrow_mut().locked_ride.take();
+    if let Some(old_vh) = prev_locked {
+        if let Some(old_v) = g.vehicle_from_handle(old_vh) {
+            let _ = natives::set_vehicle_doors_locked(g, &old_v, 1);
+        }
+    }
     let latched = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F).unwrap_or(0) != 0;
     let held_now = viper::controls::pressed(g, viper::controls::ENTER)
         || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_Y != 0)
@@ -4998,6 +5077,14 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
             }
         }
     }
+    // Unlock doors (`1`) before seating so the player rides unlocked and can exit cleanly anytime!
+    {
+        let mut st = state.borrow_mut();
+        if st.locked_ride == Some(vh) {
+            st.locked_ride = None;
+        }
+    }
+    let _ = natives::set_vehicle_doors_locked(g, &v, 1);
     let _ = v.set_engine_on(true, true, false);
     // The game's own entry (walking to the driver's door) is cancelled before it pulls the driver.
     let _ = me.clear_tasks();
@@ -5006,6 +5093,12 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     viper::log!("crime-syndicate: boss boards the waiting vehicle in seat {seat:?}: {seated:?}");
     if seated.is_err() {
         return;
+    }
+    // Re-verify pilot/driver remained undisturbed in Seat::Driver.
+    if let Some(drv) = &drv {
+        if drv.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
+            let _ = drv.put_in_vehicle(&v, Seat::Driver);
+        }
     }
     // v0.3.18: partner (Jason or Lucia) close by walks into their backseat beside the boss, and the
     // driver holds at the wheel until they board (or seats them into the backseat after 4.5 s).
@@ -5903,18 +5996,23 @@ mod land_watch_tests {
     #[test]
     fn live_pickup_tracks_moving_player_and_stops_when_meeting_car() {
         let orig = Vec3::new(100.0, 100.0, 5.0);
-        // Player walked 50 m toward the oncoming car, car is now 20 m from player's LIVE pos (<= 22 m):
+        // Player walked 50 m toward the oncoming car, car is now 16 m flat & 1.5 m dz: MUST stop!
         let player_live = Vec3::new(150.0, 100.0, 5.0);
-        let car_near = Vec3::new(170.0, 100.0, 5.0);
+        let car_near = Vec3::new(166.0, 100.0, 6.5);
         assert_eq!(live_pickup_decision(car_near, orig, player_live), LivePickupAction::StopHere);
 
-        // Car is 60 m away and player walked 10 m from orig: must retarget immediately!
+        // Overpass/bridge case: car is only 8 m horizontally away, BUT 8 m vertically below!
+        // Must NOT falsely stop — keep driving/retargeting to reach player's elevation!
+        let car_under_bridge = Vec3::new(108.0, 100.0, -3.0);
+        assert_ne!(live_pickup_decision(car_under_bridge, orig, orig), LivePickupAction::StopHere);
+
+        // Car is 60 m away and player walked 6 m from orig (> 5 m): must retarget immediately!
         let car_far = Vec3::new(210.0, 100.0, 5.0);
         assert_eq!(
-            live_pickup_decision(car_far, orig, Vec3::new(110.0, 100.0, 5.0)),
+            live_pickup_decision(car_far, orig, Vec3::new(106.0, 100.0, 5.0)),
             LivePickupAction::Retarget
         );
-        // Player stayed within 8 m of dest and car is still approaching: keep going.
+        // Player stayed within 5 m of dest and car is still approaching: keep going.
         assert_eq!(
             live_pickup_decision(car_far, orig, Vec3::new(103.0, 100.0, 5.0)),
             LivePickupAction::KeepGoing
@@ -6018,8 +6116,16 @@ mod land_watch_tests {
         assert!(next.y < cur.y, "must damp positive Y sway: {} -> {}", cur.y, next.y);
         assert!(next.z < 0.0, "must descend briskly, got vz={}", next.z);
 
-        // Far away (> 34 m flat): does not interfere with normal cruise.
+        // Far away (> 58 m flat): does not interfere with normal cruise.
         assert!(heli_damped_landing_velocity(Vec3::new(200.0, 200.0, 30.0), spot, cur, false).is_none());
+        // Outer direct-capture zone (flat = 45 m) with pure tangential orbit velocity (+15 m/s in Y
+        // while offset in X): stabilizer MUST kill tangential orbit and steer radially (-X) & descend!
+        let orbit_vp = Vec3::new(145.0, 200.0, 38.0);
+        let orbit_vel = Vec3::new(0.0, 15.0, 0.0);
+        let direct = heli_damped_landing_velocity(orbit_vp, spot, orbit_vel, false).expect("capture at 45 m");
+        assert!(direct.x < -3.0, "must steer radially toward spot (-X), got vx={}", direct.x);
+        assert!(direct.y < orbit_vel.y, "must kill tangential orbit velocity, got vy={}", direct.y);
+        assert!(direct.z < 0.0, "must begin smooth descent immediately, got vz={}", direct.z);
         // On ground (<= 0.65 m AGL): does not push through terrain.
         assert!(heli_damped_landing_velocity(Vec3::new(100.0, 200.0, 10.4), spot, Vec3::new(0.0, 0.0, 0.0), false).is_none());
     }

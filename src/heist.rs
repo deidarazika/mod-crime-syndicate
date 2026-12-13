@@ -524,6 +524,10 @@ pub(crate) struct MeetingRuntime {
     pub(crate) last_order_ms: u64,
     pub(crate) beat: u8,
     pub(crate) beat_introduced: bool,
+    /// v0.5.6: automatic multi-line spoken briefing cursor & timer so managers deliver the ENTIRE
+    /// heist briefing line-by-line while cruising (not just 1 line!).
+    pub(crate) brief_line_idx: usize,
+    pub(crate) next_brief_line_ms: u64,
     pub(crate) partner_waited_ms: u64,
     pub(crate) wrong_way: empire::WrongWayWatch,
 }
@@ -542,6 +546,30 @@ pub(crate) enum DialogueAction {
     Continue,
     AcceptOp,
     DeferOp,
+}
+
+/// v0.5.6: complete multi-line spoken heist briefing delivered automatically line-by-line by the
+/// managers inside the Luxury SUV (target, preps, approach choices, crew/risk, payout & reward,
+/// and how to accept/launch — never stopping after line 1!).
+pub(crate) fn full_briefing_lines(op: HighRiskOp) -> &'static [&'static str] {
+    match op {
+        HighRiskOp::Yacht => &[
+            "Boss, a tech billionaire moored a luxury yacht off Ocean Beach. Vault, helipad, private deck — the whole deal.",
+            "Here's what the heist takes: three preps before we hit the hull.",
+            "First, stage an insertion craft — a fast Speedboat ($85K) or an amphibious Sea Helicopter ($220K, higher odds).",
+            "Second, drill six veterans into an Elite CQB squad ($150K), and third, bribe Harbor Patrol ($120K) to blind their transponder.",
+            "We commit twelve soldiers minimum. Expect heavy contractor resistance and real casualties if prep is light.",
+            "Pull it off and we clear $1.25M plus permanent ownership of the Yacht, its Sea Sparrow, deck armory & spawn point. Open SYNDICATE OS -> Heists (or Manager Briefing) to reply and green-light!",
+        ],
+        HighRiskOp::MilitaryJet => &[
+            "Boss, our contact at Mile Zero Air Station spotted an unlocked P-996 LAZER fighter jet sitting on the tarmac.",
+            "This is the highest-risk score we've ever run — it takes three heavy preps to survive base defenses.",
+            "First, pay off an Airfield Inside Man ($250K) for hangar gate codes and patrol rosters.",
+            "Second, train an Elite Air-Raid squad ($300K), and third, rig a military Radar Jammer & extraction chopper ($350K) to beat the SAM batteries.",
+            "Twenty soldiers minimum go in. Even a win can cost lives if we skip prep.",
+            "Pull it off and we take $2.5M plus permanent ownership of the P-996 LAZER at Wild Hog Airfield. Open SYNDICATE OS -> Heists (or Manager Briefing) to reply and green-light!",
+        ],
+    }
 }
 
 pub(crate) fn briefing_intro(op: HighRiskOp, beat: u8) -> &'static str {
@@ -937,6 +965,8 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
         last_order_ms: 0,
         beat: 0,
         beat_introduced: false,
+        brief_line_idx: 0,
+        next_brief_line_ms: 0,
         partner_waited_ms: 0,
         wrong_way: empire::WrongWayWatch::default(),
     });
@@ -1209,11 +1239,15 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                         let _ = v.set_velocity(next);
                     }
                 }
+                let on = st.speech;
+                let mut talk = core::mem::take(&mut st.talk);
+                talk::say_pulled_up(g, &mut talk, on, m.driver, m.started_ms);
+                st.talk = talk;
                 m.stage = MeetingStage::WaitingForBoss;
                 m.stage_ms = now;
                 let _ = g.notify("Your managers pulled up in the Luxury SUV. Climb in the back for the briefing.");
             } else {
-                // v0.5.2: wrong-way watchdog — never let the Manager SUV drive away from the player!
+                // v0.5.2/v0.5.6: continuous live player targeting + wrong-way watchdog!
                 if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
                     match m.wrong_way.step(vp, me_pos, now) {
                         empire::WrongWayAction::DirectOverride => {
@@ -1243,10 +1277,13 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                             }
                         }
                         empire::WrongWayAction::Ok => {
-                            if (live == empire::LivePickupAction::Retarget && now.saturating_sub(m.last_order_ms) >= 2_000)
-                                || now.saturating_sub(m.last_order_ms) >= 4_500
+                            if (live == empire::LivePickupAction::Retarget && now.saturating_sub(m.last_order_ms) >= 1_500)
+                                || now.saturating_sub(m.last_order_ms) >= 3_000
                             {
-                                let dest = natives::road_node_near(g, me_pos).map_or(me_pos, |(p, _)| p);
+                                let dest = natives::road_node_near(g, me_pos)
+                                    .map(|(p, _)| p)
+                                    .filter(|p| p.distance(me_pos) <= 22.0 && (p.z - me_pos.z).abs() <= 4.0)
+                                    .unwrap_or(me_pos);
                                 m.dest = me_pos;
                                 let _ = natives::drive_on_roads_flags(
                                     g,
@@ -1254,7 +1291,7 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                                     &v,
                                     dest,
                                     17.0,
-                                    8.0,
+                                    6.0,
                                     natives::ROAD_DRIVING_PICKUP,
                                 );
                                 m.last_order_ms = now;
@@ -1328,8 +1365,38 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                         m.last_order_ms = now;
                     }
                 }
-                // Introduce the current dialogue beat once via speech bubble + menu hint.
-                if !m.beat_introduced {
+                // v0.5.6: play the FULL multi-line heist briefing automatically line-by-line
+                // every 6.0 s while cruising (speech bubble alternating managers + subtitle so
+                // every single detail is always visible — never stopping after line 1!).
+                let lines = full_briefing_lines(m.op);
+                if m.brief_line_idx < lines.len() && now >= m.next_brief_line_ms {
+                    let line = lines[m.brief_line_idx];
+                    let speech_on = st.speech;
+                    let mut talk = core::mem::take(&mut st.talk);
+                    let speaker = m.managers.get(m.brief_line_idx % m.managers.len().max(1)).cloned();
+                    if let Some((name, h)) = speaker {
+                        if let Some(mp) = g.ped_from_handle(h) {
+                            talk::say(g, &mut talk, speech_on, &mp, &name, line, Priority::High, Mode::Auto);
+                        }
+                        let _ = g.subtitle(&format!("{name}: {line}"), 5800);
+                    } else {
+                        let _ = g.subtitle(line, 5800);
+                    }
+                    st.talk = talk;
+                    viper::log!(
+                        "crime-syndicate: manager SUV briefing line {}/{}: {}",
+                        m.brief_line_idx + 1,
+                        lines.len(),
+                        line
+                    );
+                    if m.brief_line_idx == 0 {
+                        let _ = g.notify("Briefing started! Listen in, or open SYNDICATE OS -> Heists (or Manager Briefing) to reply.");
+                    }
+                    m.brief_line_idx += 1;
+                    m.next_brief_line_ms = now + 6_000;
+                    m.beat_introduced = true;
+                } else if !m.beat_introduced {
+                    // After player selects an interactive reply beat, speak that beat's intro too.
                     m.beat_introduced = true;
                     let line = briefing_intro(m.op, m.beat);
                     let speech_on = st.speech;
@@ -1338,16 +1405,12 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                     if let Some((name, h)) = speaker {
                         if let Some(mp) = g.ped_from_handle(h) {
                             talk::say(g, &mut talk, speech_on, &mp, &name, line, Priority::High, Mode::Auto);
-                        } else {
-                            let _ = g.subtitle(&format!("{name}: {line}"), 6500);
                         }
+                        let _ = g.subtitle(&format!("{name}: {line}"), 6000);
                     } else {
-                        let _ = g.subtitle(line, 6500);
+                        let _ = g.subtitle(line, 6000);
                     }
                     st.talk = talk;
-                    if m.beat == 0 {
-                        let _ = g.notify("Briefing started! Open Crime Syndicate menu -> Manager Briefing to reply.");
-                    }
                 }
             }
         }
@@ -2263,6 +2326,18 @@ mod tests {
         assert_eq!(GARAGE[LUXURY_SUV_GARAGE_IDX].label, "Luxury SUV");
         assert!(!empire::catalog_matches("Granger 3600LX", "Declasse Coast Guard Granger 3600LX", "Granger 3600LX"));
         assert!(empire::catalog_matches("Baller ST-D", "Gallivanter Baller ST-D", "Baller ST-D"));
+    }
+
+    #[test]
+    fn full_briefing_has_multi_line_script_for_both_heists() {
+        for op in [HighRiskOp::Yacht, HighRiskOp::MilitaryJet] {
+            let lines = full_briefing_lines(op);
+            assert!(lines.len() >= 6, "{op:?} must deliver full multi-line briefing, got {}", lines.len());
+            let joined = lines.join(" ").to_ascii_lowercase();
+            assert!(joined.contains("prep"), "{op:?} briefing must explain preps");
+            assert!(joined.contains("soldier"), "{op:?} briefing must explain crew size");
+            assert!(joined.contains("syndicate os"), "{op:?} briefing must explain how to accept/launch");
+        }
     }
 
     #[test]

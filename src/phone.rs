@@ -1029,6 +1029,8 @@ mod tests {
             last_order_ms: 0,
             beat: 1,
             beat_introduced: true,
+            brief_line_idx: 0,
+            next_brief_line_ms: 0,
             partner_waited_ms: 0,
             wrong_way: empire::WrongWayWatch::default(),
         });

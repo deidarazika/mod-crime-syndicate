@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.5.6
+
+Ideas & playtesting: deidara zika.
+
+- **3D Phone Vehicle-Exit Protection (`viper` `b7c4b7f0`)**:
+  - Updated to `viper` `b7c4b7f0`, which keeps `INPUT_VEH_EXIT` & `INPUT_ENTER` suppressed while
+    the 3D phone is open (and for 650 ms after pressing Triangle/Y) so toggling between
+    `SYNDICATE OS` and the Stock GTA Phone inside a car or helicopter never makes you bail out!
+- **Rock-Solid Peaceful Passenger Boarding on 2-Seat Cars, Sea Sparrow & Manager SUV**:
+  - Uses persistent vehicle door locking (`SET_VEHICLE_DOORS_LOCKED(2)`) while you stand on foot
+    beside any occupied syndicate vehicle (eliminating the frame-gap race where GTA VI started a
+    carjacking animation between mod ticks!), then unlocks (`1`) and seats Lucia/Jason directly
+    into `Seat::Passenger(0)` (on 2-seaters & Sea Sparrow) or `Seat::Passenger(2)` (on Manager SUV)
+    on tap while keeping the pilot/driver 100% undisturbed in `Seat::Driver`.
+- **Vertical-Aware Live Player Tracking, Immediate Stop & `"Pulled up for you, boss."`**:
+  - Approaching syndicate cars and the Manager SUV continuously retarget your live position every
+    `1.5 s` and require BOTH horizontal distance `<= 18 m` AND `|dz| <= 4.0 m` (so bridges &
+    overpasses never trigger a false stop), immediately braking to `0` at 10 Hz and saying
+    `"Pulled up for you, boss."` right beside you.
+- **Zero-Orbit Direct Helicopter Landings**:
+  - Expanded direct landing capture to `55 m` and engaged 10 Hz radial-braking + direct descent
+    immediately upon arrival overhead (killing holding-orbit tangential velocity), so choppers
+    fly straight to the waypoint, pick a clear landing zone once, slow down, and land directly
+    without minutes of circling or swaying.
+- **Full Multi-Line Manager SUV Heist Briefing**:
+  - Managers in the Luxury SUV now automatically deliver the complete 6-line spoken heist briefing
+    (target, required preps, approach choices, crew/risk, payout & reward, and how to launch) via
+    both speech bubbles and subtitles every 6 s while cruising, alongside interactive reply choices.
+
 ## v0.5.5
 
 Ideas & playtesting: deidara zika.
