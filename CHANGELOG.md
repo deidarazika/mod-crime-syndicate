@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.5.7
+
+Ideas & playtesting: deidara zika.
+
+- **Coordinated Multi-Chunk Speech Bubbles (Zero Cutoff / Zero Talking Over Each Other)**:
+  - Long speech lines (`> 74` chars) are now automatically split at clean sentence/clause/word
+    boundaries into sequential readable bubbles with per-chunk reading time (`3.0-6.2 s`).
+  - A coordinated speech queue holds the floor until every chunk of the current NPC's line
+    finishes so other NPCs (like the second manager in the Luxury SUV) never talk over or get ahead
+    of the current speaker.
+- **Manager SUV Briefing Final Phone Call-to-Action**:
+  - After laying out the heist steps, crew risk, and payout, one of the managers finishes with a
+    clear call-to-action telling you to open `SYNDICATE OS` on your phone (`Heists` tab) to give
+    the order whenever you're ready.
+- **Bulletproof 2-Seater & Sea Sparrow Peaceful Passenger Boarding**:
+  - Removed the button-release / hold-to-steal delay on 2-seat cars and the Sea Sparrow: pressing
+    `Triangle / Y / F` now boards `Seat::Passenger(0)` **immediately on the first press edge**
+    while `INPUT_ENTER` is disabled every tick (and `Take the Wheel` remains cleanly in the phone /
+    Garage menu).
+  - Fixed a root-cause bug where stopping a driver/pilot on arrival called immediate task clearing
+    (`CLEAR_PED_TASKS_IMMEDIATELY`), which ejected seated drivers/pilots out of their vehicles;
+    seated task cancellation now uses non-immediate `CLEAR_PED_TASKS_EX` so pilots and drivers stay
+    planted in `Seat::Driver`.
+  - Kept the stray `TaskKind::ENTER_VEHICLE` interceptor active on every tick AND added an
+    unconditional per-tick pilot/driver rescue safety net: if GTA VI ever slips a native entry into
+    `Seat::Driver` on a piloted syndicate 2-seater or Sea Sparrow, it immediately restores the
+    pilot to `Seat::Driver` and seats Lucia/Jason cleanly in `Seat::Passenger(0)`.
+
 ## v0.5.6
 
 Ideas & playtesting: deidara zika.

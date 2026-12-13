@@ -548,9 +548,9 @@ pub(crate) enum DialogueAction {
     DeferOp,
 }
 
-/// v0.5.6: complete multi-line spoken heist briefing delivered automatically line-by-line by the
-/// managers inside the Luxury SUV (target, preps, approach choices, crew/risk, payout & reward,
-/// and how to accept/launch — never stopping after line 1!).
+/// v0.5.6 / v0.5.7: complete multi-line spoken heist briefing delivered automatically line-by-line
+/// by the managers inside the Luxury SUV (target, preps, approach choices, crew/risk, payout &
+/// reward, and a clear final call-to-action telling the boss to open their phone to give the order!).
 pub(crate) fn full_briefing_lines(op: HighRiskOp) -> &'static [&'static str] {
     match op {
         HighRiskOp::Yacht => &[
@@ -559,7 +559,8 @@ pub(crate) fn full_briefing_lines(op: HighRiskOp) -> &'static [&'static str] {
             "First, stage an insertion craft — a fast Speedboat ($85K) or an amphibious Sea Helicopter ($220K, higher odds).",
             "Second, drill six veterans into an Elite CQB squad ($150K), and third, bribe Harbor Patrol ($120K) to blind their transponder.",
             "We commit twelve soldiers minimum. Expect heavy contractor resistance and real casualties if prep is light.",
-            "Pull it off and we clear $1.25M plus permanent ownership of the Yacht, its Sea Sparrow, deck armory & spawn point. Open SYNDICATE OS -> Heists (or Manager Briefing) to reply and green-light!",
+            "Pull it off and we clear $1.25M plus permanent ownership of the Yacht, its Sea Sparrow, deck armory & spawn point.",
+            "That's the whole play, boss. Open SYNDICATE OS on your phone and head to Heists to give the order whenever you're ready.",
         ],
         HighRiskOp::MilitaryJet => &[
             "Boss, our contact at Mile Zero Air Station spotted an unlocked P-996 LAZER fighter jet sitting on the tarmac.",
@@ -567,7 +568,8 @@ pub(crate) fn full_briefing_lines(op: HighRiskOp) -> &'static [&'static str] {
             "First, pay off an Airfield Inside Man ($250K) for hangar gate codes and patrol rosters.",
             "Second, train an Elite Air-Raid squad ($300K), and third, rig a military Radar Jammer & extraction chopper ($350K) to beat the SAM batteries.",
             "Twenty soldiers minimum go in. Even a win can cost lives if we skip prep.",
-            "Pull it off and we take $2.5M plus permanent ownership of the P-996 LAZER at Wild Hog Airfield. Open SYNDICATE OS -> Heists (or Manager Briefing) to reply and green-light!",
+            "Pull it off and we take $2.5M plus permanent ownership of the P-996 LAZER at Wild Hog Airfield.",
+            "That's the full run, boss. Open SYNDICATE OS on your phone and hit the Heists tab to give the order whenever you're ready.",
         ],
     }
 }
@@ -1231,8 +1233,7 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                 m.last_order_ms = 0;
             } else if live == empire::LivePickupAction::StopHere || now.saturating_sub(m.stage_ms) > 45_000 {
                 if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
-                    let _ = drv.clear_tasks();
-                    let _ = drv.stand_still(None);
+                    let _ = natives::clear_tasks_in_seat(g, &drv);
                 }
                 if let Ok(vel) = v.velocity() {
                     if let Some(next) = empire::damp_braking_velocity(vel) {
@@ -1365,20 +1366,21 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                         m.last_order_ms = now;
                     }
                 }
-                // v0.5.6: play the FULL multi-line heist briefing automatically line-by-line
-                // every 6.0 s while cruising (speech bubble alternating managers + subtitle so
-                // every single detail is always visible — never stopping after line 1!).
+                // v0.5.6 / v0.5.7: play the FULL multi-line heist briefing automatically via the
+                // coordinated multi-chunk speech sequencer so long lines split into sequential
+                // bubbles and Manager #2 NEVER talks over or gets ahead of Manager #1!
                 let lines = full_briefing_lines(m.op);
-                if m.brief_line_idx < lines.len() && now >= m.next_brief_line_ms {
+                if m.brief_line_idx < lines.len() && !talk::is_speaking(&st.talk, now) && now >= m.next_brief_line_ms {
                     let line = lines[m.brief_line_idx];
                     let speech_on = st.speech;
                     let mut talk = core::mem::take(&mut st.talk);
                     let speaker = m.managers.get(m.brief_line_idx % m.managers.len().max(1)).cloned();
                     if let Some((name, h)) = speaker {
                         if let Some(mp) = g.ped_from_handle(h) {
-                            talk::say(g, &mut talk, speech_on, &mp, &name, line, Priority::High, Mode::Auto);
+                            talk::say_coordinated(g, &mut talk, speech_on, &mp, &name, line, Priority::High, Mode::Auto, true);
+                        } else {
+                            let _ = g.subtitle(&format!("{name}: {line}"), 5800);
                         }
-                        let _ = g.subtitle(&format!("{name}: {line}"), 5800);
                     } else {
                         let _ = g.subtitle(line, 5800);
                     }
@@ -1390,12 +1392,12 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                         line
                     );
                     if m.brief_line_idx == 0 {
-                        let _ = g.notify("Briefing started! Listen in, or open SYNDICATE OS -> Heists (or Manager Briefing) to reply.");
+                        let _ = g.notify("Briefing started! Listen in — then open your phone (SYNDICATE OS -> Heists) to give the order.");
                     }
                     m.brief_line_idx += 1;
-                    m.next_brief_line_ms = now + 6_000;
+                    m.next_brief_line_ms = now + 800;
                     m.beat_introduced = true;
-                } else if !m.beat_introduced {
+                } else if !m.beat_introduced && !talk::is_speaking(&st.talk, now) {
                     // After player selects an interactive reply beat, speak that beat's intro too.
                     m.beat_introduced = true;
                     let line = briefing_intro(m.op, m.beat);
@@ -1404,9 +1406,10 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let speaker = m.managers.get(m.beat as usize % m.managers.len().max(1)).cloned();
                     if let Some((name, h)) = speaker {
                         if let Some(mp) = g.ped_from_handle(h) {
-                            talk::say(g, &mut talk, speech_on, &mp, &name, line, Priority::High, Mode::Auto);
+                            talk::say_coordinated(g, &mut talk, speech_on, &mp, &name, line, Priority::High, Mode::Auto, true);
+                        } else {
+                            let _ = g.subtitle(&format!("{name}: {line}"), 6000);
                         }
-                        let _ = g.subtitle(&format!("{name}: {line}"), 6000);
                     } else {
                         let _ = g.subtitle(line, 6000);
                     }
@@ -1420,7 +1423,7 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                 return;
             };
             if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
-                let _ = drv.clear_tasks();
+                let _ = natives::clear_tasks_in_seat(g, &drv);
             }
             let spd = v.speed().unwrap_or(0.0);
             if spd > 1.0 {
@@ -2332,11 +2335,15 @@ mod tests {
     fn full_briefing_has_multi_line_script_for_both_heists() {
         for op in [HighRiskOp::Yacht, HighRiskOp::MilitaryJet] {
             let lines = full_briefing_lines(op);
-            assert!(lines.len() >= 6, "{op:?} must deliver full multi-line briefing, got {}", lines.len());
+            assert!(lines.len() >= 7, "{op:?} must deliver full multi-line briefing + phone CTA, got {}", lines.len());
             let joined = lines.join(" ").to_ascii_lowercase();
             assert!(joined.contains("prep"), "{op:?} briefing must explain preps");
             assert!(joined.contains("soldier"), "{op:?} briefing must explain crew size");
-            assert!(joined.contains("syndicate os"), "{op:?} briefing must explain how to accept/launch");
+            let last = lines.last().unwrap().to_ascii_lowercase();
+            assert!(
+                last.contains("phone") && last.contains("order"),
+                "{op:?} final line must tell player to open their phone to give the order: {last}"
+            );
         }
     }
 

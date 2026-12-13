@@ -36,7 +36,22 @@ const DOWN_GAP_MS: u64 = 9_000;
 const RELOAD_GAP_MS: u64 = 14_000;
 const MAN_DOWN_GAP_MS: u64 = 6_000;
 
-/// Runtime speech state (cooldowns and what was last seen in a fight).
+/// Maximum characters per single speech bubble chunk (comfortably fits `viper::speech`'s
+/// 360px × 4-line box without ever clipping to "…").
+pub(crate) const BUBBLE_MAX_CHARS: usize = 74;
+
+/// Queued speech-bubble chunk waiting for the current speaker's bubble to finish reading time.
+#[derive(Clone, Debug)]
+struct SpeechChunk {
+    ped: ScriptHandle,
+    name: String,
+    text: String,
+    prio: Priority,
+    mode: Mode,
+    also_subtitle: bool,
+}
+
+/// Runtime speech state (cooldowns, coordinated multi-chunk bubble sequencer, and fight tracking).
 #[derive(Default)]
 pub(crate) struct Talk {
     last_callout_ms: u64,
@@ -54,6 +69,10 @@ pub(crate) struct Talk {
     ride_last_ms: u64,
     ride_queue: Vec<(u64, String, Priority)>,
     ride_told: Vec<u16>,
+    /// v0.5.7: coordinated multi-chunk speech-bubble queue so long lines split cleanly across
+    /// sequential bubbles and other NPCs never talk over or get ahead of the current speaker!
+    seq_queue: Vec<SpeechChunk>,
+    seq_busy_until_ms: u64,
     /// v0.3.12: the boss asked the driver to talk (the next chat comes now).
     pub(crate) chat_now: bool,
     /// v0.3.15: the boss's ask got a line out (the ride counts it as one of its asks). An ask
@@ -65,6 +84,82 @@ pub(crate) struct Talk {
     /// Lines sent (for the debug check).
     pub(crate) sent: u32,
     pub(crate) refused: u32,
+}
+
+/// v0.5.7: splits a long line into readable bubble-sized chunks (`<= max_chars` each) at clean
+/// sentence, clause, or word boundaries — never dropping text and never triggering "…" cutoff!
+pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || max_chars == 0 {
+        return Vec::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return alloc::vec![String::from(trimmed)];
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = trimmed;
+    while !rest.is_empty() {
+        let count = rest.chars().count();
+        if count <= max_chars {
+            out.push(String::from(rest));
+            break;
+        }
+        // Byte index of the `max_chars`-th character boundary.
+        let limit_byte = rest
+            .char_indices()
+            .nth(max_chars)
+            .map_or(rest.len(), |(i, _)| i);
+        let window = &rest[..limit_byte];
+        let min_split = limit_byte / 3;
+
+        // 1. Prefer sentence boundary (". ", "! ", "? ") in the latter two-thirds of the window.
+        let mut split_at: Option<usize> = None;
+        for sep in [". ", "! ", "? "] {
+            if let Some(pos) = window.rfind(sep) {
+                let end = pos + 1; // keep punctuation on chunk 1
+                if end >= min_split {
+                    split_at = Some(split_at.map_or(end, |prev| prev.max(end)));
+                }
+            }
+        }
+        // 2. Next prefer clause boundary (", ", "; ", ": ", " — ", " - ").
+        if split_at.is_none() {
+            for sep in [" — ", " - ", "; ", ": ", ", "] {
+                if let Some(pos) = window.rfind(sep) {
+                    let end = if sep.starts_with(' ') { pos } else { pos + 1 };
+                    if end >= min_split {
+                        split_at = Some(split_at.map_or(end, |prev| prev.max(end)));
+                    }
+                }
+            }
+        }
+        // 3. Otherwise split at the last word boundary (space).
+        if split_at.is_none() {
+            if let Some(pos) = window.rfind(' ') {
+                if pos > 0 {
+                    split_at = Some(pos);
+                }
+            }
+        }
+        let cut = split_at.unwrap_or(limit_byte);
+        let head = rest[..cut].trim().trim_end_matches("—").trim_end_matches('-').trim();
+        if !head.is_empty() {
+            out.push(String::from(head));
+        }
+        rest = rest[cut..].trim_start_matches(|c: char| c.is_whitespace() || c == '—' || c == '-').trim_start();
+    }
+    out
+}
+
+/// v0.5.7: comfortable reading duration for one speech bubble chunk (ms).
+pub(crate) fn chunk_read_ms(chunk: &str) -> u64 {
+    let chars = chunk.chars().count() as u64;
+    (chars * 55).clamp(3_000, 6_200)
+}
+
+/// Whether the coordinated speech-bubble sequencer is currently holding the floor for a speaker.
+pub(crate) fn is_speaking(talk: &Talk, now: u64) -> bool {
+    !talk.seq_queue.is_empty() || now < talk.seq_busy_until_ms
 }
 
 impl Talk {
@@ -181,10 +276,14 @@ pub(crate) fn define(g: &Game<'_>, colour: u8) {
     speech::define_style(g, STYLE, Style::new(tag_colour(colour)).icon('★'));
 }
 
-/// Says `text` as crew member `name` (the shared queue decides when). Ok when the line went out.
-pub(crate) fn say(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, text: &str, prio: Priority, mode: Mode) -> bool {
+/// Emits one already-sized speech chunk immediately to `viper::speech` (and optional subtitle).
+fn say_raw(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, text: &str, prio: Priority, mode: Mode, also_subtitle: bool) -> bool {
+    if also_subtitle {
+        let ms = chunk_read_ms(text) as u32;
+        let _ = g.subtitle(&format!("{name}: {text}"), ms);
+    }
     if !on {
-        return false;
+        return also_subtitle;
     }
     let opts = SayOpts::new().style(STYLE).name(name).priority(prio).mode(mode);
     match speech::say(g, ped, text, opts) {
@@ -199,6 +298,90 @@ pub(crate) fn say(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: 
             false
         }
     }
+}
+
+/// v0.5.7: queues a line through the coordinated multi-chunk speech sequencer.
+/// Long lines (`> BUBBLE_MAX_CHARS`) are split cleanly into sequential readable bubbles, and if
+/// another NPC is still delivering a multi-chunk line, this speaker waits cleanly behind them so
+/// NPCs never talk over or get ahead of each other!
+pub(crate) fn say_coordinated(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    ped: &Ped<'_>,
+    name: &str,
+    text: &str,
+    prio: Priority,
+    mode: Mode,
+    also_subtitle: bool,
+) -> bool {
+    let chunks = split_speech_chunks(text, BUBBLE_MAX_CHARS);
+    if chunks.is_empty() {
+        return false;
+    }
+    let now = g.now_ms();
+    let handle = ped.handle().unwrap_or(ScriptHandle::NONE);
+    let busy = is_speaking(talk, now);
+
+    if !busy {
+        let first = &chunks[0];
+        let ok = say_raw(g, talk, on, ped, name, first, prio, mode, also_subtitle);
+        let dur = chunk_read_ms(first) + 400;
+        talk.seq_busy_until_ms = now + dur;
+        for chunk in chunks.into_iter().skip(1) {
+            talk.seq_queue.push(SpeechChunk {
+                ped: handle,
+                name: String::from(name),
+                text: chunk,
+                prio,
+                mode,
+                also_subtitle,
+            });
+        }
+        return ok;
+    }
+
+    // Hold behind the active speaker so nobody gets ahead of a multi-chunk line!
+    if talk.seq_queue.len() < 24 {
+        for chunk in chunks {
+            talk.seq_queue.push(SpeechChunk {
+                ped: handle,
+                name: String::from(name),
+                text: chunk,
+                prio,
+                mode,
+                also_subtitle,
+            });
+        }
+    }
+    true
+}
+
+/// v0.5.7: advances the coordinated multi-chunk speech-bubble queue (called at 4 Hz from `lib.rs`).
+pub(crate) fn tick_speech_queue(g: &Game<'_>, talk: &mut Talk, on: bool, now: u64) {
+    if talk.seq_queue.is_empty() || now < talk.seq_busy_until_ms {
+        return;
+    }
+    let next = talk.seq_queue.remove(0);
+    let dur = chunk_read_ms(&next.text) + 400;
+    talk.seq_busy_until_ms = now + dur;
+    if let Some(p) = g.ped_from_handle(next.ped) {
+        let _ = say_raw(g, talk, on, &p, &next.name, &next.text, next.prio, next.mode, next.also_subtitle);
+    } else if next.also_subtitle {
+        let _ = g.subtitle(&format!("{}: {}", next.name, next.text), chunk_read_ms(&next.text) as u32);
+    }
+}
+
+/// Says `text` as crew member `name` (splitting long lines cleanly into coordinated sequential
+/// bubbles whenever `text` exceeds `BUBBLE_MAX_CHARS`).
+pub(crate) fn say(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, text: &str, prio: Priority, mode: Mode) -> bool {
+    if !on {
+        return false;
+    }
+    if text.chars().count() > BUBBLE_MAX_CHARS || is_speaking(talk, g.now_ms()) {
+        return say_coordinated(g, talk, on, ped, name, text, prio, mode, false);
+    }
+    say_raw(g, talk, on, ped, name, text, prio, mode, false)
 }
 
 fn say_handle(g: &Game<'_>, talk: &mut Talk, on: bool, h: Option<ScriptHandle>, name: &str, text: &str, prio: Priority) -> bool {
@@ -869,5 +1052,41 @@ mod tests {
         assert_eq!(tag_colour(1), 0xC8101E);
         // Black would vanish on the dark box: lifted to grey.
         assert_eq!(tag_colour(9), 0xB8B8C0);
+    }
+
+    #[test]
+    fn multi_chunk_speech_splits_cleanly_without_cutoff_and_coordinates_timing() {
+        // Short line fits in 1 chunk untouched.
+        let short = split_speech_chunks("Pulled up for you, boss.", BUBBLE_MAX_CHARS);
+        assert_eq!(short, vec!["Pulled up for you, boss."]);
+
+        // Long briefing line (> 74 chars) splits cleanly into <= 74-char chunks at sentence/clause
+        // boundaries without dropping words!
+        let long = "Second, drill six veterans into an Elite CQB squad ($150K), and third, bribe Harbor Patrol ($120K) to blind their transponder.";
+        let chunks = split_speech_chunks(long, BUBBLE_MAX_CHARS);
+        assert!(chunks.len() >= 2, "expected >= 2 chunks, got {chunks:?}");
+        for c in &chunks {
+            assert!(!c.is_empty());
+            assert!(
+                c.chars().count() <= BUBBLE_MAX_CHARS,
+                "chunk too long ({} > {BUBBLE_MAX_CHARS}): {c:?}",
+                c.chars().count()
+            );
+        }
+        let rejoined = chunks.join(" ");
+        assert!(rejoined.contains("Elite CQB squad"));
+        assert!(rejoined.contains("Harbor Patrol"));
+        assert!(rejoined.contains("transponder."));
+
+        // Reading durations stay in comfortable 3.0–6.2 s range.
+        assert_eq!(chunk_read_ms("Short line."), 3_000);
+        assert!(chunk_read_ms(&chunks[0]) >= 3_000 && chunk_read_ms(&chunks[0]) <= 6_200);
+
+        // Sequencer coordination: `is_speaking` holds true while queue non-empty or before busy_until.
+        let mut t = Talk::default();
+        assert!(!is_speaking(&t, 1_000));
+        t.seq_busy_until_ms = 5_000;
+        assert!(is_speaking(&t, 4_999));
+        assert!(!is_speaking(&t, 5_000));
     }
 }

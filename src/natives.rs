@@ -46,6 +46,8 @@ const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
 const SET_ENTITY_COLLISION: u64 = 0xF6BA_C473_0990_7DF6;
 /// (vehicle, int lock_state): 1 = unlocked, 2 = locked (prevents native driver/pilot carjacking!).
 const SET_VEHICLE_DOORS_LOCKED: u64 = 0xF8A2_AA26_6908_7595;
+/// (ped, bool, -, bool immediately, bool secondary, bool).
+const CLEAR_PED_TASKS_EX: u64 = 0x73B0_8EDD_443F_0130;
 /// () -> bool.
 const IS_SCREEN_FADED_OUT: u64 = 0x20D0_07B8_0AB8_D37F;
 /// The game's screen fade is a timed preset system with no script command found for it yet
@@ -246,6 +248,20 @@ pub(crate) fn stop_calm(g: &Game<'_>, p: &Ped<'_>) {
     let mut a = Args::new();
     a.handle(h).bool(false);
     let _ = call(g, SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &a, 0);
+}
+
+/// v0.5.7: cancels a seated driver/pilot's active script task WITHOUT ejecting them from their
+/// vehicle! (`Ped::clear_tasks()` passes `immediately = true`, which invokes
+/// `CLEAR_PED_TASKS_IMMEDIATELY` and ejects seated peds out of their vehicles.)
+pub(crate) fn clear_tasks_in_seat(g: &Game<'_>, p: &Ped<'_>) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(p.handle().ok()?)
+        .bool(false)
+        .u64(0)
+        .bool(false)
+        .bool(false)
+        .bool(false);
+    call(g, CLEAR_PED_TASKS_EX, &a, 0).map(|_| ())
 }
 
 /// A careful, skilled driver.

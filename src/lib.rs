@@ -2218,6 +2218,8 @@ struct ModState {
     /// v0.5.6: currently door-locked occupied syndicate ride (prevents GTA VI native carjacking
     /// between mod ticks; unlocked immediately upon boarding, taking wheel, or walking away).
     locked_ride: Option<ScriptHandle>,
+    /// v0.5.7: counter of ticks `INPUT_ENTER` was blocked beside an occupied ride (headless diag).
+    enter_blocked_ticks: u32,
 }
 
 impl Default for ModState {
@@ -2324,6 +2326,7 @@ impl Default for ModState {
             pending_board: None,
             meeting_hint_ms: 0,
             locked_ride: None,
+            enter_blocked_ticks: 0,
         }
     }
 }
@@ -6543,6 +6546,110 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 }
                 Ok(())
             }
+            (Some("prep_seasparrow_foot"), which, _) => {
+                // v0.5.7 real-gamepad headless test setup: puts piloted Sea Sparrow (or 2-seat car)
+                // cleanly on flat ground 3.5 m beside player, re-seating pilot/driver after settle
+                // — does NOT call board_as_passenger! Real gamepad BTN_Y must trigger boarding!
+                let want_car = which == Some("car");
+                let info = state.borrow().deliveries.iter().rev().find_map(|d| {
+                    let ok = if want_car {
+                        GARAGE[d.item].class == empire::VehicleClass::Car
+                    } else {
+                        empire::is_sea_heli_item(d.item)
+                    };
+                    if ok {
+                        Some((d.vehicle?, d.driver?, d.dest, GARAGE[d.item].label))
+                    } else {
+                        None
+                    }
+                });
+                if let (Some((vh, dh, spot, lbl)), Ok(me)) = (info, g.player()) {
+                    if let (Some(v), Some(drv)) = (g.vehicle_from_handle(vh), g.ped_from_handle(dh)) {
+                        let mp = me.position().unwrap_or(spot);
+                        let _ = natives::clear_tasks_in_seat(g, &drv);
+                        let _ = me.clear_tasks();
+                        let _ = v.repair();
+                        let _ = v.set_invincible(true);
+                        let at = if want_car {
+                            v.position().unwrap_or(mp + Vec3::new(3.5, 0.0, 0.0))
+                        } else {
+                            Vec3::new(spot.x, spot.y, spot.z + 0.8)
+                        };
+                        if !want_car {
+                            let _ = v.set_position(at);
+                        }
+                        let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                        let _ = v.set_engine_on(true, true, false);
+                        if drv.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
+                            let _ = drv.put_in_vehicle(&v, Seat::Driver);
+                        }
+                        let _ = me.set_position(Vec3::new(at.x - 3.5, at.y, at.z + 0.2));
+                        {
+                            let mut st = state.borrow_mut();
+                            st.enter_blocked_ticks = 0;
+                            st.boss_in_car_ms = 0;
+                            if let Some(d) = st.deliveries.iter_mut().find(|d| d.vehicle == Some(vh)) {
+                                d.stage = empire::DeliveryStage::Waiting;
+                            }
+                        }
+                        let occ: Vec<(Seat, usize)> = v
+                            .occupants()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(s, p)| (s, p.address()))
+                            .collect();
+                        let p0_free = v.is_seat_free(Seat::Passenger(0)).ok();
+                        let n_seats = empire::rideable_seats(&v);
+                        let dist = v.position().ok().zip(me.position().ok()).map(|(a, b)| a.distance(b));
+                        let spd = v.speed().ok();
+                        viper::log!(
+                            "crime-syndicate: prep_seasparrow_foot ({lbl}) at ({:.0},{:.0},{:.1}) dist={dist:?} spd={spd:?} n_seats={n_seats} p0_free={p0_free:?} occ={occ:?}",
+                            at.x, at.y, at.z
+                        );
+                    }
+                }
+                Ok(())
+            }
+            (Some("check_seasparrow_seats"), which, _) => {
+                let want_car = which == Some("car");
+                let (vh, dh, blocked, stage) = {
+                    let st = state.borrow();
+                    let found = st.deliveries.iter().rev().find_map(|d| {
+                        let ok = if want_car {
+                            GARAGE[d.item].class == empire::VehicleClass::Car
+                        } else {
+                            empire::is_sea_heli_item(d.item)
+                        };
+                        if ok {
+                            Some((d.vehicle?, d.driver?, d.stage))
+                        } else {
+                            None
+                        }
+                    });
+                    (found.map(|x| x.0), found.map(|x| x.1), st.enter_blocked_ticks, found.map(|x| x.2))
+                };
+                if let (Some(vh), Some(dh), Ok(me)) = (vh, dh, g.player()) {
+                    if let (Some(v), Some(drv)) = (g.vehicle_from_handle(vh), g.ped_from_handle(dh)) {
+                        let occ: Vec<(Seat, usize)> = v
+                            .occupants()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(s, p)| (s, p.address()))
+                            .collect();
+                        let me_seat = occ.iter().find(|(_, a)| *a == me.address()).map(|(s, _)| *s);
+                        let pilot_seat = occ.iter().find(|(_, a)| *a == drv.address()).map(|(s, _)| *s);
+                        let p0_free = v.is_seat_free(Seat::Passenger(0)).ok();
+                        let n_seats = empire::rideable_seats(&v);
+                        let dist = v.position().ok().zip(me.position().ok()).map(|(a, b)| a.distance(b));
+                        let spd = v.speed().ok();
+                        let alive = is_ped_living(&drv);
+                        viper::log!(
+                            "crime-syndicate: check_seasparrow_seats car={want_car} stage={stage:?} me_seat={me_seat:?} pilot_seat={pilot_seat:?} drv_alive={alive} dist={dist:?} spd={spd:?} n_seats={n_seats} p0_free={p0_free:?} enter_blocked_ticks={blocked} occ={occ:?}"
+                        );
+                    }
+                }
+                Ok(())
+            }
             (Some("test_2seat_board"), which, _) => {
                 // v0.5.3 headless proof: move player beside the driver's door of an active 2-seat
                 // delivery (sports car or Sea Sparrow), verify INPUT_ENTER lockout + passenger
@@ -7324,6 +7431,15 @@ fn register(m: &mut Mod) {
             let prompt_st = Rc::clone(&st);
             g.every(250, move |g| {
                 favours::tick_prompts(g, &prompt_st);
+                let now = g.now_ms();
+                // v0.5.7: advance coordinated multi-chunk speech-bubble queue.
+                {
+                    let mut st_mut = prompt_st.borrow_mut();
+                    let on = st_mut.speech;
+                    let mut talk = core::mem::take(&mut st_mut.talk);
+                    talk::tick_speech_queue(g, &mut talk, on, now);
+                    st_mut.talk = talk;
+                }
                 // v0.3.12: crew who turned on the boss stand down within a quarter second.
                 keep_crew_loyal(g, &prompt_st.borrow());
                 Ok(viper::Flow::Continue)
