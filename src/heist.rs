@@ -525,6 +525,7 @@ pub(crate) struct MeetingRuntime {
     pub(crate) beat: u8,
     pub(crate) beat_introduced: bool,
     pub(crate) partner_waited_ms: u64,
+    pub(crate) wrong_way: empire::WrongWayWatch,
 }
 
 pub(crate) struct DialogueChoice {
@@ -937,6 +938,7 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
         beat: 0,
         beat_introduced: false,
         partner_waited_ms: 0,
+        wrong_way: empire::WrongWayWatch::default(),
     });
     let crew_total = mgr_count + 1;
     st.push_log(format!("[HIGH-RISK] Called Manager Luxury SUV ({label}, {crew_total} crew) for {}", op.label()));
@@ -1173,9 +1175,10 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                     );
                     if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
                         let dest = natives::road_node_near(g, me_pos).map_or(me_pos, |(p, _)| p);
-                        m.dest = dest;
-                        let _ = natives::drive_on_roads(g, &drv, &v, dest, 17.0, 8.0);
+                        m.dest = me_pos;
+                        let _ = natives::drive_on_roads_flags(g, &drv, &v, dest, 17.0, 8.0, natives::ROAD_DRIVING_PICKUP);
                         m.last_order_ms = now;
+                        m.wrong_way.reset();
                     }
                     m.stage = MeetingStage::Approaching;
                     m.stage_ms = now;
@@ -1199,19 +1202,65 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
             } else if live == empire::LivePickupAction::StopHere || now.saturating_sub(m.stage_ms) > 45_000 {
                 if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
                     let _ = drv.clear_tasks();
-                    let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                    let _ = drv.stand_still(None);
+                }
+                if let Ok(vel) = v.velocity() {
+                    if let Some(next) = empire::damp_braking_velocity(vel) {
+                        let _ = v.set_velocity(next);
+                    }
                 }
                 m.stage = MeetingStage::WaitingForBoss;
                 m.stage_ms = now;
                 let _ = g.notify("Your managers pulled up in the Luxury SUV. Climb in the back for the briefing.");
-            } else if (live == empire::LivePickupAction::Retarget && now.saturating_sub(m.last_order_ms) >= 2_000)
-                || now.saturating_sub(m.last_order_ms) >= 4_500
-            {
+            } else {
+                // v0.5.2: wrong-way watchdog — never let the Manager SUV drive away from the player!
                 if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
-                    let dest = natives::road_node_near(g, me_pos).map_or(me_pos, |(p, _)| p);
-                    m.dest = me_pos;
-                    let _ = natives::drive_on_roads(g, &drv, &v, dest, 17.0, 8.0);
-                    m.last_order_ms = now;
+                    match m.wrong_way.step(vp, me_pos, now) {
+                        empire::WrongWayAction::DirectOverride => {
+                            viper::log!(
+                                "crime-syndicate: manager SUV wrong-way/stall override at {:.0} m -> direct drive to player",
+                                vp.distance(me_pos)
+                            );
+                            m.dest = me_pos;
+                            m.last_order_ms = now;
+                            let _ = drv.drive_to(&v, me_pos, 16.0, DrivingStyle(natives::ROAD_DRIVING_DIRECT), 6.0);
+                        }
+                        empire::WrongWayAction::RepositionAhead => {
+                            let seat_order = meeting_manager_seats(m.manager_target_count <= 1);
+                            let extra: Vec<(Seat, ScriptHandle)> = m
+                                .managers
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, (_, h))| seat_order.get(i).map(|&si| (Seat::Passenger(si), *h)))
+                                .collect();
+                            if let Some(at) = empire::reposition_pickup_ahead(g, &v, &drv, &extra, me_pos, m.started_ms ^ now) {
+                                viper::log!(
+                                    "crime-syndicate: manager SUV drove away -> repositioned {:.0} m ahead facing player",
+                                    at.distance(me_pos)
+                                );
+                                m.dest = me_pos;
+                                m.last_order_ms = now;
+                            }
+                        }
+                        empire::WrongWayAction::Ok => {
+                            if (live == empire::LivePickupAction::Retarget && now.saturating_sub(m.last_order_ms) >= 2_000)
+                                || now.saturating_sub(m.last_order_ms) >= 4_500
+                            {
+                                let dest = natives::road_node_near(g, me_pos).map_or(me_pos, |(p, _)| p);
+                                m.dest = me_pos;
+                                let _ = natives::drive_on_roads_flags(
+                                    g,
+                                    &drv,
+                                    &v,
+                                    dest,
+                                    17.0,
+                                    8.0,
+                                    natives::ROAD_DRIVING_PICKUP,
+                                );
+                                m.last_order_ms = now;
+                            }
+                        }
+                    }
                 }
             }
         }

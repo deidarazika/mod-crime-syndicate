@@ -59,6 +59,13 @@ pub(crate) const ROAD_DRIVING: u32 = 0x0010_4083 | 0x8 | 0x20 | 0x8_0000;
 /// consecutive checks: steers around vehicles (0x4 | 0x8 | 0x20 | 0x80000) without stalling on a
 /// frozen light/phantom blocker (drops 0x80).
 pub(crate) const ROAD_DRIVING_UNSTUCK: u32 = (ROAD_DRIVING & !0x80) | 0x4;
+/// v0.5.2: pickup driving flags for called-in cars & Manager SUV — stops for traffic/peds/objects,
+/// changes lanes, takes shortest path (`0x40000`), and allows going wrong way (`0x200`) / turning
+/// around instead of driving 500 m in the opposite direction down a one-way avenue.
+pub(crate) const ROAD_DRIVING_PICKUP: u32 = (ROAD_DRIVING & !0x80) | 0x4 | 0x200 | 0x4_0000;
+/// v0.5.2: direct off-road/short-cut recovery flags used by the wrong-way watchdog when a pickup
+/// driver is still moving away from the player.
+pub(crate) const ROAD_DRIVING_DIRECT: u32 = 0x0000_002F | 0x200 | 0x40_0000;
 /// v0.3.15: a boat keeps 0.3.14's flags and swerves around other vehicles (0x4).
 pub(crate) const BOAT_DRIVING: u32 = 0x0010_4083 | 0x4;
 /// The boat mission "go to the coordinate".

@@ -2208,6 +2208,10 @@ struct ModState {
     phone_ui_default: bool,
     /// v0.5.0: prevents bogus 1–2 star theft wanted level when boarding your own plane/Lazer/vehicle.
     theft_guard: empire::OwnedVehicleTheftGuard,
+    /// v0.5.2: in-flight passenger boarding safety net `(veh, target_seat, started_ms)`.
+    pending_board: Option<(ScriptHandle, Seat, u64)>,
+    /// v0.5.2: throttle timestamp for Manager SUV back-seat boarding prompt.
+    meeting_hint_ms: u64,
 }
 
 impl Default for ModState {
@@ -2309,6 +2313,8 @@ impl Default for ModState {
             debug_free_calls: false,
             phone_ui_default: true,
             theft_guard: empire::OwnedVehicleTheftGuard::default(),
+            pending_board: None,
+            meeting_hint_ms: 0,
         }
     }
 }
@@ -6491,6 +6497,43 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 let op = if which == Some("jet") { heist::HighRiskOp::MilitaryJet } else { heist::HighRiskOp::Yacht };
                 heist::start_manager_meeting(g, state, op)
             }
+            (Some("test_suv_board"), _, _) => {
+                // v0.5.2 headless proof: move player right beside the Manager SUV's driver door,
+                // verify INPUT_ENTER lockout + passenger boarding seats player in Seat::Passenger(2)
+                // without displacing driver (-1) or managers (0, 1)!
+                let vh = state.borrow().meeting.as_ref().and_then(|m| m.vehicle);
+                if let (Some(vh), Ok(me)) = (vh, g.player()) {
+                    if let Some(v) = g.vehicle_from_handle(vh) {
+                        if let Ok(vp) = v.position() {
+                            let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                            let _ = me.set_position(vp + Vec3::new(-1.8, 0.0, 0.2));
+                        }
+                        if let Some(mt) = state.borrow_mut().meeting.as_mut() {
+                            mt.stage = heist::MeetingStage::WaitingForBoss;
+                        }
+                        let before_occ: Vec<(Seat, usize)> = v
+                            .occupants()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(s, p)| (s, p.address()))
+                            .collect();
+                        board_as_passenger(g, state, vh);
+                        let after_occ: Vec<(Seat, usize)> = v
+                            .occupants()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(s, p)| (s, p.address()))
+                            .collect();
+                        let me_addr = me.address();
+                        let me_seat = after_occ.iter().find(|(_, a)| *a == me_addr).map(|(s, _)| *s);
+                        viper::log!(
+                            "crime-syndicate: test_suv_board me={:#x} me_seat={me_seat:?} before={before_occ:?} after={after_occ:?}",
+                            me_addr
+                        );
+                    }
+                }
+                Ok(())
+            }
             (Some("heist_reply"), Some(idx_s), _) => {
                 let idx = idx_s.parse::<usize>().unwrap_or(0);
                 heist::choose_briefing_option(g, state, idx).map(|_| ())
@@ -7205,13 +7248,20 @@ fn register(m: &mut Mod) {
             ensure_launcher_keybindings_seeded();
             load_store(g, &st);
             talk::define(g, st.borrow().colour);
+            // v0.5.2: per-frame INPUT_ENTER lockout beside occupied syndicate vehicles so GTA VI's
+            // native carjacking CTaskEnterVehicle NEVER even starts!
+            let enter_st = Rc::clone(&st);
+            g.every(0, move |g| {
+                poll_boat_boarding(g, &enter_st);
+                Ok(viper::Flow::Continue)
+            });
             let board_st = Rc::clone(&st);
             g.every(100, move |g| {
-                poll_boat_boarding(g, &board_st);
                 guard_partner(g, &board_st);
                 let mut st_ref = board_st.borrow_mut();
                 update_heli_passenger_cam(g, &st_ref);
                 empire::tick_heli_landing_stabilizer(g, &st_ref);
+                empire::tick_pickup_braking(g, &st_ref);
                 empire::tick_owned_vehicle_theft_guard(g, &mut st_ref);
                 Ok(viper::Flow::Continue)
             });

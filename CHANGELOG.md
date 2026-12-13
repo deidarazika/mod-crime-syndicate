@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.5.2
+
+Ideas & playtesting: deidara zika.
+
+- **3D Phone UI Direct Close (`Circle / B / Backspace / Escape`)**:
+  - Updated to latest VIper framework (`1113d59b`) so pressing Circle / B / Backspace / Escape /
+    Right-Click directly closes the 3D `SYNDICATE OS` phone straight back to gameplay on the first
+    tap without needing to switch to the stock phone first.
+- **3D Phone UI Full Tab Scrolling & Bigger Readable Fonts**:
+  - Fixed D-Pad Down getting trapped on the bottom tab bar instead of scrolling down through tall
+    tabs like **Garage** (added `tabindex="-1"` to bottom tab buttons so spatial D-Pad navigation
+    stays inside the active tab, plus explicit scroll-into-view math so you can scroll smoothly to
+    the very last vehicle/item in every tab).
+  - Eliminated 500 ms state-push DOM churn by skipping unchanged state payloads on both Rust and JS
+    sides and preserving focus + scroll position whenever live state updates arrive.
+  - Increased font sizes ~25-35% across `SYNDICATE OS` (`18.5-19px` buttons, `14.5-16px` labels &
+    badges, higher-contrast muted text) for crisp in-hand 3D readability.
+- **Manager SUV & Called-In Cars Never Drive Away Or Pass Straight By**:
+  - `car_start` now prefers road nodes whose lane already faces toward the player (or aligns the
+    spawned vehicle facing toward the player, never away down a one-way avenue).
+  - Pickup driving now uses shortest-path / wrong-way-allowed flags (`ROAD_DRIVING_PICKUP`) so
+    drivers turn directly toward you instead of looping 500 m around a block.
+  - Added a live **wrong-way & stall watchdog** on both the Manager Luxury SUV and called-in cars:
+    drifting `> 12 m` farther away or stalling `> 5 s` immediately switches to direct drive toward
+    your live position (and if it somehow wandered `> 140 m` off, cleanly repositions `~45 m` ahead
+    facing you).
+  - Added **10 Hz deterministic active braking** as soon as an approaching car or Manager SUV comes
+    within `<= 22 m` of your live position: immediately clears the drive task and smoothly damps
+    speed to `0` over ~0.5 s so the driver pulls to a dead stop right beside you instead of rolling
+    past.
+- **Per-Frame `INPUT_ENTER` Lockout for Manager SUV & Occupied Syndicate Vehicles**:
+  - Whenever you stand on foot beside the Manager Luxury SUV or any occupied syndicate ride with a
+    free passenger seat, `INPUT_ENTER` is disabled on every frame so GTA VI's native carjacking
+    animation never even starts — pressing `Triangle / Y / F` boards straight into the open rear
+    cabin seat (`Seat::Passenger(2)` on the Manager SUV, `Seat::Passenger(0)` on 2-seaters) with
+    zero driver/manager shoving, reliably starting the Heist Briefing every time.
+
 ## v0.5.1
 
 Ideas & playtesting: deidara zika.

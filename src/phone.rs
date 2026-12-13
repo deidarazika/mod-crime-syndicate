@@ -577,6 +577,8 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
 pub(crate) struct SyndicatePhone {
     state: Rc<RefCell<ModState>>,
     last_push_ms: u64,
+    /// v0.5.2: avoids re-sending identical JSON every 500 ms so DOM/scroll never churns while idle.
+    last_sent_json: String,
     /// Ensures the persisted `phone_ui_default = false` preference hands off to Stock GTA Phone on
     /// first open without blocking the player from switching back to SYNDICATE OS with `Y / Tab`!
     synced_default_pref: bool,
@@ -587,11 +589,12 @@ impl SyndicatePhone {
         Self {
             state,
             last_push_ms: 0,
+            last_sent_json: String::new(),
             synced_default_pref: false,
         }
     }
 
-    fn push_state(&mut self, g: &Game<'_>, phone: &mut PhoneSession) {
+    fn push_state(&mut self, g: &Game<'_>, phone: &mut PhoneSession, force: bool) {
         self.last_push_ms = g.now_ms();
         {
             let mut st = self.state.borrow_mut();
@@ -599,7 +602,11 @@ impl SyndicatePhone {
             st.resolved_style = prompt_style(g);
         }
         let json = build_phone_state_json(&self.state.borrow());
+        if !force && json == self.last_sent_json {
+            return;
+        }
         phone.send_json(&json);
+        self.last_sent_json = json;
     }
 }
 
@@ -622,7 +629,7 @@ impl PhoneApp for SyndicatePhone {
             }
         }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
-        self.push_state(g, phone);
+        self.push_state(g, phone, true);
         Ok(())
     }
 
@@ -880,14 +887,14 @@ impl PhoneApp for SyndicatePhone {
             }
             PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
         };
-        self.push_state(g, phone);
+        self.push_state(g, phone, true);
         res
     }
 
     fn on_tick(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
         let now = g.now_ms();
         if now.saturating_sub(self.last_push_ms) >= MENU_REFRESH_MS {
-            self.push_state(g, phone);
+            self.push_state(g, phone, false);
         }
         Ok(())
     }
@@ -1012,6 +1019,7 @@ mod tests {
             beat: 1,
             beat_introduced: true,
             partner_waited_ms: 0,
+            wrong_way: empire::WrongWayWatch::default(),
         });
         for i in 1..=96u32 {
             st.soldiers.push(Soldier {
@@ -1092,5 +1100,10 @@ mod tests {
         assert!(PHONE_UI_HTML.contains("window.viper.oninput"));
         assert!(PHONE_UI_HTML.contains("window.viper.onmessage"));
         assert!(PHONE_UI_HTML.contains("viper-focus"));
+        // v0.5.2: bottom tab buttons stay out of spatial D-Pad Up/Down so tall tabs (Garage) scroll
+        // cleanly to the very last item, and fonts are scaled up for crisp 512x1024 legibility.
+        assert!(PHONE_UI_HTML.contains("class=\"tab\" tabindex=\"-1\" data-tab=\"garage\""));
+        assert!(PHONE_UI_HTML.contains("ensureVisibleInView"));
+        assert!(PHONE_UI_HTML.contains("font-size: 18.5px"));
     }
 }
