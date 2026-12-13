@@ -425,6 +425,11 @@ pub(crate) struct Delivery {
     pub(crate) bail_ms: u64,
     /// v0.3.15: whoever rides along gets out on landing (the bail-out's drop-off).
     pub(crate) drop_off: bool,
+    /// v0.3.17: who followed the boss out with a parachute (`Bail::Follow`), who already had
+    /// `FORCE_PED_TO_OPEN_PARACHUTE` called (and when), and when their fall was last logged.
+    pub(crate) jumpers: Vec<ScriptHandle>,
+    pub(crate) opened: Vec<(ScriptHandle, u64)>,
+    pub(crate) jump_log_ms: u64,
 }
 
 /// v0.3.15: the helicopter bail-out when the waypoint has no safe landing spot.
@@ -435,8 +440,11 @@ pub(crate) enum Bail {
     Climbing,
     /// High enough: the boss has a parachute, the pilot said to jump.
     Jump,
-    /// The boss jumped with Lucia or crew still aboard: the pilot holds up high and sets them down
-    /// near the boss once the boss is on the ground (the game has no parachute for them).
+    /// v0.3.17: the boss jumped: everyone aboard wearing a pack follows them out (the game's own
+    /// exit task: out of a helicopter in flight it is the game's skydive and parachute).
+    Follow,
+    /// The boss jumped with Lucia or crew still aboard and no pack on them: the pilot holds up
+    /// high and sets them down near the boss once the boss is on the ground.
     Regroup,
 }
 
@@ -480,6 +488,9 @@ impl Delivery {
             bail: Bail::None,
             bail_ms: 0,
             drop_off: false,
+            jumpers: Vec::new(),
+            opened: Vec::new(),
+            jump_log_ms: 0,
         }
     }
 }
@@ -1006,9 +1017,16 @@ fn heli_bail_step(
                 d.bail_ms = now;
                 // Hold here.
                 natives::heli_fly(g, drv, v, vp, 5.0);
-                // Everyone aboard but the pilot (the boss among them).
+                // v0.3.17: the boss first, through the game's own give (it also gives one to the
+                // boss's group: Lucia), then everyone else aboard but the pilot (the crew).
                 let mut given = 0;
-                for (_, p) in v.occupants().unwrap_or_default().into_iter().filter(|(s, _)| *s != Seat::Driver) {
+                if let Ok(me) = g.player() {
+                    if give_parachute(&me) {
+                        given += 1;
+                    }
+                }
+                let me_addr = g.player().ok().map(|m| m.address());
+                for (_, p) in v.occupants().unwrap_or_default().into_iter().filter(|(s, p)| *s != Seat::Driver && Some(p.address()) != me_addr) {
                     if give_parachute(&p) {
                         given += 1;
                     }
@@ -1034,12 +1052,16 @@ fn heli_bail_step(
                 let _ = g.help_text(&format!("Hold {} to jump", crate::enter_button(g)), 6_000);
             }
         }
-        Bail::None | Bail::Regroup => {}
+        Bail::None | Bail::Follow | Bail::Regroup => {}
     }
 }
 
-/// v0.3.15: gives `p` a parachute (the game's own item; the skydive at a jump uses it).
+/// v0.3.17: gives `p` a parachute with its pack through the game's own give (`chute`); the bare
+/// item (0.3.15) only on a game build where that isn't found (enough for the player, not an NPC).
 fn give_parachute(p: &Ped<'_>) -> bool {
+    if crate::chute::give(p) {
+        return true;
+    }
     let item = viper::items::Item::from_hash(PARACHUTE_ITEM);
     if p.item_count(item).unwrap_or(0) > 0 {
         return true;
@@ -1058,6 +1080,114 @@ fn riders_aboard(v: &Vehicle<'_>) -> usize {
     v.occupants().unwrap_or_default().into_iter().filter(|(seat, _)| *seat != Seat::Driver).count()
 }
 
+/// v0.3.17: how long riders wearing a pack get to follow the boss out, and to deploy their canopy.
+const FOLLOW_OUT_MS: u64 = 12_000;
+const FOLLOW_OPEN_DELAY_MS: u64 = 1_500;
+const FOLLOW_DEPLOY_MS: u64 = 18_000;
+/// `TASK_LEAVE_VEHICLE` flag `0x10`: don't wait for the vehicle to stop/land (skips
+/// `TaskExitVehicle` state 6 so riders actually step out of a hovering helicopter).
+const LEAVE_BAIL_FLAGS: u32 = 0x10;
+
+/// v0.3.17: one step of `Bail::Follow`: every rider wearing a pack is told to jump out (with
+/// `LEAVE_BAIL_FLAGS`, without interrupting an active exit task). Once clear of the aircraft,
+/// each jumper's canopy is opened via `FORCE_PED_TO_OPEN_PARACHUTE` (NPCs never press a ripcord on
+/// their own, so `TaskT46` needs `Ped_SetDeployParachute(1)` to enter `TaskT68` canopy glide and
+/// land safely). Returns false once every packed rider is out and under canopy (or timed out), so
+/// the pilot flies off (or drops off anyone left aboard without a pack).
+fn follow_boss_out(g: &Game<'_>, d: &mut Delivery, v: &Vehicle<'_>, now: u64) -> bool {
+    let since = now.saturating_sub(d.bail_ms);
+    let packed: Vec<Ped<'_>> = v
+        .occupants()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(seat, p)| *seat != Seat::Driver && is_ped_living(p) && crate::chute::has_pack(p))
+        .map(|(_, p)| p)
+        .collect();
+    if (d.last_order_ms == 0 || now.saturating_sub(d.last_order_ms) >= 6_000) && since < FOLLOW_OUT_MS && !packed.is_empty() {
+        d.last_order_ms = now;
+        for p in &packed {
+            let leaving = p
+                .task_of(TaskKind::LEAVE_VEHICLE)
+                .map(|t| t.status(g).is_active())
+                .unwrap_or(false);
+            if !leaving {
+                let r = p.leave_vehicle_with(v, LEAVE_BAIL_FLAGS);
+                viper::log!("crime-syndicate: bail-out: {:#x} follows the boss out (flags {:#x}): {:?}", p.address(), LEAVE_BAIL_FLAGS, r.map(|_| ()));
+            }
+            if let Ok(h) = p.handle() {
+                if !d.jumpers.contains(&h) {
+                    d.jumpers.push(h);
+                }
+            }
+        }
+    }
+    // If Lucia (partner) already followed the boss out on her own (player group), track her too so
+    // we make sure her canopy opens if she is falling without one.
+    if let Some(lh) = crate::secondary_player_ped_handle(g) {
+        if !d.jumpers.contains(&lh) {
+            if let Some(l) = g.ped_from_handle(lh) {
+                let aboard = l.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
+                let air = crate::chute::state(&l).is_some_and(|(sky, s)| sky || s >= 0);
+                if !aboard && is_ped_living(&l) && (air || (crate::chute::has_pack(&l) && l.position().ok().is_some_and(|q| q.z - engine::terrain_height(q.x, q.y).unwrap_or(q.z).max(0.0) > 20.0))) {
+                    d.jumpers.push(lh);
+                }
+            }
+        }
+    }
+    let mut need_deploy = 0;
+    let mut line = String::new();
+    for h in &d.jumpers {
+        let Some(p) = g.ped_from_handle(*h) else { continue };
+        let aboard = p.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
+        let st = crate::chute::state(&p);
+        let under_canopy = st.is_some_and(|(_, s)| s >= 1);
+        let pos = p.position().ok();
+        let ground = pos.and_then(|q| engine::terrain_height(q.x, q.y)).unwrap_or(0.0).max(0.0);
+        let agl = pos.map_or(0.0, |q| q.z - ground);
+        if aboard {
+            need_deploy += 1;
+        } else if !under_canopy && agl > 20.0 && is_ped_living(&p) {
+            need_deploy += 1;
+            let last_open = d.opened.iter().find(|(x, _)| x == h).map(|(_, t)| *t);
+            let due = match last_open {
+                None => since >= FOLLOW_OPEN_DELAY_MS,
+                Some(t) => now.saturating_sub(t) >= 4_000,
+            };
+            if due {
+                let r = natives::open_parachute(g, &p);
+                if let Some(slot) = d.opened.iter_mut().find(|(x, _)| x == h) {
+                    slot.1 = now;
+                } else {
+                    d.opened.push((*h, now));
+                }
+                viper::log!("crime-syndicate: bail-out: {:#x} open chute (agl {agl:.0} m, was {st:?}): {r:?}", p.address());
+            }
+        }
+        let pos_s = pos.map(|q| format!("({:.0}, {:.0}, {:.0})", q.x, q.y, q.z)).unwrap_or_default();
+        line.push_str(&format!(" {:#x} aboard {aboard} chute {st:?} hp {} at {pos_s};", p.address(), p.health().unwrap_or(-1)));
+    }
+    if now.saturating_sub(d.jump_log_ms) >= 2_000 {
+        d.jump_log_ms = now;
+        if !d.jumpers.is_empty() {
+            viper::log!("crime-syndicate: bail-out: jumpers{line}");
+        }
+        // Lucia follows the boss out on her own when she is in the boss's group (her parachute
+        // came with the boss's): logged to tell the two apart.
+        if let Some(l) = crate::secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h)) {
+            let aboard = l.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
+            viper::log!("crime-syndicate: bail-out: Lucia {:#x} aboard {aboard} pack {} chute {:?}", l.address(), crate::chute::has_pack(&l), crate::chute::state(&l));
+        }
+    }
+    if since < FOLLOW_OUT_MS && !packed.is_empty() {
+        return true;
+    }
+    if need_deploy > 0 && since < FOLLOW_DEPLOY_MS {
+        return true;
+    }
+    viper::log!("crime-syndicate: bail-out: {} jumped after the boss, {} still aboard", d.jumpers.len(), riders_aboard(v));
+    false
+}
+
 /// A ride's landing spot is picked from this far from the waypoint at most.
 const HELI_GOAL_M: f32 = 150.0;
 /// The spot is searched once the helicopter is this close to the waypoint (the ground and the
@@ -1066,8 +1196,10 @@ const HELI_GOAL_SEARCH_M: f32 = 380.0;
 /// No safe spot found this close: the bail-out.
 const HELI_BAIL_DECIDE_M: f32 = 160.0;
 /// The bail-out climbs to this height over the ground (or as high as it gets in `HELI_CLIMB_MS`).
-const HELI_BAIL_UP_M: f32 = 320.0;
-const HELI_BAIL_JUMP_UP_M: f32 = 200.0;
+/// Kept under the game's ~200 m NPC physics-sleep radius so companions jumping right after the
+/// boss stay simulated all the way down under canopy even if the boss free-falls straight to land.
+const HELI_BAIL_UP_M: f32 = 175.0;
+const HELI_BAIL_JUMP_UP_M: f32 = 140.0;
 const HELI_CLIMB_MS: u64 = 35_000;
 /// The parachute (inventory item "Parachute", found in the game's item table).
 const PARACHUTE_ITEM: u32 = 0x0287_4CE7;
@@ -2350,13 +2482,25 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let in_car = boss_car == Some(v.address());
                 let Some(drv) = drv.filter(|_| in_car) else {
                     // v0.3.15: the boss jumped (the bail-out): the pilot flies off out of view.
-                    // Lucia and the crew can't jump: the game gives no parachute to anyone but the
-                    // player (measured: no skydive command, no pack on a ped given the parachute
-                    // item, and the skydive flag set on one is cleared at once). They stay aboard
-                    // and are set down near the boss once the boss is on the ground.
+                    // v0.3.17: everyone aboard wearing a pack (given at the jump call through the
+                    // game's own give: `chute`) follows the boss out with the game's exit task;
+                    // out of a helicopter in flight the game turns that into its skydive, and the
+                    // ped's own movement task opens the canopy and lands. Anyone without a pack
+                    // stays aboard and is set down near the boss once the boss is on the ground.
                     if d.bail != Bail::None {
                         crate::talk::ride_over(&mut talk);
                         let Some(p) = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p)) else { return true };
+                        if d.bail == Bail::Jump {
+                            d.bail = Bail::Follow;
+                            d.bail_ms = now;
+                            d.last_order_ms = 0;
+                            d.jumpers.clear();
+                            d.opened.clear();
+                        }
+                        // Over (`false`): on to the drop-off for anyone still aboard, or off.
+                        if d.bail == Bail::Follow && follow_boss_out(g, d, &v, now) {
+                            return true;
+                        }
                         let riders = riders_aboard(&v);
                         if riders == 0 {
                             viper::log!("crime-syndicate: bail-out: the boss is out, the pilot flies off");
@@ -2369,7 +2513,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             return true;
                         }
                         if d.bail != Bail::Regroup {
-                            viper::log!("crime-syndicate: bail-out: the boss is out, {riders} still aboard: the pilot sets them down near the boss after the landing");
+                            viper::log!("crime-syndicate: bail-out: {riders} still aboard without a parachute: the pilot sets them down near the boss after the landing");
                             d.bail = Bail::Regroup;
                             d.bail_ms = now;
                             notes.push(String::from("Your pilot brings the others down near you once you've landed."));

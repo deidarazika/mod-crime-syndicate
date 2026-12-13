@@ -85,6 +85,8 @@ mod favours;
 mod bank;
 /// v0.3.15: pad presses latched between timer ticks (single D-pad taps).
 mod padlatch;
+/// v0.3.17: parachutes with their pack through the game's own give.
+mod chute;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
 use context::*;
@@ -3467,6 +3469,15 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         st.fighting_until_ms = now + DEFEND_FIGHT_MS;
     }
     let fighting = defend && now < st.fighting_until_ms;
+    // v0.3.17: helicopters currently in a bail-out manage their own riders (don't fight their exit
+    // flags, and don't teleport or follow-task jumpers in mid-air: `follow` replaces `TaskT46` so
+    // their parachute canopy wouldn't open).
+    let bail_vehs: Vec<usize> = st
+        .deliveries
+        .iter()
+        .filter(|d| d.bail != empire::Bail::None)
+        .filter_map(|d| d.vehicle.and_then(|h| g.vehicle_from_handle(h)).map(|v| v.address()))
+        .collect();
     for b in st.backup_members.iter_mut() {
         let Some(p) = g.ped_from_handle(b.handle) else { continue };
         if !is_ped_living(&p) {
@@ -3474,6 +3485,30 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
         let may_order = now.saturating_sub(b.last_order_ms) >= FOLLOW_REORDER_MS;
         let own_car = p.vehicle().ok().flatten();
+        if own_car.as_ref().is_some_and(|c| bail_vehs.contains(&c.address())) {
+            continue;
+        }
+        let airborne_chute = chute::state(&p).is_some_and(|(sky, s)| sky || s >= 0);
+        let pos_now = p.position().ok();
+        let fell_under_map = pos_now.is_some_and(|q| q.z < -2.0 && g.water_height(q).ok().flatten().is_none());
+        let high_in_air = own_car.is_none()
+            && pos_now.is_some_and(|q| q.z - engine::terrain_height(q.x, q.y).unwrap_or(q.z).max(0.0) > 15.0);
+        if (airborne_chute && !fell_under_map) || high_in_air {
+            b.mode = FollowMode::Following;
+            continue;
+        }
+        if fell_under_map {
+            let _ = p.clear_tasks();
+            let h = me.heading().unwrap_or(0.0);
+            let (ox, oy) = follow_offset(b.slot);
+            let back = Vec3::new(
+                boss_pos.x + approx_cos(h) * ox + approx_sin(h) * (-oy + 2.0),
+                boss_pos.y + approx_sin(h) * ox - approx_cos(h) * (-oy + 2.0),
+                boss_pos.z,
+            );
+            let _ = p.teleport(Vec3::new(back.x, back.y, resolve_ground_z(g, back.x, back.y, boss_pos.z)));
+            continue;
+        }
 
         // Boss in a car: everyone who fits rides along (back seats first, the partner keeps the
         // front). Close by and the car standing: they walk up and get in; still out after a try,
@@ -5848,18 +5883,38 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 }
                 Ok(())
             }
-            // `npcchute`: the nearest stranger gets a parachute, goes 200 m up and is told to skydive
-            // (does a crew member's bail-out jump open a chute?).
-            (Some("npcchute"), _, _) => {
+            // v0.3.17 `chutes`: the boss, Lucia and everyone in the boss's vehicle: pack, skydive
+            // and parachute state (`chute`); `chutes give` gives each one; `chutes open` opens
+            // parachutes on non-player peds nearby.
+            (Some("chutes"), sub, _) => {
                 let Ok(me) = g.player() else { return };
-                let Ok(mp) = me.position() else { return };
-                if let Some(p) = g.peds_near(mp, 60.0).into_iter().find(|p| p.address() != me.address() && is_ped_living(p) && p.vehicle().ok().flatten().is_none()) {
-                    let item = viper::items::Item::from_hash(0x0287_4CE7);
-                    let given = p.give_item(item, 1);
-                    let up = Vec3::new(mp.x + 10.0, mp.y, mp.z + 200.0);
-                    let tp = p.teleport(up);
-                    let dive = natives::sky_dive(g, &p);
-                    viper::log!("crime-syndicate: npcchute {:#x}: parachute {given:?}, up {tp:?}, skydive {dive:?}", p.address());
+                let mut peds: Vec<Ped<'_>> = vec![*me];
+                if let Some(l) = secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h)) {
+                    peds.push(l);
+                }
+                if let Some(v) = me.vehicle().ok().flatten() {
+                    for (_, p) in v.occupants().unwrap_or_default() {
+                        if !peds.iter().any(|q| q.address() == p.address()) {
+                            peds.push(p);
+                        }
+                    }
+                }
+                if sub == Some("open") {
+                    if let Ok(mp) = me.position() {
+                        for p in g.peds_near(mp, 120.0) {
+                            if p.address() != me.address() && !peds.iter().any(|q| q.address() == p.address()) {
+                                peds.push(p);
+                            }
+                        }
+                    }
+                }
+                for p in &peds {
+                    let act = match sub {
+                        Some("give") => Some(format!("give={}", chute::give(p))),
+                        Some("open") if p.address() != me.address() => Some(format!("open={:?}", natives::open_parachute(g, p))),
+                        _ => None,
+                    };
+                    viper::log!("crime-syndicate: chutes {:#x}: act {act:?} pack {} state {:?}", p.address(), chute::has_pack(p), chute::state(p));
                 }
                 Ok(())
             }

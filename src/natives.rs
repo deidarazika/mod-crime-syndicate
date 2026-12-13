@@ -158,13 +158,13 @@ pub(crate) fn heli_fly(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Ve
     call(g, TASK_HELI_MISSION, &a, 0).map(|_| ())
 }
 
-/// v0.3.15: TASK_SKY_DIVE (ped, bool): a ped in the air skydives (and opens a parachute it has).
-/// `None`: the game has no such command.
-const TASK_SKY_DIVE: u64 = 0x6017_36CF_E536_B0A0;
-pub(crate) fn sky_dive(g: &Game<'_>, p: &Ped<'_>) -> Option<()> {
+/// v0.3.17: opens an airborne ped's parachute (`Ped_SetDeployParachute(ped, 1, 100)`), moving its
+/// movement root (`TaskT46`) into the canopy task (`TaskT68`). `None`: no such command.
+const FORCE_PED_TO_OPEN_PARACHUTE: u64 = 0xF4B8_DDDE_E91B_D17F;
+pub(crate) fn open_parachute(g: &Game<'_>, p: &Ped<'_>) -> Option<()> {
     let mut a = Args::new();
-    a.handle(p.handle().ok()?).bool(false);
-    call(g, TASK_SKY_DIVE, &a, 0).map(|_| ())
+    a.handle(p.handle().ok()?);
+    call(g, FORCE_PED_TO_OPEN_PARACHUTE, &a, 0).map(|_| ())
 }
 
 /// Sets the vehicle down on its wheels on the ground below it. `None`: no such command.

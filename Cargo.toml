@@ -1,7 +1,7 @@
 [package]
 name = "viper-crime-syndicate"
 description = "Crime Syndicate: recruit NPCs into your crew (up to 96), call up to 3 armed followers, send squads on game-clock timed jobs or lead them yourself in a real fight, invest gang money in an armory, intel and fronts, buy cars, boats and aircraft brought to you along the roads, over the water or flown in, jobs that fit the place, real gang-base raids you lead, gang colours on vehicles, fences per loot, up to 6 managers and 2 recruiters, lethality and alignment."
-version = "0.3.16"
+version = "0.3.17"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

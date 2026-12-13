@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.17
+
+Ideas & playtesting: deidara zika.
+
+- **Lucia and the crew jump with you**: at the helicopter bail-out (no safe landing spot),
+  everyone aboard now gets a real parachute (the pack on their back), the way the game itself
+  gives one, and Lucia and the crew jump out after you and parachute down beside you. 0.3.15
+  gave them only the parachute item, which a non-player can't use, so they had to stay aboard.
+  Anyone the game still gives no pack stays aboard and is set down near you as before.
+
 ## v0.3.16
 
 - **Shorter store description**: the mod store now shows a short summary that fits on screen;
