@@ -1,0 +1,1096 @@
+//! v0.5.0: Live 3D in-hand Phone UI (`SYNDICATE OS`) powered by `viper::phone::PhoneApp`.
+//!
+//! Runs right on GTA VI's 3D phone screen (`512x1024`) alongside the classic VIper mod menu
+//! (which remains intact as fallback). Exposes every v0.4.0 feature — HQ, Crew, Ops,
+//! High-Risk Ops (Manager SUV briefing, The Yacht Job + Owned Luxury Yacht, Military Jet
+//! Heist + Owned P-996 LAZER), Syndicate Garage with call-in fees, Settings, Encrypted Ops
+//! Log, and Debug quick-test tools.
+
+use super::*;
+use viper::phone::{json_escape, json_get_i64, json_get_str, PhoneApp, PhoneAppInfo, PhoneSession, PhoneSource};
+
+const PHONE_UI_HTML: &str = include_str!("phone_ui.html");
+
+const MAX_PHONE_SOLDIERS: usize = 14;
+const MAX_PHONE_PROSPECTS: usize = 8;
+const MAX_PHONE_MANAGERS: usize = 8;
+const MAX_PHONE_ACTIVE_OPS: usize = 6;
+const MAX_PHONE_CHAT: usize = 14;
+
+/// Parsed action dispatched from `src/phone_ui.html` via `window.viper.send(...)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PhoneAction {
+    Hello,
+    Scan,
+    CollectSafe,
+    CallBackup,
+    DismissBackup,
+    FavourYes,
+    FavourNo,
+    BuyUpgrade(usize),
+    Recruit(usize),
+    SoldierCall(u32),
+    SoldierHome(u32),
+    SoldierBail(u32),
+    SoldierCut(u32),
+    CycleManager(usize),
+    ToggleFund,
+    ThrowParty,
+    CycleMission,
+    CycleTarget,
+    CycleSquadSize,
+    ToggleLead,
+    DispatchNow,
+    CycleFence(usize),
+    MeetManagers(usize),
+    BriefReply(usize),
+    YachtApproach(usize),
+    YachtElite,
+    YachtBribe,
+    YachtLaunch,
+    YachtTravel,
+    YachtRide,
+    YachtSpawnToggle,
+    YachtArmory,
+    JetInside,
+    JetElite,
+    JetJammer,
+    JetLaunch,
+    JetCall,
+    JetTravel,
+    GarageCall(usize),
+    GarageRide,
+    GarageSkip,
+    GarageWheel,
+    GarageTune,
+    CycleColour,
+    PaintCar,
+    ToggleHeliCam,
+    TogglePhoneMode,
+    ToggleStance,
+    CycleLethality,
+    CycleNotify,
+    ToggleSpeech,
+    CyclePrompts,
+    CyclePadChord,
+    ToggleMarkers,
+    DebugAction(usize),
+}
+
+impl PhoneAction {
+    /// Parses a JSON payload emitted by `phone_ui.html` (e.g. `{"action":"garage_call","idx":5}`).
+    pub(crate) fn parse(msg: &str) -> Option<Self> {
+        let act = json_get_str(msg, "action")?;
+        let idx = || json_get_i64(msg, "idx").and_then(|v| usize::try_from(v).ok());
+        let id = || json_get_i64(msg, "id").and_then(|v| u32::try_from(v).ok());
+        match act.as_str() {
+            "hello" => Some(Self::Hello),
+            "scan" => Some(Self::Scan),
+            "collect_safe" => Some(Self::CollectSafe),
+            "call_backup" => Some(Self::CallBackup),
+            "dismiss_backup" => Some(Self::DismissBackup),
+            "favour_yes" => Some(Self::FavourYes),
+            "favour_no" => Some(Self::FavourNo),
+            "buy_upgrade" => Some(Self::BuyUpgrade(idx()?)),
+            "recruit" => Some(Self::Recruit(idx()?)),
+            "soldier_call" => Some(Self::SoldierCall(id()?)),
+            "soldier_home" => Some(Self::SoldierHome(id()?)),
+            "soldier_bail" => Some(Self::SoldierBail(id()?)),
+            "soldier_cut" => Some(Self::SoldierCut(id()?)),
+            "cycle_mgr" => Some(Self::CycleManager(idx()?)),
+            "toggle_fund" => Some(Self::ToggleFund),
+            "throw_party" => Some(Self::ThrowParty),
+            "cycle_mission" => Some(Self::CycleMission),
+            "cycle_target" => Some(Self::CycleTarget),
+            "cycle_squad_size" => Some(Self::CycleSquadSize),
+            "toggle_lead" => Some(Self::ToggleLead),
+            "dispatch_now" => Some(Self::DispatchNow),
+            "cycle_fence" => Some(Self::CycleFence(idx()?)),
+            "meet_managers" => Some(Self::MeetManagers(idx().unwrap_or(0))),
+            "brief_reply" => Some(Self::BriefReply(idx()?)),
+            "yacht_approach" => Some(Self::YachtApproach(idx()?)),
+            "yacht_elite" => Some(Self::YachtElite),
+            "yacht_bribe" => Some(Self::YachtBribe),
+            "yacht_launch" => Some(Self::YachtLaunch),
+            "yacht_travel" => Some(Self::YachtTravel),
+            "yacht_ride" => Some(Self::YachtRide),
+            "yacht_spawn_toggle" => Some(Self::YachtSpawnToggle),
+            "yacht_armory" => Some(Self::YachtArmory),
+            "jet_inside" => Some(Self::JetInside),
+            "jet_elite" => Some(Self::JetElite),
+            "jet_jammer" => Some(Self::JetJammer),
+            "jet_launch" => Some(Self::JetLaunch),
+            "jet_call" => Some(Self::JetCall),
+            "jet_travel" => Some(Self::JetTravel),
+            "garage_call" => Some(Self::GarageCall(idx()?)),
+            "garage_ride" => Some(Self::GarageRide),
+            "garage_skip" => Some(Self::GarageSkip),
+            "garage_wheel" => Some(Self::GarageWheel),
+            "garage_tune" => Some(Self::GarageTune),
+            "cycle_colour" => Some(Self::CycleColour),
+            "paint_car" => Some(Self::PaintCar),
+            "toggle_helicam" => Some(Self::ToggleHeliCam),
+            "toggle_phone_mode" => Some(Self::TogglePhoneMode),
+            "toggle_stance" => Some(Self::ToggleStance),
+            "cycle_lethality" => Some(Self::CycleLethality),
+            "cycle_notify" => Some(Self::CycleNotify),
+            "toggle_speech" => Some(Self::ToggleSpeech),
+            "cycle_prompts" => Some(Self::CyclePrompts),
+            "cycle_pad_chord" => Some(Self::CyclePadChord),
+            "toggle_markers" => Some(Self::ToggleMarkers),
+            "dbg" => Some(Self::DebugAction(idx()?)),
+            _ => None,
+        }
+    }
+}
+
+/// Serializes the full Crime Syndicate state (including v0.4.0 High-Risk Ops, Owned Yacht,
+/// Military Jet, Manager SUV Briefing, Garage with call-in fees, Investments, Fences, Morale,
+/// and Crew) into a compact JSON snapshot for `SYNDICATE OS` (`src/phone_ui.html`).
+pub(crate) fn build_phone_state_json(st: &ModState) -> String {
+    let now_min = st.clock.minutes;
+    let (hh, mm) = st.clock.last_hm.unwrap_or((12, 0));
+    let clock = format!("{hh:02}:{mm:02}");
+
+    let kind = st.selected_mission;
+    let loot = kind.loot_kind();
+    let fence = st.fences.get(loot);
+    let avail_refs: Vec<&Soldier> = st
+        .soldiers
+        .iter()
+        .filter(|s| matches!(s.status, SoldierStatus::Available))
+        .take(st.selected_squad_size.clamp(1, MAX_SQUAD_DISPATCH))
+        .collect();
+    let mods = job_mods(st, st.selected_lead);
+    let odds = compute_success_chance_pct(kind, &avail_refs, st.lethality, fence, mods.odds_bonus);
+    let (min_p, max_p) = kind.base_payout_range();
+    let target_str = match st.selected_target {
+        MissionTarget::MapWaypoint => match st.last_waypoint {
+            Some((wx, wy)) => format!("Waypoint ({:.0},{:.0})", wx, wy),
+            None => String::from("Waypoint (Unset)"),
+        },
+        other => String::from(other.short_label()),
+    };
+    let dist_m = st.trip_distance_m(st.selected_target);
+    let eta_min = mission_minutes_with(
+        kind,
+        dist_m,
+        st.mission_time_pct,
+        false,
+        st.upgrades.site_cut_pct(),
+        garage_travel_cut_pct(st.garage),
+    );
+    let n = avail_refs.len().max(1) as u32;
+    let mid = (min_p + max_p) / 2;
+    let bonus = (n - 1) * SQUAD_LOOT_BONUS_PCT + distance_bonus_pct(dist_m) + mods.score_bonus_pct;
+    let score = ((mid as u64) * (100 + bonus as u64) / 100 * fence.payout_pct(loot) as u64 / 100) as u32;
+    let (cuts, _, crew_pct) = split_cuts(score, &avail_refs, 0);
+    let crew_cut: u32 = cuts.iter().map(|(_, c)| *c).sum();
+    let boss_share = score.saturating_sub(crew_cut);
+
+    let colour_name = GANG_COLOURS.get(st.colour as usize).map_or("Stock paint", |c| c.0);
+    let fund_label = fmt_money(favours::family_fund_monthly(st.soldiers.len()) as u64);
+    let party_label = fmt_money(favours::party_price(st.soldiers.len()) as u64);
+    let pad_chord_label = st.resolved_style.pad_chord(st.pad_menu_chord);
+
+    let mut j = String::with_capacity(6144);
+    j.push_str("{\"type\":\"state\"");
+    j.push_str(&format!(",\"version\":\"{}\"", json_escape(MOD_VERSION)));
+    j.push_str(&format!(",\"clock\":\"{}\"", json_escape(&clock)));
+    j.push_str(&format!(",\"rep\":{}", st.rep));
+    j.push_str(&format!(",\"alignment\":{}", st.alignment));
+    j.push_str(&format!(",\"alignLabel\":\"{}\"", json_escape(alignment_label(st.alignment))));
+    j.push_str(&format!(",\"totalEarned\":\"{}\"", json_escape(&fmt_money(st.total_earned))));
+    j.push_str(&format!(",\"totalOps\":{}", st.total_ops));
+    j.push_str(&format!(",\"wins\":{}", st.successful_ops));
+    j.push_str(&format!(",\"safe\":{}", st.safe));
+    j.push_str(&format!(",\"safeLabel\":\"{}\"", json_escape(&fmt_money(st.safe))));
+    j.push_str(&format!(",\"morale\":{}", st.morale));
+    j.push_str(&format!(",\"moraleLabel\":\"{}\"", json_escape(favours::morale_label(st.morale))));
+    j.push_str(&format!(",\"fundOn\":{}", st.fund_on));
+    j.push_str(&format!(",\"fundLabel\":\"{}\"", json_escape(&fund_label)));
+    j.push_str(&format!(",\"partyLabel\":\"{}\"", json_escape(&party_label)));
+    j.push_str(&format!(",\"fallenCount\":{}", st.fallen.len()));
+    j.push_str(&format!(",\"avail\":{}", st.available_soldier_count()));
+    j.push_str(&format!(",\"crewCount\":{}", st.soldiers.len()));
+    j.push_str(&format!(",\"crewCap\":{}", max_soldiers_for_rep(st.rep)));
+    j.push_str(&format!(",\"backupCount\":{}", st.street_backup_count()));
+    j.push_str(&format!(",\"maxBackup\":{}", st.max_backup));
+    j.push_str(&format!(",\"hangOut\":{}", st.hang_out));
+    j.push_str(&format!(",\"lethality\":\"{}\"", json_escape(st.lethality.label())));
+    j.push_str(&format!(",\"notify\":\"{}\"", json_escape(st.notify.label())));
+    j.push_str(&format!(",\"speech\":{}", st.speech));
+    j.push_str(&format!(",\"heliCam\":{}", st.heli_outside_cam));
+    j.push_str(&format!(",\"phoneUiDefault\":{}", st.phone_ui_default));
+    j.push_str(&format!(",\"crewMarkers\":{}", st.crew_markers));
+    j.push_str(&format!(",\"promptStyle\":\"{}\"", json_escape(st.prompt_style.label())));
+    j.push_str(&format!(",\"padChord\":\"{}\"", json_escape(&pad_chord_label)));
+    j.push_str(&format!(",\"colourName\":\"{}\"", json_escape(colour_name)));
+    j.push_str(&format!(",\"garageTuned\":{}", st.garage_tuned));
+    j.push_str(&format!(",\"debugFreeCalls\":{}", st.debug_free_calls));
+    j.push_str(&format!(",\"mgrSlots\":{}", total_manager_slots_for_rep(st.rep)));
+    j.push_str(&format!(",\"jobSlots\":{}", max_managers_for_rep(st.rep)));
+    j.push_str(&format!(",\"recSlots\":{}", max_recruiters_for_rep(st.rep)));
+
+    // Open crew favour request
+    j.push_str(",\"favour\":");
+    if let Some(ref f) = st.favour {
+        j.push_str(&format!(
+            "{{\"asker\":\"{}\",\"summary\":\"{}\",\"cost\":\"{}\"}}",
+            json_escape(f.asker),
+            json_escape(f.kind.summary()),
+            json_escape(&fmt_money(f.cost as u64)),
+        ));
+    } else {
+        j.push_str("null");
+    }
+
+    // Investments (3 items)
+    j.push_str(",\"upgrades\":[");
+    for (i, k) in UpgradeKind::ALL.iter().enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        let tier = st.upgrades.get(*k);
+        let next_price = k.next_price(tier).map(|p| fmt_money(p as u64)).unwrap_or_default();
+        j.push_str(&format!(
+            "{{\"label\":\"{}\",\"tier\":{},\"effect\":\"{}\",\"nextPrice\":\"{}\"}}",
+            json_escape(k.label()),
+            tier,
+            json_escape(&k.effect(tier)),
+            json_escape(&next_price),
+        ));
+    }
+    j.push(']');
+
+    // Dispatch planner
+    j.push_str(",\"dispatch\":{");
+    j.push_str(&format!("\"mission\":\"{}\"", json_escape(kind.label())));
+    j.push_str(&format!(",\"loot\":\"{}\"", json_escape(kind.loot_label())));
+    j.push_str(&format!(
+        ",\"baseRange\":\"{}-{}\"",
+        json_escape(&fmt_money(min_p as u64)),
+        json_escape(&fmt_money(max_p as u64))
+    ));
+    j.push_str(&format!(",\"repReward\":{}", kind.rep_reward()));
+    j.push_str(&format!(",\"target\":\"{}\"", json_escape(&target_str)));
+    j.push_str(&format!(",\"distKm\":\"{:.1}\"", dist_m as f32 / 1000.0));
+    j.push_str(&format!(",\"distBonus\":{}", distance_bonus_pct(dist_m)));
+    j.push_str(&format!(",\"squadSize\":{}", st.selected_squad_size));
+    j.push_str(&format!(",\"lead\":{}", st.selected_lead));
+    j.push_str(&format!(",\"odds\":{}", odds));
+    j.push_str(&format!(",\"eta\":\"{}\"", json_escape(&fmt_game_span(eta_min))));
+    j.push_str(&format!(",\"score\":\"{}\"", json_escape(&fmt_money(score as u64))));
+    j.push_str(&format!(",\"crewCut\":\"{}\"", json_escape(&fmt_money(crew_cut as u64))));
+    j.push_str(&format!(",\"crewPct\":{}", crew_pct));
+    j.push_str(&format!(",\"bossShare\":\"{}\"", json_escape(&fmt_money(boss_share as u64))));
+    j.push_str(&format!(",\"fence\":\"{}\"", json_escape(&fence.label(loot))));
+    j.push('}');
+
+    // Active regular operations (capped)
+    j.push_str(",\"activeOps\":[");
+    for (i, op) in st.active_missions.iter().take(MAX_PHONE_ACTIVE_OPS).enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        let eta = if op.led {
+            String::from("Wait for Boss")
+        } else {
+            remaining_label(op.complete_at_min, now_min)
+        };
+        j.push_str(&format!(
+            "{{\"kind\":\"{}\",\"target\":\"{}\",\"crew\":{},\"mgr\":{},\"eta\":\"{}\"}}",
+            json_escape(op.kind.label()),
+            json_escape(&op.target_label),
+            op.soldier_ids.len(),
+            op.manager_id.is_some(),
+            json_escape(&eta),
+        ));
+    }
+    j.push(']');
+
+    // Scanned prospects (capped)
+    j.push_str(",\"prospects\":[");
+    for (i, p) in st.scanned.iter().take(MAX_PHONE_PROSPECTS).enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        let d = p.profile.disposition;
+        let check = check_can_recruit(d, st.rep, st.soldiers.len(), st.managers.len());
+        let can_rec = check.is_ok();
+        let status = match check {
+            Ok(()) => String::from("Ready"),
+            Err(RecruitBlocked::Uninterested) => String::from("Uninterested"),
+            Err(RecruitBlocked::NeedsRep(r)) => format!("Needs {r} Rep"),
+            Err(RecruitBlocked::SoldierRosterFull(_)) => String::from("Crew Full"),
+            Err(RecruitBlocked::ManagerRosterFull(_)) => String::from("Mgrs Full"),
+        };
+        j.push_str(&format!(
+            "{{\"name\":\"{}\",\"dist\":{},\"disp\":\"{}\",\"canRecruit\":{},\"status\":\"{}\",\"cmb\":{},\"stl\":{},\"drv\":{},\"cut\":{}}}",
+            json_escape(&p.profile.codename),
+            p.distance_m,
+            json_escape(d.label()),
+            can_rec,
+            json_escape(&status),
+            p.profile.combat,
+            p.profile.stealth,
+            p.profile.driving,
+            p.profile.cut_pct,
+        ));
+    }
+    j.push(']');
+
+    // Crew roster (capped for ring size; prioritize backup/jailed/available first)
+    j.push_str(",\"soldiers\":[");
+    for (i, s) in st.soldiers.iter().take(MAX_PHONE_SOLDIERS).enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        let (st_code, st_txt, bail) = match s.status {
+            SoldierStatus::Available => ("avail", String::from("Available"), 0u32),
+            SoldierStatus::StreetBackup => ("backup", String::from("Backup"), 0u32),
+            SoldierStatus::OnMission { return_at_min } => (
+                "op",
+                format!("Op {}", remaining_label(return_at_min, now_min)),
+                0u32,
+            ),
+            SoldierStatus::Imprisoned { bail_cost } => ("jail", format!("Jail ${bail_cost}"), bail_cost),
+        };
+        j.push_str(&format!(
+            "{{\"id\":{},\"name\":\"{}\",\"elite\":{},\"state\":\"{}\",\"status\":\"{}\",\"cmb\":{},\"stl\":{},\"drv\":{},\"cut\":{},\"ops\":{},\"bail\":{}}}",
+            s.id,
+            json_escape(&s.codename),
+            s.elite,
+            st_code,
+            json_escape(&st_txt),
+            s.combat,
+            s.stealth,
+            s.driving,
+            s.cut_pct,
+            s.missions_done,
+            bail,
+        ));
+    }
+    j.push(']');
+
+    // Operations managers (capped)
+    j.push_str(",\"managers\":[");
+    for (i, m) in st.managers.iter().take(MAX_PHONE_MANAGERS).enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        let note = match m.order {
+            ManagerOrder::Idle => String::from("Idle"),
+            ManagerOrder::Recruiting => {
+                if m.ready_at_min > now_min {
+                    format!("next {}", remaining_label(m.ready_at_min, now_min))
+                } else {
+                    String::from("scouting")
+                }
+            }
+            _ => match st.active_missions.iter().find(|j| j.manager_id == Some(m.id)) {
+                Some(job) => format!("out {}", remaining_label(job.complete_at_min, now_min)),
+                None if m.ready_at_min > now_min => format!("rest {}", remaining_label(m.ready_at_min, now_min)),
+                None => String::from("ready"),
+            },
+        };
+        j.push_str(&format!(
+            "{{\"name\":\"{}\",\"order\":\"{}\",\"cut\":{},\"ops\":{},\"note\":\"{}\"}}",
+            json_escape(&m.codename),
+            json_escape(m.order.label()),
+            m.cut_pct,
+            m.ops_managed,
+            json_escape(&note),
+        ));
+    }
+    j.push(']');
+
+    // Fences (4 loot kinds)
+    j.push_str(",\"fences\":[");
+    let fence_rows = [
+        (LootKind::Drugs, "Drugs (Gang Raids)"),
+        (LootKind::Jewelry, "Jewelry (Heists)"),
+        (LootKind::MarkedBills, "Marked Bills (Convoys)"),
+        (LootKind::Ransom, "Ransom (VIP Ops)"),
+    ];
+    for (i, (lk, title)) in fence_rows.iter().enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        j.push_str(&format!(
+            "{{\"name\":\"{}\",\"val\":\"{}\"}}",
+            json_escape(title),
+            json_escape(&st.fences.get(*lk).label(*lk)),
+        ));
+    }
+    j.push(']');
+
+    // Garage (11 vehicles + call-in fees)
+    j.push_str(",\"garage\":[");
+    for (i, it) in GARAGE.iter().enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        let owned = garage_owned(st.garage, i);
+        let on_way = st.deliveries.iter().find(|d| d.item == i).map(|d| d.stage);
+        let fee = empire::effective_call_cost(i, st.debug_free_calls);
+        let detail = match (owned, on_way) {
+            (false, _) => format!("Buy {}", fmt_money(it.price as u64)),
+            (true, Some(DeliveryStage::Loading | DeliveryStage::Seating | DeliveryStage::Driving)) => String::from("En route"),
+            (true, Some(DeliveryStage::Waiting)) => String::from("Here"),
+            (true, Some(DeliveryStage::Taxi | DeliveryStage::Skipping)) => String::from("Riding"),
+            (true, Some(DeliveryStage::AtAirstrip)) => String::from("At airfield"),
+            (true, Some(_)) => String::from("Parked"),
+            (true, None) => {
+                if fee > 0 {
+                    format!("Call {}", fmt_money(fee as u64))
+                } else {
+                    String::from("Call Free")
+                }
+            }
+        };
+        let sub = if let Some(Some((_, model_name))) = st.garage_models.get(i) {
+            format!("{} | {}", model_name, if owned { "Owned" } else { "Buy to unlock" })
+        } else if owned {
+            String::from("Owned")
+        } else {
+            String::from("Buy to unlock")
+        };
+        j.push_str(&format!(
+            "{{\"label\":\"{}\",\"owned\":{},\"sub\":\"{}\",\"detail\":\"{}\"}}",
+            json_escape(it.label),
+            owned,
+            json_escape(&sub),
+            json_escape(&detail),
+        ));
+    }
+    j.push(']');
+
+    if let Some(li) = st.last_called.filter(|&i| i < GARAGE.len() && garage_owned(st.garage, i)) {
+        let fee = empire::effective_call_cost(li, st.debug_free_calls);
+        let fee_str = if fee > 0 { fmt_money(fee as u64) } else { String::from("Free") };
+        j.push_str(&format!(
+            ",\"lastCalledIdx\":{},\"lastCalledLabel\":\"{}\",\"lastCalledFee\":\"{}\"",
+            li,
+            json_escape(GARAGE[li].label),
+            json_escape(&fee_str),
+        ));
+    } else {
+        j.push_str(",\"lastCalledIdx\":-1,\"lastCalledLabel\":\"\",\"lastCalledFee\":\"\"");
+    }
+
+    // Active Manager SUV Briefing (live dialogue choices)
+    j.push_str(",\"meeting\":");
+    if let Some(ref mt) = st.meeting {
+        let stage = match mt.stage {
+            heist::MeetingStage::Loading | heist::MeetingStage::Seating => "SUV dispatching",
+            heist::MeetingStage::Approaching => "SUV approaching",
+            heist::MeetingStage::WaitingForBoss => "Climb into SUV",
+            heist::MeetingStage::Cruising => "Cruising briefing",
+            heist::MeetingStage::PullingOver => "Pulling over",
+        };
+        let intro = heist::briefing_intro(mt.op, mt.beat);
+        let choices = heist::briefing_choices(mt.op, mt.beat);
+        j.push_str(&format!(
+            "{{\"stage\":\"{}\",\"beat\":{},\"intro\":\"{}\",\"choices\":[",
+            json_escape(stage),
+            mt.beat,
+            json_escape(intro),
+        ));
+        for (i, ch) in choices.iter().enumerate() {
+            if i > 0 {
+                j.push(',');
+            }
+            let primary = matches!(ch.action, heist::DialogueAction::AcceptOp);
+            j.push_str(&format!(
+                "{{\"label\":\"{}\",\"primary\":{}}}",
+                json_escape(ch.label),
+                primary,
+            ));
+        }
+        j.push_str("]}");
+    } else {
+        j.push_str("null");
+    }
+
+    // High-Risk Ops (Yacht Job & Military Jet Heist)
+    let y_unlocked = heist::is_yacht_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
+    let j_unlocked = heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
+    let y_odds = heist::yacht_odds(&st.heist, &st.upgrades, st.morale);
+    let j_odds = heist::jet_odds(&st.heist, &st.upgrades, st.morale);
+    let y_approach = match st.heist.yacht_approach {
+        heist::YachtApproach::None => "None",
+        heist::YachtApproach::Speedboat => "Speedboat",
+        heist::YachtApproach::SeaHeli => "SeaHeli",
+    };
+    let jet_fee = if st.debug_free_calls { 0 } else { heist::LAZER_CALL_COST };
+    let jet_fee_str = if jet_fee > 0 { fmt_money(jet_fee as u64) } else { String::from("Free") };
+
+    j.push_str(",\"heist\":{");
+    j.push_str(&format!("\"forceUnlocked\":{}", st.heist.force_unlocked));
+    j.push_str(&format!(",\"yachtUnlocked\":{}", y_unlocked));
+    j.push_str(&format!(",\"yachtAccepted\":{}", st.heist.yacht_accepted));
+    j.push_str(&format!(",\"yachtOwned\":{}", st.heist.yacht_owned));
+    j.push_str(&format!(",\"yachtSpawnPoint\":{}", st.heist.yacht_spawn_point));
+    j.push_str(&format!(",\"yachtApproach\":\"{}\"", y_approach));
+    j.push_str(&format!(",\"yachtElite\":{}", st.heist.yacht_elite_trained));
+    j.push_str(&format!(",\"yachtBribe\":{}", st.heist.yacht_patrol_bribed));
+    j.push_str(&format!(",\"yachtPreps\":{}", st.heist.yacht_preps_done()));
+    j.push_str(&format!(",\"yachtOdds\":{}", y_odds));
+    j.push_str(&format!(",\"yachtHeliReady\":{}", st.yacht_world.sea_heli_settled));
+    j.push_str(&format!(",\"jetUnlocked\":{}", j_unlocked));
+    j.push_str(&format!(",\"jetAccepted\":{}", st.heist.jet_accepted));
+    j.push_str(&format!(",\"jetOwned\":{}", st.heist.jet_owned));
+    j.push_str(&format!(",\"jetInside\":{}", st.heist.jet_inside_man));
+    j.push_str(&format!(",\"jetElite\":{}", st.heist.jet_elite_trained));
+    j.push_str(&format!(",\"jetJammer\":{}", st.heist.jet_radar_jammed));
+    j.push_str(&format!(",\"jetPreps\":{}", st.heist.jet_preps_done()));
+    j.push_str(&format!(",\"jetOdds\":{}", j_odds));
+    j.push_str(&format!(",\"jetCallFee\":\"{}\"", json_escape(&jet_fee_str)));
+    j.push_str(",\"activeOp\":");
+    if let Some(ref act) = st.heist.active_op {
+        j.push_str(&format!(
+            "{{\"label\":\"{}\",\"crew\":{},\"eta\":\"{}\"}}",
+            json_escape(act.op.label()),
+            act.soldier_ids.len(),
+            json_escape(&remaining_label(act.complete_at_min, now_min)),
+        ));
+    } else {
+        j.push_str("null");
+    }
+    j.push('}');
+
+    // Encrypted Ops Log (capped)
+    j.push_str(",\"chat\":[");
+    for (i, line) in st.ops_log.iter().take(MAX_PHONE_CHAT).enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        j.push('"');
+        j.push_str(&json_escape(line));
+        j.push('"');
+    }
+    j.push_str("]}");
+    j
+}
+
+pub(crate) struct SyndicatePhone {
+    state: Rc<RefCell<ModState>>,
+    last_push_ms: u64,
+    /// Ensures the persisted `phone_ui_default = false` preference hands off to Stock GTA Phone on
+    /// first open without blocking the player from switching back to SYNDICATE OS with `Y / Tab`!
+    synced_default_pref: bool,
+}
+
+impl SyndicatePhone {
+    pub(crate) fn new(state: Rc<RefCell<ModState>>) -> Self {
+        Self {
+            state,
+            last_push_ms: 0,
+            synced_default_pref: false,
+        }
+    }
+
+    fn push_state(&mut self, g: &Game<'_>, phone: &mut PhoneSession) {
+        self.last_push_ms = g.now_ms();
+        {
+            let mut st = self.state.borrow_mut();
+            st.last_waypoint = g.waypoint();
+            st.resolved_style = prompt_style(g);
+        }
+        let json = build_phone_state_json(&self.state.borrow());
+        phone.send_json(&json);
+    }
+}
+
+impl PhoneApp for SyndicatePhone {
+    fn info(&self) -> PhoneAppInfo {
+        PhoneAppInfo::new("crime_syndicate", format!("Crime Syndicate v{MOD_VERSION}"))
+    }
+
+    fn source(&self) -> PhoneSource {
+        PhoneSource::InlineHtml(PHONE_UI_HTML)
+    }
+
+    fn on_open(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
+        if !self.synced_default_pref {
+            self.synced_default_pref = true;
+            if !self.state.borrow().phone_ui_default {
+                phone.set_active(false);
+                viper::log!("crime-syndicate: 3D phone default set to Stock GTA Phone (Y/Tab opens SYNDICATE OS)");
+                return Ok(());
+            }
+        }
+        viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
+        self.push_state(g, phone);
+        Ok(())
+    }
+
+    fn on_message(&mut self, g: &Game<'_>, phone: &mut PhoneSession, msg: &str) -> Result<()> {
+        let Some(action) = PhoneAction::parse(msg) else {
+            return Ok(());
+        };
+        let res = match action {
+            PhoneAction::Hello => Ok(()),
+            PhoneAction::Scan => action_scan_nearby(g, &self.state, false),
+            PhoneAction::CollectSafe => action_collect_safe(g, &self.state),
+            PhoneAction::CallBackup => call_backup(g, &self.state, None),
+            PhoneAction::DismissBackup => {
+                let n = dismiss_street_backup(g, &self.state, None, false);
+                g.notify(&format!("Sent {n} soldier(s) home."))
+            }
+            PhoneAction::FavourYes => favours::answer_yes(g, &self.state),
+            PhoneAction::FavourNo => favours::answer_no(g, &self.state),
+            PhoneAction::BuyUpgrade(idx) => {
+                if let Some(&k) = UpgradeKind::ALL.get(idx) {
+                    empire::action_buy_upgrade(g, &self.state, k)
+                } else {
+                    Ok(())
+                }
+            }
+            PhoneAction::Recruit(idx) => recruit_prospect_at(g, &self.state, idx),
+            PhoneAction::SoldierCall(id) => call_backup(g, &self.state, Some(id)),
+            PhoneAction::SoldierHome(id) => {
+                if dismiss_street_backup(g, &self.state, Some(id), false) == 0 {
+                    g.notify("They are not with you.")
+                } else {
+                    Ok(())
+                }
+            }
+            PhoneAction::SoldierBail(id) => action_pay_bail(g, &self.state, id),
+            PhoneAction::SoldierCut(id) => action_remove_soldier(g, &self.state, id),
+            PhoneAction::CycleManager(idx) => {
+                let mut st = self.state.borrow_mut();
+                if idx < st.managers.len() {
+                    let job_slots = max_managers_for_rep(st.rep);
+                    let order = next_manager_order(&st.managers, idx, job_slots, max_recruiters_for_rep(st.rep));
+                    let now_min = st.clock.minutes;
+                    let mgr = &mut st.managers[idx];
+                    mgr.order = order;
+                    if order == ManagerOrder::Recruiting {
+                        mgr.ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
+                    }
+                    let note = format!("{} -> {}", mgr.codename, order.label());
+                    st.push_log(format!("[MGR] {note}"));
+                    save_store(g, &st);
+                }
+                Ok(())
+            }
+            PhoneAction::ToggleFund => favours::action_toggle_fund(g, &self.state),
+            PhoneAction::ThrowParty => favours::action_party(g, &self.state),
+            PhoneAction::CycleMission => {
+                let mut st = self.state.borrow_mut();
+                st.selected_mission = st.selected_mission.cycle();
+                Ok(())
+            }
+            PhoneAction::CycleTarget => {
+                let mut st = self.state.borrow_mut();
+                st.selected_target = st.selected_target.cycle();
+                Ok(())
+            }
+            PhoneAction::CycleSquadSize => {
+                let mut st = self.state.borrow_mut();
+                st.selected_squad_size = if st.selected_squad_size >= MAX_SQUAD_DISPATCH {
+                    1
+                } else {
+                    st.selected_squad_size + 1
+                };
+                Ok(())
+            }
+            PhoneAction::ToggleLead => {
+                let mut st = self.state.borrow_mut();
+                st.selected_lead = !st.selected_lead;
+                Ok(())
+            }
+            PhoneAction::DispatchNow => action_dispatch_selected_mission(g, &self.state),
+            PhoneAction::CycleFence(idx) => {
+                if let Some(&lk) = LootKind::ALL.get(idx) {
+                    let mut st = self.state.borrow_mut();
+                    st.fences.cycle(lk);
+                    save_store(g, &st);
+                }
+                Ok(())
+            }
+            PhoneAction::MeetManagers(idx) => {
+                let op = if idx == 1 {
+                    heist::HighRiskOp::MilitaryJet
+                } else {
+                    let st = self.state.borrow();
+                    if st.heist.yacht_owned
+                        && !st.heist.jet_owned
+                        && heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked)
+                    {
+                        heist::HighRiskOp::MilitaryJet
+                    } else {
+                        heist::HighRiskOp::Yacht
+                    }
+                };
+                heist::start_manager_meeting(g, &self.state, op)
+            }
+            PhoneAction::BriefReply(idx) => heist::choose_briefing_option(g, &self.state, idx).map(|_| ()),
+            PhoneAction::YachtApproach(idx) => {
+                let want = match idx {
+                    1 => heist::YachtApproach::Speedboat,
+                    2 => heist::YachtApproach::SeaHeli,
+                    _ => heist::YachtApproach::None,
+                };
+                heist::buy_yacht_approach(g, &self.state, want)
+            }
+            PhoneAction::YachtElite => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::Yacht),
+            PhoneAction::YachtBribe => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Yacht, 3),
+            PhoneAction::YachtLaunch => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::Yacht),
+            PhoneAction::YachtTravel => heist::travel_to_yacht(g, &self.state),
+            PhoneAction::YachtRide => heist::route_to_yacht(g, &self.state),
+            PhoneAction::YachtSpawnToggle => {
+                let mut st = self.state.borrow_mut();
+                st.heist.yacht_spawn_point = !st.heist.yacht_spawn_point;
+                let on = st.heist.yacht_spawn_point;
+                save_store(g, &st);
+                drop(st);
+                g.notify(if on {
+                    "Spawn on Yacht: On. You will spawn on your Luxury Yacht deck on start & respawn."
+                } else {
+                    "Spawn on Yacht: Off."
+                })
+            }
+            PhoneAction::YachtArmory => heist::arm_up_from_yacht_deck(g),
+            PhoneAction::JetInside => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::MilitaryJet, 1),
+            PhoneAction::JetElite => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::MilitaryJet),
+            PhoneAction::JetJammer => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::MilitaryJet, 3),
+            PhoneAction::JetLaunch => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::MilitaryJet),
+            PhoneAction::JetCall => heist::call_military_jet(g, &self.state),
+            PhoneAction::JetTravel => heist::travel_to_military_jet(g, &self.state),
+            PhoneAction::GarageCall(idx) => empire::action_garage_row(g, &self.state, idx),
+            PhoneAction::GarageRide => empire::action_ride(g, &self.state),
+            PhoneAction::GarageSkip => empire::action_skip_trip(g, &self.state),
+            PhoneAction::GarageWheel => empire::action_take_wheel(g, &self.state),
+            PhoneAction::GarageTune => {
+                let mut st = self.state.borrow_mut();
+                st.garage_tuned = !st.garage_tuned;
+                let on = st.garage_tuned;
+                save_store(g, &st);
+                drop(st);
+                g.notify(if on {
+                    "Garage vehicles: Upgraded (tuned + run-flat tyres)."
+                } else {
+                    "Garage vehicles: Street (stock)."
+                })
+            }
+            PhoneAction::CycleColour => {
+                let mut st = self.state.borrow_mut();
+                st.colour = ((st.colour as usize + 1) % GANG_COLOURS.len()) as u8;
+                let col = st.colour;
+                let name = GANG_COLOURS[col as usize].0;
+                talk::define(g, col);
+                refresh_crew_markers(g, &mut st);
+                save_store(g, &st);
+                drop(st);
+                g.notify(&format!("Gang colour: {name}."))
+            }
+            PhoneAction::PaintCar => empire::action_paint_current(g, &self.state),
+            PhoneAction::ToggleHeliCam => {
+                let mut st = self.state.borrow_mut();
+                st.heli_outside_cam = !st.heli_outside_cam;
+                let on = st.heli_outside_cam;
+                update_heli_passenger_cam(g, &st);
+                save_store(g, &st);
+                drop(st);
+                g.notify(if on {
+                    "Heli passenger camera: Outside 3rd person."
+                } else {
+                    "Heli passenger camera: Game default."
+                })
+            }
+            PhoneAction::TogglePhoneMode => {
+                let mut st = self.state.borrow_mut();
+                st.phone_ui_default = !st.phone_ui_default;
+                let on = st.phone_ui_default;
+                save_store(g, &st);
+                drop(st);
+                if !on {
+                    phone.set_active(false);
+                }
+                g.notify(if on {
+                    "Phone mode: Syndicate OS (press Y / Triangle / Tab anytime for Stock GTA Phone)."
+                } else {
+                    "Phone mode: Stock GTA Phone (press Y / Triangle / Tab anytime for Syndicate OS)."
+                })
+            }
+            PhoneAction::ToggleStance => {
+                let mut st = self.state.borrow_mut();
+                st.hang_out = !st.hang_out;
+                st.fighting_until_ms = 0;
+                let ho = st.hang_out;
+                drop(st);
+                g.notify(if ho { "Backup stance: Hang Out." } else { "Backup stance: Reinforcements." })
+            }
+            PhoneAction::CycleLethality => {
+                let mut st = self.state.borrow_mut();
+                st.lethality = st.lethality.cycle();
+                let lbl = st.lethality.label();
+                save_store(g, &st);
+                drop(st);
+                g.notify(&format!("Lethality directive: {lbl}."))
+            }
+            PhoneAction::CycleNotify => {
+                let mut st = self.state.borrow_mut();
+                st.notify = st.notify.cycle();
+                let lbl = st.notify.label();
+                save_store(g, &st);
+                drop(st);
+                g.notify(&format!("Notifications: {lbl}."))
+            }
+            PhoneAction::ToggleSpeech => {
+                let mut st = self.state.borrow_mut();
+                st.speech = !st.speech;
+                let on = st.speech;
+                if !on {
+                    let _ = viper::speech::clear_mine(g);
+                }
+                save_store(g, &st);
+                drop(st);
+                g.notify(if on { "Crew speech bubbles: On." } else { "Crew speech bubbles: Off." })
+            }
+            PhoneAction::CyclePrompts => {
+                let mut st = self.state.borrow_mut();
+                st.prompt_style = st.prompt_style.cycle();
+                let ps = st.prompt_style;
+                PROMPT_STYLE.store(ps.to_u8(), core::sync::atomic::Ordering::Relaxed);
+                st.resolved_style = prompt_style(g);
+                save_store(g, &st);
+                drop(st);
+                g.notify(&format!("Button prompts: {}.", ps.label()))
+            }
+            PhoneAction::CyclePadChord => {
+                let mut st = self.state.borrow_mut();
+                st.pad_menu_chord = st.pad_menu_chord.cycle();
+                let lbl = st.resolved_style.pad_chord(st.pad_menu_chord);
+                save_store(g, &st);
+                drop(st);
+                g.notify(&format!("Classic menu chord: {lbl}."))
+            }
+            PhoneAction::ToggleMarkers => {
+                let mut st = self.state.borrow_mut();
+                st.crew_markers = !st.crew_markers;
+                let on = st.crew_markers;
+                refresh_crew_markers(g, &mut st);
+                save_store(g, &st);
+                drop(st);
+                g.notify(if on { "Crew map markers: On." } else { "Crew map markers: Off." })
+            }
+            PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
+        };
+        self.push_state(g, phone);
+        res
+    }
+
+    fn on_tick(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
+        let now = g.now_ms();
+        if now.saturating_sub(self.last_push_ms) >= MENU_REFRESH_MS {
+            self.push_state(g, phone);
+        }
+        Ok(())
+    }
+
+    fn on_close(&mut self, _g: &Game<'_>) -> Result<()> {
+        viper::log!("crime-syndicate: SYNDICATE OS 3D phone closed");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viper_rt::surface::proto::MAX_MESSAGE;
+
+    /// Minimal strict structural JSON validator (balanced braces/brackets, valid strings,
+    /// no trailing commas, no unescaped control chars) so host tests guarantee valid JSON
+    /// without pulling in serde_json.
+    fn assert_valid_json_structure(s: &str) {
+        let bytes = s.as_bytes();
+        assert!(bytes.first() == Some(&b'{') && bytes.last() == Some(&b'}'), "must be JSON object");
+        let mut stack: Vec<u8> = Vec::new();
+        let mut in_str = false;
+        let mut esc = false;
+        let mut prev_non_ws = b' ';
+        for (i, &b) in bytes.iter().enumerate() {
+            if in_str {
+                if esc {
+                    esc = false;
+                    continue;
+                }
+                if b == b'\\' {
+                    esc = true;
+                } else if b == b'"' {
+                    in_str = false;
+                    prev_non_ws = b'"';
+                } else {
+                    assert!(b >= 0x20, "unescaped control byte {b:#x} at {i}");
+                }
+                continue;
+            }
+            match b {
+                b'"' => in_str = true,
+                b'{' | b'[' => {
+                    stack.push(b);
+                    prev_non_ws = b;
+                }
+                b'}' => {
+                    assert_ne!(prev_non_ws, b',', "trailing comma before }} at {i}");
+                    assert_eq!(stack.pop(), Some(b'{'), "mismatched }} at {i}");
+                    prev_non_ws = b;
+                }
+                b']' => {
+                    assert_ne!(prev_non_ws, b',', "trailing comma before ] at {i}");
+                    assert_eq!(stack.pop(), Some(b'['), "mismatched ] at {i}");
+                    prev_non_ws = b;
+                }
+                b' ' | b'\t' | b'\r' | b'\n' => {}
+                _ => prev_non_ws = b,
+            }
+        }
+        assert!(!in_str, "unterminated JSON string");
+        assert!(stack.is_empty(), "unclosed JSON containers: {stack:?}");
+    }
+
+    #[test]
+    fn phone_state_json_default_is_valid_and_has_v040_fields() {
+        let st = ModState::default();
+        let json = build_phone_state_json(&st);
+        assert_valid_json_structure(&json);
+        assert!(json.len() < MAX_MESSAGE, "payload {} >= MAX_MESSAGE {}", json.len(), MAX_MESSAGE);
+        assert_eq!(json_get_str(&json, "type").as_deref(), Some("state"));
+        assert_eq!(json_get_str(&json, "version").as_deref(), Some(MOD_VERSION));
+        assert!(json.contains("\"heist\":{"));
+        assert!(json.contains("\"yachtOwned\":false"));
+        assert!(json.contains("\"jetOwned\":false"));
+        assert!(json.contains("\"garage\":["));
+        assert!(json.contains("\"upgrades\":["));
+        assert!(json.contains("\"fences\":["));
+        assert!(json.contains("\"heliCam\":true"));
+        assert!(json.contains("\"meeting\":null"));
+    }
+
+    #[test]
+    fn phone_state_json_heavy_roster_heists_and_meeting_stays_valid_and_bounded() {
+        let mut st = ModState::default();
+        st.rep = 3000;
+        st.safe = 1_450_000;
+        st.successful_ops = 35;
+        st.garage = 0x7FF;
+        st.last_called = Some(5);
+        st.heist.force_unlocked = true;
+        st.heist.yacht_accepted = true;
+        st.heist.yacht_approach = heist::YachtApproach::SeaHeli;
+        st.heist.yacht_elite_trained = true;
+        st.heist.yacht_patrol_bribed = true;
+        st.heist.yacht_owned = true;
+        st.heist.yacht_spawn_point = true;
+        st.heist.jet_accepted = true;
+        st.heist.jet_owned = true;
+        st.heist.active_op = Some(heist::ActiveHighRiskOp {
+            op: heist::HighRiskOp::MilitaryJet,
+            soldier_ids: vec![1, 2, 3, 4],
+            started_min: 10,
+            complete_at_min: 730,
+        });
+        st.meeting = Some(heist::MeetingRuntime {
+            op: heist::HighRiskOp::Yacht,
+            stage: heist::MeetingStage::Cruising,
+            model: Model::from_hash(1),
+            driver_model: Model::from_hash(2),
+            manager_models: vec![],
+            vehicle: None,
+            driver: None,
+            managers: vec![],
+            manager_target_count: 2,
+            blip: None,
+            dest: Vec3::new(0.0, 0.0, 0.0),
+            started_ms: 0,
+            stage_ms: 0,
+            last_order_ms: 0,
+            beat: 1,
+            beat_introduced: true,
+            partner_waited_ms: 0,
+        });
+        for i in 1..=96u32 {
+            st.soldiers.push(Soldier {
+                id: i,
+                codename: format!("Viper \"Quote\" #{i}"),
+                elite: i % 3 == 0,
+                combat: 8,
+                stealth: 7,
+                driving: 6,
+                cut_pct: 12,
+                model_hash: 0x1234,
+                look: Vec::new(),
+                missions_done: 5,
+                status: if i == 1 {
+                    SoldierStatus::Imprisoned { bail_cost: 5_000 }
+                } else if i == 2 {
+                    SoldierStatus::StreetBackup
+                } else {
+                    SoldierStatus::Available
+                },
+            });
+        }
+        for i in 0..MAX_OPS_LOG {
+            st.ops_log.push(format!("[HIGH-RISK] Line #{i} with \"quotes\" & \\slash\\"));
+        }
+
+        let json = build_phone_state_json(&st);
+        assert_valid_json_structure(&json);
+        assert!(
+            json.len() < MAX_MESSAGE,
+            "heavy 96-crew payload {} bytes must stay under MAX_MESSAGE ({})",
+            json.len(),
+            MAX_MESSAGE
+        );
+        assert!(json.contains("\"yachtOwned\":true"));
+        assert!(json.contains("\"yachtSpawnPoint\":true"));
+        assert!(json.contains("\"jetOwned\":true"));
+        assert!(json.contains("\"stage\":\"Cruising briefing\""));
+        assert!(json.contains("\"lastCalledIdx\":5"));
+        assert!(json.contains("\"Call $5,000\""));
+    }
+
+    #[test]
+    fn phone_action_parser_covers_all_tabs_and_v040_heists() {
+        assert_eq!(PhoneAction::parse(r#"{"action":"hello"}"#), Some(PhoneAction::Hello));
+        assert_eq!(PhoneAction::parse(r#"{"action":"scan"}"#), Some(PhoneAction::Scan));
+        assert_eq!(PhoneAction::parse(r#"{"action":"collect_safe"}"#), Some(PhoneAction::CollectSafe));
+        assert_eq!(PhoneAction::parse(r#"{"action":"buy_upgrade","idx":2}"#), Some(PhoneAction::BuyUpgrade(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"recruit","idx":0}"#), Some(PhoneAction::Recruit(0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"soldier_bail","id":42}"#), Some(PhoneAction::SoldierBail(42)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"cycle_mgr","idx":1}"#), Some(PhoneAction::CycleManager(1)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"dispatch_now"}"#), Some(PhoneAction::DispatchNow));
+        assert_eq!(PhoneAction::parse(r#"{"action":"meet_managers","idx":1}"#), Some(PhoneAction::MeetManagers(1)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"brief_reply","idx":0}"#), Some(PhoneAction::BriefReply(0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"yacht_approach","idx":2}"#), Some(PhoneAction::YachtApproach(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"yacht_launch"}"#), Some(PhoneAction::YachtLaunch));
+        assert_eq!(PhoneAction::parse(r#"{"action":"yacht_spawn_toggle"}"#), Some(PhoneAction::YachtSpawnToggle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"yacht_armory"}"#), Some(PhoneAction::YachtArmory));
+        assert_eq!(PhoneAction::parse(r#"{"action":"jet_launch"}"#), Some(PhoneAction::JetLaunch));
+        assert_eq!(PhoneAction::parse(r#"{"action":"jet_call"}"#), Some(PhoneAction::JetCall));
+        assert_eq!(PhoneAction::parse(r#"{"action":"garage_call","idx":9}"#), Some(PhoneAction::GarageCall(9)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"toggle_helicam"}"#), Some(PhoneAction::ToggleHeliCam));
+        assert_eq!(PhoneAction::parse(r#"{"action":"toggle_phone_mode"}"#), Some(PhoneAction::TogglePhoneMode));
+        assert_eq!(PhoneAction::parse(r#"{"action":"dbg","idx":15}"#), Some(PhoneAction::DebugAction(15)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"unknown_xyz"}"#), None);
+        assert_eq!(PhoneAction::parse(r#"{"action":"garage_call"}"#), None);
+    }
+
+    #[test]
+    fn phone_html_has_all_six_tabs_and_hints() {
+        assert!(PHONE_UI_HTML.contains("data-tab=\"hq\""));
+        assert!(PHONE_UI_HTML.contains("data-tab=\"crew\""));
+        assert!(PHONE_UI_HTML.contains("data-tab=\"ops\""));
+        assert!(PHONE_UI_HTML.contains("data-tab=\"heists\""));
+        assert!(PHONE_UI_HTML.contains("data-tab=\"garage\""));
+        assert!(PHONE_UI_HTML.contains("data-tab=\"comms\""));
+        assert!(PHONE_UI_HTML.contains("Stock Phone"));
+        assert!(PHONE_UI_HTML.contains("window.viper.oninput"));
+        assert!(PHONE_UI_HTML.contains("window.viper.onmessage"));
+        assert!(PHONE_UI_HTML.contains("viper-focus"));
+    }
+}

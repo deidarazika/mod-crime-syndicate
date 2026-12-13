@@ -1,5 +1,53 @@
 # Changelog
 
+## v0.5.0
+
+Ideas & playtesting: deidara zika.
+
+- **Live 3D In-Hand Phone UI (`SYNDICATE OS`)**:
+  - Full interactive 512x1024 web app running directly on GTA VI's 3D in-hand phone screen via
+    `viper::phone::PhoneApp`, with **6 tabs** covering 100% of Crime Syndicate (`HQ`, `Crew`,
+    `Ops`, `Heists`, `Garage`, `Comms`): live Manager SUV briefing dialogue, High-Risk Ops (The
+    Yacht Job + Owned Luxury Yacht controls, Military Jet Heist + Owned `P-996 LAZER`), Garage
+    call-ins with fee readouts, Investments, Fences, Crew Roster & Morale/Welfare, Settings,
+    Encrypted Ops Log, and Debug quick-test controls.
+  - **Vanilla Phone Respect & Controls**: **D-Pad Up / Up Arrow** opens the 3D phone naturally,
+    **LB/RB (L1/R1)** or **Q/E** switches tabs, **D-Pad / Arrows** navigate, **A/Cross / Enter**
+    selects, **Y/Triangle / Tab** flips instantly between **SYNDICATE OS** and the **Stock GTA VI
+    Phone** anytime (also configurable under `Settings -> 3D Phone UI: Syndicate OS / Stock GTA
+    Phone`), and **B/Circle / Backspace** closes. The classic VIper mod menu (`m.mod_menu`) and all
+    quick hotkeys remain 100% intact as fallback.
+- **Manager SUV Briefing Fixes (Luxury SUV + Cabin-Only Seats + No Driver Jacking)**:
+  - Manager briefings now spawn the exact same 4-seat cabin **Luxury SUV** model/paint/upgrades as
+    your Garage (`Baller ST-D` / `Rebla GTS` / `Dubsta` / `Baller`) — never a Coast Guard Granger.
+  - Managers strictly occupy interior cabin seats only (`Seat::Passenger(0)` and `Seat::Passenger(1)`
+    when solo, or `Seat::Passenger(0)` only when your partner is nearby) — never exterior
+    running-board seats (`>= 3`), always keeping `Seat::Passenger(2)` (rear-right) open inside the
+    cabin for Jason/Lucia (and both backseats open with your partner).
+  - Entering the Manager SUV now intercepts Enter Vehicle cleanly just like gang rides so Jason or
+    Lucia step straight into the open rear cabin seat instead of dragging out the driver.
+- **Faster, Steadied Helicopter Landings**:
+  - Added a 10 Hz critically-damped landing stabilizer during `Descend` / `Touchdown` plus tighter
+    flare/settle thresholds (`1.5 s` settle, lower approach glide-in), eliminating pendulum swaying
+    before touchdown for crisp, fast landings on both pickups and drop-offs.
+- **Gender-Matched NPC Names**:
+  - Split driver/pilot, soldier, and fallback manager name pools into disjoint male and female lists
+    matched against each ped model's actual GTA VI skeleton rig/gender, so female pilots and crew
+    always receive fitting female names (Elena, Sofia, Camila, Valentina, Carmen, Maya, etc.) and
+    male NPCs always receive male names.
+- **VCIA Full-Perimeter No-Fly Zone Detour Fix**:
+  - Expanded Vice City International Airport's exclusion coverage across the entire 1.3 km Runway 27
+    and terminal footprint (alongside Leonida State Prison and Mile Zero Air Station) and replaced
+    single-shot steering with a sequential multi-waypoint detour queue on both pickup and taxi
+    flights so helicopter pilots fly cleanly around VCIA without cutting corners.
+
+- **Owned Plane & Syndicate Vehicle Theft Wanted Level Fix**:
+  - Re-secures every owned syndicate plane, `P-996 LAZER`, helicopter, yacht craft, and garage
+    vehicle (`SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER(true)`, `SET_VEHICLE_IS_STOLEN(false)`) on
+    boarding, and automatically clears GTA VI's bogus 1–2 star aircraft/vehicle theft wanted spike
+    within the first 10 seconds of taking your own craft (when entering with 0 stars; normal wanted
+    levels from real crimes/shootouts afterwards stay intact).
+
 ## v0.4.0
 
 Ideas & playtesting: deidara zika.

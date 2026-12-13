@@ -77,7 +77,13 @@ impl Talk {
 
 // ---- Line pools ------------------------------------------------------------------------------
 
-const DRIVER_NAMES: &[&str] = &["Manny", "Kiki", "Dre", "Lalo", "Benny", "Shay", "Tito", "Roz", "Junior", "Nico"];
+/// v0.5.0: gender-matched driver/pilot name pools so female NPC models never get male names like "Lalo".
+pub(crate) const MALE_DRIVER_NAMES: &[&str] = &[
+    "Manny", "Dre", "Lalo", "Benny", "Tito", "Junior", "Nico", "Mateo", "Carlos", "Hector",
+];
+pub(crate) const FEMALE_DRIVER_NAMES: &[&str] = &[
+    "Elena", "Sofia", "Camila", "Valentina", "Carmen", "Maya", "Kiki", "Roz", "Luciana", "Nadia",
+];
 
 const GREET_CAR: &[&str] = &[
     "Hey boss, where to?",
@@ -133,9 +139,24 @@ fn pick(pool: &[&'static str], seed: u64) -> &'static str {
     pool[(mix64(seed) % pool.len() as u64) as usize]
 }
 
-/// The name a driver or pilot goes by (stable for one delivery).
+/// The name a driver or pilot goes by, matched to gender (stable for one delivery).
+pub(crate) fn driver_name_for(seed: u64, female: bool) -> &'static str {
+    let pool = if female { FEMALE_DRIVER_NAMES } else { MALE_DRIVER_NAMES };
+    pick(pool, seed ^ 0xD71E)
+}
+
+/// Resolves the driver/pilot's name directly from their ped model's actual gender.
+pub(crate) fn driver_name_of(g: &Game<'_>, drv: Option<ScriptHandle>, seed: u64) -> &'static str {
+    let female = drv
+        .and_then(|h| g.ped_from_handle(h))
+        .is_some_and(|p| crate::ped_is_female(&p));
+    driver_name_for(seed, female)
+}
+
+/// Default male fallback name for unit tests / no-ped contexts.
+#[cfg(test)]
 pub(crate) fn driver_name(seed: u64) -> &'static str {
-    pick(DRIVER_NAMES, seed ^ 0xD71E)
+    driver_name_for(seed, false)
 }
 
 // ---- Style and sending -----------------------------------------------------------------------
@@ -200,24 +221,24 @@ fn class_pool<'a>(class: VehicleClass, car: &'a [&'static str], heli: &'a [&'sta
 /// The driver or pilot pulled up (the vehicle is here and waiting).
 pub(crate) fn driver_arrived(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, class: VehicleClass, seed: u64) {
     let line = pick(class_pool(class, ARRIVE_CAR, ARRIVE_HELI, ARRIVE_BOAT), seed ^ g.now_ms());
-    say_handle(g, talk, on, drv, driver_name(seed), line, Priority::Normal);
+    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), line, Priority::Normal);
 }
 
 /// The boss walked up to the waiting vehicle.
 pub(crate) fn driver_greet(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, class: VehicleClass, seed: u64) {
     let line = pick(class_pool(class, GREET_CAR, GREET_HELI, GREET_BOAT), seed ^ g.now_ms());
-    say_handle(g, talk, on, drv, driver_name(seed), line, Priority::Normal);
+    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), line, Priority::Normal);
 }
 
 /// The driver hands the vehicle over to the boss who walked up.
 pub(crate) fn driver_handover(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64) {
-    say_handle(g, talk, on, drv, driver_name(seed), pick(HANDOVER, seed ^ g.now_ms()), Priority::Low);
+    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), pick(HANDOVER, seed ^ g.now_ms()), Priority::Low);
 }
 
 /// v0.3.12: trouble by the waiting vehicle: the driver warns, then leaves.
 pub(crate) fn driver_trouble(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, leaving: bool) {
     let pool = if leaving { TROUBLE_LEAVE } else { TROUBLE_WARN };
-    say_handle(g, talk, on, drv, driver_name(seed), pick(pool, seed ^ g.now_ms()), Priority::High);
+    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), pick(pool, seed ^ g.now_ms()), Priority::High);
 }
 
 /// A ride to the waypoint starts / arrives.
@@ -226,16 +247,16 @@ const PILOT_NO_LANDING: &[&str] = &["No safe landing spots, boss. You'll have to
 const PILOT_JUMP: &[&str] = &["This is it, boss. Time to jump!", "Chutes on. Go, go, go!"];
 
 pub(crate) fn pilot_no_landing(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64) {
-    say_handle(g, talk, on, drv, driver_name(seed), pick(PILOT_NO_LANDING, seed ^ g.now_ms()), Priority::High);
+    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), pick(PILOT_NO_LANDING, seed ^ g.now_ms()), Priority::High);
 }
 
 pub(crate) fn pilot_jump(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64) {
-    say_handle(g, talk, on, drv, driver_name(seed), pick(PILOT_JUMP, seed ^ g.now_ms()), Priority::High);
+    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), pick(PILOT_JUMP, seed ^ g.now_ms()), Priority::High);
 }
 
 pub(crate) fn driver_taxi(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64, arrived: bool) {
     let pool = if arrived { TAXI_ARRIVE } else { TAXI_START };
-    say_handle(g, talk, on, drv, driver_name(seed), pick(pool, seed ^ g.now_ms()), Priority::Normal);
+    say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), pick(pool, seed ^ g.now_ms()), Priority::Normal);
 }
 
 // ---- Ride small talk (v0.3.11) ---------------------------------------------------------------
@@ -435,11 +456,12 @@ pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scr
     if talk.ride_told.len() > keep {
         talk.ride_told.remove(0);
     }
+    let name = driver_name_of(g, drv, seed);
     let lines = RIDE_CHAT[i].1;
     if asked {
         // Asked for: said at low priority (an ambient line is dropped when the driver spoke a
         // moment ago), and counted only once it is out.
-        let said = drv.and_then(|h| g.ped_from_handle(h)).is_some_and(|p| say(g, talk, true, &p, driver_name(seed), lines[0], Priority::Low, Mode::Auto));
+        let said = drv.and_then(|h| g.ped_from_handle(h)).is_some_and(|p| say(g, talk, true, &p, name, lines[0], Priority::Low, Mode::Auto));
         if !said {
             viper::log!("crime-syndicate: ask the driver: no line went out (not counted)");
             talk.ride_told.pop();
@@ -447,7 +469,7 @@ pub(crate) fn ride_chat(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scr
         }
         talk.asked_said = true;
     } else {
-        say_ambient(g, talk, drv, driver_name(seed), lines[0]);
+        say_ambient(g, talk, drv, name, lines[0]);
     }
     for (k, l) in lines.iter().enumerate().skip(1) {
         // v0.3.12: the rest of a story at low priority: as ambient lines they were dropped ("the
@@ -461,11 +483,12 @@ fn ride_queue_step(g: &Game<'_>, talk: &mut Talk, drv: Option<ScriptHandle>, see
     let Some((due, _, _)) = talk.ride_queue.first() else { return false };
     if now >= *due {
         let (_, line, prio) = talk.ride_queue.remove(0);
+        let name = driver_name_of(g, drv, seed);
         if prio == Priority::Ambient {
             // (Only ever the first line of a story; the rest go at low priority.)
-            say_ambient(g, talk, drv, driver_name(seed), &line);
+            say_ambient(g, talk, drv, name, &line);
         } else if let Some(p) = drv.and_then(|h| g.ped_from_handle(h)) {
-            say(g, talk, true, &p, driver_name(seed), &line, prio, Mode::Auto);
+            say(g, talk, true, &p, name, &line, prio, Mode::Auto);
         }
     }
     true
@@ -497,7 +520,8 @@ pub(crate) fn ride_ask(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<Scri
     }
     let mut it = lines.into_iter();
     if let (Some(first), Some(p)) = (it.next(), drv.and_then(|h| g.ped_from_handle(h))) {
-        let said = say(g, talk, on, &p, driver_name(seed), &first, Priority::Normal, Mode::Auto);
+        let name = driver_name_of(g, drv, seed);
+        let said = say(g, talk, on, &p, name, &first, Priority::Normal, Mode::Auto);
         talk.asked_said |= asked && said;
     }
     for (k, l) in it.enumerate() {
@@ -812,6 +836,20 @@ mod tests {
         }
         assert_eq!(seen.len(), GREET_CAR.len());
         assert_eq!(driver_name(42), driver_name(42));
+    }
+
+    #[test]
+    fn gender_matched_driver_names_are_disjoint() {
+        for name in FEMALE_DRIVER_NAMES {
+            assert!(!MALE_DRIVER_NAMES.contains(name), "overlap on {name}");
+        }
+        for seed in 0..200u64 {
+            let m = driver_name_for(seed, false);
+            let f = driver_name_for(seed, true);
+            assert!(MALE_DRIVER_NAMES.contains(&m));
+            assert!(FEMALE_DRIVER_NAMES.contains(&f));
+            assert_ne!(m, f);
+        }
     }
 
     #[test]

@@ -94,6 +94,8 @@ mod prompts;
 mod helicam;
 /// v0.4.0: High-Risk Ops (The Yacht Job & Military Jet Heist), Manager SUV briefing, and owned rewards.
 mod heist;
+/// v0.5.0: Live 3D in-hand Phone UI (`SYNDICATE OS`) via `viper::phone::PhoneApp`.
+mod phone;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
 use context::*;
@@ -141,6 +143,8 @@ const STORE_PROMPT_STYLE: &str = "syndicate.prompt_style";
 const STORE_PAD_MENU_CHORD: &str = "syndicate.pad_menu_chord";
 /// v0.3.19: persisted outside third-person passenger camera for gang helicopters (`1=Outside`, `0=Game default`).
 const STORE_HELI_CAM: &str = "syndicate.heli_cam";
+/// v0.5.0: persisted 3D Phone UI default mode (`1=Syndicate OS`, `0=Stock GTA Phone`; `Y/Tri/Tab` switches anytime).
+const STORE_PHONE_UI_DEFAULT: &str = "syndicate.phone_ui_default";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -268,7 +272,8 @@ const ROW_SET_SPEECH: usize = 2;
 const ROW_SET_PROMPTS: usize = 3;
 const ROW_SET_PAD_MENU: usize = 4;
 const ROW_SET_HELI_CAM: usize = 5;
-const ROW_SET_KEYS: usize = 6;
+const ROW_SET_PHONE_MODE: usize = 6;
+const ROW_SET_KEYS: usize = 7;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -360,10 +365,59 @@ pub(crate) const GANG_MODELS: &[u64] = &[
     0xBD77_0653_8568_67A6, // g_f_m_cashcity_00
 ];
 
-const SOLDIER_NAMES: &[&str] = &[
-    "Dante", "Rico", "Sable", "Kilo", "Vega", "Mako", "Nyx", "Cobra", "Toro", "Jinx", "Rook",
-    "Zara", "Blade", "Echo", "Sloan", "Bane", "Haze", "Knox", "Mina", "Cruz", "Fury", "Onyx",
-    "Raze", "Vera",
+/// Explicit female models inside `GANG_MODELS` (instant fallback when reading skeleton rig isn't needed).
+pub(crate) const FEMALE_GANG_MODELS: &[u64] = &[
+    0x3BB7_CAE8_B803_23BC, // a_f_x_aa_criminalcity_mixed_mixed_mid_00
+    0xBD77_0653_8568_67A6, // g_f_m_cashcity_00
+];
+
+/// v0.5.0: determines whether a ped model is female (`Some(true)`), male (`Some(false)`), or unknown.
+/// Checks known hashes first (also works in host unit tests), then reads GTA VI's ped archetype
+/// skeleton rig hash (`archetype + 0x128`) so EVERY street NPC / pilot / driver model matches gender!
+pub(crate) fn is_female_model(model_hash: u64) -> Option<bool> {
+    if model_hash == LUCIA_MODEL.hash() || FEMALE_GANG_MODELS.contains(&model_hash) {
+        return Some(true);
+    }
+    if model_hash == JASON_MODEL.hash() || GANG_MODELS.contains(&model_hash) {
+        return Some(false);
+    }
+    #[cfg(not(test))]
+    {
+        const MODEL_RIG: usize = 0x128;
+        let arch = viper_rt::engine::archetype_ptr(model_hash);
+        if viper_rt::engine::plausible(arch) {
+            let at = arch + MODEL_RIG;
+            if let Some(r) = viper_rt::sys::query(at) {
+                if r.readable() && at + 4 <= r.base + r.size {
+                    // SAFETY: 4 bytes verified committed and readable above.
+                    return match unsafe { viper_rt::engine::rd::<u32>(at) } {
+                        0xB0EC_E884 | 0xB8BD_4666 => Some(false),
+                        0x3AB4_ABB3 | 0xDF83_B9AF => Some(true),
+                        _ => None,
+                    };
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns `true` when `ped` uses a female GTA VI ped model/rig.
+pub(crate) fn ped_is_female(p: &Ped<'_>) -> bool {
+    p.model()
+        .ok()
+        .and_then(|m| is_female_model(m.hash()))
+        .unwrap_or(false)
+}
+
+const MALE_SOLDIER_NAMES: &[&str] = &[
+    "Dante", "Rico", "Kilo", "Mako", "Toro", "Rook", "Blade", "Bane", "Knox", "Cruz", "Fury",
+    "Raze", "Marco", "Hector", "Vito", "Dex",
+];
+
+const FEMALE_SOLDIER_NAMES: &[&str] = &[
+    "Elena", "Sofia", "Camila", "Valentina", "Carmen", "Maya", "Zara", "Mina", "Vera", "Nyx",
+    "Sable", "Jinx", "Sloan", "Luna", "Rosa", "Kira",
 ];
 
 const MANAGER_NAMES: &[&str] = &[
@@ -461,8 +515,9 @@ struct ProspectProfile {
     model_hash: u64,
 }
 
-/// Deterministically rolls an NPC's syndicate disposition and stats from their model hash + salt.
-fn roll_npc_prospect(model_hash: u64, entity_salt: u64, in_interior: bool) -> ProspectProfile {
+/// Deterministically rolls an NPC's syndicate disposition and stats from their model hash + salt,
+/// choosing a gender-matched name pool (`FEMALE_SOLDIER_NAMES` vs `MALE_SOLDIER_NAMES`).
+fn roll_npc_prospect_with_gender(model_hash: u64, entity_salt: u64, in_interior: bool, female: bool) -> ProspectProfile {
     let h1 = mix64(model_hash ^ entity_salt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let h2 = mix64(h1 ^ 0x517C_C1B7_2722_0A95);
     let h3 = mix64(h2.wrapping_add(0xD6E8_FEB8_6659_FD93));
@@ -483,13 +538,14 @@ fn roll_npc_prospect(model_hash: u64, entity_salt: u64, in_interior: bool) -> Pr
         Disposition::Uninterested
     };
 
+    let soldier_pool = if female { FEMALE_SOLDIER_NAMES } else { MALE_SOLDIER_NAMES };
     let (combat, stealth, driving, cut_pct, codename) = match disposition {
         Disposition::WillingSoldier => {
             let c = 3 + ((h2 & 0xFF) as u8 % 6); // 3..=8
             let s = 2 + (((h2 >> 8) & 0xFF) as u8 % 7); // 2..=8
             let d = 2 + (((h2 >> 16) & 0xFF) as u8 % 7); // 2..=8
             let cut = 10 + (((h3 & 0xFF) as u8) % 11); // 10..=20%
-            let base = SOLDIER_NAMES[(h3 >> 16) as usize % SOLDIER_NAMES.len()];
+            let base = soldier_pool[(h3 >> 16) as usize % soldier_pool.len()];
             let tag = ((h3 >> 32) % 90 + 10) as u32;
             (c, s, d, cut, format!("{base}-{tag}"))
         }
@@ -498,7 +554,7 @@ fn roll_npc_prospect(model_hash: u64, entity_salt: u64, in_interior: bool) -> Pr
             let s = 6 + (((h2 >> 8) & 0xFF) as u8 % 5); // 6..=10
             let d = 6 + (((h2 >> 16) & 0xFF) as u8 % 5); // 6..=10
             let cut = 18 + (((h3 & 0xFF) as u8) % 10); // 18..=27%
-            let base = SOLDIER_NAMES[(h3 >> 16) as usize % SOLDIER_NAMES.len()];
+            let base = soldier_pool[(h3 >> 16) as usize % soldier_pool.len()];
             let tag = ((h3 >> 32) % 90 + 10) as u32;
             (c, s, d, cut, format!("Elite {base}-{tag}"))
         }
@@ -515,7 +571,7 @@ fn roll_npc_prospect(model_hash: u64, entity_salt: u64, in_interior: bool) -> Pr
             let c = 1 + ((h2 & 0xFF) as u8 % 5);
             let s = 1 + (((h2 >> 8) & 0xFF) as u8 % 5);
             let d = 1 + (((h2 >> 16) & 0xFF) as u8 % 5);
-            let base = SOLDIER_NAMES[(h3 >> 16) as usize % SOLDIER_NAMES.len()];
+            let base = soldier_pool[(h3 >> 16) as usize % soldier_pool.len()];
             (c, s, d, 0, String::from(base))
         }
     };
@@ -531,10 +587,18 @@ fn roll_npc_prospect(model_hash: u64, entity_salt: u64, in_interior: bool) -> Pr
     }
 }
 
+/// Deterministically rolls an NPC's syndicate disposition and stats from their model hash + salt.
+#[cfg(test)]
+fn roll_npc_prospect(model_hash: u64, entity_salt: u64, in_interior: bool) -> ProspectProfile {
+    let female = is_female_model(model_hash).unwrap_or(false);
+    roll_npc_prospect_with_gender(model_hash, entity_salt, in_interior, female)
+}
+
 /// A soldier a Recruiter brings in: a willing soldier (or, from 150 Rep, sometimes an elite).
 fn roll_recruiter_find(seed: u64, rep: u32, model_hash: u64) -> ProspectProfile {
+    let female = is_female_model(model_hash).unwrap_or(false);
     for salt in 0..64u64 {
-        let mut p = roll_npc_prospect(model_hash ^ seed, seed.wrapping_add(salt), false);
+        let mut p = roll_npc_prospect_with_gender(model_hash ^ seed, seed.wrapping_add(salt), false, female);
         p.model_hash = model_hash;
         match p.disposition {
             Disposition::WillingSoldier => return p,
@@ -542,7 +606,7 @@ fn roll_recruiter_find(seed: u64, rep: u32, model_hash: u64) -> ProspectProfile 
             _ => {}
         }
     }
-    let mut p = roll_npc_prospect(seed, 1, false);
+    let mut p = roll_npc_prospect_with_gender(seed, 1, false, female);
     p.disposition = Disposition::WillingSoldier;
     p.cut_pct = 15;
     p.model_hash = model_hash;
@@ -2140,6 +2204,10 @@ struct ModState {
     lazer_world: heist::LazerWorld,
     /// v0.4.0: Debug toggle to waive vehicle call-in fees while testing (transient).
     debug_free_calls: bool,
+    /// v0.5.0: persisted 3D Phone UI default mode (`true` = SYNDICATE OS, `false` = Stock GTA Phone).
+    phone_ui_default: bool,
+    /// v0.5.0: prevents bogus 1–2 star theft wanted level when boarding your own plane/Lazer/vehicle.
+    theft_guard: empire::OwnedVehicleTheftGuard,
 }
 
 impl Default for ModState {
@@ -2239,6 +2307,8 @@ impl Default for ModState {
             yacht_world: heist::YachtWorld::default(),
             lazer_world: heist::LazerWorld::default(),
             debug_free_calls: false,
+            phone_ui_default: true,
+            theft_guard: empire::OwnedVehicleTheftGuard::default(),
         }
     }
 }
@@ -2584,6 +2654,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_HELI_CAM) {
         st.heli_outside_cam = v != 0;
     }
+    if let Some(v) = store.get_i64(STORE_PHONE_UI_DEFAULT) {
+        st.phone_ui_default = v != 0;
+    }
     st.successful_ops = match store.get_i64(heist::STORE_SUCCESSFUL_OPS) {
         Some(v) => v.max(0) as u32,
         // Upgrade compatibility: veteran players from v0.3.x keep credit for prior completed ops.
@@ -2638,6 +2711,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_PROMPT_STYLE, st.prompt_style.to_u8());
     let _ = store.set(STORE_PAD_MENU_CHORD, st.pad_menu_chord.to_u8());
     let _ = store.set(STORE_HELI_CAM, st.heli_outside_cam as u8);
+    let _ = store.set(STORE_PHONE_UI_DEFAULT, st.phone_ui_default as u8);
     let _ = store.set(heist::STORE_SUCCESSFUL_OPS, st.successful_ops);
     let _ = store.set(heist::STORE_HEIST, st.heist.encode());
     let _ = store.save();
@@ -2683,7 +2757,8 @@ fn action_scan_nearby(g: &Game<'_>, state: &Rc<RefCell<ModState>>, allow_quick_r
             continue;
         }
         let in_interior = ped.entity().interior().ok().flatten().is_some();
-        let profile = roll_npc_prospect(model_hash, ph.0[0] ^ ph.0[1], in_interior);
+        let female = ped_is_female(&ped);
+        let profile = roll_npc_prospect_with_gender(model_hash, ph.0[0] ^ ph.0[1], in_interior, female);
         found.push(ScannedProspect {
             handle: ph,
             distance_m: dist as u32,
@@ -4916,6 +4991,9 @@ impl SyndicateMenu {
             Row::action("Heli passenger camera")
                 .detail(if st.heli_outside_cam { "Outside (3rd person)" } else { "Game default" })
                 .description("Use the normal outside third-person follow camera behind the helicopter when riding as a passenger (still lets you toggle first-person). Game default keeps the interior cabin view."),
+            Row::action("3D Phone UI")
+                .detail(if st.phone_ui_default { "Syndicate OS" } else { "Stock GTA Phone" })
+                .description("Choose what opens on D-Pad Up / Up Arrow: Syndicate OS or Stock GTA Phone. Press Y / Triangle / Tab anytime while holding the phone to switch between both!"),
             Row::action("Keys")
                 .detail(format!("{} / {} / {}", st.keys.scan, st.keys.backup, st.keys.dismiss))
                 .description(style.keys_desc(st.menu_key.as_deref(), st.pad_menu_chord)),
@@ -5896,6 +5974,18 @@ impl MenuHandler for SyndicateMenu {
                         if st.heli_outside_cam { "Outside (3rd person)" } else { "Game default" }
                     );
                 }
+                ROW_SET_PHONE_MODE => {
+                    let mut st = self.state.borrow_mut();
+                    st.phone_ui_default = !st.phone_ui_default;
+                    let on = st.phone_ui_default;
+                    save_store(g, &st);
+                    drop(st);
+                    g.notify(if on {
+                        "3D Phone default: Syndicate OS (press Y / Triangle / Tab anytime for Stock GTA Phone)."
+                    } else {
+                        "3D Phone default: Stock GTA Phone (press Y / Triangle / Tab anytime for Syndicate OS)."
+                    })?;
+                }
                 ROW_SET_KEYS => {}
                 _ => {}
             },
@@ -6486,7 +6576,10 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             (Some("favour"), k, _) => {
                 let now = g.now_ms();
                 let mut st = state.borrow_mut();
-                let (name, ped) = st.deliveries.first().map_or(("Tito", None), |d| (talk::driver_name(d.started_ms), d.driver));
+                let (name, ped) = st
+                    .deliveries
+                    .first()
+                    .map_or(("Tito", None), |d| (talk::driver_name_of(g, d.driver, d.started_ms), d.driver));
                 st.favour = None;
                 let mut f = favours::new_favour(&st, name, ped, now, now);
                 if let Some(kind) = k.and_then(|k| k.parse::<usize>().ok()).and_then(|i| favours::FavourKind::ALL.get(i).copied()) {
@@ -7056,6 +7149,8 @@ fn register(m: &mut Mod) {
     let quick_test = m.setting_bool("quick_test_input").unwrap_or(false);
 
     m.mod_menu(SyndicateMenu::new(Rc::clone(&state)));
+    // v0.5.0: Live 3D in-hand Phone UI (`SYNDICATE OS`) alongside the classic mod menu.
+    m.phone_app(phone::SyndicatePhone::new(Rc::clone(&state)));
     let menu_key = bound_menu_key(m.key_setting("menu"));
     state.borrow_mut().menu_key = menu_key.clone();
 
@@ -7114,7 +7209,10 @@ fn register(m: &mut Mod) {
             g.every(100, move |g| {
                 poll_boat_boarding(g, &board_st);
                 guard_partner(g, &board_st);
-                update_heli_passenger_cam(g, &board_st.borrow());
+                let mut st_ref = board_st.borrow_mut();
+                update_heli_passenger_cam(g, &st_ref);
+                empire::tick_heli_landing_stabilizer(g, &st_ref);
+                empire::tick_owned_vehicle_theft_guard(g, &mut st_ref);
                 Ok(viper::Flow::Continue)
             });
             let prompt_st = Rc::clone(&st);
@@ -7230,6 +7328,29 @@ mod tests {
                 assert!(viper::menu::drawable(&r.label), "non-drawable label: {}", r.label);
                 assert!(viper::menu::drawable(&r.detail), "non-drawable detail: {}", r.detail);
             }
+        }
+    }
+
+    #[test]
+    fn gender_matched_soldier_names_respect_model_gender() {
+        for name in FEMALE_SOLDIER_NAMES {
+            assert!(!MALE_SOLDIER_NAMES.contains(name), "overlap on {name}");
+        }
+        let female_hash = FEMALE_GANG_MODELS[0];
+        let male_hash = GANG_MODELS[0];
+        assert_eq!(is_female_model(female_hash), Some(true));
+        assert_eq!(is_female_model(male_hash), Some(false));
+        assert_eq!(is_female_model(LUCIA_MODEL.hash()), Some(true));
+        assert_eq!(is_female_model(JASON_MODEL.hash()), Some(false));
+
+        for seed in 0..50u64 {
+            let f = roll_recruiter_find(seed, 500, female_hash);
+            let f_base = f.codename.trim_start_matches("Elite ").split('-').next().unwrap();
+            assert!(FEMALE_SOLDIER_NAMES.contains(&f_base), "female model got non-female name: {}", f.codename);
+
+            let m = roll_recruiter_find(seed, 500, male_hash);
+            let m_base = m.codename.trim_start_matches("Elite ").split('-').next().unwrap();
+            assert!(MALE_SOLDIER_NAMES.contains(&m_base), "male model got non-male name: {}", m.codename);
         }
     }
 

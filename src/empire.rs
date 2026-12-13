@@ -446,6 +446,8 @@ pub(crate) struct Delivery {
     /// v0.3.18: when the driver started holding for the partner (Jason/Lucia) to board before
     /// rolling out (`0` = not waiting).
     pub(crate) partner_wait_ms: u64,
+    /// v0.5.0: active sequential no-fly detour waypoints (cleared when waypoint moves or ride ends).
+    pub(crate) detour_queue: Vec<Vec3>,
 }
 
 /// v0.3.18: current helicopter landing phase (prevents re-issuing `TASK_HELI_MISSION` every 3 s
@@ -593,6 +595,7 @@ impl Delivery {
             jump_log_ms: 0,
             land_watch: HeliLandWatch::default(),
             partner_wait_ms: 0,
+            detour_queue: Vec::new(),
         }
     }
 }
@@ -684,7 +687,7 @@ const TAXI_STUCK_MS: u64 = 40_000;
 const HELI_TAXI_ARRIVE_M: f32 = 80.0;
 /// A boat ride ends this close to the waypoint (it is often on the shore).
 const BOAT_TAXI_ARRIVE_M: f32 = 90.0;
-const HELI_SETTLE_MS: u64 = 3_000;
+const HELI_SETTLE_MS: u64 = 1_500;
 /// Skip the Trip: held this high over the waypoint until the ground there loads.
 const SKIP_HOLD_ABOVE_M: f32 = 40.0;
 /// Garage > Vehicles: Upgraded: extra engine power (percent).
@@ -1103,59 +1106,148 @@ fn landing_spot_near(g: &Game<'_>, wp: Vec3, own: &Vehicle<'_>) -> Option<Vec3> 
     landing_spot_within(g, wp, &rings, 14.0, is_elevated(wp), Some(own))
 }
 
-/// v0.3.18: restricted airspace circles that helicopter pilots detour around when the player's
+/// v0.5.0: restricted airspace zones that helicopter pilots detour around when the player's
 /// wanted level is below 3 (unless the waypoint itself is inside the zone).
-/// Coordinates verified in-game (prison-compound-facts.md, encrypted-trainer/data.rs).
-const NO_FLY_ZONES: [(&str, f32, f32, f32); 3] = [
-    ("Leonida State Prison", -5155.0, 1690.0, 500.0),
-    ("Mile Zero Air Station", -7005.0, -6550.0, 650.0),
-    ("Vice City International Airport", -2525.0, -735.0, 550.0),
+/// VCIA's Runway 27 alone spans x = -3507..-2209 at y = -258 (1.3 km), with terminals/south
+/// tarmac around (-2560, -780), so VCIA is covered by two generous overlapping circles protecting
+/// the full airport perimeter with margin.
+const NO_FLY_ZONES: [(&str, f32, f32, f32); 4] = [
+    ("Leonida State Prison", -5155.0, 1690.0, 560.0),
+    ("Mile Zero Air Station", -7005.0, -6550.0, 720.0),
+    ("Vice City International Airport", -2860.0, -320.0, 880.0),
+    ("Vice City International Airport", -2560.0, -780.0, 750.0),
 ];
 
-/// v0.3.18: if the 2D flight segment `from -> dest` crosses any restricted no-fly circle (and
-/// `wanted < 3`, and `dest` is not itself inside that zone), returns an intermediate detour point
-/// outside the earliest intersected zone's perimeter (radius + 180 m clearance) plus the zone name.
-fn heli_avoid_no_fly(from: Vec3, dest: Vec3, wanted: u32) -> Option<(Vec3, &'static str)> {
-    if wanted >= 3 {
-        return None;
-    }
-    let dx = dest.x - from.x;
-    let dy = dest.y - from.y;
+const NO_FLY_CLEAR_MARGIN_M: f32 = 220.0;
+const NO_FLY_WAYPOINT_REACH_M: f32 = 150.0;
+
+fn dist2d(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    sqrt_f32((ax - bx) * (ax - bx) + (ay - by) * (ay - by))
+}
+
+/// Returns `(t, closest_x, closest_y, d_min)` if 2D segment `a -> b` enters circle `(cx, cy, r)`.
+fn segment_hits_circle(a: Vec3, b: Vec3, cx: f32, cy: f32, r: f32) -> Option<(f32, f32, f32, f32)> {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
     let len_sq = dx * dx + dy * dy;
-    if len_sq < 100.0 {
+    if len_sq < 25.0 {
         return None;
     }
-    let len = sqrt_f32(len_sq);
-    let mut earliest: Option<(f32, Vec3, &'static str)> = None;
-    for &(name, cx, cy, r) in &NO_FLY_ZONES {
-        // Player intentionally picked a waypoint inside the restricted zone: fly direct.
-        let dest_d = sqrt_f32((dest.x - cx) * (dest.x - cx) + (dest.y - cy) * (dest.y - cy));
-        if dest_d < r {
-            continue;
+    let t = (((cx - a.x) * dx + (cy - a.y) * dy) / len_sq).clamp(0.0, 1.0);
+    let px = a.x + dx * t;
+    let py = a.y + dy * t;
+    let d_min = dist2d(px, py, cx, cy);
+    (d_min < r).then_some((t, px, py, d_min))
+}
+
+/// Whether point `(x, y)` lies strictly inside any active restricted zone (excluding zones
+/// containing `dest`).
+fn point_inside_any_zone(x: f32, y: f32, dest: Vec3) -> bool {
+    NO_FLY_ZONES.iter().any(|&(_, cx, cy, r)| {
+        dist2d(dest.x, dest.y, cx, cy) >= r && dist2d(x, y, cx, cy) < r + 40.0
+    })
+}
+
+/// v0.5.0: plans a complete sequential detour waypoint list `[wp1, ...]` so EVERY segment of
+/// `from -> wp1 -> ... -> dest` stays completely outside all restricted no-fly zones (including
+/// VCIA's full runway + terminal footprint, Leonida State Prison, and Mile Zero Air Station).
+fn heli_plan_no_fly_detours(from: Vec3, dest: Vec3, wanted: u32) -> Option<(Vec<Vec3>, &'static str)> {
+    if wanted >= 3 || dist2d(from.x, from.y, dest.x, dest.y) < 40.0 {
+        return None;
+    }
+    let mut path: Vec<Vec3> = vec![from, dest];
+    let mut hit_zone: Option<&'static str> = None;
+
+    for _pass in 0..8 {
+        let mut inserted = false;
+        let mut seg_idx = 0;
+        while seg_idx + 1 < path.len() {
+            let a = path[seg_idx];
+            let b = path[seg_idx + 1];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let len = sqrt_f32(dx * dx + dy * dy).max(1.0);
+
+            let mut earliest: Option<(f32, usize, f32, f32)> = None;
+            for (zi, &(_, cx, cy, r)) in NO_FLY_ZONES.iter().enumerate() {
+                if dist2d(dest.x, dest.y, cx, cy) < r {
+                    continue;
+                }
+                if let Some((t, px, py, _)) = segment_hits_circle(a, b, cx, cy, r) {
+                    if earliest.is_none_or(|(bt, _, _, _)| t < bt) {
+                        earliest = Some((t, zi, px, py));
+                    }
+                }
+            }
+            if let Some((_, zi, px, py)) = earliest {
+                let (name, cx, cy, r) = NO_FLY_ZONES[zi];
+                if hit_zone.is_none() {
+                    hit_zone = Some(name);
+                }
+                let clear = r + NO_FLY_CLEAR_MARGIN_M;
+                let nx = -dy / len;
+                let ny = dx / len;
+                // Evaluate both perpendicular bypass sides (plus radial exit if starting inside)
+                // and pick the candidate that is outside ALL other zones and minimizes detour length.
+                let mut candidates = vec![
+                    Vec3::new(cx + nx * clear, cy + ny * clear, dest.z),
+                    Vec3::new(cx - nx * clear, cy - ny * clear, dest.z),
+                ];
+                let off = dist2d(px, py, cx, cy);
+                if off > 1.0 {
+                    candidates.push(Vec3::new(
+                        cx + (px - cx) / off * clear,
+                        cy + (py - cy) / off * clear,
+                        dest.z,
+                    ));
+                }
+                // Also try diagonal tangent corners so wide overlapping VCIA circles clear cleanly.
+                let ux = dx / len;
+                let uy = dy / len;
+                let diag = clear * 1.15;
+                candidates.push(Vec3::new(cx + (nx - ux) * 0.707 * diag, cy + (ny - uy) * 0.707 * diag, dest.z));
+                candidates.push(Vec3::new(cx + (-nx - ux) * 0.707 * diag, cy + (-ny - uy) * 0.707 * diag, dest.z));
+                candidates.push(Vec3::new(cx + (nx + ux) * 0.707 * diag, cy + (ny + uy) * 0.707 * diag, dest.z));
+                candidates.push(Vec3::new(cx + (-nx + ux) * 0.707 * diag, cy + (-ny + uy) * 0.707 * diag, dest.z));
+
+                let mut best_wp = candidates[0];
+                let mut best_score = f32::MAX;
+                for c in candidates {
+                    // Skip degenerate points nearly identical to an endpoint.
+                    if dist2d(c.x, c.y, a.x, a.y) < 35.0 || dist2d(c.x, c.y, b.x, b.y) < 35.0 {
+                        continue;
+                    }
+                    let penalty = if point_inside_any_zone(c.x, c.y, dest) { 50_000.0 } else { 0.0 };
+                    let score = penalty + dist2d(a.x, a.y, c.x, c.y) + dist2d(c.x, c.y, b.x, b.y);
+                    if score < best_score {
+                        best_score = score;
+                        best_wp = c;
+                    }
+                }
+                path.insert(seg_idx + 1, best_wp);
+                inserted = true;
+                if path.len() >= 8 {
+                    break;
+                }
+                break;
+            }
+            seg_idx += 1;
         }
-        let t = (((cx - from.x) * dx + (cy - from.y) * dy) / len_sq).clamp(0.0, 1.0);
-        let px = from.x + dx * t;
-        let py = from.y + dy * t;
-        let off_x = px - cx;
-        let off_y = py - cy;
-        let d_min = sqrt_f32(off_x * off_x + off_y * off_y);
-        if d_min >= r {
-            continue;
-        }
-        // Perpendicular unit normal to flight path: pick the side closer to the closest approach
-        // (or right-hand side if dead-center).
-        let (mut nx, mut ny) = (-dy / len, dx / len);
-        if off_x * nx + off_y * ny < 0.0 {
-            nx = -nx;
-            ny = -ny;
-        }
-        let clear = r + 180.0;
-        let wp = Vec3::new(cx + nx * clear, cy + ny * clear, dest.z);
-        if earliest.is_none_or(|(best_t, _, _)| t < best_t) {
-            earliest = Some((t, wp, name));
+        if !inserted || path.len() >= 8 {
+            break;
         }
     }
-    earliest.map(|(_, wp, name)| (wp, name))
+
+    let zone = hit_zone?;
+    let wps: Vec<Vec3> = path[1..path.len() - 1].to_vec();
+    (!wps.is_empty()).then_some((wps, zone))
+}
+
+/// First detour waypoint if `from -> dest` crosses any restricted no-fly zone.
+#[cfg(test)]
+fn heli_avoid_no_fly(from: Vec3, dest: Vec3, wanted: u32) -> Option<(Vec3, &'static str)> {
+    let (wps, zone) = heli_plan_no_fly_detours(from, dest, wanted)?;
+    wps.into_iter().next().map(|wp| (wp, zone))
 }
 
 /// v0.3.15: a ride flies this high over the waypoint until it has a landing spot.
@@ -1835,16 +1927,161 @@ fn order_drive(
     }
 }
 
-/// v0.3.18: phased helicopter approach & landing (`Approach -> Descend -> Touchdown`).
+/// v0.5.0: guards against GTA VI's bogus 1–2 star aircraft/vehicle theft wanted level when the
+/// player climbs into their OWN syndicate plane, P-996 LAZER, helicopter, yacht, or garage car.
+/// Only clears 1–2 star theft spikes within 10 s of boarding when `wanted == 0` beforehand, and
+/// immediately stands down on real 3+ star shootouts or after the grace window ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OwnedVehicleTheftGuard {
+    tracked_veh: Option<usize>,
+    pre_board_wanted: u32,
+    grace_until_ms: u64,
+}
+
+const OWNED_THEFT_GRACE_MS: u64 = 10_000;
+
+impl OwnedVehicleTheftGuard {
+    /// Returns `(just_boarded, should_clear_bogus_theft_wanted)`.
+    pub(crate) fn step(&mut self, owned_veh_addr: Option<usize>, wanted: u32, now: u64) -> (bool, bool) {
+        let Some(addr) = owned_veh_addr else {
+            self.tracked_veh = None;
+            self.pre_board_wanted = wanted;
+            self.grace_until_ms = 0;
+            return (false, false);
+        };
+        let mut just_boarded = false;
+        if self.tracked_veh != Some(addr) {
+            self.tracked_veh = Some(addr);
+            just_boarded = true;
+            if self.pre_board_wanted == 0 {
+                self.grace_until_ms = now.saturating_add(OWNED_THEFT_GRACE_MS);
+            } else {
+                self.grace_until_ms = 0;
+            }
+        }
+        if wanted >= 3 {
+            self.grace_until_ms = 0;
+            return (just_boarded, false);
+        }
+        let clear = self.grace_until_ms != 0 && now <= self.grace_until_ms && wanted > 0 && wanted <= 2;
+        (just_boarded, clear)
+    }
+}
+
+/// Returns `true` if `veh_addr` belongs to any tracked owned syndicate vehicle (garage cars/boats/
+/// helis/planes, owned `P-996 LAZER`, owned Luxury Yacht / moored Sea Sparrow, or Manager SUV).
+fn is_owned_syndicate_vehicle(g: &Game<'_>, st: &ModState, veh_addr: usize) -> bool {
+    let matches_handle = |h: Option<ScriptHandle>| {
+        h.and_then(|x| g.vehicle_from_handle(x))
+            .is_some_and(|v| v.address() == veh_addr)
+    };
+    st.deliveries.iter().any(|d| matches_handle(d.vehicle))
+        || matches_handle(st.lazer_world.vehicle)
+        || matches_handle(st.yacht_world.yacht)
+        || matches_handle(st.yacht_world.sea_heli)
+        || matches_handle(st.meeting.as_ref().and_then(|m| m.vehicle))
+}
+
+/// v0.5.0: 10 Hz guard called from the fast loop — re-secures any owned syndicate vehicle on
+/// boarding and clears GTA VI's bogus 1–2 star aircraft/vehicle theft wanted spike within 10 s.
+pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
+    let Ok(me) = g.player() else { return };
+    let wanted = me.wanted_level().unwrap_or(0);
+    let now = g.now_ms();
+    let cur_veh = me.vehicle().ok().flatten();
+    let owned_veh = cur_veh.filter(|v| is_owned_syndicate_vehicle(g, st, v.address()));
+    let owned_addr = owned_veh.as_ref().map(|v| v.address());
+    let (just_boarded, clear_wanted) = st.theft_guard.step(owned_addr, wanted, now);
+    if just_boarded {
+        if let Some(ref v) = owned_veh {
+            secure_vehicle(g, v, "owned-board");
+        }
+    }
+    if clear_wanted {
+        if me.clear_wanted_level().is_ok() {
+            viper::log!(
+                "crime-syndicate: cleared bogus {wanted}-star theft wanted level on owned syndicate vehicle"
+            );
+        }
+    }
+}
+
+/// v0.5.0: critically-damped landing velocity target (pure, unit-tested).
+/// Eliminates RAGE's helicopter lateral pendulum sway during `Descend` / `Touchdown` by
+/// smoothly blending horizontal velocity directly toward `spot` with zero overshoot and keeping
+/// a crisp, steady descent rate down to soft skid contact.
+pub(crate) fn heli_damped_landing_velocity(vp: Vec3, spot: Vec3, cur_vel: Vec3, roof: bool) -> Option<Vec3> {
+    let dx = spot.x - vp.x;
+    let dy = spot.y - vp.y;
+    let flat = sqrt_f32(dx * dx + dy * dy);
+    let over = vp.z - spot.z;
+    if flat > 34.0 || over <= 0.65 || over > 46.0 {
+        return None;
+    }
+    let gain = if roof { 0.40 } else { 0.52 };
+    let max_lat = if roof { 3.5 } else { 6.0 };
+    let vx_des = (dx * gain).clamp(-max_lat, max_lat);
+    let vy_des = (dy * gain).clamp(-max_lat, max_lat);
+    let vz_des = if flat <= 14.0 {
+        if over > 12.0 {
+            if roof { -3.5 } else { -5.0 }
+        } else if over > 5.0 {
+            if roof { -2.4 } else { -3.2 }
+        } else if over > 2.2 {
+            -1.9
+        } else {
+            -1.1
+        }
+    } else if over > 10.0 {
+        -2.2
+    } else {
+        0.0
+    };
+    let alpha_xy = 0.42;
+    let alpha_z = 0.35;
+    Some(Vec3::new(
+        cur_vel.x + (vx_des - cur_vel.x) * alpha_xy,
+        cur_vel.y + (vy_des - cur_vel.y) * alpha_xy,
+        cur_vel.z + (vz_des - cur_vel.z) * alpha_z,
+    ))
+}
+
+/// v0.5.0: 10 Hz landing stabilizer called from the fast tick loop (`g.every(100, ...)`).
+/// Actively damps lateral pendulum sway and drives crisp vertical touchdown on gang helicopters
+/// once overhead their landing pad.
+pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
+    for d in &st.deliveries {
+        if GARAGE[d.item].class != VehicleClass::Heli || d.bail != Bail::None || !d.detour_queue.is_empty() {
+            continue;
+        }
+        if d.land_watch.phase == HeliLandPhase::Approach {
+            continue;
+        }
+        let spot = match d.stage {
+            DeliveryStage::Driving => d.dest,
+            DeliveryStage::Taxi => match d.goal {
+                Some(goal) => goal,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { continue };
+        if heli_landed(g, &v) {
+            continue;
+        }
+        let (Ok(vp), Ok(vel)) = (v.position(), v.velocity()) else { continue };
+        let roof = is_elevated(spot);
+        if let Some(new_vel) = heli_damped_landing_velocity(vp, spot, vel, roof) {
+            let _ = v.set_velocity(new_vel);
+        }
+    }
+}
+
+/// v0.3.18 / v0.5.0: phased helicopter approach & landing (`Approach -> Descend -> Touchdown`).
 ///
-/// Fixes two causes of multi-minute swaying in 0.3.15–0.3.17:
-/// 1. `heli_fly` used `minHeightAboveTerrain = -1` (~15 m RAGE floor), so `Descend` could never
-///    get below `spot.z + 15 m` to trigger `heli_to` (and `heli_to` itself passed `minHeight = 15`).
-/// 2. Re-issuing `TASK_HELI_MISSION` every 3 s during final touchdown reset the pilot's lateral
-///    damping and alignment over the pad.
-///
-/// Now: `Approach` cruises over the pad, `Descend` drops vertically with `min_height = 0`, and
-/// `Touchdown` issues `heli_to(..., min_height = 0)` once (retrying only after 10 s if needed).
+/// `Approach` glides smoothly down toward `spot.z + 24 m`, `Descend` drops cleanly with
+/// `min_height = 0`, `Touchdown` engages `heli_to` once while `tick_heli_landing_stabilizer`
+/// damps lateral sway at 10 Hz for a crisp, fast touchdown.
 fn heli_approach_step(
     g: &Game<'_>,
     drv: &Ped<'_>,
@@ -1870,7 +2107,7 @@ fn heli_approach_step(
                 return Some(());
             }
             watch.touchdown_order_ms = now;
-            let spd = if roof { 1.5 } else { 4.0 };
+            let spd = if roof { 1.5 } else { 4.5 };
             viper::log!(
                 "crime-syndicate: heli touchdown re-order (flat {flat:.1} m, over {over:.1} m, roof {roof})"
             );
@@ -1882,12 +2119,12 @@ fn heli_approach_step(
         let ready = if roof {
             over <= HELI_FLARE_M + 2.0 && v.speed().unwrap_or(9.0) <= 2.5
         } else {
-            flat <= 26.0 && over <= HELI_GROUND_TOUCHDOWN_M
+            flat <= 22.0 && over <= HELI_GROUND_TOUCHDOWN_M
         };
         if ready {
             watch.phase = HeliLandPhase::Touchdown;
             watch.touchdown_order_ms = now;
-            let spd = if roof { 1.5 } else { 5.0 };
+            let spd = if roof { 1.5 } else { 5.5 };
             viper::log!(
                 "crime-syndicate: heli entering Touchdown (flat {flat:.1} m, over {over:.1} m, roof {roof})"
             );
@@ -1904,11 +2141,10 @@ fn heli_approach_step(
                 natives::heli_fly_alt(g, drv, v, Vec3::new(spot.x, spot.y, spot.z + 1.5), 2.0, 0)
             } else if roof {
                 let target_z = (vp.z - 18.0).max(spot.z + HELI_FLARE_M);
-                natives::heli_fly_alt(g, drv, v, Vec3::new(spot.x, spot.y, target_z), 5.0, 0)
+                natives::heli_fly_alt(g, drv, v, Vec3::new(spot.x, spot.y, target_z), 6.0, 0)
             } else {
-                // Ground descent: go smoothly straight toward flare altitude (no tiny 20 m steps
-                // that make RAGE brake to ~2.5 m/s every 3 s).
-                natives::heli_fly_alt(g, drv, v, Vec3::new(spot.x, spot.y, spot.z + HELI_FLARE_M), 12.0, 0)
+                // Ground descent: go straight toward flare altitude while 10 Hz stabilizer damps sway.
+                natives::heli_fly_alt(g, drv, v, Vec3::new(spot.x, spot.y, spot.z + HELI_FLARE_M), 14.0, 0)
             }
         }
     } else {
@@ -1916,12 +2152,11 @@ fn heli_approach_step(
         let z = if roof {
             (spot.z + HELI_OVER_M).max(vp.z)
         } else {
-            // Glide down toward ~32 m AGL on approach (keeping >= 25 m over terrain along the way)
-            // instead of staying stuck at 150 m until directly overhead.
+            // Glide down toward ~24 m AGL on approach (keeping >= 22 m over terrain along the way).
             let under = engine::terrain_height(vp.x, vp.y).unwrap_or(spot.z).max(0.0);
-            (spot.z + 32.0).max(under + 25.0)
+            (spot.z + 24.0).max(under + 22.0)
         };
-        natives::heli_fly(g, drv, v, Vec3::new(spot.x, spot.y, z), if flat > 150.0 { 30.0 } else { 18.0 })
+        natives::heli_fly(g, drv, v, Vec3::new(spot.x, spot.y, z), if flat > 140.0 { 32.0 } else { 20.0 })
     }
 }
 
@@ -1929,20 +2164,20 @@ fn heli_approach_step(
 /// how often its approach is ordered again.
 const HELI_OVER_M: f32 = 45.0;
 const HELI_OVER_SPOT_M: f32 = 30.0;
-const HELI_APPROACH_ORDER_MS: u64 = 3_000;
+const HELI_APPROACH_ORDER_MS: u64 = 2_500;
 /// The height over a roof spot from which the landing order takes over (ground spots hand over at
 /// `HELI_GROUND_TOUCHDOWN_M`).
-const HELI_FLARE_M: f32 = 8.0;
-const HELI_GROUND_TOUCHDOWN_M: f32 = 38.0;
+const HELI_FLARE_M: f32 = 6.0;
+const HELI_GROUND_TOUCHDOWN_M: f32 = 28.0;
 /// Minimum interval before re-issuing `heli_to` once already in `Touchdown`.
-const HELI_TOUCHDOWN_RETRY_MS: u64 = 10_000;
+const HELI_TOUCHDOWN_RETRY_MS: u64 = 8_000;
 /// Destination drop-off (`Taxi`) stall/timeout budgets: abort landing and climb to parachute if
 /// trees/obstacles keep the pilot swaying overhead.
-const HELI_TAXI_STALL_MS: u64 = 16_000;
-const HELI_TAXI_LAND_MAX_MS: u64 = 32_000;
+const HELI_TAXI_STALL_MS: u64 = 14_000;
+const HELI_TAXI_LAND_MAX_MS: u64 = 26_000;
 /// Pickup (`Driving`) stall/timeout budgets before settling cleanly onto the pickup pad.
-const HELI_PICKUP_STALL_MS: u64 = 20_000;
-const HELI_PICKUP_LAND_MAX_MS: u64 = 45_000;
+const HELI_PICKUP_STALL_MS: u64 = 16_000;
+const HELI_PICKUP_LAND_MAX_MS: u64 = 34_000;
 
 /// A tick after the spawn: repair, unlock, blip, paint (when it can) and put the driver in.
 fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
@@ -2037,6 +2272,7 @@ fn wait_for_orders(g: &Game<'_>, d: &mut Delivery, v: &Vehicle<'_>, class: Vehic
     d.last_order_ms = now;
     d.land_watch.reset();
     d.partner_wait_ms = 0;
+    d.detour_queue.clear();
     if done_wp.is_some() {
         d.done_wp = done_wp;
     }
@@ -2637,9 +2873,38 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let Some(v) = veh else { return false };
                 let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
                 let Ok(vp) = v.position() else { return true };
-                // v0.3.18: phased helicopter approach & landing (no 3 s reset during Touchdown).
+                // v0.3.18 / v0.5.0: phased helicopter approach & landing with no-fly zone detour.
                 let mut heli_verdict = HeliLandVerdict::Ok;
                 if item.class == VehicleClass::Heli && !heli_landed(g, &v) {
+                    let wanted = me.wanted_level().unwrap_or(0);
+                    while let Some(&wp) = d.detour_queue.first() {
+                        if dist2d(vp.x, vp.y, wp.x, wp.y) <= NO_FLY_WAYPOINT_REACH_M {
+                            d.detour_queue.remove(0);
+                        } else {
+                            break;
+                        }
+                    }
+                    if d.detour_queue.is_empty() && d.land_watch.phase == HeliLandPhase::Approach {
+                        if let Some((wps, zone)) = heli_plan_no_fly_detours(vp, d.dest, wanted) {
+                            viper::log!(
+                                "crime-syndicate: pickup heli detouring around {zone} via {} waypoint(s)",
+                                wps.len()
+                            );
+                            d.detour_queue = wps;
+                            d.last_order_ms = 0;
+                        }
+                    }
+                    if let Some(&detour) = d.detour_queue.first() {
+                        if now.saturating_sub(d.last_order_ms) >= HELI_APPROACH_ORDER_MS {
+                            if let Some(p) = &drv {
+                                let gz = engine::terrain_height(detour.x, detour.y).unwrap_or(vp.z).max(0.0);
+                                let air = Vec3::new(detour.x, detour.y, (gz + HELI_CRUISE_UP_M).max(vp.z));
+                                natives::heli_fly(g, p, &v, air, 32.0);
+                                d.last_order_ms = now;
+                            }
+                        }
+                        return true;
+                    }
                     let flat = sqrt_f32((vp.x - d.dest.x) * (vp.x - d.dest.x) + (vp.y - d.dest.y) * (vp.y - d.dest.y));
                     heli_verdict = d.land_watch.check(flat, vp.z, d.dest.z, now, HELI_PICKUP_STALL_MS, HELI_PICKUP_LAND_MAX_MS);
                     if now.saturating_sub(d.last_order_ms) >= HELI_APPROACH_ORDER_MS {
@@ -2827,7 +3092,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                                 }
                                 notes.push(format!(
                                     "{} took off with your {}: too hot here ({why}). Call it again from the Garage once it's calm.",
-                                    crate::talk::driver_name(d.started_ms),
+                                    crate::talk::driver_name_of(g, d.driver, d.started_ms),
                                     item.label.to_ascii_lowercase()
                                 ));
                                 d.stage = DeliveryStage::Fled;
@@ -2962,6 +3227,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         d.last_order_ms = 0;
                         d.still_at = None;
                         d.land_watch.reset();
+                        d.detour_queue.clear();
                     }
                 }
                 let Some((tx, ty)) = d.taxi_to else { return true };
@@ -2974,8 +3240,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     talk.asked_said = false;
                 }
                 let ride_ms = *d.ride_ms.get_or_insert(now);
+                let drv_name = crate::talk::driver_name_of(g, d.driver, d.started_ms);
                 if on && boss_car == Some(v.address()) && d.bail == Bail::None {
-                    st.chat_offer = Some((crate::talk::driver_name(d.started_ms), now + 1_500));
+                    st.chat_offer = Some((drv_name, now + 1_500));
                 }
                 let ctx = crate::talk::RideContext {
                     class: item.class,
@@ -2988,7 +3255,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if d.bail != Bail::None {
                     // v0.3.15: no small talk during the bail-out.
                 } else if crate::talk::ride_slot_due(&talk, d.started_ms, ride_ms, now) && crate::favours::should_ask(st, ride_ms, d.started_ms ^ now, now) {
-                    let f = crate::favours::new_favour(st, crate::talk::driver_name(d.started_ms), d.driver, d.started_ms ^ now, now);
+                    let f = crate::favours::new_favour(st, drv_name, d.driver, d.started_ms ^ now, now);
                     crate::talk::ride_ask(g, &mut talk, on, d.driver, d.started_ms, crate::favours::ask_lines(&f), now);
                     crate::favours::open(st, f, ride_ms);
                 } else {
@@ -3240,16 +3507,29 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     }
                     if heli {
                         let wanted = me.wanted_level().unwrap_or(0);
-                        if let Some((detour, zone)) = heli_avoid_no_fly(vp, leg, wanted) {
+                        // Pop reached detour waypoints sequentially before planning/landing.
+                        while let Some(&wp) = d.detour_queue.first() {
+                            if dist2d(vp.x, vp.y, wp.x, wp.y) <= NO_FLY_WAYPOINT_REACH_M {
+                                d.detour_queue.remove(0);
+                            } else {
+                                break;
+                            }
+                        }
+                        if d.detour_queue.is_empty() {
+                            let final_dest = d.goal.unwrap_or(Vec3::new(tx, ty, vp.z));
+                            if let Some((wps, zone)) = heli_plan_no_fly_detours(vp, final_dest, wanted) {
+                                viper::log!(
+                                    "crime-syndicate: heli detouring around {zone} via {} waypoint(s): {:?}",
+                                    wps.len(),
+                                    wps.iter().map(|p| (p.x as i32, p.y as i32)).collect::<Vec<_>>()
+                                );
+                                d.detour_queue = wps;
+                            }
+                        }
+                        if let Some(&detour) = d.detour_queue.first() {
                             let gz = engine::terrain_height(detour.x, detour.y).unwrap_or(vp.z).max(0.0);
                             let air = Vec3::new(detour.x, detour.y, (gz + HELI_CRUISE_UP_M).max(vp.z));
-                            if d.last_leg.is_none_or(|l| l.distance(air) > 30.0) {
-                                viper::log!(
-                                    "crime-syndicate: heli detouring around {zone} via ({:.0}, {:.0}, {:.0})",
-                                    air.x, air.y, air.z
-                                );
-                            }
-                            natives::heli_fly(g, &drv, &v, air, 30.0);
+                            natives::heli_fly(g, &drv, &v, air, 32.0);
                             d.last_order_ms = now;
                             d.last_leg = Some(air);
                             return true;
@@ -3436,6 +3716,24 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 (p.distance(me_pos) <= reach).then_some(h)
             })
             .next()
+            .or_else(|| {
+                // v0.5.0: also intercept Enter Vehicle near the cruising Manager Luxury SUV so
+                // Jason/Lucia climb cleanly into the open rear cabin seat instead of jacking the driver!
+                let mt = st.meeting.as_ref()?;
+                if !matches!(
+                    mt.stage,
+                    crate::heist::MeetingStage::Approaching | crate::heist::MeetingStage::WaitingForBoss
+                ) {
+                    return None;
+                }
+                let (vh, dh) = (mt.vehicle?, mt.driver?);
+                let (v, drv) = (g.vehicle_from_handle(vh)?, g.ped_from_handle(dh)?);
+                if !is_ped_living(&drv) || !drv.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address()) {
+                    return None;
+                }
+                let p = v.position().ok()?;
+                (p.distance(me_pos) <= BOARD_CAR_M + 2.0).then_some(vh)
+            })
     } else {
         None
     };
@@ -3490,7 +3788,8 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 }
             }
             let held = now.saturating_sub(st.ride_press_ms);
-            if down && held >= HOLD_TAKE_WHEEL_MS {
+            let is_meeting_suv = st.meeting.as_ref().is_some_and(|m| m.vehicle == Some(vh));
+            if down && held >= HOLD_TAKE_WHEEL_MS && !is_meeting_suv {
                 st.ride_press_ms = 0;
                 st.ride_near = None;
                 drop(st);
@@ -3498,11 +3797,11 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 let _ = take_wheel_gently(g, state, vh);
                 return;
             }
-            if !down {
+            if !down || (is_meeting_suv && held >= 150) {
                 st.ride_press_ms = 0;
                 st.ride_near = None;
                 drop(st);
-                viper::log!("crime-syndicate: enter tapped ({held} ms) at a waiting ride: in as the VIP");
+                viper::log!("crime-syndicate: enter at waiting ride (meeting={is_meeting_suv}): boarding rear cabin seat");
                 board_as_passenger(g, state, vh);
             }
             return;
@@ -3798,7 +4097,21 @@ pub(crate) fn vip_seats(v: &Vehicle<'_>) -> Option<(Seat, Option<Seat>)> {
 pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: ScriptHandle) {
     let Some(v) = g.vehicle_from_handle(vh) else { return };
     let Ok(me) = g.player() else { return };
-    let Some((mut seat, mut partner_seat)) = vip_seats(&v) else { return };
+    let is_meeting = state.borrow().meeting.as_ref().is_some_and(|m| m.vehicle == Some(vh));
+    let Some((mut seat, mut partner_seat)) = (if is_meeting {
+        // Manager Luxury SUV: always prefer rear-right cabin seat (2), then rear-left (1);
+        // NEVER drag the driver or sit on exterior seats (>= 3).
+        let free = |s: Seat| v.is_seat_free(s).unwrap_or(false);
+        let boss = [2u8, 1, 0].into_iter().map(Seat::Passenger).find(|s| free(*s));
+        boss.map(|b| {
+            let ps = [1u8, 2, 0].into_iter().map(Seat::Passenger).find(|s| *s != b && free(*s));
+            (b, ps)
+        })
+    } else {
+        vip_seats(&v)
+    }) else {
+        return;
+    };
     // v0.3.11: the sea helicopter's back seats are outside, on the skids: the boss sits up front by
     // the pilot. v0.3.15: Lucia gets in after them by her own entry (the free back seat).
     let item = state.borrow().deliveries.iter().find(|d| d.vehicle == Some(vh)).map(|d| d.item);
@@ -3814,7 +4127,7 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     // car stolen and the driver drives off (seen in game with the '96 Infernus). The driver hands
     // the keys over instead.
     let class = item.map(|i| GARAGE[i].class);
-    if seat == Seat::Passenger(0) && class == Some(VehicleClass::Car) {
+    if !is_meeting && seat == Seat::Passenger(0) && class == Some(VehicleClass::Car) {
         viper::log!("crime-syndicate: two-seater: the driver hands the boss the wheel instead of a front passenger seat");
         let _ = g.notify("No back seat in this one: your driver hands you the keys.");
         let _ = action_take_wheel(g, state);
@@ -3823,15 +4136,32 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     let me_pos = me.position().unwrap_or(Vec3::new(0.0, 0.0, 0.0));
     // The driver stays calm and at the wheel (as for Ride to Waypoint): without this, a driver
     // who saw the boss appear in the back got out (seen on Ohad 2026-12-11).
-    let drv = state
-        .borrow()
-        .deliveries
-        .iter()
-        .find(|d| d.vehicle == Some(vh))
-        .and_then(|d| d.driver)
-        .and_then(|h| g.ped_from_handle(h));
+    let drv = if is_meeting {
+        state.borrow().meeting.as_ref().and_then(|m| m.driver).and_then(|h| g.ped_from_handle(h))
+    } else {
+        state
+            .borrow()
+            .deliveries
+            .iter()
+            .find(|d| d.vehicle == Some(vh))
+            .and_then(|d| d.driver)
+            .and_then(|h| g.ped_from_handle(h))
+    };
     if let Some(drv) = &drv {
         make_friendly(g, drv);
+    }
+    if is_meeting {
+        let mgr_handles: Vec<ScriptHandle> = state
+            .borrow()
+            .meeting
+            .as_ref()
+            .map(|m| m.managers.iter().map(|(_, h)| *h).collect())
+            .unwrap_or_default();
+        for mh in mgr_handles {
+            if let Some(mp) = g.ped_from_handle(mh) {
+                make_friendly(g, &mp);
+            }
+        }
     }
     // v0.3.11: a car or boat still pulling up, or whose last ride just ended, waits again.
     {
@@ -3880,9 +4210,13 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     st.boss_in_car_ms = g.now_ms();
     let class = st.deliveries.iter().find(|d| d.vehicle == Some(vh)).map(|d| GARAGE[d.item].class);
     drop(st);
-    let msg = match (g.waypoint().is_some(), class) {
-        (true, _) => String::from("On our way to your waypoint."),
-        _ => String::from("Set a waypoint to go."),
+    let msg = if is_meeting {
+        String::from("In the SUV with your managers — cruising for the briefing.")
+    } else {
+        match (g.waypoint().is_some(), class) {
+            (true, _) => String::from("On our way to your waypoint."),
+            _ => String::from("Set a waypoint to go."),
+        }
     };
     let _ = g.notify(&match partner_boarding {
         Some(name) => format!("{msg} {name}'s getting in."),
@@ -4693,29 +5027,114 @@ mod land_watch_tests {
     }
 
     #[test]
-    fn heli_no_fly_detours_around_prison_and_bases() {
-        // Straight across Leonida State Prison (-5155, 1690) with 0 stars: must detour outside 500 m.
-        let from = Vec3::new(-5800.0, 1690.0, 100.0);
-        let dest = Vec3::new(-4400.0, 1690.0, 100.0);
-        let (detour, zone) = heli_avoid_no_fly(from, dest, 0).expect("must detour around prison");
+    fn owned_vehicle_theft_guard_clears_bogus_theft_only_in_grace_window() {
+        let mut guard = OwnedVehicleTheftGuard::default();
+        // On foot with 0 stars.
+        assert_eq!(guard.step(None, 0, 1_000), (false, false));
+        // Climb into owned P-996 LAZER / plane: just_boarded=true, 0 stars yet.
+        assert_eq!(guard.step(Some(0xABCD), 0, 2_000), (true, false));
+        // Game fires bogus 2-star aircraft theft 1.5 s later: MUST clear!
+        assert_eq!(guard.step(Some(0xABCD), 2, 3_500), (false, true));
+        // Still within 10 s grace window with 1 star: clears!
+        assert_eq!(guard.step(Some(0xABCD), 1, 11_500), (false, true));
+        // After 10 s grace window expires: real crimes are NOT suppressed!
+        assert_eq!(guard.step(Some(0xABCD), 2, 13_000), (false, false));
+
+        // Real 3-star shootout during grace window immediately ends grace and is NOT cleared!
+        let mut guard2 = OwnedVehicleTheftGuard::default();
+        assert_eq!(guard2.step(None, 0, 1_000), (false, false));
+        assert_eq!(guard2.step(Some(0xBEEF), 0, 2_000), (true, false));
+        assert_eq!(guard2.step(Some(0xBEEF), 3, 3_000), (false, false));
+        assert_eq!(guard2.step(Some(0xBEEF), 2, 4_000), (false, false));
+
+        // Boarding while ALREADY wanted (2 stars on foot): never clears existing wanted level!
+        let mut guard3 = OwnedVehicleTheftGuard::default();
+        assert_eq!(guard3.step(None, 2, 1_000), (false, false));
+        assert_eq!(guard3.step(Some(0xCAFE), 2, 2_000), (true, false));
+    }
+
+    #[test]
+    fn heli_damped_landing_kills_lateral_sway_and_descends_cleanly() {
+        let spot = Vec3::new(100.0, 200.0, 10.0);
+        // Swaying sideways at +8 m/s while 6 m off-center and 18 m AGL: stabilizer pulls back
+        // toward spot and commands a brisk descent.
+        let vp = Vec3::new(106.0, 204.0, 28.0);
+        let cur = Vec3::new(8.0, 5.0, 0.5);
+        let next = heli_damped_landing_velocity(vp, spot, cur, false).expect("active overhead");
+        assert!(next.x < cur.x, "must damp positive X sway: {} -> {}", cur.x, next.x);
+        assert!(next.y < cur.y, "must damp positive Y sway: {} -> {}", cur.y, next.y);
+        assert!(next.z < 0.0, "must descend briskly, got vz={}", next.z);
+
+        // Far away (> 34 m flat): does not interfere with normal cruise.
+        assert!(heli_damped_landing_velocity(Vec3::new(200.0, 200.0, 30.0), spot, cur, false).is_none());
+        // On ground (<= 0.65 m AGL): does not push through terrain.
+        assert!(heli_damped_landing_velocity(Vec3::new(100.0, 200.0, 10.4), spot, Vec3::new(0.0, 0.0, 0.0), false).is_none());
+    }
+
+    #[test]
+    fn heli_no_fly_detours_around_prison_bases_and_full_vcia() {
+        let assert_polyline_clear = |from: Vec3, dest: Vec3, wps: &[Vec3]| {
+            let mut pts = vec![from];
+            pts.extend_from_slice(wps);
+            pts.push(dest);
+            for pair in pts.windows(2) {
+                for &(name, cx, cy, r) in &NO_FLY_ZONES {
+                    if dist2d(dest.x, dest.y, cx, cy) < r {
+                        continue;
+                    }
+                    assert!(
+                        segment_hits_circle(pair[0], pair[1], cx, cy, r).is_none(),
+                        "segment ({:.0},{:.0})->({:.0},{:.0}) still crosses {name}!",
+                        pair[0].x, pair[0].y, pair[1].x, pair[1].y
+                    );
+                }
+            }
+        };
+
+        // Straight across Leonida State Prison (-5155, 1690) with 0 stars: must detour cleanly.
+        let from = Vec3::new(-5900.0, 1690.0, 100.0);
+        let dest = Vec3::new(-4300.0, 1690.0, 100.0);
+        let (wps, zone) = heli_plan_no_fly_detours(from, dest, 0).expect("must detour around prison");
         assert_eq!(zone, "Leonida State Prison");
-        let dist_c = sqrt_f32((detour.x + 5155.0).powi(2) + (detour.y - 1690.0).powi(2));
-        assert!(dist_c >= 675.0, "detour should clear 500 m + 180 m margin, got {dist_c}");
-        // From the detour point to dest, the flight path must clear the prison.
-        assert!(heli_avoid_no_fly(detour, dest, 0).is_none());
+        assert_polyline_clear(from, dest, &wps);
+
+        // VCIA Runway 27 west-to-east (-4200, -258) -> (-1500, -258): MUST detour around full VCIA!
+        let v_w = Vec3::new(-4200.0, -258.0, 90.0);
+        let v_e = Vec3::new(-1500.0, -258.0, 90.0);
+        let (vcia_ew, z1) = heli_plan_no_fly_detours(v_w, v_e, 0).expect("must detour VCIA E-W");
+        assert_eq!(z1, "Vice City International Airport");
+        assert_polyline_clear(v_w, v_e, &vcia_ew);
+
+        // VCIA north-to-south across terminals (-2550, 700) -> (-2550, -1800): MUST detour cleanly!
+        let v_n = Vec3::new(-2550.0, 700.0, 90.0);
+        let v_s = Vec3::new(-2550.0, -1800.0, 90.0);
+        let (vcia_ns, z2) = heli_plan_no_fly_detours(v_n, v_s, 1).expect("must detour VCIA N-S");
+        assert_eq!(z2, "Vice City International Airport");
+        assert_polyline_clear(v_n, v_s, &vcia_ns);
+
+        // VCIA diagonal NW-to-SE (-3900, 500) -> (-1600, -1600): MUST clear both VCIA circles!
+        let v_nw = Vec3::new(-3900.0, 500.0, 90.0);
+        let v_se = Vec3::new(-1600.0, -1600.0, 90.0);
+        let (vcia_diag, z3) = heli_plan_no_fly_detours(v_nw, v_se, 0).expect("must detour VCIA diagonal");
+        assert_eq!(z3, "Vice City International Airport");
+        assert_polyline_clear(v_nw, v_se, &vcia_diag);
 
         // High wanted level (>= 3): fly direct.
-        assert!(heli_avoid_no_fly(from, dest, 3).is_none());
+        assert!(heli_plan_no_fly_detours(from, dest, 3).is_none());
+        assert!(heli_plan_no_fly_detours(v_w, v_e, 3).is_none());
 
         // Destination explicitly inside the prison: fly direct.
         let inside = Vec3::new(-5155.0, 1690.0, 25.0);
-        assert!(heli_avoid_no_fly(from, inside, 0).is_none());
+        assert!(heli_plan_no_fly_detours(from, inside, 0).is_none());
 
         // Route far from all restricted zones: fly direct.
         assert!(heli_avoid_no_fly(Vec3::new(-2340.0, -5990.0, 80.0), Vec3::new(-2600.0, -5900.0, 80.0), 0).is_none());
 
-        // Route crossing Mile Zero Air Station (-7005, -6550): detours.
-        let mz = heli_avoid_no_fly(Vec3::new(-7900.0, -6550.0, 80.0), Vec3::new(-6100.0, -6550.0, 80.0), 1);
-        assert_eq!(mz.map(|(_, z)| z), Some("Mile Zero Air Station"));
+        // Route crossing Mile Zero Air Station (-7005, -6550): detours cleanly.
+        let mz_a = Vec3::new(-8000.0, -6550.0, 80.0);
+        let mz_b = Vec3::new(-6000.0, -6550.0, 80.0);
+        let (mz_wps, mz_z) = heli_plan_no_fly_detours(mz_a, mz_b, 1).expect("must detour Mile Zero");
+        assert_eq!(mz_z, "Mile Zero Air Station");
+        assert_polyline_clear(mz_a, mz_b, &mz_wps);
     }
 }

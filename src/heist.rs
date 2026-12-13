@@ -78,14 +78,15 @@ pub(crate) const YACHT_MODELS: &[&str] = &[
 ];
 pub(crate) const SEA_HELI_MODELS: &[&str] = &["Sea Sparrow"];
 pub(crate) const LAZER_MODELS: &[&str] = &["P-996 LAZER"];
-/// Large SUVs preferred for the Manager Meetup (driver + boss + partner + 2 managers, or +3 solo).
+/// Garage index of the gang's Luxury SUV (`Baller ST-D`, `Rebla GTS`, `Dubsta`, `Baller`) —
+/// reused directly for Manager SUV briefings so the exact same 4-seat cabin Luxury SUV spawns
+/// (never a Coast Guard / emergency Granger with exterior running-board seats!).
+pub(crate) const LUXURY_SUV_GARAGE_IDX: usize = 2;
 pub(crate) const MEETING_SUV_MODELS: &[&str] = &[
-    "Granger 3600LX",
-    "Granger",
-    "Cavalcade XL",
     "Baller ST-D",
-    "Landstalker XL",
+    "Rebla GTS",
     "Dubsta",
+    "Baller",
 ];
 
 /// Deck armory stations scattered across the owned yacht deck (local offset in yacht frame:
@@ -348,10 +349,25 @@ pub(crate) fn is_jet_unlocked(soldiers: usize, successful_ops: u32, force: bool)
     force || (soldiers >= JET_MIN_SOLDIERS && successful_ops >= JET_MIN_WINS)
 }
 
-/// Manager count inside the briefing SUV: 2 if Jason/Lucia's partner is nearby/active (so Driver +
-/// Boss + Partner + 2 Managers = 5 seats fit cleanly), or 3 when rolling solo.
+/// Cabin-only passenger seats occupied by managers inside the 4-seat Luxury SUV.
+/// NEVER uses exterior running-board seats (`>= 3`) and ALWAYS keeps `Seat::Passenger(2)`
+/// (rear-right) open inside the cabin for the player (and `Seat::Passenger(1)` open too when
+/// Jason/Lucia's partner is nearby!).
+/// - Solo: Driver (`-1`) + Manager #2 (`0`, front passenger) + Manager #3 (`1`, rear-left) ->
+///   `Seat::Passenger(2)` (rear-right) open for the player!
+/// - With Partner: Driver (`-1`) + Manager #2 (`0`, front passenger) ->
+///   BOTH `Seat::Passenger(1)` & `Seat::Passenger(2)` open in the backseat for Boss & Partner!
+pub(crate) fn meeting_manager_seats(partner_active: bool) -> &'static [u8] {
+    if partner_active {
+        &[0]
+    } else {
+        &[0, 1]
+    }
+}
+
+/// Number of passenger managers seated beside the gang driver in the Luxury SUV cabin.
 pub(crate) fn meeting_manager_count(partner_active: bool) -> usize {
-    if partner_active { 2 } else { 3 }
+    meeting_manager_seats(partner_active).len()
 }
 
 /// Success odds for The Yacht Job (genuinely high-risk: base 22%, max 80% — never guaranteed!).
@@ -777,6 +793,15 @@ pub(crate) struct LazerWorld {
 fn find_model_by_names(g: &Game<'_>, names: &[&str]) -> Option<(Model, String)> {
     let all = g.vehicle_models();
     for want in names {
+        if let Some(vm) = all
+            .iter()
+            .find(|vm| empire::catalog_matches(&vm.name, &vm.label(), want))
+        {
+            return Some((vm.model, vm.label()));
+        }
+    }
+    // Fallback for military aircraft (e.g. P-996 LAZER) if filtered out by NOT_GANG_WORDS.
+    for want in names {
         if let Some(vm) = all.iter().find(|vm| {
             let n = vm.name.to_ascii_lowercase();
             let l = vm.label().to_ascii_lowercase();
@@ -871,15 +896,18 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
         cleanup_meeting(g, &old);
     }
 
-    let Some((model, label)) = find_model_by_names(g, MEETING_SUV_MODELS) else {
+    // Use the EXACT same Luxury SUV model as the gang's Garage (`GARAGE[2]`), never a Coast Guard SUV!
+    let Some((model, label)) = empire::garage_model(g, &mut st, LUXURY_SUV_GARAGE_IDX)
+        .or_else(|| find_model_by_names(g, MEETING_SUV_MODELS))
+    else {
         drop(st);
-        return g.notify("No gang SUV model found for the manager meetup.");
+        return g.notify("No gang Luxury SUV model found for the manager meetup.");
     };
     let _ = g.request_model(model);
     let driver_model = Model::from_hash(gang_model_hash(now ^ 0xD123));
     let _ = g.request_model(driver_model);
 
-    // Detect if Jason/Lucia's partner is active nearby so we leave them a backseat!
+    // Detect if Jason/Lucia's partner is active nearby so BOTH rear cabin seats stay free!
     let partner_near = partner_ped(g, st.partner_test).is_some_and(|p| {
         is_ped_living(&p) && p.position().is_ok_and(|q| q.distance(me_pos) <= 50.0)
     });
@@ -910,12 +938,13 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
         beat_introduced: false,
         partner_waited_ms: 0,
     });
-    st.push_log(format!("[HIGH-RISK] Called Manager SUV ({label}, {mgr_count} managers) for {}", op.label()));
+    let crew_total = mgr_count + 1;
+    st.push_log(format!("[HIGH-RISK] Called Manager Luxury SUV ({label}, {crew_total} crew) for {}", op.label()));
     drop(st);
 
-    let partner_note = if partner_near { " (leaving a backseat for your partner)" } else { "" };
+    let partner_note = if partner_near { " (leaving both backseats for you & your partner)" } else { " (rear-right seat open for you)" };
     let msg = format!(
-        "Your gang driver is bringing an SUV ({label}) with {mgr_count} managers{partner_note} to discuss {}.",
+        "Your managers are pulling up in your Luxury SUV ({label}){partner_note} to discuss {}.",
         op.label()
     );
     let _ = g.subtitle(&msg, 6000);
@@ -1092,18 +1121,23 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                         }
                     }
                     if m.managers.is_empty() {
-                        let fallback_names = ["Vega", "Mora", "Sloane"];
+                        let male_fallbacks = ["Vance", "Delgado", "Mercer"];
+                        let female_fallbacks = ["Elena", "Camila", "Valentina"];
                         for idx in 0..m.manager_target_count {
-                            let mgr_name = st
-                                .managers
-                                .get(idx)
-                                .map(|x| x.codename.clone())
-                                .unwrap_or_else(|| String::from(fallback_names[idx % fallback_names.len()]));
                             let mm = m.manager_models.get(idx).copied().unwrap_or(m.driver_model);
                             let spawned = g
                                 .spawn_ped(mm, vp + Vec3::new(-2.0, idx as f32, 0.0), vh_deg)
                                 .or_else(|_| g.spawn_ped(m.driver_model, vp + Vec3::new(-2.0, idx as f32, 0.0), vh_deg));
                             if let Ok(mp) = spawned {
+                                let female = crate::ped_is_female(&mp);
+                                let mgr_name = st
+                                    .managers
+                                    .get(idx)
+                                    .map(|x| x.codename.clone())
+                                    .unwrap_or_else(|| {
+                                        let pool = if female { female_fallbacks } else { male_fallbacks };
+                                        String::from(pool[idx % pool.len()])
+                                    });
                                 empire::make_friendly(g, &mp);
                                 natives::keep_calm(g, &mp);
                                 if let Ok(h) = mp.handle() {
@@ -1115,30 +1149,27 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                     if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
                         let _ = drv.put_in_vehicle(&v, Seat::Driver);
                     }
-                    // Reserve backseat(s) for Boss (Seat::Passenger(1)) & Partner (Seat::Passenger(2))!
-                    // Put managers in Passenger(0), then Passenger(3), Passenger(4), or Passenger(2) if solo.
-                    let seat_count = v.passenger_seats().unwrap_or(3);
-                    let seat_order: &[u8] = if m.manager_target_count <= 2 {
-                        &[0, 3, 4, 5, 2]
-                    } else {
-                        &[0, 2, 3, 4, 5]
-                    };
+                    // Strictly cabin-only seats (0 = front passenger, 1 = rear-left when solo);
+                    // NEVER use exterior seats (>= 3), and ALWAYS keep Seat::Passenger(2) (rear-right)
+                    // open inside the cabin for Jason/Lucia (and Seat::Passenger(1) when partner is nearby)!
+                    let cabin_seats = empire::rideable_seats(&v).min(3);
+                    let partner_reserved = m.manager_target_count <= 1;
+                    let seat_order = meeting_manager_seats(partner_reserved);
                     let mut seated_mgrs = 0usize;
-                    for (_, mh) in &m.managers {
+                    for (slot_i, (_, mh)) in m.managers.iter().enumerate() {
                         if let Some(mp) = g.ped_from_handle(*mh) {
-                            for &si in seat_order {
-                                if (si as u32) < seat_count && v.is_seat_free(Seat::Passenger(si)).unwrap_or(false) {
+                            if let Some(&si) = seat_order.get(slot_i) {
+                                if (si as u32) < cabin_seats && v.is_seat_free(Seat::Passenger(si)).unwrap_or(false) {
                                     if mp.put_in_vehicle(&v, Seat::Passenger(si)).is_ok() {
                                         seated_mgrs += 1;
-                                        break;
                                     }
                                 }
                             }
                         }
                     }
                     viper::log!(
-                        "crime-syndicate: manager SUV seated {}/{} managers (vehicle passenger_seats={})",
-                        seated_mgrs, m.managers.len(), seat_count
+                        "crime-syndicate: manager Luxury SUV seated {}/{} cabin managers in {:?} (cabin_seats={})",
+                        seated_mgrs, m.managers.len(), seat_order, cabin_seats
                     );
                     if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
                         let dest = natives::road_node_near(g, me_pos).map_or(me_pos, |(p, _)| p);
@@ -1199,14 +1230,14 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if let Some(partner) = partner_out {
                     if m.partner_waited_ms == 0 {
                         m.partner_waited_ms = now;
-                        for si in [2u8, 1, 0, 3] {
+                        for si in [2u8, 1, 0] {
                             if v.is_seat_free(Seat::Passenger(si)).unwrap_or(false) {
                                 let _ = partner.enter_vehicle(&v, Seat::Passenger(si), viper::Gait::Run, None);
                                 break;
                             }
                         }
                     } else if now.saturating_sub(m.partner_waited_ms) >= 5_000 {
-                        for si in [2u8, 1, 0, 3] {
+                        for si in [2u8, 1, 0] {
                             if v.is_seat_free(Seat::Passenger(si)).unwrap_or(false) {
                                 let _ = partner.put_in_vehicle(&v, Seat::Passenger(si));
                                 break;
@@ -2157,9 +2188,27 @@ mod tests {
     }
 
     #[test]
-    fn manager_count_leaves_room_for_partner() {
-        assert_eq!(meeting_manager_count(false), 3);
-        assert_eq!(meeting_manager_count(true), 2);
+    fn luxury_suv_meeting_seating_never_uses_exterior_seats() {
+        // Solo: driver (-1) + managers in cabin seats 0 (front) & 1 (rear-left),
+        // leaving seat 2 (rear-right) OPEN inside the 4-seat Luxury SUV cabin for the player!
+        let solo = meeting_manager_seats(false);
+        assert_eq!(solo, &[0, 1]);
+        assert!(!solo.contains(&2), "seat 2 (rear-right) must remain open for player");
+        assert!(solo.iter().all(|&s| s < 3), "never use exterior running-board seats (>= 3)");
+        assert_eq!(meeting_manager_count(false), 2);
+
+        // With partner: driver (-1) + manager in cabin seat 0 (front),
+        // leaving BOTH backseats (1 & 2) open inside the cabin for Boss & Partner!
+        let duo = meeting_manager_seats(true);
+        assert_eq!(duo, &[0]);
+        assert!(!duo.contains(&1) && !duo.contains(&2), "both backseats must remain open for boss + partner");
+        assert!(duo.iter().all(|&s| s < 3));
+        assert_eq!(meeting_manager_count(true), 1);
+
+        // Luxury SUV index must point directly to Garage's Luxury SUV (not a Coast Guard Granger).
+        assert_eq!(GARAGE[LUXURY_SUV_GARAGE_IDX].label, "Luxury SUV");
+        assert!(!empire::catalog_matches("Granger 3600LX", "Declasse Coast Guard Granger 3600LX", "Granger 3600LX"));
+        assert!(empire::catalog_matches("Baller ST-D", "Gallivanter Baller ST-D", "Baller ST-D"));
     }
 
     #[test]

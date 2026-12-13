@@ -10,15 +10,15 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "viper"
-version = "0.2.26-beta.6"
-source = "git+https://github.com/viper-community/viper?rev=38a1e8dd8ff49176c620b1a94130d11bb923cf7d#38a1e8dd8ff49176c620b1a94130d11bb923cf7d"
+version = "0.2.27-beta.1"
+source = "git+https://github.com/viper-community/viper?rev=a4fb9fa03e192ad88b45c4a10bcee191e778f193#a4fb9fa03e192ad88b45c4a10bcee191e778f193"
 dependencies = [
  "viper-rt",
 ]
 
 [[package]]
 name = "viper-crime-syndicate"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "viper",
  "viper-rt",
@@ -26,14 +26,20 @@ dependencies = [
 
 [[package]]
 name = "viper-layout"
-version = "0.2.26-beta.6"
-source = "git+https://github.com/viper-community/viper?rev=38a1e8dd8ff49176c620b1a94130d11bb923cf7d#38a1e8dd8ff49176c620b1a94130d11bb923cf7d"
+version = "0.2.27-beta.1"
+source = "git+https://github.com/viper-community/viper?rev=a4fb9fa03e192ad88b45c4a10bcee191e778f193#a4fb9fa03e192ad88b45c4a10bcee191e778f193"
 
 [[package]]
 name = "viper-rt"
-version = "0.2.26-beta.6"
-source = "git+https://github.com/viper-community/viper?rev=38a1e8dd8ff49176c620b1a94130d11bb923cf7d#38a1e8dd8ff49176c620b1a94130d11bb923cf7d"
+version = "0.2.27-beta.1"
+source = "git+https://github.com/viper-community/viper?rev=a4fb9fa03e192ad88b45c4a10bcee191e778f193#a4fb9fa03e192ad88b45c4a10bcee191e778f193"
 dependencies = [
  "libm",
  "viper-layout",
+ "viper-surface",
 ]
+
+[[package]]
+name = "viper-surface"
+version = "0.2.27-beta.1"
+source = "git+https://github.com/viper-community/viper?rev=a4fb9fa03e192ad88b45c4a10bcee191e778f193#a4fb9fa03e192ad88b45c4a10bcee191e778f193"

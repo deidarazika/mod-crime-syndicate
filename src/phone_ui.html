@@ -1,0 +1,1108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=512, initial-scale=1.0" />
+<title>SYNDICATE OS</title>
+<style>
+  :root {
+    --bg: #08090f;
+    --bg2: #111320;
+    --card: rgba(18, 21, 34, 0.94);
+    --card-hi: rgba(28, 32, 52, 0.96);
+    --crimson: #ff2e63;
+    --gold: #f5b942;
+    --cyan: #00e5ff;
+    --green: #00e676;
+    --violet: #a855f7;
+    --text: #f5f7ff;
+    --muted: #939bb8;
+    --border: rgba(255, 255, 255, 0.11);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 12% 8%, rgba(255, 46, 99, 0.30), transparent 44%),
+      radial-gradient(circle at 88% 18%, rgba(245, 185, 66, 0.22), transparent 42%),
+      radial-gradient(circle at 50% 92%, rgba(0, 229, 255, 0.14), transparent 50%),
+      linear-gradient(180deg, #0b0d17 0%, #07080e 100%);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  .shell {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 14px 14px 12px;
+    gap: 9px;
+  }
+  /* Status bar */
+  .statusbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 6px;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+  }
+  .sig { display: flex; align-items: center; gap: 7px; color: var(--gold); }
+  .enc-pill {
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(0, 230, 118, 0.16);
+    border: 1px solid rgba(0, 230, 118, 0.45);
+    color: var(--green);
+    letter-spacing: 0.8px;
+  }
+
+  /* Header banner */
+  .hdr {
+    background: linear-gradient(135deg, rgba(255, 46, 99, 0.22), rgba(245, 185, 66, 0.14) 55%, rgba(16, 18, 30, 0.95));
+    border: 1.5px solid rgba(255, 46, 99, 0.45);
+    border-radius: 17px;
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  .hdr-top { display: flex; justify-content: space-between; align-items: center; }
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .emblem {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, var(--crimson), #ff7a00);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 900;
+    font-size: 18px;
+    color: #fff;
+    box-shadow: 0 0 14px rgba(255, 46, 99, 0.55);
+  }
+  .brand-title { font-size: 19px; font-weight: 900; letter-spacing: 1px; line-height: 1.05; }
+  .brand-sub { font-size: 10.5px; font-weight: 700; color: var(--gold); letter-spacing: 0.9px; text-transform: uppercase; }
+  .rep-badge {
+    text-align: right;
+    background: rgba(0, 0, 0, 0.38);
+    border: 1px solid rgba(245, 185, 66, 0.45);
+    border-radius: 11px;
+    padding: 4px 10px;
+  }
+  .rep-num { font-size: 17px; font-weight: 900; color: var(--gold); line-height: 1.1; }
+  .rep-lbl { font-size: 9.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.7px; }
+  .kpi-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .kpi {
+    background: rgba(9, 11, 20, 0.72);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 5px 7px;
+  }
+  .kpi-k { font-size: 9.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .kpi-v { font-size: 13.5px; font-weight: 900; color: #fff; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi-v.money { color: var(--green); }
+  .kpi-v.gold { color: var(--gold); }
+  .kpi-v.cyan { color: var(--cyan); }
+
+  /* Scrollable main viewport */
+  .view {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding-right: 2px;
+    scrollbar-width: none;
+  }
+  .view::-webkit-scrollbar { display: none; }
+
+  .sec-title {
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: var(--gold);
+    padding: 2px 4px 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .sec-sub { color: var(--muted); font-size: 10.5px; letter-spacing: 0.2px; text-transform: none; }
+
+  .card {
+    background: var(--card);
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .card.accent { border-color: rgba(245, 185, 66, 0.45); }
+  .card.crimson { border-color: rgba(255, 46, 99, 0.50); }
+  .card.cyan { border-color: rgba(0, 229, 255, 0.45); background: linear-gradient(155deg, rgba(0, 229, 255, 0.12), rgba(18, 21, 34, 0.96)); }
+  .card.violet { border-color: rgba(168, 85, 247, 0.50); background: linear-gradient(155deg, rgba(168, 85, 247, 0.14), rgba(18, 21, 34, 0.96)); }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+  /* Interactive buttons (gamepad, keyboard & pointer navigable) */
+  button.btn {
+    appearance: none;
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    background: rgba(26, 30, 48, 0.95);
+    color: var(--text);
+    border-radius: 11px;
+    padding: 9px 11px;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 800;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    transition: transform 0.08s ease, border-color 0.08s ease, background 0.08s ease, box-shadow 0.08s ease;
+    outline: none;
+  }
+  button.btn.rowbtn { flex-direction: row; justify-content: space-between; align-items: center; }
+  button.btn.center { align-items: center; text-align: center; justify-content: center; }
+  button.btn.primary {
+    background: linear-gradient(135deg, #ff2e63, #d91c52);
+    border-color: rgba(255, 130, 165, 0.6);
+    color: #fff;
+    box-shadow: 0 4px 14px rgba(255, 46, 99, 0.35);
+  }
+  button.btn.gold {
+    background: linear-gradient(135deg, rgba(245, 185, 66, 0.25), rgba(245, 185, 66, 0.10));
+    border-color: rgba(245, 185, 66, 0.55);
+  }
+  button.btn.green {
+    background: linear-gradient(135deg, rgba(0, 230, 118, 0.22), rgba(0, 230, 118, 0.08));
+    border-color: rgba(0, 230, 118, 0.5);
+  }
+  button.btn.cyan {
+    background: linear-gradient(135deg, rgba(0, 229, 255, 0.22), rgba(0, 229, 255, 0.08));
+    border-color: rgba(0, 229, 255, 0.5);
+  }
+  button.btn.violet {
+    background: linear-gradient(135deg, rgba(168, 85, 247, 0.28), rgba(168, 85, 247, 0.10));
+    border-color: rgba(168, 85, 247, 0.55);
+  }
+  button.btn.sm { padding: 6px 9px; font-size: 11.5px; border-radius: 9px; }
+  button.btn:focus, button.btn.viper-focus, button.btn:hover, .tab:focus, .tab.viper-focus {
+    border-color: var(--gold);
+    background: rgba(245, 185, 66, 0.22);
+    box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.78);
+    transform: translateY(-1px);
+  }
+  button.btn.primary:focus, button.btn.primary.viper-focus {
+    background: linear-gradient(135deg, #ff4072, #ff2e63);
+    box-shadow: 0 0 0 3px var(--gold), 0 6px 20px rgba(255, 46, 99, 0.6);
+  }
+  .btn-sub { font-size: 10.5px; font-weight: 700; color: var(--muted); line-height: 1.25; }
+  .btn-val { font-size: 11.5px; font-weight: 900; color: var(--cyan); white-space: nowrap; }
+  .btn-val.gold { color: var(--gold); }
+  .btn-val.green { color: var(--green); }
+  .btn-val.crimson { color: var(--crimson); }
+  .btn-val.violet { color: #d8b4fe; }
+
+  /* Unit / prospect cards */
+  .unit {
+    background: rgba(15, 18, 30, 0.95);
+    border: 1.5px solid var(--border);
+    border-radius: 13px;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .unit-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .unit-name { font-size: 13.5px; font-weight: 900; color: #fff; }
+  .pill {
+    font-size: 10.5px;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .pill.avail { background: rgba(0, 230, 118, 0.18); color: var(--green); }
+  .pill.backup { background: rgba(0, 229, 255, 0.20); color: var(--cyan); }
+  .pill.op { background: rgba(245, 185, 66, 0.20); color: var(--gold); }
+  .pill.jail { background: rgba(255, 46, 99, 0.24); color: #ff6b91; }
+  .pill.elite { background: rgba(168, 85, 247, 0.25); color: #d8b4fe; }
+
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .stat { background: rgba(255, 255, 255, 0.04); border-radius: 8px; padding: 4px 7px; }
+  .stat-top { display: flex; justify-content: space-between; font-size: 10px; font-weight: 800; color: var(--muted); }
+  .bar { height: 4px; background: rgba(255, 255, 255, 0.1); border-radius: 999px; margin-top: 3px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--cyan), var(--gold)); }
+
+  .actions-row { display: flex; flex-wrap: wrap; gap: 5px; }
+
+  .op-card {
+    background: rgba(245, 185, 66, 0.09);
+    border: 1.5px solid rgba(245, 185, 66, 0.35);
+    border-radius: 12px;
+    padding: 8px 11px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .op-title { font-size: 12.5px; font-weight: 900; color: #fff; }
+  .op-meta { font-size: 10.5px; font-weight: 700; color: var(--muted); }
+  .op-eta { font-size: 12.5px; font-weight: 900; color: var(--gold); }
+
+  .quote {
+    font-size: 12px;
+    font-weight: 700;
+    color: #eef3ff;
+    background: rgba(0, 0, 0, 0.35);
+    border-left: 3px solid var(--gold);
+    border-radius: 8px;
+    padding: 7px 10px;
+    line-height: 1.35;
+  }
+
+  /* Chat bubbles (Ops Log) */
+  .chat-msg {
+    background: rgba(20, 24, 40, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-left: 3px solid var(--cyan);
+    border-radius: 11px;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: #e8edff;
+  }
+  .chat-msg.fail { border-left-color: var(--crimson); }
+  .chat-msg.pay { border-left-color: var(--green); }
+  .chat-msg.mgr { border-left-color: var(--gold); }
+  .chat-msg.heist { border-left-color: var(--violet); }
+  .empty {
+    text-align: center;
+    padding: 16px 12px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 700;
+    background: rgba(16, 19, 32, 0.7);
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    border-radius: 13px;
+  }
+
+  /* Bottom controls hint */
+  .hint-bar {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10.5px;
+    font-weight: 800;
+    color: var(--muted);
+    padding: 0 3px;
+  }
+  .hint-bar b { color: var(--gold); }
+
+  /* Bottom navigation tabs (6 tabs) */
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 4px;
+    background: rgba(11, 13, 24, 0.96);
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    border-radius: 15px;
+    padding: 5px;
+  }
+  .tab {
+    appearance: none;
+    border: 1.5px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    border-radius: 10px;
+    padding: 7px 2px;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 900;
+    text-align: center;
+    cursor: pointer;
+    outline: none;
+  }
+  .tab.active {
+    background: linear-gradient(135deg, rgba(255, 46, 99, 0.30), rgba(245, 185, 66, 0.22));
+    border-color: rgba(255, 46, 99, 0.65);
+    color: #fff;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="statusbar">
+    <span id="clockText">00:00</span>
+    <span class="sig">
+      <span class="enc-pill">SYNDICATE OS v0.5</span>
+      <span>5G</span>
+    </span>
+  </div>
+
+  <div class="hdr">
+    <div class="hdr-top">
+      <div class="brand">
+        <div class="emblem">S</div>
+        <div>
+          <div class="brand-title">SYNDICATE</div>
+          <div class="brand-sub" id="alignText">LEONIDA OPS &bull; NEUTRAL</div>
+        </div>
+      </div>
+      <div class="rep-badge">
+        <div class="rep-num" id="repNum">0</div>
+        <div class="rep-lbl">REP</div>
+      </div>
+    </div>
+    <div class="kpi-strip">
+      <div class="kpi">
+        <div class="kpi-k">Crew</div>
+        <div class="kpi-v" id="crewKpi">0/0</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-k">Safe</div>
+        <div class="kpi-v money" id="safeKpi">$0</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-k">Morale</div>
+        <div class="kpi-v gold" id="moraleKpi">60</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-k">Wins</div>
+        <div class="kpi-v cyan" id="winsKpi">0</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="view" id="view"></div>
+
+  <div class="hint-bar">
+    <span><b>LB/RB</b> Tabs</span>
+    <span><b>A/Enter</b> Act</span>
+    <span><b>Y/Tri/Tab</b> Stock Phone</span>
+    <span><b>B/Cir/Esc</b> Close</span>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button class="tab active" data-tab="hq">HQ</button>
+    <button class="tab" data-tab="crew">Crew</button>
+    <button class="tab" data-tab="ops">Ops</button>
+    <button class="tab" data-tab="heists">Heists</button>
+    <button class="tab" data-tab="garage">Garage</button>
+    <button class="tab" data-tab="comms">Comms</button>
+  </div>
+</div>
+
+<script>
+const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
+let activeTab = "hq";
+let state = {
+  version: "0.5.0",
+  clock: "00:00",
+  rep: 0,
+  alignment: 0,
+  alignLabel: "Neutral",
+  totalEarned: "$0",
+  totalOps: 0,
+  wins: 0,
+  safe: 0,
+  safeLabel: "$0",
+  morale: 60,
+  moraleLabel: "Steady",
+  fundOn: false,
+  fundLabel: "$25,000",
+  partyLabel: "$100,000",
+  fallenCount: 0,
+  avail: 0,
+  crewCount: 0,
+  crewCap: 6,
+  backupCount: 0,
+  maxBackup: 3,
+  hangOut: false,
+  lethality: "Balanced",
+  notify: "Digest",
+  speech: true,
+  heliCam: true,
+  phoneUiDefault: true,
+  crewMarkers: true,
+  promptStyle: "Auto",
+  padChord: "LB + D-pad Up",
+  colourName: "Default",
+  garageTuned: true,
+  debugFreeCalls: false,
+  mgrSlots: 0,
+  jobSlots: 0,
+  recSlots: 0,
+  favour: null,
+  upgrades: [],
+  dispatch: {
+    mission: "Gang Raid",
+    loot: "Drugs",
+    baseRange: "$2,500-$4,500",
+    repReward: 25,
+    target: "Map Waypoint (Unset)",
+    distKm: "2.0",
+    distBonus: 0,
+    squadSize: 2,
+    lead: false,
+    odds: 70,
+    eta: "2h 00m",
+    score: "$3,500",
+    crewCut: "$700",
+    crewPct: 20,
+    bossShare: "$2,800",
+    fence: "Street Fence (100%)"
+  },
+  activeOps: [],
+  prospects: [],
+  soldiers: [],
+  managers: [],
+  fences: [],
+  garage: [],
+  lastCalledIdx: -1,
+  lastCalledLabel: "",
+  lastCalledFee: "",
+  meeting: null,
+  heist: {
+    forceUnlocked: false,
+    yachtUnlocked: false,
+    yachtAccepted: false,
+    yachtOwned: false,
+    yachtSpawnPoint: false,
+    yachtApproach: "None",
+    yachtElite: false,
+    yachtBribe: false,
+    yachtPreps: 0,
+    yachtOdds: 22,
+    yachtHeliReady: false,
+    jetUnlocked: false,
+    jetAccepted: false,
+    jetOwned: false,
+    jetInside: false,
+    jetElite: false,
+    jetJammer: false,
+    jetPreps: 0,
+    jetOdds: 15,
+    jetCallFee: "$10,000",
+    activeOp: null
+  },
+  chat: ["[SYNDICATE OS] Encrypted link online. Ready for orders, boss."]
+};
+
+function send(action, extra) {
+  const payload = Object.assign({ action }, extra || {});
+  if (window.viper && typeof window.viper.send === "function") {
+    window.viper.send(JSON.stringify(payload));
+  }
+}
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderHeader() {
+  document.getElementById("clockText").textContent = state.clock || "00:00";
+  const sign = state.alignment > 0 ? "+" : "";
+  document.getElementById("alignText").textContent =
+    "LEONIDA OPS \u2022 " + (state.alignLabel || "NEUTRAL").toUpperCase() + " (" + sign + state.alignment + ")";
+  document.getElementById("repNum").textContent = state.rep;
+  document.getElementById("crewKpi").textContent = state.avail + "/" + state.crewCount + " (" + state.crewCap + ")";
+  document.getElementById("safeKpi").textContent = state.safeLabel || "$0";
+  document.getElementById("moraleKpi").textContent = state.morale + "/100";
+  document.getElementById("winsKpi").textContent = state.wins;
+}
+
+function renderBriefingCard() {
+  const mt = state.meeting;
+  if (!mt) return "";
+  return `
+    <div class="sec-title">Live Manager SUV Briefing <span class="sec-sub">${esc(mt.stage)} &bull; Beat ${mt.beat + 1}/4</span></div>
+    <div class="card accent">
+      <div class="quote">${esc(mt.intro)}</div>
+      ${(mt.choices || []).map((c, i) => `
+        <button class="btn ${c.primary ? "primary" : "gold"} rowbtn" data-act="brief_reply" data-idx="${i}">
+          <span>${esc(c.label)}</span>
+          <span class="btn-val" style="color:${c.primary ? "#fff" : "var(--gold)"}">Reply</span>
+        </button>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderHQ() {
+  const s = state;
+  let favHtml = "";
+  if (s.favour) {
+    favHtml = `
+      <div class="sec-title">Crew Request Open <span class="sec-sub">${esc(s.favour.asker)}</span></div>
+      <div class="card crimson">
+        <div class="quote">${esc(s.favour.summary)}</div>
+        <div class="grid2">
+          <button class="btn green center" data-act="favour_yes">Yes (${esc(s.favour.cost)})</button>
+          <button class="btn center" data-act="favour_no">No</button>
+        </div>
+      </div>
+    `;
+  }
+  let opsHtml = "";
+  const allActive = [];
+  if (s.heist && s.heist.activeOp) {
+    allActive.push({ kind: s.heist.activeOp.label, target: "HIGH-RISK OP", crew: s.heist.activeOp.crew, mgr: false, eta: s.heist.activeOp.eta });
+  }
+  (s.activeOps || []).forEach(o => allActive.push(o));
+  if (allActive.length) {
+    opsHtml = `<div class="sec-title">Active Operations <span class="sec-sub">${allActive.length} running</span></div>` +
+      allActive.map(o => `
+        <div class="op-card">
+          <div>
+            <div class="op-title">${esc(o.kind)} &bull; ${esc(o.target)}</div>
+            <div class="op-meta">${o.crew} crew${o.mgr ? " \u2022 Auto Mgr" : ""}</div>
+          </div>
+          <div class="op-eta">${esc(o.eta)}</div>
+        </div>
+      `).join("");
+  }
+  let upgHtml = "";
+  if (s.upgrades && s.upgrades.length) {
+    upgHtml = `<div class="sec-title">Investments <span class="sec-sub">Lifetime ${esc(s.totalEarned)}</span></div>
+      <div class="card">
+        ${s.upgrades.map((u, i) => `
+          <button class="btn rowbtn" data-act="buy_upgrade" data-idx="${i}">
+            <div><div>${esc(u.label)} (Lv ${u.tier}/3)</div><div class="btn-sub">${esc(u.effect)}</div></div>
+            <span class="btn-val ${u.nextPrice ? "gold" : "green"}">${esc(u.nextPrice || "MAX")}</span>
+          </button>
+        `).join("")}
+      </div>`;
+  }
+  return `
+    ${renderBriefingCard()}
+    ${favHtml}
+    <div class="sec-title">Quick Actions <span class="sec-sub">${s.totalOps} total ops</span></div>
+    <div class="grid2">
+      <button class="btn primary" data-act="scan">
+        <span>Scan Nearby NPCs</span>
+        <span class="btn-sub" style="color:rgba(255,255,255,0.85)">&le; 12m &bull; ${s.prospects.length} found</span>
+      </button>
+      <button class="btn gold" data-act="collect_safe">
+        <span>Collect Safe</span>
+        <span class="btn-val green">${s.safe > 0 ? esc(s.safeLabel) + " ready" : "Empty"}</span>
+      </button>
+      <button class="btn green" data-act="call_backup">
+        <span>Call Backup</span>
+        <span class="btn-val">${s.backupCount} / ${s.maxBackup} active</span>
+      </button>
+      <button class="btn" data-act="dismiss_backup">
+        <span>Send Backup Home</span>
+        <span class="btn-sub">Return followers</span>
+      </button>
+    </div>
+    ${opsHtml}
+    ${upgHtml}
+  `;
+}
+
+function statBars(c, st, d) {
+  return `<div class="stats">
+    <div class="stat"><div class="stat-top"><span>CMB</span><span>${c}</span></div><div class="bar"><i style="width:${c*10}%"></i></div></div>
+    <div class="stat"><div class="stat-top"><span>STL</span><span>${st}</span></div><div class="bar"><i style="width:${st*10}%"></i></div></div>
+    <div class="stat"><div class="stat-top"><span>DRV</span><span>${d}</span></div><div class="bar"><i style="width:${d*10}%"></i></div></div>
+  </div>`;
+}
+
+function renderCrew() {
+  const s = state;
+  let out = `<div class="sec-title">Scanned Prospects <span class="sec-sub">${s.prospects.length} nearby</span></div>`;
+  out += `<button class="btn primary rowbtn" data-act="scan"><span>Scan Nearby NPCs (&le; 12m)</span><span class="btn-val" style="color:#fff">SCAN</span></button>`;
+  if (s.prospects.length) {
+    out += s.prospects.map((p, i) => `
+      <div class="unit">
+        <div class="unit-head">
+          <div class="unit-name">${esc(p.name)} <span class="btn-sub">(${p.dist}m)</span></div>
+          <span class="pill ${p.canRecruit ? "avail" : "jail"}">${esc(p.disp)}</span>
+        </div>
+        ${statBars(p.cmb, p.stl, p.drv)}
+        <div class="row">
+          <span class="btn-sub">Cut ${p.cut}% &bull; ${esc(p.status)}</span>
+          ${p.canRecruit ? `<button class="btn sm green" data-act="recruit" data-idx="${i}">Recruit</button>` : ""}
+        </div>
+      </div>
+    `).join("");
+  }
+
+  out += `<div class="sec-title">Operations Managers <span class="sec-sub">${s.managers.length} / ${s.mgrSlots}</span></div>`;
+  out += `<button class="btn gold rowbtn" data-act="meet_managers" data-idx="0"><div><div>Meet up with Managers</div><div class="btn-sub">Cruising Luxury SUV briefing (cabin seats)</div></div><span class="btn-val gold">CALL SUV</span></button>`;
+  if (!s.managers.length) {
+    out += `<div class="empty">${s.mgrSlots === 0 ? "Unlock Managers at 250 Rep (Current: " + s.rep + ")" : "Scan NPCs to recruit Operations Managers & Recruiters."}</div>`;
+  } else {
+    out += s.managers.map((m, i) => `
+      <div class="unit">
+        <div class="unit-head">
+          <div class="unit-name">${esc(m.name)}</div>
+          <span class="pill op">${esc(m.order)}</span>
+        </div>
+        <div class="row">
+          <span class="btn-sub">Cut ${m.cut}% &bull; ${m.ops} done &bull; ${esc(m.note)}</span>
+          <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Order</button>
+        </div>
+      </div>
+    `).join("");
+  }
+
+  out += `<div class="sec-title">Morale &amp; Welfare <span class="sec-sub">${s.morale}/100 (${esc(s.moraleLabel)})</span></div>
+    <div class="grid2">
+      <button class="btn sm ${s.fundOn ? "green" : ""}" data-act="toggle_fund"><span>Family Fund</span><span class="btn-sub">${s.fundOn ? "ON" : "OFF"} (${esc(s.fundLabel)}/mo)</span></button>
+      <button class="btn sm gold" data-act="throw_party"><span>All-Night Party</span><span class="btn-sub">+30 Morale (${esc(s.partyLabel)})</span></button>
+    </div>`;
+
+  out += `<div class="sec-title">Crew Roster <span class="sec-sub">${s.crewCount} / ${s.crewCap}</span></div>`;
+  if (!s.soldiers.length) {
+    out += `<div class="empty">No soldiers recruited yet. Scan nearby NPCs to build your gang!</div>`;
+  } else {
+    out += s.soldiers.map(u => {
+      const pCls = u.state === "avail" ? "avail" : u.state === "backup" ? "backup" : u.state === "op" ? "op" : "jail";
+      return `
+        <div class="unit">
+          <div class="unit-head">
+            <div class="unit-name">${esc(u.name)}${u.elite ? ' <span class="pill elite">ELITE</span>' : ""}</div>
+            <span class="pill ${pCls}">${esc(u.status)}</span>
+          </div>
+          ${statBars(u.cmb, u.stl, u.drv)}
+          <div class="row">
+            <span class="btn-sub">Cut ${u.cut}% &bull; ${u.ops} ops</span>
+            <div class="actions-row">
+              ${u.state === "avail" ? `<button class="btn sm green" data-act="soldier_call" data-id="${u.id}">Call</button>` : ""}
+              ${u.state === "backup" ? `<button class="btn sm" data-act="soldier_home" data-id="${u.id}">Home</button>` : ""}
+              ${u.state === "jail" ? `<button class="btn sm gold" data-act="soldier_bail" data-id="${u.id}">Bail $${u.bail}</button>` : ""}
+              <button class="btn sm" data-act="soldier_cut" data-id="${u.id}">Cut</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+  return out;
+}
+
+function renderOps() {
+  const d = state.dispatch;
+  let running = "";
+  if (state.activeOps.length) {
+    running = `<div class="sec-title">Active Squad Jobs <span class="sec-sub">${state.activeOps.length}</span></div>` +
+      state.activeOps.map(o => `
+        <div class="op-card">
+          <div>
+            <div class="op-title">${esc(o.kind)} @ ${esc(o.target)}</div>
+            <div class="op-meta">${o.crew} soldier(s)${o.mgr ? " \u2022 Auto Manager" : ""}</div>
+          </div>
+          <div class="op-eta">${esc(o.eta)}</div>
+        </div>
+      `).join("");
+  }
+  return `
+    <div class="sec-title">Plan Squad Operation</div>
+    <div class="card accent">
+      <button class="btn rowbtn" data-act="cycle_mission">
+        <div><div>Mission Type</div><div class="btn-sub">${esc(d.loot)} &bull; Base ${esc(d.baseRange)} &bull; +${d.repReward} Rep</div></div>
+        <span class="btn-val gold">${esc(d.mission)}</span>
+      </button>
+      <button class="btn rowbtn" data-act="cycle_target">
+        <div><div>Target Location</div><div class="btn-sub">${esc(d.distKm)} km (+${d.distBonus}% haul)</div></div>
+        <span class="btn-val">${esc(d.target)}</span>
+      </button>
+      <button class="btn rowbtn" data-act="cycle_squad_size">
+        <div><div>Squad Size (1&ndash;10)</div><div class="btn-sub">${state.avail} soldier(s) available</div></div>
+        <span class="btn-val green">${d.squadSize} crew</span>
+      </button>
+      <button class="btn rowbtn" data-act="toggle_lead">
+        <div><div>Lead It Yourself</div><div class="btn-sub">Fight alongside crew (+50% haul)</div></div>
+        <span class="btn-val ${d.lead ? "crimson" : ""}">${d.lead ? "YES (LEAD)" : "Off-Screen"}</span>
+      </button>
+    </div>
+
+    <div class="card crimson">
+      <div class="row">
+        <div>
+          <div class="kpi-k">Odds</div>
+          <div style="font-size:22px;font-weight:900;color:var(--green)">${d.odds}%</div>
+        </div>
+        <div style="text-align:center">
+          <div class="kpi-k">Duration</div>
+          <div style="font-size:17px;font-weight:900;color:var(--gold)">${esc(d.eta)}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="kpi-k">Your Share</div>
+          <div style="font-size:19px;font-weight:900;color:var(--cyan)">${esc(d.bossShare)}</div>
+        </div>
+      </div>
+      <div class="btn-sub">Score ~${esc(d.score)} &bull; Crew ~${esc(d.crewCut)} (${d.crewPct}%) &bull; ${esc(d.fence)}</div>
+      <button class="btn primary center" data-act="dispatch_now" style="padding:12px;font-size:14px;letter-spacing:0.7px">
+        DISPATCH SQUAD NOW
+      </button>
+    </div>
+    ${running}
+
+    <div class="sec-title">Fences (Per Loot Kind)</div>
+    <div class="card">
+      ${(state.fences || []).map((f, i) => `
+        <button class="btn rowbtn" data-act="cycle_fence" data-idx="${i}">
+          <div><div>${esc(f.name)}</div><div class="btn-sub">Select to cycle buyer</div></div>
+          <span class="btn-val gold">${esc(f.val)}</span>
+        </button>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderHeists() {
+  const h = state.heist;
+  let activeBanner = "";
+  if (h.activeOp) {
+    activeBanner = `
+      <div class="op-card" style="border-color:rgba(255,46,99,0.6);background:rgba(255,46,99,0.14)">
+        <div>
+          <div class="op-title">ACTIVE HIGH-RISK OP: ${esc(h.activeOp.label)}</div>
+          <div class="op-meta">${h.activeOp.crew} crew committed &bull; heavy resistance</div>
+        </div>
+        <div class="op-eta">${esc(h.activeOp.eta)}</div>
+      </div>
+    `;
+  }
+
+  // Op 1: Luxury Yacht
+  let yachtBlock = "";
+  if (h.yachtOwned) {
+    yachtBlock = `
+      <div class="sec-title">Owned Luxury Yacht <span class="sec-sub">Calder Marquis &bull; Ocean Beach</span></div>
+      <div class="card cyan">
+        <div class="row">
+          <span class="pill avail">YACHT OWNED</span>
+          <span class="pill backup">Sea Sparrow: ${h.yachtHeliReady ? "Moored" : "At Yacht"}</span>
+        </div>
+        <div class="grid2">
+          <button class="btn cyan" data-act="yacht_travel"><span>Travel to Yacht</span><span class="btn-sub">Warp onto deck</span></button>
+          <button class="btn" data-act="yacht_ride"><span>Ride to Yacht</span><span class="btn-sub">Boat / Sea Heli</span></button>
+          <button class="btn ${h.yachtSpawnPoint ? "green" : ""}" data-act="yacht_spawn_toggle">
+            <span>Spawn on Yacht</span>
+            <span class="btn-val ${h.yachtSpawnPoint ? "green" : ""}">${h.yachtSpawnPoint ? "ON" : "OFF"}</span>
+          </button>
+          <button class="btn gold" data-act="yacht_armory"><span>Deck Armory</span><span class="btn-sub">4 guns + nades</span></button>
+        </div>
+      </div>
+    `;
+  } else {
+    const yStatus = !h.yachtUnlocked
+      ? `Locked (${state.crewCount}/25 crew, ${state.wins}/10 wins)`
+      : !h.yachtAccepted
+      ? "Meet Managers first"
+      : `Prep ${h.yachtPreps}/3 \u2022 ${h.yachtOdds}% odds`;
+    yachtBlock = `
+      <div class="sec-title">Op 1: The Yacht Job <span class="sec-sub">${esc(yStatus)}</span></div>
+      <div class="card accent">
+        <div class="btn-sub">Steal a luxury yacht off Ocean Beach. Reward: $1.25M + Owned Yacht, moored Sea Sparrow &amp; deck armory. Max 80% odds, real KIA risk!</div>
+        <button class="btn gold rowbtn" data-act="meet_managers" data-idx="0">
+          <div><div>Meet Managers (Yacht SUV)</div><div class="btn-sub">Cruising briefing (always repeatable)</div></div>
+          <span class="btn-val gold">${h.yachtAccepted ? "Accepted" : "Call SUV"}</span>
+        </button>
+        <div class="grid2">
+          <button class="btn sm ${h.yachtApproach === "Speedboat" ? "green" : ""}" data-act="yacht_approach" data-idx="1">
+            <span>1a. Speedboat</span>
+            <span class="btn-sub">${h.yachtApproach === "Speedboat" ? "Staged (+10%)" : "$85K (+10%)"}</span>
+          </button>
+          <button class="btn sm ${h.yachtApproach === "SeaHeli" ? "green" : ""}" data-act="yacht_approach" data-idx="2">
+            <span>1b. Sea Heli</span>
+            <span class="btn-sub">${h.yachtApproach === "SeaHeli" ? "Staged (+20%)" : h.yachtApproach === "Speedboat" ? "Upgrade $135K" : "$220K (+20%)"}</span>
+          </button>
+        </div>
+        <button class="btn sm rowbtn ${h.yachtElite ? "green" : ""}" data-act="yacht_elite">
+          <span>2. Train Elite Squad (6 vets)</span>
+          <span class="btn-val ${h.yachtElite ? "green" : "gold"}">${h.yachtElite ? "DONE (+16%)" : "$150K (+16%)"}</span>
+        </button>
+        <button class="btn sm rowbtn ${h.yachtBribe ? "green" : ""}" data-act="yacht_bribe">
+          <span>3. Harbor Patrol Bribe &amp; Intel</span>
+          <span class="btn-val ${h.yachtBribe ? "green" : "gold"}">${h.yachtBribe ? "DONE (+14%)" : "$120K (+14%)"}</span>
+        </button>
+        <button class="btn primary center" data-act="yacht_launch" style="padding:11px">
+          LAUNCH YACHT JOB (${h.yachtOdds}% &bull; 12 CREW &bull; ~8H)
+        </button>
+      </div>
+    `;
+  }
+
+  // Op 2: Military Jet
+  let jetBlock = "";
+  if (h.jetOwned) {
+    jetBlock = `
+      <div class="sec-title">Owned Military Jet <span class="sec-sub">Hauners P-996 LAZER</span></div>
+      <div class="card violet">
+        <div class="row">
+          <span class="pill elite">P-996 LAZER OWNED</span>
+          <span class="btn-sub">Wild Hog Airfield</span>
+        </div>
+        <div class="grid2">
+          <button class="btn violet" data-act="jet_call"><span>Call Military Jet</span><span class="btn-val violet">${esc(h.jetCallFee)}</span></button>
+          <button class="btn" data-act="jet_travel"><span>Travel to Airfield</span><span class="btn-sub">Wild Hog runway</span></button>
+        </div>
+      </div>
+    `;
+  } else {
+    const jStatus = !h.jetUnlocked
+      ? `Locked (${state.crewCount}/50 crew, ${state.wins}/30 wins)`
+      : !h.jetAccepted
+      ? "Meet Managers first"
+      : `Prep ${h.jetPreps}/3 \u2022 ${h.jetOdds}% odds`;
+    jetBlock = `
+      <div class="sec-title">Op 2: Military Jet Heist <span class="sec-sub">${esc(jStatus)}</span></div>
+      <div class="card violet">
+        <div class="btn-sub">Raid Mile Zero for a P-996 LAZER. Reward: $2.5M + Owned Jet. Max 78% odds, heavy KIA risk even on wins!</div>
+        <button class="btn gold rowbtn" data-act="meet_managers" data-idx="1">
+          <div><div>Meet Managers (Jet SUV)</div><div class="btn-sub">Cruising Mile Zero briefing</div></div>
+          <span class="btn-val gold">${h.jetAccepted ? "Accepted" : "Call SUV"}</span>
+        </button>
+        <button class="btn sm rowbtn ${h.jetInside ? "green" : ""}" data-act="jet_inside">
+          <span>1. Airfield Inside Man &amp; Keycards</span>
+          <span class="btn-val ${h.jetInside ? "green" : "gold"}">${h.jetInside ? "DONE (+15%)" : "$250K (+15%)"}</span>
+        </button>
+        <button class="btn sm rowbtn ${h.jetElite ? "green" : ""}" data-act="jet_elite">
+          <span>2. Train Elite Air-Raid Squad (8 vets)</span>
+          <span class="btn-val ${h.jetElite ? "green" : "gold"}">${h.jetElite ? "DONE (+18%)" : "$300K (+18%)"}</span>
+        </button>
+        <button class="btn sm rowbtn ${h.jetJammer ? "green" : ""}" data-act="jet_jammer">
+          <span>3. Radar Jammer &amp; Chopper</span>
+          <span class="btn-val ${h.jetJammer ? "green" : "gold"}">${h.jetJammer ? "DONE (+17%)" : "$350K (+17%)"}</span>
+        </button>
+        <button class="btn primary center" data-act="jet_launch" style="padding:11px">
+          LAUNCH JET HEIST (${h.jetOdds}% &bull; 20 CREW &bull; ~12H)
+        </button>
+      </div>
+    `;
+  }
+
+  return `${renderBriefingCard()}${activeBanner}${yachtBlock}${jetBlock}`;
+}
+
+function renderGarage() {
+  const s = state;
+  let special = "";
+  if (s.heist.yachtOwned || s.heist.jetOwned) {
+    special = `<div class="sec-title">High-Risk Fleet</div><div class="grid2">` +
+      (s.heist.yachtOwned ? `<button class="btn cyan" data-act="yacht_travel"><span>Syndicate Yacht</span><span class="btn-sub">Travel to Ocean Beach</span></button>` : "") +
+      (s.heist.jetOwned ? `<button class="btn violet" data-act="jet_call"><span>P-996 LAZER</span><span class="btn-val violet">${esc(s.heist.jetCallFee)}</span></button>` : "") +
+      `</div>`;
+  }
+  const againBtn = s.lastCalledIdx >= 0
+    ? `<button class="btn gold rowbtn" data-act="garage_call" data-idx="${s.lastCalledIdx}">
+         <div><div>Call Again: ${esc(s.lastCalledLabel)}</div><div class="btn-sub">Last called vehicle</div></div>
+         <span class="btn-val gold">${esc(s.lastCalledFee)}</span>
+       </button>`
+    : "";
+  return `
+    ${special}
+    <div class="sec-title">Quick Rides &amp; Shop <span class="sec-sub">${s.debugFreeCalls ? "DEBUG FREE CALLS" : "Call-in fees active"}</span></div>
+    ${againBtn}
+    <div class="grid2">
+      <button class="btn sm green" data-act="garage_ride">Ride to Waypoint</button>
+      <button class="btn sm" data-act="garage_skip">Skip the Trip</button>
+      <button class="btn sm" data-act="garage_wheel">Take the Wheel</button>
+      <button class="btn sm" data-act="garage_tune">Shop: ${s.garageTuned ? "Upgraded" : "Street"}</button>
+      <button class="btn sm gold" data-act="cycle_colour">Colour: ${esc(s.colourName)}</button>
+      <button class="btn sm" data-act="paint_car">Paint Current Car</button>
+    </div>
+
+    <div class="sec-title">Syndicate Garage <span class="sec-sub">Safe paid first</span></div>
+    <div class="card">
+      ${(s.garage || []).map((v, i) => `
+        <button class="btn sm rowbtn ${v.owned ? "" : "gold"}" data-act="garage_call" data-idx="${i}">
+          <div><div>${esc(v.label)}</div><div class="btn-sub">${esc(v.sub)}</div></div>
+          <span class="btn-val ${v.owned ? "green" : "gold"}">${esc(v.detail)}</span>
+        </button>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderComms() {
+  const s = state;
+  const lines = s.chat || [];
+  const logHtml = !lines.length
+    ? `<div class="empty">No encrypted chatter yet.</div>`
+    : lines.map(line => {
+        const cls = line.includes("FAIL") || line.includes("KIA") || line.includes("JAIL")
+          ? "fail"
+          : line.includes("HIGH-RISK") || line.includes("YACHT")
+          ? "heist"
+          : line.includes("$") || line.includes("PAYOUT") || line.includes("SAFE")
+          ? "pay"
+          : line.includes("MGR") || line.includes("AUTO")
+          ? "mgr"
+          : "";
+        return `<div class="chat-msg ${cls}">${esc(line)}</div>`;
+      }).join("");
+
+  return `
+    <div class="sec-title">Settings &amp; Directives</div>
+    <div class="card">
+      <button class="btn sm rowbtn" data-act="toggle_phone_mode"><span>Phone Mode (Y/Tab Switches)</span><span class="btn-val gold">${s.phoneUiDefault ? "Syndicate OS" : "Stock GTA Phone"}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_helicam"><span>Heli Passenger Camera</span><span class="btn-val cyan">${s.heliCam ? "Outside 3rd" : "Game Default"}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_stance"><span>Backup Stance</span><span class="btn-val">${s.hangOut ? "Hang Out" : "Reinforcements"}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_lethality"><span>Lethality Directive</span><span class="btn-val crimson">${esc(s.lethality)}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_notify"><span>Notifications</span><span class="btn-val gold">${esc(s.notify)}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_speech"><span>Crew Speech Bubbles</span><span class="btn-val ${s.speech ? "green" : ""}">${s.speech ? "On" : "Off"}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_prompts"><span>Button Prompts</span><span class="btn-val gold">${esc(s.promptStyle)}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_pad_chord"><span>Classic Menu Chord</span><span class="btn-val">${esc(s.padChord)}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_markers"><span>Crew Map Markers</span><span class="btn-val ${s.crewMarkers ? "green" : ""}">${s.crewMarkers ? "On" : "Off"}</span></button>
+    </div>
+
+    <div class="sec-title">Encrypted Ops Log <span class="sec-sub">${lines.length} msgs</span></div>
+    ${logHtml}
+
+    <div class="sec-title">Debug &amp; Quick Test</div>
+    <div class="grid2">
+      <button class="btn sm gold" data-act="dbg" data-idx="15">Unlock High-Risk</button>
+      <button class="btn sm green" data-act="dbg" data-idx="5">Finish Jobs Now</button>
+      <button class="btn sm" data-act="dbg" data-idx="8">+$250K Safe</button>
+      <button class="btn sm" data-act="dbg" data-idx="10">+4 Soldiers</button>
+      <button class="btn sm" data-act="dbg" data-idx="4">Unlock All Tiers</button>
+      <button class="btn sm" data-act="dbg" data-idx="16">Free Calls: ${s.debugFreeCalls ? "ON" : "OFF"}</button>
+      <button class="btn sm cyan" data-act="dbg" data-idx="17">Own Yacht Now</button>
+      <button class="btn sm violet" data-act="dbg" data-idx="18">Own Jet Now</button>
+      <button class="btn sm" data-act="dbg" data-idx="11">Own All Garage</button>
+      <button class="btn sm" data-act="dbg" data-idx="6">Release Jailed</button>
+    </div>
+  `;
+}
+
+function render(preserveFocus) {
+  const prevAct = preserveFocus && document.activeElement
+    ? (document.activeElement.dataset.act || "") + ":" + (document.activeElement.dataset.id || document.activeElement.dataset.idx || "")
+    : null;
+
+  renderHeader();
+  document.querySelectorAll(".tab").forEach(el => {
+    el.classList.toggle("active", el.dataset.tab === activeTab);
+  });
+
+  const view = document.getElementById("view");
+  if (activeTab === "hq") view.innerHTML = renderHQ();
+  else if (activeTab === "crew") view.innerHTML = renderCrew();
+  else if (activeTab === "ops") view.innerHTML = renderOps();
+  else if (activeTab === "heists") view.innerHTML = renderHeists();
+  else if (activeTab === "garage") view.innerHTML = renderGarage();
+  else view.innerHTML = renderComms();
+
+  const btns = Array.from(view.querySelectorAll("button.btn"));
+  btns.forEach(b => {
+    b.addEventListener("click", () => {
+      const act = b.dataset.act;
+      const extra = {};
+      if (b.dataset.idx != null) extra.idx = parseInt(b.dataset.idx, 10);
+      if (b.dataset.id != null) extra.id = parseInt(b.dataset.id, 10);
+      send(act, extra);
+    });
+  });
+
+  if (prevAct) {
+    const match = btns.find(b =>
+      ((b.dataset.act || "") + ":" + (b.dataset.id || b.dataset.idx || "")) === prevAct
+    );
+    if (match) {
+      match.focus({ preventScroll: true });
+      match.classList.add("viper-focus");
+      return;
+    }
+  }
+  if (btns.length && (!document.activeElement || !view.contains(document.activeElement))) {
+    btns[0].focus({ preventScroll: true });
+    btns[0].classList.add("viper-focus");
+  }
+}
+
+document.querySelectorAll(".tab").forEach(el => {
+  el.addEventListener("click", () => {
+    activeTab = el.dataset.tab;
+    render(false);
+  });
+});
+
+function cycleTab(dir) {
+  const i = TABS.indexOf(activeTab);
+  activeTab = TABS[(i + dir + TABS.length) % TABS.length];
+  render(false);
+}
+
+// Keep focused button cleanly visible & highlighted during D-pad / arrow / pointer navigation.
+document.addEventListener("focusin", (e) => {
+  document.querySelectorAll(".viper-focus").forEach(el => {
+    if (el !== e.target) el.classList.remove("viper-focus");
+  });
+  if (e.target && e.target.classList) {
+    e.target.classList.add("viper-focus");
+    if (e.target.scrollIntoView) e.target.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }
+});
+
+// Handle direct nav input events (if host dispatches `window.viper.oninput`).
+function onHostInput(ev) {
+  if (!ev) return;
+  const code = typeof ev === "string" ? ev : (ev.nav || ev.code || "");
+  if (code === "tab_prev" || code === 8) { cycleTab(-1); return; }
+  if (code === "tab_next" || code === 7) { cycleTab(1); return; }
+  const btns = Array.from(document.querySelectorAll("#view button.btn"));
+  if (!btns.length) return;
+  const idx = btns.indexOf(document.activeElement);
+  if (code === "up" || code === 0 || code === "left" || code === 2) {
+    btns[(idx <= 0 ? btns.length : idx) - 1].focus();
+  } else if (code === "down" || code === 1 || code === "right" || code === 3) {
+    btns[(idx + 1) % btns.length].focus();
+  } else if ((code === "select" || code === 4) && idx >= 0) {
+    btns[idx].click();
+  }
+}
+
+// Listen for messages from the Crime Syndicate Rust mod.
+function onHostMessage(raw) {
+  try {
+    const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!msg) return;
+    if (msg.type === "tab") {
+      cycleTab(msg.dir || 1);
+      return;
+    }
+    if (msg.type === "state") {
+      state = Object.assign(state, msg);
+      render(true);
+    }
+  } catch (_) {}
+}
+
+function attachBridge() {
+  if (!window.viper) return;
+  window.viper.onmessage = onHostMessage;
+  window.viper.oninput = onHostInput;
+}
+
+attachBridge();
+window.addEventListener("viper:ready", attachBridge);
+window.addEventListener("vipermessage", (e) => onHostMessage(e.detail));
+
+render(false);
+send("hello");
+</script>
+</body>
+</html>
