@@ -32,3 +32,7 @@ Don't edit `.github/` or `CODEOWNERS`: they come from the VIper template.
 ## License
 
 GPL-3.0-or-later. See `LICENSE`.
+
+## Credits
+
+- **deidarazika (deidara zika)** (`@davii02_`, [Discord](https://discord.com/users/734985859191013510)) — original mod request, gang design, ideas & extensive playtesting
