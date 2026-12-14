@@ -382,27 +382,44 @@ pub(crate) fn gang_colour_name(idx: u8) -> &'static str {
 // Paying for things
 // -------------------------------------------------------------------------------------------------
 
-/// Pays `amount` from the Syndicate Safe first, then the wallet. Err(message) when the two
-/// together are short (nothing is taken then).
+/// Pays `amount` from Dirty Cash first, then the Clean Syndicate Safe, then the wallet.
+/// Err(message) when all three together are short (nothing is taken then).
 pub(crate) fn spend(g: &Game<'_>, st: &mut ModState, amount: u32) -> core::result::Result<(), String> {
     let me = g.player().map_err(|_| String::from("Not in the world."))?;
     let cash = me.cash().unwrap_or(0) as u64;
-    let have = st.safe + cash;
+    let have = st.dirty_cash.saturating_add(st.safe).saturating_add(cash);
     if have < amount as u64 {
-        return Err(format!(
-            "Need {} (Safe {} + wallet {} = {}).",
-            fmt_money(amount as u64),
-            fmt_money(st.safe),
-            fmt_money(cash),
-            fmt_money(have)
-        ));
+        return Err(if st.dirty_cash > 0 {
+            format!(
+                "Need {} (Dirty {} + Safe {} + wallet {} = {}).",
+                fmt_money(amount as u64),
+                fmt_money(st.dirty_cash),
+                fmt_money(st.safe),
+                fmt_money(cash),
+                fmt_money(have)
+            )
+        } else {
+            format!(
+                "Need {} (Safe {} + wallet {} = {}).",
+                fmt_money(amount as u64),
+                fmt_money(st.safe),
+                fmt_money(cash),
+                fmt_money(have)
+            )
+        });
     }
-    let from_safe = st.safe.min(amount as u64);
-    let from_wallet = (amount as u64 - from_safe) as u32;
-    if from_wallet > 0 && me.remove_item(Item::CURRENCY_CASH, from_wallet).is_err() {
-        return Err(String::from("Could not take the money from your wallet."));
+    let from_dirty = st.dirty_cash.min(amount as u64);
+    let rem1 = (amount as u64).saturating_sub(from_dirty);
+    let from_safe = st.safe.min(rem1);
+    let from_wallet = rem1.saturating_sub(from_safe) as u32;
+    if from_wallet > 0 {
+        st.last_mod_spend_ms = g.now_ms();
+        if me.remove_item(Item::CURRENCY_CASH, from_wallet).is_err() {
+            return Err(String::from("Could not take the money from your wallet."));
+        }
     }
-    st.safe -= from_safe;
+    st.dirty_cash = st.dirty_cash.saturating_sub(from_dirty);
+    st.safe = st.safe.saturating_sub(from_safe);
     Ok(())
 }
 
@@ -478,6 +495,7 @@ pub(crate) fn spend_request_chain(g: &Game<'_>, st: &mut ModState, amount: u32) 
 
     // 1. Deduct from Player Wallet cash first.
     if plan.from_wallet > 0 {
+        st.last_mod_spend_ms = g.now_ms();
         let ok = if let Some(ref inv) = inv_opt {
             crate::bank::remove_currency_from_slot(inv.inv, crate::bank::SLOT_WALLET_CASH, plan.from_wallet as i64).is_ok()
         } else {

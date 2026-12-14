@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.6.4
+
+- **High-Profile Op: Leonida Reserve Bank Heist + Specialist #4 (The Accountant)**:
+  - Unlocks at 35 soldiers & 18 successful ops (or via Debug *Unlock High-Risk Ops*), featuring its own interactive Manager SUV cruising briefing (tailored for Jason & Lucia), multi-day prep chain (*Vault Blueprints & Thermal Drill*, *12 Vault-Breach Elite Soldiers* with persistent `ELITE_OP_BANK` specialty mentoring, and *Armored Getaway & Traffic Blackout*), 16-soldier execution, and a **$3.2M** vault score!
+  - Added optional **Dirty Cash Economy** (toggleable `On / Off` in Settings & SYNDICATE OS): existing Clean Safe money is never locked out, Dirty Cash spends directly on all gang gear/investments/garage calls OR can be laundered clean into BuckMe/Safe (`15%` manual cut).
+  - Completing the Bank Heist unlocks **The Accountant (`Elena Vance`)** (100% hidden until unlocked, delivering an urgent intro text in `Crew -> Messages`!). Hiring her automatically launders Dirty Gang Cash on a steady 3h schedule at just a **5% cut** straight into BuckMe/Safe (batch scales with Front Businesses) PLUS generates passive clean Front income every 12h.
+- **Scripted Event: Prison Break Heist + Specialist #5 (The Lawyer)**:
+  - Veteran Elite soldiers (`>= 3` ops completed) now carry a chance of getting arrested and locked in max-security at **Leonida State Penitentiary** with no cash bail (also triggerable anytime via Debug -> *Trigger Elite Prison Arrest*), firing an urgent SMS in `Crew -> Messages`!
+  - Rescue them via the **Prison Break Heist** (Heli Extraction Rig + Guard Shift Intel preps, **+15% inside bonus from Sgt. Kovacs / Dirty Cop** on payroll!): deploy an 8-soldier helicopter strike crew OR **Lead the Live Chopper Drop-In** right at Leonida State Penitentiary (`-5155, 1690`), link up with your captive Elite in the yard, and extract `> 220 m` clear!
+  - Completing a Prison Break unlocks **The Lawyer (`Saul "Slick" Mercer`)** (100% hidden until unlocked!). Hiring him **automatically bails out jailed soldiers**, **slashes bail bills by 50%** (stacks with Family Fund), and **cuts player busted cash losses by 60%**!
+- **Backwards-Compatible Persistence & Zero Spoilers**:
+  - All new save keys (`syndicate.dirty_cash`, `syndicate.dirty_cash_mode`, extended `syndicate.heist` & `syndicate.specialists`) preserve full backwards compatibility with `v0.6.3` saves, and both new Specialists remain 100% hidden in `Crew -> Specialists` and the classic menu until earned.
+
 ## v0.6.3
 
 - **Photo Mode & Pause Menu Input Guard**:

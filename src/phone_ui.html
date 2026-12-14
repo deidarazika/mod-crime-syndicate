@@ -317,10 +317,10 @@
   }
   .hint-bar b { color: var(--gold); }
 
-  /* Bottom navigation tabs (7 tabs — tabindex=-1 keeps D-Pad Up/Down strictly inside #view scrolling!) */
+  /* Bottom navigation tabs (6 tabs — tabindex=-1 keeps D-Pad Up/Down strictly inside #view scrolling!) */
   .tabs {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: 3px;
     background: rgba(11, 13, 24, 0.96);
     border: 1.5px solid rgba(255, 255, 255, 0.16);
@@ -445,7 +445,7 @@ const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let crewInboxOpen = false;
 let state = {
-  version: "0.6.3",
+  version: "0.6.4",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -455,6 +455,10 @@ let state = {
   wins: 0,
   safe: 0,
   safeLabel: "$0",
+  dirtyCash: 0,
+  dirtyCashLabel: "$0",
+  dirtyCashMode: true,
+  launderCutPct: 15,
   morale: 60,
   moraleLabel: "Steady",
   fundOn: false,
@@ -533,6 +537,26 @@ let state = {
     jetPreps: 0,
     jetOdds: 15,
     jetCallFee: "$10,000",
+    bankUnlocked: false,
+    bankAccepted: false,
+    bankDone: false,
+    bankIntel: false,
+    bankElite: false,
+    bankGetaway: false,
+    bankIntelTxt: "$180K (2d, +16%)",
+    bankEliteTxt: "$220K (0/12, ~3d)",
+    bankGetawayTxt: "$160K (2d, +15%)",
+    bankPreps: 0,
+    bankOdds: 18,
+    prisonAvail: false,
+    prisonDone: false,
+    prisonCaptive: "",
+    prisonHeliRig: false,
+    prisonGuardIntel: false,
+    prisonHeliTxt: "$100K (12h, +14%)",
+    prisonGuardTxt: "$85K (1d, +12%)",
+    prisonOdds: 38,
+    prisonLiveActive: false,
     activeOp: null,
     yachtModel: "Calder CB69",
     yachtAnchor: "1950,-850",
@@ -546,7 +570,7 @@ let state = {
     deckDancers: 0
   },
   unreadMsgs: 0,
-  specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0 },
+  specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0, accountantUnlocked: false, accountantHired: false, lawyerUnlocked: false, lawyerHired: false },
   messages: [],
   gangBases: [],
   chat: ["[SYNDICATE OS] Encrypted link online. Ready for orders, boss."]
@@ -658,10 +682,22 @@ function renderHQ() {
         `).join("")}
       </div>`;
   }
+  let dirtyHtml = "";
+  if ((s.dirtyCash || 0) > 0) {
+    dirtyHtml = `
+      <div class="card accent">
+        <button class="btn gold rowbtn" data-act="launder_dirty_cash">
+          <div><div>Launder Dirty Cash (${esc(s.dirtyCashLabel)})</div><div class="btn-sub">Spends free on gang gear &bull; Launder clean at ${s.launderCutPct || 15}% cut</div></div>
+          <span class="btn-val gold">CLEAN</span>
+        </button>
+      </div>
+    `;
+  }
   return `
     ${renderRidingBar()}
     ${renderBriefingCard()}
     ${favHtml}
+    ${dirtyHtml}
     <div class="sec-title">Quick Actions <span class="sec-sub">${s.totalOps} total ops</span></div>
     <div class="grid2">
       <button class="btn primary" data-act="scan">
@@ -806,8 +842,8 @@ function renderCrew() {
           return `
             <div class="unit">
               <div class="unit-head">
-                <div class="unit-name">${esc(u.name)}${u.elite ? ' <span class="pill elite">ELITE</span>' : ""}${(u.spec & 1) ? ' <span class="pill backup">YACHT</span>' : ""}${(u.spec & 2) ? ' <span class="pill op">JET</span>' : ""}</div>
-                <span class="pill ${pCls}">${esc(u.status)}</span>
+                <div class="unit-name">${esc(u.name)}${u.elite ? ' <span class="pill elite">ELITE</span>' : ""}${(u.spec & 1) ? ' <span class="pill backup">YACHT</span>' : ""}${(u.spec & 4) ? ' <span class="pill avail">BANK</span>' : ""}${(u.spec & 2) ? ' <span class="pill op">JET</span>' : ""}${(u.spec & 8) ? ' <span class="pill jail">PEN</span>' : ""}</div>
+                <span class="pill ${pCls}">${esc(u.state === "jail" && u.bail === 0 ? "MAX SEC PEN" : u.status)}</span>
               </div>
               ${statBars(u.cmb, u.stl, u.drv)}
               <div class="row">
@@ -815,7 +851,8 @@ function renderCrew() {
                 <div class="actions-row">
                   ${u.state === "avail" ? `<button class="btn sm green" data-act="soldier_call" data-id="${u.id}">Call</button>` : ""}
                   ${u.state === "backup" ? `<button class="btn sm" data-act="soldier_home" data-id="${u.id}">Home</button>` : ""}
-                  ${u.state === "jail" ? `<button class="btn sm gold" data-act="soldier_bail" data-id="${u.id}">Bail $${u.bail}</button>` : ""}
+                  ${u.state === "jail" && u.bail > 0 ? `<button class="btn sm gold" data-act="soldier_bail" data-id="${u.id}">Bail $${u.bail}</button>` : ""}
+                  ${u.state === "jail" && u.bail === 0 ? `<button class="btn sm primary" data-act="open_heists">Break Out</button>` : ""}
                   <button class="btn sm" data-act="soldier_cut" data-id="${u.id}">Cut</button>
                 </div>
               </div>
@@ -1001,7 +1038,70 @@ function renderHeists() {
     `;
   }
 
-  // Op 2: Military Jet
+  // Emergency Op: Scripted Prison Break Heist (only visible when an Elite is captured!)
+  let prisonBlock = "";
+  if (h.prisonAvail) {
+    const sp = state.specialists || {};
+    const copTag = sp.copHired ? ` &bull; +${sp.prisonBonus || 15}% Kovacs` : "";
+    prisonBlock = `
+      <div class="sec-title">EMERGENCY: Prison Break Heist <span class="sec-sub">${h.prisonOdds}% odds${copTag}</span></div>
+      <div class="card crimson">
+        <div class="btn-sub">Your Elite <b>${esc(h.prisonCaptive || "Soldier")}</b> is locked inside Leonida State Penitentiary (no bail). Extract by helicopter!</div>
+        <button class="btn sm rowbtn ${h.prisonHeliRig ? "green" : ""}" data-act="prison_heli_rig">
+          <span>1. Chopper Extraction Rig</span>
+          <span class="btn-val ${h.prisonHeliRig ? "green" : "gold"}">${esc(h.prisonHeliTxt || "$100K (12h, +14%)")}</span>
+        </button>
+        <button class="btn sm rowbtn ${h.prisonGuardIntel ? "green" : ""}" data-act="prison_guard_intel">
+          <span>2. Guard Shift Intel</span>
+          <span class="btn-val ${h.prisonGuardIntel ? "green" : "gold"}">${esc(h.prisonGuardTxt || "$85K (1d, +12%)")}</span>
+        </button>
+        <div class="grid2">
+          <button class="btn primary center" data-act="prison_launch">
+            <span>Strike Crew</span>
+            <span class="btn-sub" style="color:rgba(255,255,255,0.88)">${h.prisonOdds}% &bull; 8 crew &bull; 6h</span>
+          </button>
+          <button class="btn gold center" data-act="prison_lead_live">
+            <span>${h.prisonLiveActive ? "LIVE IN PEN" : "Lead Chopper"}</span>
+            <span class="btn-sub">Drop into yard!</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  // Op 2: Leonida Reserve Bank Heist
+  const bStatus = !h.bankUnlocked
+    ? `Locked (${state.crewCount}/35 crew, ${state.wins}/18 wins)`
+    : !h.bankAccepted
+    ? "Meet Managers first"
+    : `Prep ${h.bankPreps}/3 \u2022 ${h.bankOdds}% odds${h.bankDone ? " \u2022 Cleared" : ""}`;
+  const bankBlock = `
+    <div class="sec-title">Op 2: Reserve Bank Heist <span class="sec-sub">${esc(bStatus)}</span></div>
+    <div class="card accent">
+      <div class="btn-sub">Hit Leonida Reserve Bank downtown. Reward: $3.2M vault haul + high-level financial contact. Max 79% odds, real KIA risk!</div>
+      <button class="btn gold rowbtn" data-act="meet_managers" data-idx="2">
+        <div><div>Meet Managers (Bank SUV)</div><div class="btn-sub">Cruising Reserve Bank briefing</div></div>
+        <span class="btn-val gold">${h.bankAccepted ? "Accepted" : "Call SUV"}</span>
+      </button>
+      <button class="btn sm rowbtn ${h.bankIntel ? "green" : ""}" data-act="bank_intel">
+        <span>1. Vault Blueprints &amp; Thermal Drill</span>
+        <span class="btn-val ${h.bankIntel ? "green" : "gold"}">${esc(h.bankIntelTxt || "$180K (2d, +16%)")}</span>
+      </button>
+      <button class="btn sm rowbtn ${h.bankElite ? "green" : ""}" data-act="bank_elite">
+        <span>2. Train Elite Squad (12 Bank)</span>
+        <span class="btn-val ${h.bankElite ? "green" : "gold"}">${esc(h.bankEliteTxt || "$220K (+18%)")}</span>
+      </button>
+      <button class="btn sm rowbtn ${h.bankGetaway ? "green" : ""}" data-act="bank_getaway">
+        <span>3. Armored Getaway &amp; Blackout</span>
+        <span class="btn-val ${h.bankGetaway ? "green" : "gold"}">${esc(h.bankGetawayTxt || "$160K (2d, +15%)")}</span>
+      </button>
+      <button class="btn primary center" data-act="bank_launch" style="padding:11px">
+        LAUNCH BANK HEIST (${h.bankOdds}% &bull; 16 CREW &bull; ~10H)
+      </button>
+    </div>
+  `;
+
+  // Op 3: Military Jet
   let jetBlock = "";
   if (h.jetOwned) {
     jetBlock = `
@@ -1024,7 +1124,7 @@ function renderHeists() {
       ? "Meet Managers first"
       : `Prep ${h.jetPreps}/3 \u2022 ${h.jetOdds}% odds`;
     jetBlock = `
-      <div class="sec-title">Op 2: Military Jet Heist <span class="sec-sub">${esc(jStatus)}</span></div>
+      <div class="sec-title">Op 3: Military Jet Heist <span class="sec-sub">${esc(jStatus)}</span></div>
       <div class="card violet">
         <div class="btn-sub">Raid Mile Zero for a P-996 LAZER. Reward: $2.5M + Owned Jet. Max 78% odds, heavy KIA risk even on wins!</div>
         <button class="btn gold rowbtn" data-act="meet_managers" data-idx="1">
@@ -1050,7 +1150,7 @@ function renderHeists() {
     `;
   }
 
-  return `${renderBriefingCard()}${activeBanner}${yachtBlock}${jetBlock}`;
+  return `${renderBriefingCard()}${activeBanner}${prisonBlock}${yachtBlock}${bankBlock}${jetBlock}`;
 }
 
 function renderGarage() {
@@ -1168,6 +1268,22 @@ function renderSpecialistsSection() {
       </button>`;
     }
   }
+  if (sp.accountantUnlocked || sp.accountantHired) {
+    specVisible++;
+    if (sp.accountantHired) specHired++;
+    specRows += `<button class="btn sm rowbtn ${sp.accountantHired ? "green" : ""}" data-act="hire_accountant">
+      <div><div>The Accountant (Elena Vance)</div><div class="btn-sub">Auto-launders Dirty Cash (5% cut) + passive Front income</div></div>
+      <span class="btn-val ${sp.accountantHired ? "green" : "gold"}">${sp.accountantHired ? "HIRED" : "$300K"}</span>
+    </button>`;
+  }
+  if (sp.lawyerUnlocked || sp.lawyerHired) {
+    specVisible++;
+    if (sp.lawyerHired) specHired++;
+    specRows += `<button class="btn sm rowbtn ${sp.lawyerHired ? "green" : ""}" data-act="hire_lawyer">
+      <div><div>The Lawyer (Saul "Slick" Mercer)</div><div class="btn-sub">Auto-bails soldiers (-50% cost) &bull; -60% busted cash loss</div></div>
+      <span class="btn-val ${sp.lawyerHired ? "green" : "gold"}">${sp.lawyerHired ? "HIRED" : "$200K"}</span>
+    </button>`;
+  }
   if (specVisible === 0) return "";
   return `<div class="sec-title">Specialists <span class="sec-sub">${specHired}/${specVisible} hired</span></div>
     <div class="card violet">${specRows}</div>`;
@@ -1195,6 +1311,7 @@ function renderComms() {
     <div class="sec-title">Settings &amp; Directives</div>
     <div class="card">
       <button class="btn sm rowbtn" data-act="toggle_phone_mode"><span>Phone Mode (Y/Tab Switches)</span><span class="btn-val gold">${s.phoneUiDefault ? "Syndicate OS" : "Stock GTA Phone"}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_dirty_cash_mode"><span>Dirty Cash Economy</span><span class="btn-val ${s.dirtyCashMode ? "gold" : "green"}">${s.dirtyCashMode ? "On" : "Off"}</span></button>
       <button class="btn sm rowbtn" data-act="toggle_helicam"><span>Heli Passenger Camera</span><span class="btn-val cyan">${s.heliCam ? "Outside 3rd" : "Game Default"}</span></button>
       <button class="btn sm rowbtn" data-act="toggle_stance"><span>Backup Stance</span><span class="btn-val">${s.hangOut ? "Hang Out" : "Reinforcements"}</span></button>
       <button class="btn sm rowbtn" data-act="cycle_lethality"><span>Lethality Directive</span><span class="btn-val crimson">${esc(s.lethality)}</span></button>
@@ -1222,6 +1339,9 @@ function renderComms() {
       <button class="btn sm" data-act="dbg" data-idx="11">Own All Garage</button>
       <button class="btn sm" data-act="dbg" data-idx="6">Release Jailed</button>
       <button class="btn sm crimson" data-act="dbg" data-idx="19">Dirty Cop Event</button>
+      <button class="btn sm crimson" data-act="dbg" data-idx="20">Elite Prison Arrest</button>
+      <button class="btn sm gold" data-act="dbg" data-idx="21">Win Bank Heist</button>
+      <button class="btn sm" data-act="dbg" data-idx="22">+$250K Dirty Cash</button>
     </div>
   `;
 }

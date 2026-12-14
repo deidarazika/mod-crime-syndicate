@@ -403,6 +403,8 @@ const PAGE_MANAGER_DETAIL: u32 = 21;
 const PAGE_GANG_BASES: u32 = 22;
 const PAGE_YACHT_ARMORY: u32 = 23;
 const PAGE_SPECIALISTS: u32 = 24;
+const PAGE_BANK: u32 = 25;
+const PAGE_PRISON_BREAK: u32 = 26;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -446,7 +448,8 @@ const ROW_SET_PROMPTS: usize = 4;
 const ROW_SET_PAD_MENU: usize = 5;
 const ROW_SET_HELI_CAM: usize = 6;
 const ROW_SET_PHONE_MODE: usize = 7;
-const ROW_SET_KEYS: usize = 8;
+const ROW_SET_DIRTY_CASH: usize = 8;
+const ROW_SET_KEYS: usize = 9;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -469,6 +472,9 @@ const ROW_DBG_FREE_CALLS: usize = 16;
 const ROW_DBG_OWN_YACHT: usize = 17;
 const ROW_DBG_OWN_JET: usize = 18;
 const ROW_DBG_DIRTY_COP: usize = 19;
+const ROW_DBG_PRISON_BREAK: usize = 20;
+const ROW_DBG_WIN_BANK: usize = 21;
+const ROW_DBG_DIRTY_CASH: usize = 22;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -2695,6 +2701,18 @@ struct ModState {
     pub(crate) auto_open_inbox: bool,
     /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
     pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
+    /// v0.6.4: Dirty Gang Cash (spendable directly on gang ops/garage/investments OR laundered
+    /// into clean BuckMe/Safe funds by manual laundering or The Accountant!).
+    pub(crate) dirty_cash: u64,
+    /// v0.6.4: Optional Dirty Cash Economy toggle (`On` by default; existing Clean Safe never locked).
+    pub(crate) dirty_cash_mode: bool,
+    /// v0.6.4: Live Helicopter Prison Break extraction scene at Leonida State Penitentiary.
+    pub(crate) prison_break_scene: Option<heist::PrisonBreakScene>,
+    /// v0.6.4: Player wallet & wanted trackers for The Lawyer's 60% busted cash-loss refund.
+    pub(crate) last_wallet_cash: Option<u32>,
+    pub(crate) last_wanted_level: u32,
+    pub(crate) wanted_seen_ms: u64,
+    pub(crate) last_mod_spend_ms: u64,
 }
 
 impl Default for ModState {
@@ -2817,6 +2835,13 @@ impl Default for ModState {
             next_msg_id: 1,
             auto_open_inbox: false,
             dirty_cop_encounter: None,
+            dirty_cash: 0,
+            dirty_cash_mode: true,
+            prison_break_scene: None,
+            last_wallet_cash: None,
+            last_wanted_level: 0,
+            wanted_seen_ms: 0,
+            last_mod_spend_ms: 0,
         }
     }
 }
@@ -3198,8 +3223,13 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         st.inbox = specialists::decode_messages(&s);
         st.next_msg_id = st.inbox.iter().map(|m| m.id).max().unwrap_or(0).saturating_add(1);
     }
-    // v0.6.2: auto-unlock The Hacker / Soviet Connection for veteran saves that already own the
-    // Yacht or Lazer, while keeping the emergent Dirty Cop 100% hidden until triggered!
+    if let Some(v) = store.get_i64(specialists::STORE_DIRTY_CASH) {
+        st.dirty_cash = v.max(0) as u64;
+    }
+    if let Some(v) = store.get_i64(specialists::STORE_DIRTY_CASH_MODE) {
+        st.dirty_cash_mode = v != 0;
+    }
+    // v0.6.2 / v0.6.4: auto-unlock earned heist specialists for veteran saves (zero spoilers!).
     specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
@@ -3256,6 +3286,8 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(heist::STORE_HEIST, st.heist.encode());
     let _ = store.set(specialists::STORE_SPECIALISTS, st.specialists.encode());
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
+    let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);
+    let _ = store.set(specialists::STORE_DIRTY_CASH_MODE, st.dirty_cash_mode as u8);
     let _ = store.save();
 }
 
@@ -4738,8 +4770,18 @@ fn action_pay_bail(g: &Game<'_>, state: &Rc<RefCell<ModState>>, sid: u32) -> Res
     let SoldierStatus::Imprisoned { bail_cost } = s.status else {
         return g.notify(&format!("{} is not in jail.", s.codename));
     };
-    // v0.3.12: the family fund's legal fund pays half.
-    let bail_cost = favours::bail_with_fund(bail_cost, st.fund_on);
+    if bail_cost == 0 || st.heist.prison_break_captive_id == Some(sid) {
+        drop(st);
+        return cs_notify(
+            g,
+            &format!(
+                "{} is held in max-security at Leonida State Penitentiary (no cash bail)! Open Heists to launch a Prison Break.",
+                s.codename
+            ),
+        );
+    }
+    // v0.3.12 / v0.6.4: Family Fund (-50%) and The Lawyer (-50%, stacking!) discount bail!
+    let bail_cost = specialists::effective_bail_cost(bail_cost, st.fund_on, st.specialists.lawyer_hired);
     let cash = me.cash().unwrap_or(0);
     if cash < bail_cost {
         return g.notify(&format!(
@@ -4747,6 +4789,7 @@ fn action_pay_bail(g: &Game<'_>, state: &Rc<RefCell<ModState>>, sid: u32) -> Res
             bail_cost, s.codename, cash
         ));
     }
+    st.last_mod_spend_ms = g.now_ms();
     if me.remove_item(Item::CURRENCY_CASH, bail_cost).is_err() {
         return g.notify("Could not take the bail money from your wallet.");
     }
@@ -4919,10 +4962,27 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
                 .first()
                 .map_or(String::from("Diego-04"), |s| s.codename.clone());
             if specialists::trigger_dirty_cop_incident(g, &mut st, &soldier_name) {
-                String::from("[Debug] Triggered Dirty Cop roadside cruiser incident! Check SYNDICATE OS > Msgs & follow the yellow blip.")
+                String::from("[Debug] Triggered Dirty Cop roadside cruiser incident! Check SYNDICATE OS > Crew > Messages & follow the yellow blip.")
             } else {
                 String::from("[Debug] Dirty Cop is already on your permanent payroll.")
             }
+        }
+        ROW_DBG_PRISON_BREAK => heist::debug_trigger_elite_prison_capture(&mut st),
+        ROW_DBG_WIN_BANK => {
+            st.heist.force_unlocked = true;
+            st.heist.bank_accepted = true;
+            st.heist.bank_heist_done = true;
+            let bucket = heist::credit_heist_payout(&mut st, heist::BANK_REWARD_CASH as u64);
+            st.total_earned = st.total_earned.saturating_add(heist::BANK_REWARD_CASH as u64);
+            specialists::on_bank_heist_won(&mut st);
+            format!(
+                "[Debug] Leonida Reserve Bank Heist completed! +{} {bucket} — check SYNDICATE OS > Crew > Messages!",
+                fmt_money(heist::BANK_REWARD_CASH as u64)
+            )
+        }
+        ROW_DBG_DIRTY_CASH => {
+            st.dirty_cash = st.dirty_cash.saturating_add(250_000);
+            format!("[Debug] +$250,000 Dirty Cash (now {}).", fmt_money(st.dirty_cash))
         }
         _ => return Ok(()),
     };
@@ -5034,6 +5094,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         heist::tick_meeting(g, &mut st, now);
         heist::tick_yacht_world(g, &mut st, now);
         heist::tick_lazer_world(g, &mut st, now);
+        heist::tick_prison_break_scene(g, &mut st, now);
         specialists::tick_specialists(g, &mut st, now);
     }
 
@@ -5160,7 +5221,11 @@ fn pay_out(g: &Game<'_>, st: &mut ModState, res: &MissionResolution, cut_note: O
     let wallet = res.net_payout.min(room);
     let wallet = if wallet > 0 && me.give_cash(wallet).is_ok() { wallet } else { 0 };
     let safe = res.net_payout - wallet;
-    st.safe += safe as u64;
+    if st.dirty_cash_mode {
+        st.dirty_cash = st.dirty_cash.saturating_add(safe as u64);
+    } else {
+        st.safe += safe as u64;
+    }
     if let Some(note) = cut_note {
         cs_notify_or_defer(g, st, note);
     }
@@ -5170,6 +5235,13 @@ fn pay_out(g: &Game<'_>, st: &mut ModState, res: &MissionResolution, cut_note: O
 /// Moves as much of the Syndicate Safe as fits into the wallet.
 fn action_collect_safe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
     let me = g.player()?;
+    {
+        let st = state.borrow();
+        if st.safe == 0 && st.dirty_cash > 0 {
+            drop(st);
+            return specialists::action_launder_dirty_cash(g, state);
+        }
+    }
     let mut st = state.borrow_mut();
     if st.safe == 0 {
         return g.notify("The Syndicate Safe is empty.");
@@ -5344,6 +5416,18 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                 );
             }
         }
+        // v0.6.4: Emergent scripted Prison Break check — veteran Elite (>= 3 ops) may get arrested!
+        if let Some(cid) = heist::should_trigger_elite_prison_capture(&st, seed ^ 0x51A7) {
+            if let Some(nm) = heist::trigger_elite_prison_capture(&mut st, cid) {
+                cs_notify_or_defer(
+                    g,
+                    &mut st,
+                    format!(
+                        "URGENT SMS in SYNDICATE OS > Crew > Messages! Marshals locked Elite {nm} in Leonida State Penitentiary — open Heists!"
+                    ),
+                );
+            }
+        }
         let job = mission.kind.label();
         let spoke = match (&mgr_ped, &mgr_name) {
             (Some(p), Some(n)) => talk::manager_news(g, &mut st.talk, on, p, n, talk::ManagerNews::Done { job }),
@@ -5442,6 +5526,18 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             d.kia += kia_names.len() as u32;
         }
         st.talk.last_job = Some((false, kia_names.len() as u32));
+        // v0.6.4: Emergent scripted Prison Break check — veteran Elite (>= 3 ops) may get arrested!
+        if let Some(cid) = heist::should_trigger_elite_prison_capture(&st, seed ^ 0x51A7) {
+            if let Some(nm) = heist::trigger_elite_prison_capture(&mut st, cid) {
+                cs_notify_or_defer(
+                    g,
+                    &mut st,
+                    format!(
+                        "URGENT SMS in SYNDICATE OS > Crew > Messages! Marshals locked Elite {nm} in Leonida State Penitentiary — open Heists!"
+                    ),
+                );
+            }
+        }
         let job = mission.kind.label();
         let spoke = match (&mgr_ped, &mgr_name) {
             (Some(p), Some(n)) => talk::manager_news(
@@ -5763,8 +5859,15 @@ impl SyndicateMenu {
                 .detail(format!("{} msgs", st.ops_log.len()))
                 .description("Recent dispatches, payouts, bailouts, requests and manager reports."),
             Row::submenu("Specialists & Contacts")
-                .detail(format!("{}/3 hired", st.specialists.hired_count()))
-                .description("Hire & use High-Profile Specialists: The Hacker, Viktor (Soviet), and Sgt. Kovacs (Dirty Cop on payroll)."),
+                .detail({
+                    let vis = specialists::visible_specialists_all(&st).count();
+                    if vis > 0 {
+                        format!("{}/{} hired", st.specialists.hired_count(), vis)
+                    } else {
+                        String::from("—")
+                    }
+                })
+                .description("Manage unlocked High-Profile Specialists & syndicate contacts."),
         ]
     }
 
@@ -5827,6 +5930,9 @@ impl SyndicateMenu {
             Row::action("3D Phone UI")
                 .detail(if st.phone_ui_default { "Syndicate OS" } else { "Stock GTA Phone" })
                 .description("Choose what opens on D-Pad Up / Up Arrow: Syndicate OS or Stock GTA Phone. Press Y / Triangle / Tab anytime while holding the phone to switch between both!"),
+            Row::action("Dirty Cash Economy")
+                .detail(if st.dirty_cash_mode { "On" } else { "Off" })
+                .description("On: heist/op safe payouts land as Dirty Cash (spendable on gang gear or laundered into clean BuckMe/Safe cash). Off: payouts go straight to clean Safe."),
             Row::action("Keys")
                 .detail(format!("{} / {} / {}", st.keys.scan, st.keys.backup, st.keys.dismiss))
                 .description(style.keys_desc(st.menu_key.as_deref(), st.pad_menu_chord)),
@@ -5933,6 +6039,15 @@ impl SyndicateMenu {
             Row::action("Debug: Trigger Dirty Cop Incident")
                 .detail(if st.specialists.dirty_cop_hired { "Hired" } else { "Trigger" })
                 .description("Immediately triggers the Convoy Hit Dirty Cop roadside cruiser encounter & panicked soldier SMS in Messages."),
+            Row::action("Debug: Trigger Elite Prison Arrest")
+                .detail(if st.heist.prison_break_available { "Active" } else { "Trigger" })
+                .description("Locks a veteran Elite soldier in Leonida State Penitentiary (no bail) to test the scripted Prison Break Heist immediately."),
+            Row::action("Debug: Complete Bank Heist Now")
+                .detail(if st.heist.bank_heist_done { "Done" } else { "Complete" })
+                .description("Completes the Leonida Reserve Bank Heist immediately (+$3.2M & unlocks its post-heist contact in Crew > Messages)."),
+            Row::action("+$250,000 Dirty Cash")
+                .detail(fmt_money(st.dirty_cash))
+                .description("Adds $250,000 Dirty Gang Cash to test laundering & automatic offshore cleaning."),
         ]
     }
 
@@ -6270,15 +6385,15 @@ impl SyndicateMenu {
     fn visible_specialist_actions(&self) -> Vec<u8> {
         let st = self.state.borrow();
         let sp = &st.specialists;
-        let (hacker_vis, soviet_vis, cop_vis) = specialists::visible_specialists(&st);
+        let vis = specialists::visible_specialists_all(&st);
         let mut acts = Vec::new();
-        if hacker_vis {
+        if vis.hacker {
             acts.push(0);
         }
-        if soviet_vis {
+        if vis.soviet {
             acts.push(1);
         }
-        if cop_vis {
+        if vis.dirty_cop {
             acts.push(2);
             if sp.dirty_cop_hired {
                 acts.push(3);
@@ -6287,15 +6402,24 @@ impl SyndicateMenu {
                 acts.push(4);
             }
         }
+        if vis.accountant {
+            acts.push(5);
+        }
+        if vis.lawyer {
+            acts.push(6);
+        }
+        if st.dirty_cash > 0 {
+            acts.push(7);
+        }
         acts
     }
 
     fn build_specialists_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         let sp = &st.specialists;
-        let (hacker_vis, soviet_vis, cop_vis) = specialists::visible_specialists(&st);
+        let vis = specialists::visible_specialists_all(&st);
         let mut rows = Vec::new();
-        if hacker_vis {
+        if vis.hacker {
             let det = if sp.hacker_hired {
                 String::from("HIRED")
             } else {
@@ -6307,7 +6431,7 @@ impl SyndicateMenu {
                     .description("The guy who leaked the billionaire's manifest — cuts heist prep times by 35% and boosts all payouts by +10%."),
             );
         }
-        if soviet_vis {
+        if vis.soviet {
             let det = if sp.soviet_hired {
                 String::from("HIRED")
             } else {
@@ -6319,7 +6443,7 @@ impl SyndicateMenu {
                     .description("Drills Elite squads 40% faster & 35% cheaper; grants +8% heist odds & +5% regular op odds."),
             );
         }
-        if cop_vis {
+        if vis.dirty_cop {
             let det = if sp.dirty_cop_hired {
                 String::from("ON PAYROLL")
             } else {
@@ -6344,6 +6468,38 @@ impl SyndicateMenu {
                         .description("Sets GPS waypoint to Sgt. Kovacs's parked cruiser."),
                 );
             }
+        }
+        if vis.accountant {
+            let det = if sp.accountant_hired {
+                String::from("HIRED")
+            } else {
+                format!("Hire {}", fmt_money(specialists::COST_HIRE_ACCOUNTANT as u64))
+            };
+            rows.push(
+                Row::action("The Accountant (Elena Vance)")
+                    .detail(det)
+                    .description("Auto-launders dirty gang cash into clean BuckMe/Safe funds every 3h at just 5% cut (vs 15%) + passive Front income!"),
+            );
+        }
+        if vis.lawyer {
+            let det = if sp.lawyer_hired {
+                String::from("HIRED")
+            } else {
+                format!("Hire {}", fmt_money(specialists::COST_HIRE_LAWYER as u64))
+            };
+            rows.push(
+                Row::action("The Lawyer (Saul 'Slick' Mercer)")
+                    .detail(det)
+                    .description("Auto-bails jailed soldiers immediately, slashes bail bills 50%, and cuts player busted cash losses by 60%!"),
+            );
+        }
+        if st.dirty_cash > 0 {
+            let cut = if sp.accountant_hired { specialists::ACCOUNTANT_LAUNDER_CUT_PCT } else { specialists::MANUAL_LAUNDER_CUT_PCT };
+            rows.push(
+                Row::action("Launder Dirty Cash Now")
+                    .detail(format!("{} ({cut}% cut)", fmt_money(st.dirty_cash)))
+                    .description("Cleans a batch of Dirty Gang Cash directly into BuckMe Bank / Clean Safe."),
+            );
         }
         if rows.is_empty() {
             rows.push(
@@ -6563,6 +6719,7 @@ impl SyndicateMenu {
     fn build_high_risk_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         let y_open = heist::is_yacht_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
+        let b_open = heist::is_bank_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
         let j_open = heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
         let y_det = if st.heist.yacht_owned {
             String::from("Yacht Owned")
@@ -6573,7 +6730,21 @@ impl SyndicateMenu {
         } else if !st.heist.yacht_accepted {
             String::from("Meet managers")
         } else {
-            format!("Prep {}/3 ({}%)", st.heist.yacht_preps_done(), heist::yacht_odds(&st.heist, &st.upgrades, st.morale))
+            format!("Prep {}/3 ({}%)", st.heist.yacht_preps_done(), heist::yacht_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists))
+        };
+        let b_det = if st.heist.active_op.as_ref().is_some_and(|a| a.op == heist::HighRiskOp::Bank) {
+            String::from("In progress")
+        } else if !b_open {
+            format!("{}/35 crew, {}/18 wins", st.soldiers.len(), st.successful_ops)
+        } else if !st.heist.bank_accepted {
+            String::from("Meet managers")
+        } else {
+            format!(
+                "Prep {}/3 ({}%){}",
+                st.heist.bank_preps_done(),
+                heist::bank_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
+                if st.heist.bank_heist_done { " *" } else { "" }
+            )
         };
         let j_det = if st.heist.jet_owned {
             String::from("Lazer Owned")
@@ -6584,7 +6755,7 @@ impl SyndicateMenu {
         } else if !st.heist.jet_accepted {
             String::from("Meet managers")
         } else {
-            format!("Prep {}/3 ({}%)", st.heist.jet_preps_done(), heist::jet_odds(&st.heist, &st.upgrades, st.morale))
+            format!("Prep {}/3 ({}%)", st.heist.jet_preps_done(), heist::jet_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists))
         };
         let mut rows = Vec::new();
         if let Some(ref mt) = st.meeting {
@@ -6594,13 +6765,26 @@ impl SyndicateMenu {
                     .description("Jump into the live SUV briefing dialogue with your managers."),
             );
         }
+        if st.heist.prison_break_available {
+            let pb_odds = heist::prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists);
+            rows.push(
+                Row::submenu(format!("RESCUE: Prison Break ({})", st.heist.prison_break_captive_name))
+                    .detail(format!("{pb_odds}%"))
+                    .description("Emergency helicopter extraction at Leonida State Penitentiary — break out your captured Elite soldier!"),
+            );
+        }
         rows.push(
             Row::submenu("Op 1: The Yacht Job")
                 .detail(y_det)
                 .description("Steal a Luxury Yacht off Ocean Beach ($1.25M + permanent Yacht, Sea Sparrow, deck armory & spawn point). Unlocks at 25 crew & 10 wins."),
         );
         rows.push(
-            Row::submenu("Op 2: Military Jet Heist")
+            Row::submenu("Op 2: Reserve Bank Heist")
+                .detail(b_det)
+                .description("Hit Leonida Reserve Bank downtown ($3.2M vault haul + high-level financial contact). Unlocks at 35 crew & 18 wins."),
+        );
+        rows.push(
+            Row::submenu("Op 3: Military Jet Heist")
                 .detail(j_det)
                 .description("Raid Mile Zero Air Station for a P-996 LAZER ($2.5M + owned fighter jet at Wild Hog Airfield). Extreme casualty risk! Unlocks at 50 crew & 30 wins."),
         );
@@ -6610,11 +6794,123 @@ impl SyndicateMenu {
                 .description("Summon the Manager SUV to cruise and discuss The Yacht Job (always repeatable)."),
         );
         rows.push(
+            Row::action("Meet Managers: Bank Briefing")
+                .detail(if b_open { "Call SUV" } else { "Locked" })
+                .description("Summon the Manager SUV to cruise and discuss the Leonida Reserve Bank Heist."),
+        );
+        rows.push(
             Row::action("Meet Managers: Jet Briefing")
                 .detail(if j_open { "Call SUV" } else { "Locked" })
                 .description("Summon the Manager SUV to cruise and discuss the Military Jet Heist (always repeatable)."),
         );
         rows
+    }
+
+    fn build_bank_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let odds = heist::bank_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists);
+        let launch_det = if let Some(ref act) = st.heist.active_op {
+            if act.op == heist::HighRiskOp::Bank {
+                format!("{} left", remaining_label(act.complete_at_min, st.clock.minutes))
+            } else {
+                String::from("Other op active")
+            }
+        } else {
+            format!("{odds}% | 16 crew")
+        };
+        let intel_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::BankVaultIntel) {
+            format!("In prog ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.bank_vault_intel {
+            String::from("Done (+16%)")
+        } else {
+            format!("{} (2d, +16%)", fmt_money(heist::COST_BANK_INTEL as u64))
+        };
+        let elite_q = heist::elite_training_quote_with(
+            heist::HighRiskOp::Bank,
+            heist::count_specialty_elites(&st.soldiers, heist::HighRiskOp::Bank),
+            &st.specialists,
+        );
+        let elite_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::BankElite) {
+            format!("Training ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.bank_elite_trained && elite_q.need_train == 0 {
+            String::from("12/12 Ready (+18%)")
+        } else if elite_q.need_train == 0 {
+            String::from("12/12 Ready")
+        } else {
+            format!("{} ({} to train)", fmt_money(elite_q.cost as u64), elite_q.need_train)
+        };
+        let get_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::BankGetaway) {
+            format!("In prog ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.bank_getaway_ready {
+            String::from("Done (+15%)")
+        } else {
+            format!("{} (2d, +15%)", fmt_money(heist::COST_BANK_GETAWAY as u64))
+        };
+        vec![
+            Row::action("Meet up with Managers")
+                .detail(if st.heist.bank_accepted { "Accepted" } else { "Briefing" })
+                .description("Ride in the gang SUV to review and green-light the Leonida Reserve Bank Heist."),
+            Row::action("Prep 1: Vault Blueprints & Drill")
+                .detail(intel_det)
+                .description("2 in-game days to pull Reserve vault schematics & thermal drill rig (+16% odds)."),
+            Row::action("Prep 2: Train Elite Vault-Breach Squad")
+                .detail(elite_det)
+                .description(format!(
+                    "Trains 12 Bank-specialty Elites ({}/12 ready, {} needed, ~{}). Surviving Elites mentor replacements (+18% odds).",
+                    elite_q.existing,
+                    elite_q.need_train,
+                    fmt_game_span(elite_q.duration_min)
+                )),
+            Row::action("Prep 3: Armored Getaway & Blackout")
+                .detail(get_det)
+                .description("2 in-game days to stage armored vans & downtown traffic blackout (+15% odds)."),
+            Row::action(">> LAUNCH RESERVE BANK HEIST <<")
+                .detail(launch_det)
+                .description(format!(
+                    "Commits 16 Available soldiers for ~10h ({odds}% odds). Reward: $3.2M + high-level financial contact!"
+                )),
+        ]
+    }
+
+    fn build_prison_break_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let odds = heist::prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists);
+        let heli_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::PrisonHeliRig) {
+            format!("In prog ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.prison_break_heli_rig {
+            String::from("Done (+14%)")
+        } else {
+            format!("{} (12h, +14%)", fmt_money(heist::COST_PRISON_HELI_RIG as u64))
+        };
+        let intel_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::PrisonGuardIntel) {
+            format!("In prog ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.prison_break_guard_intel {
+            String::from("Done (+12%)")
+        } else {
+            format!("{} (1d, +12%)", fmt_money(heist::COST_PRISON_GUARD_INTEL as u64))
+        };
+        let cop_note = if st.specialists.dirty_cop_hired {
+            " (+15% Sgt. Kovacs inside bonus active!)"
+        } else {
+            ""
+        };
+        vec![
+            Row::action(format!("Captive Elite: {}", st.heist.prison_break_captive_name))
+                .detail("Leonida State Pen")
+                .description(format!("Locked in max-security with no bail. Current extraction odds: {odds}%{cop_note}.")),
+            Row::action("Prep 1: Chopper Extraction Rig")
+                .detail(heli_det)
+                .description("12 game hours to stage an extraction helicopter & drop harness (+14% odds)."),
+            Row::action("Prep 2: Guard Shift Intel")
+                .detail(intel_det)
+                .description("1 game day to map tower rotations & yard blind spots (+12% odds)."),
+            Row::action(">> LAUNCH STRIKE CREW (8 CREW) <<")
+                .detail(format!("{odds}% | ~6h"))
+                .description(format!("Sends 8 Available soldiers to extract your captive Elite by helicopter ({odds}% odds{cop_note}).")),
+            Row::action(">> LEAD LIVE CHOPPER DROP-IN <<")
+                .detail(if st.prison_break_scene.is_some() { "LIVE NOW" } else { "Playable" })
+                .description("Deploy personally to Leonida State Penitentiary (-5155, 1690), link up with your captive Elite, and extract >220m!"),
+        ]
     }
 
     fn build_briefing_rows(&self) -> Vec<Row> {
@@ -6869,6 +7165,8 @@ impl SyndicateMenu {
             PAGE_BRIEFING => self.build_briefing_rows(),
             PAGE_YACHT => self.build_yacht_rows(),
             PAGE_JET => self.build_jet_rows(),
+            PAGE_BANK => self.build_bank_rows(),
+            PAGE_PRISON_BREAK => self.build_prison_break_rows(),
             PAGE_GANG_BASES => self.build_gang_bases_rows(),
             PAGE_YACHT_ARMORY => self.build_yacht_armory_rows(),
             PAGE_SPECIALISTS => self.build_specialists_rows(),
@@ -7084,6 +7382,18 @@ impl MenuHandler for SyndicateMenu {
                         "3D Phone default: Stock GTA Phone (press Y / Triangle / Tab anytime for Syndicate OS)."
                     })?;
                 }
+                ROW_SET_DIRTY_CASH => {
+                    let mut st = self.state.borrow_mut();
+                    st.dirty_cash_mode = !st.dirty_cash_mode;
+                    let on = st.dirty_cash_mode;
+                    save_store(g, &st);
+                    drop(st);
+                    cs_notify(g, if on {
+                        "Dirty Cash Economy: On (heist/op payouts earn Dirty Cash; spend on gang gear or launder into clean BuckMe cash)."
+                    } else {
+                        "Dirty Cash Economy: Off (all payouts go straight to your clean Safe)."
+                    })?;
+                }
                 ROW_SET_KEYS => {}
                 _ => {}
             },
@@ -7254,6 +7564,9 @@ impl MenuHandler for SyndicateMenu {
                     Some(2) => specialists::bribe_dirty_cop(g, &self.state)?,
                     Some(3) => specialists::call_clear_wanted(g, &self.state)?,
                     Some(4) => specialists::track_dirty_cop(g, &self.state)?,
+                    Some(5) => specialists::hire_accountant(g, &self.state)?,
+                    Some(6) => specialists::hire_lawyer(g, &self.state)?,
+                    Some(7) => specialists::action_launder_dirty_cash(g, &self.state)?,
                     _ => {}
                 }
             }
@@ -7355,16 +7668,25 @@ impl MenuHandler for SyndicateMenu {
                 }
             }
             PAGE_HIGH_RISK => {
-                let has_mt = self.state.borrow().meeting.is_some();
-                let r = if has_mt {
-                    if row == 0 {
+                let (has_mt, has_pb) = {
+                    let st = self.state.borrow();
+                    (st.meeting.is_some(), st.heist.prison_break_available)
+                };
+                let mut r = row;
+                if has_mt {
+                    if r == 0 {
                         m.push(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
                         return Ok(());
                     }
-                    row - 1
-                } else {
-                    row
-                };
+                    r -= 1;
+                }
+                if has_pb {
+                    if r == 0 {
+                        m.push(Page::new(PAGE_PRISON_BREAK, "Prison Break Heist", self.build_prison_break_rows()));
+                        return Ok(());
+                    }
+                    r -= 1;
+                }
                 match r {
                     0 => {
                         let title = if self.state.borrow().heist.yacht_owned { "Syndicate Yacht" } else { "The Yacht Job" };
@@ -7372,15 +7694,42 @@ impl MenuHandler for SyndicateMenu {
                         return Ok(());
                     }
                     1 => {
+                        m.push(Page::new(PAGE_BANK, "Reserve Bank Heist", self.build_bank_rows()));
+                        return Ok(());
+                    }
+                    2 => {
                         let title = if self.state.borrow().heist.jet_owned { "Military Jet" } else { "Military Jet Heist" };
                         m.push(Page::new(PAGE_JET, title, self.build_jet_rows()));
                         return Ok(());
                     }
-                    2 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Yacht)?,
-                    3 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
+                    3 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Yacht)?,
+                    4 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Bank)?,
+                    5 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
                     _ => {}
                 }
             }
+            PAGE_BANK => match row {
+                0 => {
+                    let cruising = self.state.borrow().meeting.as_ref().is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
+                    if cruising {
+                        m.push(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
+                        return Ok(());
+                    }
+                    heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Bank)?;
+                }
+                1 => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Bank, 1)?,
+                2 => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::Bank)?,
+                3 => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Bank, 3)?,
+                4 => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::Bank)?,
+                _ => {}
+            },
+            PAGE_PRISON_BREAK => match row {
+                1 => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::PrisonBreak, 1)?,
+                2 => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::PrisonBreak, 2)?,
+                3 => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::PrisonBreak)?,
+                4 => heist::launch_live_prison_break(g, &self.state)?,
+                _ => {}
+            },
             PAGE_BRIEFING => {
                 if row > 0 {
                     let _ = heist::choose_briefing_option(g, &self.state, row - 1)?;
@@ -7534,6 +7883,73 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 Err(_) => Ok(()),
             },
             (Some("finish"), _, _) => debug_action(g, state, ROW_DBG_FINISH_JOBS),
+            (Some("test_v064"), _, _) => {
+                // Live headless verification of v0.6.4:
+                // 1) Zero spoilers before Bank / Prison Break wins
+                // 2) Complete Bank Heist -> Dirty Cash + Accountant unlocked -> hire Accountant -> auto-launder!
+                // 3) Trigger Elite Prison Arrest -> complete Prison Break -> Lawyer unlocked -> hire Lawyer -> auto-bail jailed soldier (50% off)!
+                let vis0 = specialists::visible_specialists_all(&state.borrow());
+                viper::log!(
+                    "crime-syndicate: test_v064 step0 spoilers_clean acc={} law={} cop={}",
+                    vis0.accountant, vis0.lawyer, vis0.dirty_cop
+                );
+                let _ = debug_action(g, state, ROW_DBG_WIN_BANK);
+                let _ = specialists::hire_accountant(g, state);
+                {
+                    let mut st = state.borrow_mut();
+                    st.clock.minutes = st.clock.minutes.saturating_add(specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN + 10);
+                    let now = g.now_ms();
+                    specialists::tick_specialists(g, &mut st, now);
+                    viper::log!(
+                        "crime-syndicate: test_v064 step1 bank_accountant done={} acc_hired={} dirty={} safe={}",
+                        st.heist.bank_heist_done, st.specialists.accountant_hired, st.dirty_cash, st.safe
+                    );
+                }
+                let _ = debug_action(g, state, ROW_DBG_PRISON_BREAK);
+                {
+                    let mut st = state.borrow_mut();
+                    let pb_avail = st.heist.prison_break_available;
+                    let cap_id = st.heist.prison_break_captive_id;
+                    let (freed, bucket) = heist::complete_prison_break_win(&mut st, heist::PRISON_REWARD_CASH, heist::PRISON_REWARD_REP);
+                    viper::log!(
+                        "crime-syndicate: test_v064 step2 prison_break was_avail={} cap={:?} freed={} bucket={} law_unl={}",
+                        pb_avail, cap_id, freed, bucket, st.specialists.lawyer_unlocked
+                    );
+                }
+                let _ = specialists::hire_lawyer(g, state);
+                {
+                    let mut st = state.borrow_mut();
+                    let jid = st.next_id.max(100);
+                    st.next_id = jid + 1;
+                    st.soldiers.push(Soldier {
+                        id: jid,
+                        codename: String::from("BailTest-01"),
+                        elite: false,
+                        combat: 5,
+                        stealth: 5,
+                        driving: 5,
+                        cut_pct: 10,
+                        model_hash: 0x1,
+                        look: Vec::new(),
+                        missions_done: 1,
+                        status: SoldierStatus::Imprisoned { bail_cost: 8_000 },
+                        elite_ops: 0,
+                    });
+                    let before_funds = st.safe + st.dirty_cash;
+                    let now = g.now_ms();
+                    specialists::tick_specialists(g, &mut st, now);
+                    let after_funds = st.safe + st.dirty_cash;
+                    let freed_ok = st.soldiers.iter().any(|s| s.id == jid && matches!(s.status, SoldierStatus::Available));
+                    viper::log!(
+                        "crime-syndicate: test_v064 step3 lawyer_autobail law_hired={} freed_ok={} spent={} vis_all={:?}",
+                        st.specialists.lawyer_hired,
+                        freed_ok,
+                        before_funds.saturating_sub(after_funds),
+                        specialists::visible_specialists_all(&st)
+                    );
+                }
+                Ok(())
+            }
             (Some("speech"), _, _) => {
                 speech_selftest(g, state);
                 Ok(())
@@ -9128,6 +9544,7 @@ fn register(m: &mut Mod) {
                 }
                 empire::set_passenger_shuffle_lock(g, &mut s, false);
                 specialists::cleanup_dirty_cop(g, &mut s.dirty_cop_encounter);
+                heist::cleanup_prison_break_scene(g, &mut s.prison_break_scene);
                 heist::cleanup_yacht_world(g, &mut s.yacht_world);
                 heist::cleanup_lazer_world(g, &mut s.lazer_world);
                 for m in s.active_missions.iter_mut() {

@@ -68,6 +68,18 @@ pub(crate) enum PhoneAction {
     TrackDirtyCop,
     BribeDirtyCop,
     ClearWanted,
+    HireAccountant,
+    HireLawyer,
+    LaunderDirtyCash,
+    ToggleDirtyCashMode,
+    BankIntel,
+    BankElite,
+    BankGetaway,
+    BankLaunch,
+    PrisonHeliRig,
+    PrisonGuardIntel,
+    PrisonLaunch,
+    PrisonLeadLive,
     JetInside,
     JetElite,
     JetJammer,
@@ -150,6 +162,18 @@ impl PhoneAction {
             "track_dirty_cop" => Some(Self::TrackDirtyCop),
             "bribe_dirty_cop" => Some(Self::BribeDirtyCop),
             "clear_wanted" => Some(Self::ClearWanted),
+            "hire_accountant" => Some(Self::HireAccountant),
+            "hire_lawyer" => Some(Self::HireLawyer),
+            "launder_dirty_cash" => Some(Self::LaunderDirtyCash),
+            "toggle_dirty_cash_mode" => Some(Self::ToggleDirtyCashMode),
+            "bank_intel" => Some(Self::BankIntel),
+            "bank_elite" => Some(Self::BankElite),
+            "bank_getaway" => Some(Self::BankGetaway),
+            "bank_launch" => Some(Self::BankLaunch),
+            "prison_heli_rig" => Some(Self::PrisonHeliRig),
+            "prison_guard_intel" => Some(Self::PrisonGuardIntel),
+            "prison_launch" => Some(Self::PrisonLaunch),
+            "prison_lead_live" => Some(Self::PrisonLeadLive),
             "jet_inside" => Some(Self::JetInside),
             "jet_elite" => Some(Self::JetElite),
             "jet_jammer" => Some(Self::JetJammer),
@@ -241,6 +265,15 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"wins\":{}", st.successful_ops));
     j.push_str(&format!(",\"safe\":{}", st.safe));
     j.push_str(&format!(",\"safeLabel\":\"{}\"", json_escape(&fmt_money(st.safe))));
+    j.push_str(&format!(",\"dirtyCash\":{}", st.dirty_cash));
+    j.push_str(&format!(",\"dirtyCashLabel\":\"{}\"", json_escape(&fmt_money(st.dirty_cash))));
+    j.push_str(&format!(",\"dirtyCashMode\":{}", st.dirty_cash_mode));
+    let launder_cut = if st.specialists.accountant_hired {
+        specialists::ACCOUNTANT_LAUNDER_CUT_PCT
+    } else {
+        specialists::MANUAL_LAUNDER_CUT_PCT
+    };
+    j.push_str(&format!(",\"launderCutPct\":{launder_cut}"));
     j.push_str(&format!(",\"morale\":{}", st.morale));
     j.push_str(&format!(",\"moraleLabel\":\"{}\"", json_escape(favours::morale_label(st.morale))));
     j.push_str(&format!(",\"fundOn\":{}", st.fund_on));
@@ -558,11 +591,14 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str("null");
     }
 
-    // High-Risk Ops (Yacht Job & Military Jet Heist)
+    // High-Risk Ops (Yacht Job, Reserve Bank Heist, Military Jet Heist & Prison Break Heist)
     let y_unlocked = heist::is_yacht_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
+    let b_unlocked = heist::is_bank_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
     let j_unlocked = heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked);
     let y_odds = heist::yacht_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists);
+    let b_odds = heist::bank_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists);
     let j_odds = heist::jet_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists);
+    let p_odds = heist::prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists);
     let y_approach = match st.heist.yacht_approach {
         heist::YachtApproach::None => "None",
         heist::YachtApproach::Speedboat => "Speedboat",
@@ -574,6 +610,11 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     let y_eq = heist::elite_training_quote_with(
         heist::HighRiskOp::Yacht,
         heist::count_specialty_elites(&st.soldiers, heist::HighRiskOp::Yacht),
+        &st.specialists,
+    );
+    let b_eq = heist::elite_training_quote_with(
+        heist::HighRiskOp::Bank,
+        heist::count_specialty_elites(&st.soldiers, heist::HighRiskOp::Bank),
         &st.specialists,
     );
     let j_eq = heist::elite_training_quote_with(
@@ -626,6 +667,43 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     } else {
         String::from("$350K (3d, +17%)")
     };
+    let b_in_label = if !prep_eta(heist::PrepKind::BankVaultIntel).is_empty() {
+        format!("In prog ({})", prep_eta(heist::PrepKind::BankVaultIntel))
+    } else if st.heist.bank_vault_intel {
+        String::from("DONE (+16%)")
+    } else {
+        String::from("$180K (2d, +16%)")
+    };
+    let b_el_label = if !prep_eta(heist::PrepKind::BankElite).is_empty() {
+        format!("Training ({})", prep_eta(heist::PrepKind::BankElite))
+    } else if st.heist.bank_elite_trained && b_eq.need_train == 0 {
+        String::from("12/12 READY (+18%)")
+    } else if b_eq.need_train == 0 {
+        String::from("12/12 READY")
+    } else {
+        format!("{} ({}/12, ~{})", fmt_money(b_eq.cost as u64), b_eq.existing, fmt_game_span(b_eq.duration_min))
+    };
+    let b_gt_label = if !prep_eta(heist::PrepKind::BankGetaway).is_empty() {
+        format!("In prog ({})", prep_eta(heist::PrepKind::BankGetaway))
+    } else if st.heist.bank_getaway_ready {
+        String::from("DONE (+15%)")
+    } else {
+        String::from("$160K (2d, +15%)")
+    };
+    let p_hl_label = if !prep_eta(heist::PrepKind::PrisonHeliRig).is_empty() {
+        format!("In prog ({})", prep_eta(heist::PrepKind::PrisonHeliRig))
+    } else if st.heist.prison_break_heli_rig {
+        String::from("DONE (+14%)")
+    } else {
+        String::from("$100K (12h, +14%)")
+    };
+    let p_gd_label = if !prep_eta(heist::PrepKind::PrisonGuardIntel).is_empty() {
+        format!("In prog ({})", prep_eta(heist::PrepKind::PrisonGuardIntel))
+    } else if st.heist.prison_break_guard_intel {
+        String::from("DONE (+12%)")
+    } else {
+        String::from("$85K (1d, +12%)")
+    };
 
     j.push_str(",\"heist\":{");
     j.push_str(&format!("\"forceUnlocked\":{}", st.heist.force_unlocked));
@@ -669,6 +747,26 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"jetPreps\":{}", st.heist.jet_preps_done()));
     j.push_str(&format!(",\"jetOdds\":{}", j_odds));
     j.push_str(&format!(",\"jetCallFee\":\"{}\"", json_escape(&jet_fee_str)));
+    j.push_str(&format!(",\"bankUnlocked\":{}", b_unlocked));
+    j.push_str(&format!(",\"bankAccepted\":{}", st.heist.bank_accepted));
+    j.push_str(&format!(",\"bankDone\":{}", st.heist.bank_heist_done));
+    j.push_str(&format!(",\"bankIntel\":{}", st.heist.bank_vault_intel));
+    j.push_str(&format!(",\"bankElite\":{}", st.heist.bank_elite_trained));
+    j.push_str(&format!(",\"bankGetaway\":{}", st.heist.bank_getaway_ready));
+    j.push_str(&format!(",\"bankIntelTxt\":\"{}\"", json_escape(&b_in_label)));
+    j.push_str(&format!(",\"bankEliteTxt\":\"{}\"", json_escape(&b_el_label)));
+    j.push_str(&format!(",\"bankGetawayTxt\":\"{}\"", json_escape(&b_gt_label)));
+    j.push_str(&format!(",\"bankPreps\":{}", st.heist.bank_preps_done()));
+    j.push_str(&format!(",\"bankOdds\":{}", b_odds));
+    j.push_str(&format!(",\"prisonAvail\":{}", st.heist.prison_break_available));
+    j.push_str(&format!(",\"prisonDone\":{}", st.heist.prison_break_done));
+    j.push_str(&format!(",\"prisonCaptive\":\"{}\"", json_escape(&st.heist.prison_break_captive_name)));
+    j.push_str(&format!(",\"prisonHeliRig\":{}", st.heist.prison_break_heli_rig));
+    j.push_str(&format!(",\"prisonGuardIntel\":{}", st.heist.prison_break_guard_intel));
+    j.push_str(&format!(",\"prisonHeliTxt\":\"{}\"", json_escape(&p_hl_label)));
+    j.push_str(&format!(",\"prisonGuardTxt\":\"{}\"", json_escape(&p_gd_label)));
+    j.push_str(&format!(",\"prisonOdds\":{}", p_odds));
+    j.push_str(&format!(",\"prisonLiveActive\":{}", st.prison_break_scene.is_some()));
     j.push_str(",\"activeOp\":");
     if let Some(ref act) = st.heist.active_op {
         j.push_str(&format!(
@@ -690,21 +788,25 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str("null");
     }
 
-    // v0.6.0 / v0.6.2: High-Profile Specialists (spoiler-free visibility) & SYNDICATE OS Inbox.
+    // v0.6.0 / v0.6.4: All 5 High-Profile Specialists (100% spoiler-free visibility) & SYNDICATE OS Inbox.
     let sp = &st.specialists;
-    let (hacker_vis, soviet_vis, cop_vis) = specialists::visible_specialists(st);
+    let vis = specialists::visible_specialists_all(st);
     j.push_str(&format!(",\"unreadMsgs\":{}", specialists::unread_count(st)));
     j.push_str(&format!(",\"autoOpenInbox\":{}", st.auto_open_inbox));
     j.push_str(&format!(
-        ",\"specialists\":{{\"hackerUnlocked\":{},\"hackerHired\":{},\"sovietUnlocked\":{},\"sovietHired\":{},\"copUnlocked\":{},\"copHired\":{},\"copIncident\":{},\"prisonBonus\":{}}}",
-        hacker_vis,
+        ",\"specialists\":{{\"hackerUnlocked\":{},\"hackerHired\":{},\"sovietUnlocked\":{},\"sovietHired\":{},\"copUnlocked\":{},\"copHired\":{},\"copIncident\":{},\"prisonBonus\":{},\"accountantUnlocked\":{},\"accountantHired\":{},\"lawyerUnlocked\":{},\"lawyerHired\":{}}}",
+        vis.hacker,
         sp.hacker_hired,
-        soviet_vis,
+        vis.soviet,
         sp.soviet_hired,
-        cop_vis,
+        vis.dirty_cop,
         sp.dirty_cop_hired,
         st.dirty_cop_encounter.is_some(),
         sp.prison_break_bonus_pct,
+        vis.accountant,
+        sp.accountant_hired,
+        vis.lawyer,
+        sp.lawyer_hired,
     ));
     j.push_str(",\"messages\":[");
     for (i, msg) in st.inbox.iter().take(12).enumerate() {
@@ -935,9 +1037,16 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::MeetManagers(idx) => {
                 let op = if idx == 1 {
                     heist::HighRiskOp::MilitaryJet
+                } else if idx == 2 {
+                    heist::HighRiskOp::Bank
                 } else {
                     let st = self.state.borrow();
                     if st.heist.yacht_owned
+                        && !st.heist.bank_heist_done
+                        && heist::is_bank_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked)
+                    {
+                        heist::HighRiskOp::Bank
+                    } else if st.heist.yacht_owned
                         && !st.heist.jet_owned
                         && heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked)
                     {
@@ -1038,6 +1147,32 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::TrackDirtyCop => specialists::track_dirty_cop(g, &self.state),
             PhoneAction::BribeDirtyCop => specialists::bribe_dirty_cop(g, &self.state),
             PhoneAction::ClearWanted => specialists::call_clear_wanted(g, &self.state),
+            PhoneAction::HireAccountant => specialists::hire_accountant(g, &self.state),
+            PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
+            PhoneAction::LaunderDirtyCash => specialists::action_launder_dirty_cash(g, &self.state),
+            PhoneAction::ToggleDirtyCashMode => {
+                let mut st = self.state.borrow_mut();
+                st.dirty_cash_mode = !st.dirty_cash_mode;
+                let on = st.dirty_cash_mode;
+                save_store(g, &st);
+                drop(st);
+                cs_notify(
+                    g,
+                    if on {
+                        "Dirty Cash Economy: On (heist/op payouts earn Dirty Cash; spend on gang gear or launder clean)."
+                    } else {
+                        "Dirty Cash Economy: Off (all payouts go straight to your clean Safe)."
+                    },
+                )
+            }
+            PhoneAction::BankIntel => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Bank, 1),
+            PhoneAction::BankElite => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::Bank),
+            PhoneAction::BankGetaway => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Bank, 3),
+            PhoneAction::BankLaunch => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::Bank),
+            PhoneAction::PrisonHeliRig => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::PrisonBreak, 1),
+            PhoneAction::PrisonGuardIntel => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::PrisonBreak, 2),
+            PhoneAction::PrisonLaunch => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::PrisonBreak),
+            PhoneAction::PrisonLeadLive => heist::launch_live_prison_break(g, &self.state),
             PhoneAction::JetInside => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::MilitaryJet, 1),
             PhoneAction::JetElite => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::MilitaryJet),
             PhoneAction::JetJammer => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::MilitaryJet, 3),
@@ -1383,6 +1518,18 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_soviet"}"#), Some(PhoneAction::HireSoviet));
         assert_eq!(PhoneAction::parse(r#"{"action":"bribe_dirty_cop"}"#), Some(PhoneAction::BribeDirtyCop));
         assert_eq!(PhoneAction::parse(r#"{"action":"clear_wanted"}"#), Some(PhoneAction::ClearWanted));
+        assert_eq!(PhoneAction::parse(r#"{"action":"hire_accountant"}"#), Some(PhoneAction::HireAccountant));
+        assert_eq!(PhoneAction::parse(r#"{"action":"hire_lawyer"}"#), Some(PhoneAction::HireLawyer));
+        assert_eq!(PhoneAction::parse(r#"{"action":"launder_dirty_cash"}"#), Some(PhoneAction::LaunderDirtyCash));
+        assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), Some(PhoneAction::ToggleDirtyCashMode));
+        assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));
+        assert_eq!(PhoneAction::parse(r#"{"action":"bank_elite"}"#), Some(PhoneAction::BankElite));
+        assert_eq!(PhoneAction::parse(r#"{"action":"bank_getaway"}"#), Some(PhoneAction::BankGetaway));
+        assert_eq!(PhoneAction::parse(r#"{"action":"bank_launch"}"#), Some(PhoneAction::BankLaunch));
+        assert_eq!(PhoneAction::parse(r#"{"action":"prison_heli_rig"}"#), Some(PhoneAction::PrisonHeliRig));
+        assert_eq!(PhoneAction::parse(r#"{"action":"prison_guard_intel"}"#), Some(PhoneAction::PrisonGuardIntel));
+        assert_eq!(PhoneAction::parse(r#"{"action":"prison_launch"}"#), Some(PhoneAction::PrisonLaunch));
+        assert_eq!(PhoneAction::parse(r#"{"action":"prison_lead_live"}"#), Some(PhoneAction::PrisonLeadLive));
         assert_eq!(PhoneAction::parse(r#"{"action":"mark_msgs_read"}"#), Some(PhoneAction::MarkMsgsRead));
         assert_eq!(PhoneAction::parse(r#"{"action":"jet_launch"}"#), Some(PhoneAction::JetLaunch));
         assert_eq!(PhoneAction::parse(r#"{"action":"jet_call"}"#), Some(PhoneAction::JetCall));
