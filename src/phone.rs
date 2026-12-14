@@ -72,7 +72,11 @@ pub(crate) enum PhoneAction {
     HireAccountant,
     HireLawyer,
     LaunderDirtyCash,
+    EmergencyLaunder,
     AssignManagerLaunder,
+    FallenFamily(usize),
+    FallenKeep(usize),
+    RehireAssoc(usize),
     BankIntel,
     BankElite,
     BankGetaway,
@@ -178,7 +182,11 @@ impl PhoneAction {
             "hire_accountant" => Some(Self::HireAccountant),
             "hire_lawyer" => Some(Self::HireLawyer),
             "launder_dirty_cash" => Some(Self::LaunderDirtyCash),
+            "emergency_launder" => Some(Self::EmergencyLaunder),
             "assign_mgr_launder" => Some(Self::AssignManagerLaunder),
+            "fallen_family" => Some(Self::FallenFamily(idx()?)),
+            "fallen_keep" => Some(Self::FallenKeep(idx()?)),
+            "rehire_assoc" => Some(Self::RehireAssoc(idx()?)),
             "bank_intel" => Some(Self::BankIntel),
             "bank_elite" => Some(Self::BankElite),
             "bank_getaway" => Some(Self::BankGetaway),
@@ -310,11 +318,63 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         && !st.specialists.accountant_hired
         && !st.managers.is_empty();
     let acct_daily = specialists::accountant_daily_boss_cap(st.upgrades.fronts);
+    let laundered_today = specialists::laundered_today_ro(st);
+    let launder_limit = specialists::total_daily_launder_limit(st);
+    let (weekly_total, _, _, _) = specialists::weekly_payroll_amount(st);
+    let payroll_eta = if weekly_total == 0 {
+        String::from("None")
+    } else if st.missed_payroll_weeks > 0 {
+        format!("OVERDUE ({}w!)", st.missed_payroll_weeks)
+    } else if st.last_payroll_min == 0 {
+        String::from("in 7d")
+    } else {
+        let due = st.last_payroll_min.saturating_add(specialists::WEEKLY_PAYROLL_MIN);
+        if now_min >= due {
+            String::from("Due now")
+        } else {
+            format!("in {}", remaining_label(due, now_min))
+        }
+    };
     j.push_str(&format!(",\"owedCuts\":{}", st.owed_crew_cuts));
     j.push_str(&format!(",\"owedCutsLabel\":\"{}\"", json_escape(&fmt_money(st.owed_crew_cuts))));
     j.push_str(&format!(",\"owedDays\":{owed_days}"));
     j.push_str(&format!(",\"vaultRem\":{rem_today}"));
     j.push_str(&format!(",\"vaultRemLabel\":\"{}\"", json_escape(&fmt_money(rem_today))));
+    j.push_str(&format!(",\"launderedToday\":{laundered_today}"));
+    j.push_str(&format!(",\"launderedTodayLabel\":\"{}\"", json_escape(&fmt_money(laundered_today))));
+    j.push_str(&format!(",\"launderLimit\":{launder_limit}"));
+    j.push_str(&format!(",\"launderLimitLabel\":\"{}\"", json_escape(&fmt_money(launder_limit))));
+    j.push_str(&format!(",\"familyOwed\":{}", st.family_owed));
+    j.push_str(&format!(",\"familyOwedLabel\":\"{}\"", json_escape(&fmt_money(st.family_owed))));
+    j.push_str(&format!(",\"nextPayroll\":{weekly_total}"));
+    j.push_str(&format!(",\"nextPayrollLabel\":\"{}\"", json_escape(&fmt_money(weekly_total))));
+    j.push_str(&format!(",\"nextPayrollEta\":\"{}\"", json_escape(&payroll_eta)));
+    j.push_str(&format!(",\"missedWeeks\":{}", st.missed_payroll_weeks));
+    j.push_str(",\"fallenChoices\":[");
+    for (i, f) in st.pending_fallen_choices.iter().take(6).enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        j.push_str(&format!(
+            "{{\"n\":\"{}\",\"a\":\"{}\"}}",
+            json_escape(&f.soldier_name),
+            json_escape(&fmt_money(f.amount))
+        ));
+    }
+    j.push_str("],\"skilledAssoc\":[");
+    for (i, a) in st.skilled_associates.iter().take(8).enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        let role = if a.is_manager { "Mgr" } else if a.elite { "Elite" } else { "Crew" };
+        j.push_str(&format!(
+            "{{\"n\":\"{}\",\"r\":\"{}\",\"c\":\"{}\"}}",
+            json_escape(&a.codename),
+            role,
+            json_escape(&fmt_money(a.rehire_cost as u64))
+        ));
+    }
+    j.push(']');
     j.push_str(&format!(",\"mgrLaunder\":\"{}\"", json_escape(mgr_launder)));
     j.push_str(&format!(",\"canMgrLaunder\":{can_mgr_launder}"));
     j.push_str(&format!(",\"acctDaily\":\"{}\"", json_escape(&fmt_money(acct_daily))));
@@ -723,7 +783,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     } else if st.heist.bank_vault_intel {
         String::from("DONE (+16%)")
     } else {
-        String::from("$35K (12h, +16%)")
+        format!("{} (12h, +16%)", fmt_money(heist::COST_BANK_INTEL as u64))
     };
     let b_el_label = if !prep_eta(heist::PrepKind::BankElite).is_empty() {
         format!("Training ({})", prep_eta(heist::PrepKind::BankElite))
@@ -745,7 +805,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     } else if st.heist.bank_getaway_ready {
         String::from("DONE (+15%)")
     } else {
-        String::from("$30K (12h, +15%)")
+        format!("{} (12h, +15%)", fmt_money(heist::COST_BANK_GETAWAY as u64))
     };
     let p_hl_label = if !prep_eta(heist::PrepKind::PrisonHeliRig).is_empty() {
         format!("In prog ({})", prep_eta(heist::PrepKind::PrisonHeliRig))
@@ -1311,7 +1371,11 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::HireAccountant => specialists::hire_accountant(g, &self.state),
             PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
             PhoneAction::LaunderDirtyCash => specialists::action_launder_dirty_cash(g, &self.state),
+            PhoneAction::EmergencyLaunder => specialists::action_emergency_launder(g, &self.state),
             PhoneAction::AssignManagerLaunder => crate::action_assign_manager_launder(g, &self.state),
+            PhoneAction::FallenFamily(idx) => specialists::action_decide_fallen_cut(g, &self.state, idx, true),
+            PhoneAction::FallenKeep(idx) => specialists::action_decide_fallen_cut(g, &self.state, idx, false),
+            PhoneAction::RehireAssoc(idx) => specialists::action_rehire_associate(g, &self.state, idx),
             PhoneAction::BankIntel => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Bank, 1),
             PhoneAction::BankElite => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::Bank),
             PhoneAction::BankGetaway => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Bank, 3),
@@ -1585,6 +1649,7 @@ mod tests {
             soldier_ids: vec![1, 2, 3, 4],
             started_min: 10,
             complete_at_min: 730,
+            crew_cuts: vec![(1, 180_000), (2, 180_000), (3, 180_000), (4, 180_000)],
         });
         st.meeting = Some(heist::MeetingRuntime {
             op: heist::HighRiskOp::Yacht,
@@ -1628,6 +1693,7 @@ mod tests {
                     SoldierStatus::Available
                 },
                 elite_ops: if i <= 12 { heist::ELITE_OP_YACHT } else { 0 },
+                pending_heist_cut: 0,
             });
         }
         for i in 0..MAX_OPS_LOG {
@@ -1686,7 +1752,11 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_accountant"}"#), Some(PhoneAction::HireAccountant));
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_lawyer"}"#), Some(PhoneAction::HireLawyer));
         assert_eq!(PhoneAction::parse(r#"{"action":"launder_dirty_cash"}"#), Some(PhoneAction::LaunderDirtyCash));
+        assert_eq!(PhoneAction::parse(r#"{"action":"emergency_launder"}"#), Some(PhoneAction::EmergencyLaunder));
         assert_eq!(PhoneAction::parse(r#"{"action":"assign_mgr_launder"}"#), Some(PhoneAction::AssignManagerLaunder));
+        assert_eq!(PhoneAction::parse(r#"{"action":"fallen_family","idx":0}"#), Some(PhoneAction::FallenFamily(0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"fallen_keep","idx":1}"#), Some(PhoneAction::FallenKeep(1)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"rehire_assoc","idx":2}"#), Some(PhoneAction::RehireAssoc(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_elite"}"#), Some(PhoneAction::BankElite));

@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.6.8
+
+- **Refined Dirty Money Economy, Laundering Scale & Weekly Payroll (`@deidarazika` Tuning)**:
+  - **Mid-Size Reserve Bank Heist & Score**: Tuned **Leonida Reserve Bank Heist** to unlock at **12 soldiers & 5 completed ops** (`8` crew, `6` Vault Elites, `$60K / $75K / $50K` preps) with a **`$2,000,000` Dirty Cash** vault score (`+400` Rep) and immediate access to hire **The Accountant** (`$85K`) right after to start laundering the haul!
+  - **Balanced Laundering Scale**:
+    - **The Accountant (`Elena Vance`)**: **`$96,000–$120,000/day`** boss net (`$12K–$15K` per 3h cycle, `10%` base cut, `+50%` Front Business synergy).
+    - **Front Businesses**: **`$20,000–$40,000/day`** base across 3-hour ticks (*Diner `$2.5K/3h = $20K/d`*, *Gas Station `$3K/3h = $24K/d`*, *Gym `$3.5K/3h = $28K/d`*, *Pawn Shop `$4K/3h = $32K/d`*, *Nightclub `$5K/3h = $40K/d`*, all boosted `+50%` with The Accountant!).
+    - **The Vice Tower HQ**: Rebalanced to **`$48,000/day`** base (`$6K/3h`; `$72K/day` with The Accountant).
+  - **Clean Money ONLY for Lifestyle Purchases**: **Safehouses** and **The Vice Tower HQ** (both catalog & Buy Current Location), as well as personal Wallet / BuckMe withdrawals, now require **CLEAN money only** (`Clean Vault -> BuckMe -> Wallet`). **Dirty Cash** continues to cover the illicit side: Garage, Armory, Heist Preps, Front Businesses, and Recruiting/Bribes.
+  - **Two-Half Big Heist Crew Payouts (High-Risk Ops Only)**:
+    - Each squad member's total cut is fixed at launch and displayed on their soldier page.
+    - **First half** is paid up front in **Dirty Cash** at launch, with all money already spent on heist preps credited toward the advance so the boss never pays twice!
+    - **Second half** is paid in **Dirty Cash** on victory in **one single named payout** (zero installments).
+    - Any soldier **jailed** on a Big Heist keeps their unpaid second half held and receives it automatically in Dirty Cash once released or bailed out!
+  - **Fallen Big Heist Soldier Choice (`Keep It` vs `Send to Family`)**:
+    - When a soldier falls on a Big Heist, choose whether to **Keep** their unpaid second half (`-2` morale) or **Send to their Family** in Clean money (`+5` morale).
+    - Family payouts sit in **`Owed`** and **auto-pay from Clean Vault** once Clean Vault holds a safe cushion (`>= owed + max($25K, 50% of owed)`), so it never drains you to `$0`!
+  - **Weekly Combined Payroll, Skilled Associates Rehiring & Emergency 22% Wash**:
+    - Crew (`$150/wk`), Managers (`$1,200/wk`), and hired Specialists (`$2,500/wk`) draw **once per in-game week** as **one combined Clean Vault bill** (single digest entry, zero per-person notification spam!).
+    - **Sleep / Time-Skip Safe**: Sleeping absorbs skipped hours cleanly and a clock jump can never stack multiple missed weeks!
+    - **Escalating Missed-Pay Consequences**: Week 1 = warning only -> Week 2 = morale drop (`-8`) -> Week 3+ = associate leaves AND is saved in **`Skilled Associates`** so you can **rehire** them later with full stats & experience!
+    - **Emergency Instant Launder (`22%` fee)**: Wash up to `$50,000` clean on demand bypassing daily caps whenever you need urgent clean cash for payroll or a safehouse.
+  - **Unified Money Panel (SYNDICATE OS + Classic Vault)**: One clean panel showing **Dirty**, **Clean**, **Laundered today vs limit**, **Owed (family payouts)** (+ inline Keep / Send to Family & Skilled Associates rehire controls), and **Next payroll** — with routine launder ticks logged cleanly to the Digest instead of toast spam. Backwards-compatible with `v0.6.7` saves!
+
 ## v0.6.7
 
 - **Full Always-On Dirty Money Economy (No Disable Toggle)**:

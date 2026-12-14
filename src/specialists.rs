@@ -30,6 +30,8 @@ pub(crate) const STORE_MESSAGES: &str = "syndicate.messages";
 pub(crate) const STORE_DIRTY_CASH: &str = "syndicate.dirty_cash";
 /// v0.6.7: Persisted dirty-money ledger (owed crew cuts, unpaid days, daily manual/manager vault cap).
 pub(crate) const STORE_DIRTY_LEDGER: &str = "syndicate.dirty_ledger";
+/// v0.6.8: Persisted weekly payroll, family payouts, fallen heist choices & Skilled Associates list.
+pub(crate) const STORE_PAYROLL: &str = "syndicate.payroll";
 
 pub(crate) const MAX_INBOX: usize = 16;
 
@@ -42,21 +44,29 @@ pub(crate) const COST_CLEAR_WANTED: u32 = 5_000;
 pub(crate) const COST_HIRE_ACCOUNTANT: u32 = 85_000;
 pub(crate) const COST_HIRE_LAWYER: u32 = 200_000;
 
-/// v0.6.7: Always-on Dirty Money Economy & Laundering Pipeline constants.
-/// - Early manual / manager vault laundering: `$10,000` boss net clean per in-game day (1,440 min).
-/// - The Accountant (`Elena Vance`): `$75,000/day` base (`$9,375/3h`) scaling to `$120,000/day` with
-///   Investments -> Fronts Lv 1–3, `10%` base cut (drops with owned Front Businesses & Vice Tower HQ
-///   down to `2%` floor), PLUS **`+50%` Front Business Synergy Bonus** on every owned front's 3h cycle!
+/// v0.6.8: Tuned Dirty Money Economy & Laundering Pipeline constants:
+/// - Early manual / manager vault laundering: `$10,000` boss net clean per in-game day.
+/// - The Accountant (`Elena Vance`): `$96,000–$120,000 / day` (`$12K–$15K / 3h`, right inside `$80K–$120K/day`),
+///   `10%` base cut (drops with owned Fronts down to `2%` floor), PLUS `+50%` Front Business Synergy!
+/// - Emergency Instant Launder: steep `22%` fee (up to `$50K` clean per wash) to cover urgent payroll.
+/// - Weekly Combined Payroll: Managers `$1,200/wk`, Specialists `$2,500/wk`, Active crew `$150/wk`.
 pub(crate) const GAME_DAY_MIN: u64 = 1_440;
+pub(crate) const WEEKLY_PAYROLL_MIN: u64 = 7 * GAME_DAY_MIN;
 pub(crate) const VAULT_DAILY_BOSS_CAP: u64 = 10_000;
 pub(crate) const MANUAL_LAUNDER_CUT_PCT: u32 = 15;
 pub(crate) const MANAGER_LAUNDER_CUT_PCT: u8 = 15;
+pub(crate) const EMERGENCY_LAUNDER_CUT_PCT: u8 = 22;
+pub(crate) const EMERGENCY_LAUNDER_MAX_CLEAN: u64 = 50_000;
 pub(crate) const ACCOUNTANT_LAUNDER_INTERVAL_MIN: u64 = 180; // every 3 in-game hours
 pub(crate) const ACCOUNTANT_PASSIVE_INTERVAL_MIN: u64 = 720; // every 12 in-game hours
 pub(crate) const ACCOUNTANT_LAUNDER_CUT_PCT: u32 = 10;
-pub(crate) const ACCOUNTANT_DAILY_BOSS_BASE: u64 = 75_000; // $75K/day = $9,375 per 3h cycle
-pub(crate) const ACCOUNTANT_DAILY_FRONTS_BONUS: u64 = 15_000; // +$15K/day per Fronts tier (up to $120K/day)
+pub(crate) const ACCOUNTANT_DAILY_BOSS_BASE: u64 = 96_000; // $96K/day = $12K per 3h cycle
+pub(crate) const ACCOUNTANT_DAILY_FRONTS_BONUS: u64 = 8_000; // +$8K/day per Fronts tier -> up to $120K/day ($15K/3h)
 pub(crate) const ACCOUNTANT_FRONT_SYNERGY_PCT: u64 = 50; // +50% on every owned Front Business's 3h cycle!
+pub(crate) const WEEKLY_SOLDIER_SALARY: u64 = 150;
+pub(crate) const WEEKLY_MANAGER_SALARY: u64 = 1_200;
+pub(crate) const WEEKLY_SPECIALIST_SALARY: u64 = 2_500;
+pub(crate) const MAX_SKILLED_ASSOCIATES: usize = 16;
 pub(crate) const UNPAID_CREW_WARN_DAYS: u32 = 3;
 pub(crate) const UNPAID_CREW_WALKOUT_DAYS: u32 = 5;
 
@@ -938,9 +948,460 @@ pub(crate) fn vault_daily_remaining_ro(st: &ModState) -> u64 {
     }
 }
 
-/// Records `boss_clean` against today's `$10,000` early manual/manager vault allowance and resets
-/// unpaid crew timers if `st.owed_crew_cuts` just reached `0`.
+/// v0.6.8: Pending decision for a soldier fallen on a Big Heist (Boss chooses Keep It vs Send to Family).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FallenCutChoice {
+    pub(crate) soldier_name: String,
+    pub(crate) amount: u64,
+}
+
+/// v0.6.8: Former soldier or manager who left over missed payroll (preserved in Skilled Associates for rehiring!).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FormerAssociate {
+    pub(crate) codename: String,
+    pub(crate) is_manager: bool,
+    pub(crate) elite: bool,
+    pub(crate) combat: u8,
+    pub(crate) stealth: u8,
+    pub(crate) driving: u8,
+    pub(crate) cut_pct: u8,
+    pub(crate) model_hash: u64,
+    pub(crate) missions_done: u16,
+    pub(crate) elite_ops: u8,
+    pub(crate) rehire_cost: u32,
+}
+
+/// Encodes v0.6.8 weekly payroll, family owed, fallen choices, laundered-today & skilled associates into `STORE_PAYROLL`.
+pub(crate) fn encode_payroll(st: &ModState) -> String {
+    let mut fallen_parts = Vec::with_capacity(st.pending_fallen_choices.len());
+    for f in &st.pending_fallen_choices {
+        let nm = crate::sanitize_field(&f.soldier_name).replace('|', "/").replace(';', "/").replace('~', "-");
+        fallen_parts.push(format!("{nm}~{}", f.amount));
+    }
+    let mut assoc_parts = Vec::with_capacity(st.skilled_associates.len());
+    for a in &st.skilled_associates {
+        let nm = crate::sanitize_field(&a.codename).replace('|', "/").replace(';', "/").replace('~', "-");
+        assoc_parts.push(format!(
+            "{nm}~{}~{}~{}~{}~{}~{}~{:x}~{}~{}~{}",
+            a.is_manager as u8,
+            a.elite as u8,
+            a.combat,
+            a.stealth,
+            a.driving,
+            a.cut_pct,
+            a.model_hash,
+            a.missions_done,
+            a.elite_ops,
+            a.rehire_cost
+        ));
+    }
+    format!(
+        "p1|{}|{}|{}|{}|{}|{}|{}",
+        st.last_payroll_min,
+        st.missed_payroll_weeks,
+        st.family_owed,
+        st.laundered_today_day,
+        st.laundered_today_total,
+        fallen_parts.join(";"),
+        assoc_parts.join(";"),
+    )
+}
+
+pub(crate) fn decode_payroll(raw: &str, st: &mut ModState) {
+    let parts: Vec<&str> = raw.trim().split('|').collect();
+    if parts.first().copied() != Some("p1") || parts.len() < 6 {
+        return;
+    }
+    st.last_payroll_min = parts[1].parse().unwrap_or(0);
+    st.missed_payroll_weeks = parts[2].parse().unwrap_or(0);
+    st.family_owed = parts[3].parse().unwrap_or(0);
+    st.laundered_today_day = parts[4].parse().unwrap_or(0);
+    st.laundered_today_total = parts[5].parse().unwrap_or(0);
+    st.pending_fallen_choices.clear();
+    if let Some(fraw) = parts.get(6) {
+        for entry in fraw.split(';').filter(|s| !s.is_empty()).take(12) {
+            if let Some((nm, amt)) = entry.split_once('~') {
+                if let Ok(a) = amt.parse::<u64>() {
+                    if a > 0 {
+                        st.pending_fallen_choices.push(FallenCutChoice {
+                            soldier_name: String::from(nm),
+                            amount: a,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    st.skilled_associates.clear();
+    if let Some(araw) = parts.get(7) {
+        for entry in araw.split(';').filter(|s| !s.is_empty()).take(MAX_SKILLED_ASSOCIATES) {
+            let f: Vec<&str> = entry.split('~').collect();
+            if f.len() < 11 {
+                continue;
+            }
+            st.skilled_associates.push(FormerAssociate {
+                codename: String::from(f[0]),
+                is_manager: f[1].parse::<u8>().unwrap_or(0) != 0,
+                elite: f[2].parse::<u8>().unwrap_or(0) != 0,
+                combat: f[3].parse().unwrap_or(5),
+                stealth: f[4].parse().unwrap_or(5),
+                driving: f[5].parse().unwrap_or(5),
+                cut_pct: f[6].parse().unwrap_or(12),
+                model_hash: u64::from_str_radix(f[7], 16).unwrap_or(0),
+                missions_done: f[8].parse().unwrap_or(0),
+                elite_ops: f[9].parse().unwrap_or(0),
+                rehire_cost: f[10].parse().unwrap_or(2_500),
+            });
+        }
+    }
+}
+
+/// Records `boss_clean` against today's total laundered display (for the Unified Money Panel).
+pub(crate) fn record_laundered_today(st: &mut ModState, boss_clean: u64) {
+    let day = st.clock.minutes / GAME_DAY_MIN;
+    if st.laundered_today_day != day {
+        st.laundered_today_day = day;
+        st.laundered_today_total = 0;
+    }
+    st.laundered_today_total = st.laundered_today_total.saturating_add(boss_clean);
+}
+
+pub(crate) fn laundered_today_ro(st: &ModState) -> u64 {
+    let day = st.clock.minutes / GAME_DAY_MIN;
+    if st.laundered_today_day != day { 0 } else { st.laundered_today_total }
+}
+
+/// Combined daily boss-net laundering limit across Vault/Accountant + all owned Front Businesses & Vice Tower HQ.
+pub(crate) fn total_daily_launder_limit(st: &ModState) -> u64 {
+    let base = if st.specialists.accountant_hired {
+        accountant_daily_boss_cap(st.upgrades.fronts)
+    } else {
+        VAULT_DAILY_BOSS_CAP
+    };
+    let fronts_daily = st
+        .properties
+        .effective_launder_batch(st.specialists.accountant_hired)
+        .saturating_mul(8);
+    base.saturating_add(fronts_daily)
+}
+
+/// Safe cushion kept in Clean Vault when auto-paying `family_owed` so the boss is NEVER left at $0:
+/// `clean >= owed + max($25,000, owed * 50%)`.
+pub(crate) fn family_owed_cushion(owed: u64) -> u64 {
+    (owed / 2).max(25_000)
+}
+
+/// Pure auto-pay step for `st.family_owed` (fallen heist crew family payouts waiting on Clean Vault).
+/// Returns `Some(paid_amount)` when Clean Vault comfortably exceeds `owed + cushion`.
+pub(crate) fn step_family_owed_autopay(st: &mut ModState) -> Option<u64> {
+    let owed = st.family_owed;
+    if owed == 0 {
+        return None;
+    }
+    let need = owed.saturating_add(family_owed_cushion(owed));
+    if st.safe < need {
+        return None;
+    }
+    st.safe = st.safe.saturating_sub(owed);
+    st.family_owed = 0;
+    Some(owed)
+}
+
+/// Boss decision for a fallen Big Heist soldier's unpaid second half (`Keep it` vs `Send to Family` in clean money).
+pub(crate) fn action_decide_fallen_cut(
+    g: &Game<'_>,
+    state: &RefCell<ModState>,
+    idx: usize,
+    send_to_family: bool,
+) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if idx >= st.pending_fallen_choices.len() {
+        return Ok(());
+    }
+    let choice = st.pending_fallen_choices.remove(idx);
+    let msg = if send_to_family {
+        st.family_owed = st.family_owed.saturating_add(choice.amount);
+        st.morale = st.morale.saturating_add(5).min(100);
+        st.alignment = (st.alignment + 4).clamp(-100, 100);
+        let auto_paid = step_family_owed_autopay(&mut st);
+        if let Some(paid) = auto_paid {
+            st.push_log(format!(
+                "[FAMILY] Sent {} clean to {}'s family right away (+5 morale)",
+                fmt_money(paid),
+                choice.soldier_name
+            ));
+            format!(
+                "Sent {} clean to {}'s family (+5 morale). The crew respects that.",
+                fmt_money(paid),
+                choice.soldier_name
+            )
+        } else {
+            st.push_log(format!(
+                "[FAMILY] Queued {} clean for {}'s family in Owed (auto-pays once Clean Vault has a safe cushion)",
+                fmt_money(choice.amount),
+                choice.soldier_name
+            ));
+            format!(
+                "Queued {} clean for {}'s family in Owed (+5 morale; auto-pays once Clean Vault has a safe cushion).",
+                fmt_money(choice.amount),
+                choice.soldier_name
+            )
+        }
+    } else {
+        st.morale = st.morale.saturating_sub(2).max(10);
+        st.alignment = (st.alignment - 3).clamp(-100, 100);
+        st.push_log(format!(
+            "[HEIST] Kept {}'s unpaid second half ({}) (-2 morale)",
+            choice.soldier_name,
+            fmt_money(choice.amount)
+        ));
+        format!(
+            "Kept {}'s unpaid second half ({}) (-2 morale).",
+            choice.soldier_name,
+            fmt_money(choice.amount)
+        )
+    };
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(g, &msg)
+}
+
+/// Emergency Instant Launder at a steep 22% fee (bypasses daily cap up to $50K clean so you can
+/// cover urgent weekly payroll or a clean lifestyle purchase right away).
+pub(crate) fn action_emergency_launder(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if st.dirty_cash == 0 {
+        drop(st);
+        return crate::cs_notify(g, "No Dirty Cash in the Vault for Emergency Wash.");
+    }
+    let out = {
+        let s = &mut *st;
+        launder_with_crew_settlement(
+            &mut s.dirty_cash,
+            &mut s.owed_crew_cuts,
+            EMERGENCY_LAUNDER_MAX_CLEAN,
+            EMERGENCY_LAUNDER_CUT_PCT,
+        )
+    };
+    if out.gross_dirty == 0 {
+        drop(st);
+        return Ok(());
+    }
+    st.safe = st.safe.saturating_add(out.boss_clean);
+    st.properties.total_laundered = st.properties.total_laundered.saturating_add(out.gross_dirty);
+    finalize_launder_ledger(&mut st, out.boss_clean, false);
+    let left_dirty = st.dirty_cash;
+    st.push_log(format!(
+        "[EMERGENCY WASH] {} dirty -> {} Clean Vault ({}% fee {}, {} dirty left)",
+        fmt_money(out.gross_dirty),
+        fmt_money(out.boss_clean),
+        EMERGENCY_LAUNDER_CUT_PCT,
+        fmt_money(out.fee),
+        fmt_money(left_dirty)
+    ));
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(
+        g,
+        &format!(
+            "Emergency Wash ({}% fee): {} -> {} Clean Vault ({} dirty left).",
+            EMERGENCY_LAUNDER_CUT_PCT,
+            fmt_money(out.gross_dirty),
+            fmt_money(out.boss_clean),
+            fmt_money(left_dirty)
+        ),
+    )
+}
+
+/// Computes the combined weekly clean payroll `(total_clean, soldiers_n, managers_n, specialists_n)`.
+/// Kept deliberately small early so payroll never exceeds ~1/3–1/2 of daily launder capacity!
+pub(crate) fn weekly_payroll_amount(st: &ModState) -> (u64, usize, usize, usize) {
+    let s_n = st.soldiers.len();
+    let m_n = st.managers.len();
+    let sp = &st.specialists;
+    let sp_n = (sp.hacker_hired as usize)
+        + (sp.soviet_hired as usize)
+        + (sp.dirty_cop_hired as usize)
+        + (sp.accountant_hired as usize)
+        + (sp.lawyer_hired as usize);
+    let total = (s_n as u64) * WEEKLY_SOLDIER_SALARY
+        + (m_n as u64) * WEEKLY_MANAGER_SALARY
+        + (sp_n as u64) * WEEKLY_SPECIALIST_SALARY;
+    (total, s_n, m_n, sp_n)
+}
+
+/// Advances `last_payroll_min` across sleep/time-skip jumps so sleeping never unfairly punishes payroll!
+pub(crate) fn absorb_clock_skip_for_payroll(st: &mut ModState, skipped_min: u64) {
+    if st.last_payroll_min > 0 {
+        st.last_payroll_min = st.last_payroll_min.saturating_add(skipped_min);
+    }
+    if st.owed_crew_since_min > 0 {
+        st.owed_crew_since_min = st.owed_crew_since_min.saturating_add(skipped_min);
+    }
+}
+
+/// Pure result of a weekly payroll tick.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WeeklyPayrollEvent {
+    Paid { total: u64, soldiers: usize, managers: usize, specialists: usize },
+    MissedWarning { total: u64, weeks: u32 },
+    MissedLoyaltyDrop { total: u64, weeks: u32, morale_drop: u8 },
+    MissedLeft { total: u64, weeks: u32, who: String },
+}
+
+/// Pure weekly combined payroll tick (sleep/skip safe: advances at most 1 week per step, never stacks
+/// multiple missed weeks from a single clock jump!).
+pub(crate) fn step_weekly_payroll(st: &mut ModState, now_min: u64) -> Option<WeeklyPayrollEvent> {
+    let (total, s_n, m_n, sp_n) = weekly_payroll_amount(st);
+    if total == 0 {
+        st.last_payroll_min = now_min;
+        st.missed_payroll_weeks = 0;
+        return None;
+    }
+    if st.last_payroll_min == 0 {
+        st.last_payroll_min = now_min;
+        return None;
+    }
+    if now_min.saturating_sub(st.last_payroll_min) < WEEKLY_PAYROLL_MIN {
+        return None;
+    }
+    // Sleep / big time-skip guard: snap `last_payroll_min = now_min` so a single skip only counts 1 week!
+    st.last_payroll_min = now_min;
+
+    if st.safe >= total {
+        st.safe = st.safe.saturating_sub(total);
+        st.missed_payroll_weeks = 0;
+        return Some(WeeklyPayrollEvent::Paid {
+            total,
+            soldiers: s_n,
+            managers: m_n,
+            specialists: sp_n,
+        });
+    }
+
+    // Missed weekly payroll -> escalating consequences: Warning (wk 1) -> Loyalty/Morale drop (wk 2) -> Leave to Skilled Associates (wk 3+).
+    st.missed_payroll_weeks = st.missed_payroll_weeks.saturating_add(1);
+    let weeks = st.missed_payroll_weeks;
+    if weeks == 1 {
+        return Some(WeeklyPayrollEvent::MissedWarning { total, weeks });
+    }
+    if weeks == 2 {
+        let before = st.morale;
+        st.morale = st.morale.saturating_sub(8).max(10);
+        return Some(WeeklyPayrollEvent::MissedLoyaltyDrop {
+            total,
+            weeks,
+            morale_drop: before.saturating_sub(st.morale),
+        });
+    }
+
+    // Week 3+: an idle soldier or manager leaves AND is saved in `skilled_associates` so they can be rehired!
+    let before = st.morale;
+    st.morale = st.morale.saturating_sub(6).max(10);
+    let _ = before;
+    if let Some(pos) = st
+        .soldiers
+        .iter()
+        .position(|s| matches!(s.status, crate::SoldierStatus::Available))
+    {
+        let s = st.soldiers.remove(pos);
+        let who = format!("Soldier {}", s.codename);
+        if st.skilled_associates.len() < MAX_SKILLED_ASSOCIATES {
+            st.skilled_associates.push(FormerAssociate {
+                codename: s.codename,
+                is_manager: false,
+                elite: s.elite,
+                combat: s.combat,
+                stealth: s.stealth,
+                driving: s.driving,
+                cut_pct: s.cut_pct,
+                model_hash: s.model_hash,
+                missions_done: s.missions_done,
+                elite_ops: s.elite_ops,
+                rehire_cost: if s.elite { 5_000 } else { 2_500 },
+            });
+        }
+        return Some(WeeklyPayrollEvent::MissedLeft { total, weeks, who });
+    }
+    if let Some(pos) = st
+        .managers
+        .iter()
+        .position(|m| m.order == crate::ManagerOrder::Idle)
+    {
+        let m = st.managers.remove(pos);
+        let who = format!("Manager {}", m.codename);
+        if st.skilled_associates.len() < MAX_SKILLED_ASSOCIATES {
+            st.skilled_associates.push(FormerAssociate {
+                codename: m.codename,
+                is_manager: true,
+                elite: true,
+                combat: 7,
+                stealth: 7,
+                driving: 7,
+                cut_pct: m.cut_pct,
+                model_hash: 0,
+                missions_done: m.ops_managed,
+                elite_ops: 0,
+                rehire_cost: 6_000,
+            });
+        }
+        return Some(WeeklyPayrollEvent::MissedLeft { total, weeks, who });
+    }
+    Some(WeeklyPayrollEvent::MissedLoyaltyDrop { total, weeks, morale_drop: 6 })
+}
+
+/// Rehires a former soldier or manager from `st.skilled_associates` (paid from Clean/Dirty/Wallet).
+pub(crate) fn action_rehire_associate(g: &Game<'_>, state: &RefCell<ModState>, idx: usize) -> Result<()> {
+    let mut st = state.borrow_mut();
+    let Some(assoc) = st.skilled_associates.get(idx).cloned() else {
+        return Ok(());
+    };
+    if let Err(msg) = empire::spend(g, &mut st, assoc.rehire_cost) {
+        drop(st);
+        return crate::cs_notify(g, &format!("Cannot rehire {}: {msg}", assoc.codename));
+    }
+    let assoc = st.skilled_associates.remove(idx);
+    let id = st.next_id;
+    st.next_id = st.next_id.saturating_add(1);
+    let label = if assoc.is_manager {
+        st.managers.push(crate::OperationsManager {
+            id,
+            codename: assoc.codename.clone(),
+            cut_pct: assoc.cut_pct,
+            order: crate::ManagerOrder::Idle,
+            ready_at_min: 0,
+            ops_managed: assoc.missions_done,
+            squad: None,
+        });
+        format!("Manager {}", assoc.codename)
+    } else {
+        st.soldiers.push(crate::Soldier {
+            id,
+            codename: assoc.codename.clone(),
+            elite: assoc.elite,
+            combat: assoc.combat,
+            stealth: assoc.stealth,
+            driving: assoc.driving,
+            cut_pct: assoc.cut_pct,
+            model_hash: assoc.model_hash,
+            look: Vec::new(),
+            missions_done: assoc.missions_done,
+            status: crate::SoldierStatus::Available,
+            elite_ops: assoc.elite_ops,
+            pending_heist_cut: 0,
+        });
+        format!("Soldier {}", assoc.codename)
+    };
+    st.push_log(format!("[REHIRE] {label} rejoined the Syndicate ({})", fmt_money(assoc.rehire_cost as u64)));
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(g, &format!("{label} is back on the roster ({}).", fmt_money(assoc.rehire_cost as u64)))
+}
+
+/// Records `boss_clean` against today's `$10,000` early manual/manager vault allowance, updates
+/// `laundered_today_total`, and resets unpaid crew timers if `st.owed_crew_cuts` just reached `0`.
 pub(crate) fn finalize_launder_ledger(st: &mut ModState, boss_clean: u64, count_toward_vault_cap: bool) {
+    record_laundered_today(st, boss_clean);
     if count_toward_vault_cap {
         let day = st.clock.minutes / GAME_DAY_MIN;
         if st.vault_launder_day != day {
@@ -1165,6 +1626,12 @@ pub(crate) fn step_lawyer_auto_bail_pure(st: &mut ModState) -> Vec<(String, u32)
         st.dirty_cash = st.dirty_cash.saturating_sub(from_dirty);
         st.safe = st.safe.saturating_sub(from_safe);
         s.status = crate::SoldierStatus::Available;
+        // v0.6.8: If this soldier was jailed on a Big Heist, pay their held second half in Dirty Cash now!
+        if s.pending_heist_cut > 0 {
+            let pay = st.dirty_cash.min(s.pending_heist_cut);
+            st.dirty_cash = st.dirty_cash.saturating_sub(pay);
+            s.pending_heist_cut = 0;
+        }
         freed.push((s.codename.clone(), cost));
     }
     freed
@@ -1272,7 +1739,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
 
-    // 0. v0.6.7: The Accountant (Elena Vance) scheduled 3h auto-laundering (net-cut crew settlement -> Clean Vault) & 12h passive Front income.
+    // 0. v0.6.8: The Accountant (Elena Vance) scheduled 3h auto-laundering -> logs cleanly to digest (zero spam!).
     if st.specialists.accountant_hired {
         let (out, cut_pct, passive) = step_accountant_schedule(st, st.clock.minutes);
         if out.gross_dirty > 0 {
@@ -1288,21 +1755,63 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 fmt_money(st.dirty_cash)
             ));
             save_store(g, st);
-            crate::cs_notify_or_defer(
-                g,
-                st,
-                format!(
-                    "Elena Vance auto-laundered {} -> {} Clean Vault{crew_note} ({cut_pct}% cut, {} dirty left).",
-                    fmt_money(out.gross_dirty),
-                    fmt_money(out.boss_clean),
-                    fmt_money(st.dirty_cash)
-                ),
-            );
         }
         if passive > 0 {
             st.push_log(format!("[ACCOUNTANT] Elena's Front shells netted +{} clean to Vault", fmt_money(passive)));
             save_store(g, st);
         }
+    }
+
+    // 0a-family. v0.6.8: Auto-pay fallen heist crew family payouts once Clean Vault has a safe cushion!
+    if let Some(paid) = step_family_owed_autopay(st) {
+        st.push_log(format!(
+            "[FAMILY] Auto-paid {} clean to fallen crew's family (Clean Vault {} remaining)",
+            fmt_money(paid),
+            fmt_money(st.safe)
+        ));
+        save_store(g, st);
+        crate::cs_notify_or_defer(
+            g,
+            st,
+            format!("Auto-paid {} clean to fallen crew's family (Clean Vault: {}).", fmt_money(paid), fmt_money(st.safe)),
+        );
+    }
+
+    // 0a-weekly. v0.6.8: Combined Weekly Payroll (single digest line; escalating missed-pay consequences).
+    if let Some(ev) = step_weekly_payroll(st, st.clock.minutes) {
+        match ev {
+            WeeklyPayrollEvent::Paid { total, soldiers, managers, specialists } => {
+                st.push_log(format!(
+                    "[PAYROLL] Weekly combined payroll paid: {} clean ({soldiers} crew, {managers} mgrs, {specialists} specialists)",
+                    fmt_money(total)
+                ));
+            }
+            WeeklyPayrollEvent::MissedWarning { total, weeks } => {
+                let msg = format!(
+                    "Weekly payroll missed ({} clean, wk {weeks}) — launder cash or use Emergency Wash (22%) before next week.",
+                    fmt_money(total)
+                );
+                st.push_log(format!("[PAYROLL] {msg}"));
+                crate::cs_notify_or_defer(g, st, msg);
+            }
+            WeeklyPayrollEvent::MissedLoyaltyDrop { total, weeks, morale_drop } => {
+                let msg = format!(
+                    "Weekly payroll missed {weeks} weeks ({} clean, morale -{morale_drop}) — pay soon or crew will leave!",
+                    fmt_money(total)
+                );
+                st.push_log(format!("[PAYROLL] {msg}"));
+                crate::cs_notify_or_defer(g, st, msg);
+            }
+            WeeklyPayrollEvent::MissedLeft { total, weeks, who } => {
+                let msg = format!(
+                    "{who} left over {weeks} missed payrolls ({} clean) — saved in Skilled Associates to rehire later!",
+                    fmt_money(total)
+                );
+                st.push_log(format!("[PAYROLL] {msg}"));
+                crate::cs_notify_or_defer(g, st, msg);
+            }
+        }
+        save_store(g, st);
     }
 
     // 0a. v0.6.7: Daily watchdog for unpaid crew cuts (morale drop after 3 days, walkouts after 5+ days).
@@ -1669,17 +2178,17 @@ mod tests {
         assert_eq!(o.gross_dirty, o.fee + o.paid_crew + o.boss_clean);
         assert!(o.gross_dirty > 12_000 && dirty < 13_000);
 
-        // Accountant capacity: $75K/day base -> $120K/day at Fronts Lv 3.
-        assert_eq!(accountant_daily_boss_cap(0), 75_000);
+        // Accountant capacity: $96K/day base -> $120K/day at Fronts Lv 3 ($12K–$15K/3h).
+        assert_eq!(accountant_daily_boss_cap(0), 96_000);
         assert_eq!(accountant_daily_boss_cap(3), 120_000);
-        assert_eq!(accountant_3h_boss_cap(0), 9_375);
+        assert_eq!(accountant_3h_boss_cap(0), 12_000);
         assert_eq!(accountant_3h_boss_cap(3), 15_000);
 
         let mut st = ModState::default();
         st.dirty_cash = 100_000;
         st.owed_crew_cuts = 3_000;
         st.owed_crew_since_min = 100;
-        st.upgrades.fronts = 2; // $105K/day -> $13,125/3h boss net cap, passive $65K
+        st.upgrades.fronts = 2; // $112K/day -> $14,000/3h boss net cap, passive $65K
         st.specialists.accountant_hired = true;
         st.specialists.last_launder_min = 100;
         st.specialists.last_passive_min = 100;
@@ -1689,21 +2198,89 @@ mod tests {
         assert_eq!(o0.gross_dirty, 0);
         assert_eq!(p0, 0);
 
-        // At +180 min: auto-launders settling $3,000 crew cuts + $13,125 boss clean to st.safe!
+        // At +180 min: auto-launders settling $3,000 crew cuts + $14,000 boss clean to st.safe!
         let (o1, cut1, p1) = step_accountant_schedule(&mut st, 280);
         assert_eq!(cut1, 10);
         assert_eq!(o1.paid_crew, 3_000);
-        assert_eq!(o1.boss_clean, 13_125);
+        assert_eq!(o1.boss_clean, 14_000);
         assert_eq!(st.owed_crew_cuts, 0);
         assert_eq!(st.owed_crew_since_min, 0);
-        assert_eq!(st.safe, 13_125);
+        assert_eq!(st.safe, 14_000);
         assert_eq!(p1, 0);
 
         // At +720 min: also triggers passive Front shell income ($65K -> st.safe)!
         let (o2, _, p2) = step_accountant_schedule(&mut st, 820);
         assert!(o2.boss_clean > 0);
         assert_eq!(p2, 65_000);
-        assert_eq!(st.safe, 13_125 + o2.boss_clean + 65_000);
+        assert_eq!(st.safe, 14_000 + o2.boss_clean + 65_000);
+    }
+
+    #[test]
+    fn weekly_payroll_escalation_skilled_associates_sleep_safety_and_family_cushion() {
+        let mut st = ModState::default();
+        st.morale = 60;
+        st.safe = 0;
+        st.last_payroll_min = 1_000;
+        st.soldiers.push(crate::Soldier {
+            id: 1,
+            codename: String::from("Nova-01"),
+            elite: true,
+            combat: 8,
+            stealth: 7,
+            driving: 6,
+            cut_pct: 12,
+            model_hash: 0xAA,
+            look: Vec::new(),
+            missions_done: 4,
+            status: crate::SoldierStatus::Available,
+            elite_ops: crate::heist::ELITE_OP_BANK,
+            pending_heist_cut: 0,
+        });
+        let (total, s_n, m_n, sp_n) = weekly_payroll_amount(&st);
+        assert_eq!((total, s_n, m_n, sp_n), (150, 1, 0, 0));
+
+        // Sleep safety: absorbing an 8h sleep pushes `last_payroll_min` forward!
+        absorb_clock_skip_for_payroll(&mut st, 480);
+        assert_eq!(st.last_payroll_min, 1_480);
+
+        // Week 1 missed -> warning ONLY (zero morale loss, soldier stays!).
+        let w1 = step_weekly_payroll(&mut st, 1_480 + WEEKLY_PAYROLL_MIN);
+        assert!(matches!(w1, Some(WeeklyPayrollEvent::MissedWarning { weeks: 1, .. })));
+        assert_eq!(st.morale, 60);
+        assert_eq!(st.soldiers.len(), 1);
+
+        // Week 2 missed -> loyalty/morale drop (-8), soldier still stays!
+        let w2 = step_weekly_payroll(&mut st, 1_480 + 2 * WEEKLY_PAYROLL_MIN);
+        assert!(matches!(w2, Some(WeeklyPayrollEvent::MissedLoyaltyDrop { weeks: 2, morale_drop: 8, .. })));
+        assert_eq!(st.morale, 52);
+        assert_eq!(st.soldiers.len(), 1);
+
+        // Week 3 missed -> soldier leaves AND is preserved in Skilled Associates for rehiring!
+        let w3 = step_weekly_payroll(&mut st, 1_480 + 3 * WEEKLY_PAYROLL_MIN);
+        assert!(matches!(w3, Some(WeeklyPayrollEvent::MissedLeft { weeks: 3, .. })));
+        assert!(st.soldiers.is_empty());
+        assert_eq!(st.skilled_associates.len(), 1);
+        assert_eq!(st.skilled_associates[0].codename, "Nova-01");
+        assert_eq!(st.skilled_associates[0].elite_ops, crate::heist::ELITE_OP_BANK);
+
+        // Family owed cushion auto-pay: $40K owed requires $40K + max($25K, $20K) = $65K Clean Vault!
+        st.family_owed = 40_000;
+        st.safe = 60_000;
+        assert_eq!(step_family_owed_autopay(&mut st), None, "must not leave boss below safety cushion");
+        st.safe = 65_000;
+        assert_eq!(step_family_owed_autopay(&mut st), Some(40_000));
+        assert_eq!(st.family_owed, 0);
+        assert_eq!(st.safe, 25_000);
+
+        // Payroll encode/decode roundtrip preserves skilled_associates & pending_fallen_choices!
+        st.pending_fallen_choices.push(FallenCutChoice { soldier_name: String::from("Kilo-9"), amount: 18_500 });
+        let enc = encode_payroll(&st);
+        let mut st2 = ModState::default();
+        decode_payroll(&enc, &mut st2);
+        assert_eq!(st2.skilled_associates.len(), 1);
+        assert_eq!(st2.skilled_associates[0].codename, "Nova-01");
+        assert_eq!(st2.pending_fallen_choices.len(), 1);
+        assert_eq!(st2.pending_fallen_choices[0].amount, 18_500);
     }
 
     #[test]
@@ -1725,6 +2302,7 @@ mod tests {
             missions_done: 1,
             status: crate::SoldierStatus::Available,
             elite_ops: 0,
+            pending_heist_cut: 0,
         });
 
         // Day 2: no warning yet.
@@ -1773,6 +2351,7 @@ mod tests {
             missions_done: 2,
             status: crate::SoldierStatus::Imprisoned { bail_cost: 8_000 },
             elite_ops: 0,
+            pending_heist_cut: 0,
         });
         st.soldiers.push(crate::Soldier {
             id: 2,
@@ -1787,6 +2366,7 @@ mod tests {
             missions_done: 5,
             status: crate::SoldierStatus::Imprisoned { bail_cost: 0 },
             elite_ops: crate::heist::ELITE_OP_YACHT,
+            pending_heist_cut: 0,
         });
         let freed = step_lawyer_auto_bail_pure(&mut st);
         assert_eq!(freed, alloc::vec![(String::from("Rico-01"), 4_000)]);

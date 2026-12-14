@@ -1380,6 +1380,9 @@ struct Soldier {
     /// v0.5.9: bitmask of High-Risk Op specialties trained (`heist::ELITE_OP_YACHT`, `ELITE_OP_JET`).
     /// Surviving specialty-trained Elites never need retraining for that heist type and mentor replacements!
     pub(crate) elite_ops: u8,
+    /// v0.6.8: held Big Heist second-half cut (Dirty Cash) for a soldier jailed on the job;
+    /// auto-paid as soon as they are released or bailed out.
+    pub(crate) pending_heist_cut: u64,
 }
 
 /// One worn item: `(hash, variant)` (`viper::appearance::Item`).
@@ -1920,7 +1923,7 @@ fn encode_soldiers(soldiers: &[Soldier]) -> String {
             SoldierStatus::Available | SoldierStatus::StreetBackup => (0u8, 0u64),
         };
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}|{:x}",
+            "{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}|{:x}|{}",
             s.id,
             sanitize_field(&s.codename),
             if s.elite { 1 } else { 0 },
@@ -1933,7 +1936,8 @@ fn encode_soldiers(soldiers: &[Soldier]) -> String {
             st_code,
             st_val,
             encode_look(&s.look),
-            s.elite_ops
+            s.elite_ops,
+            s.pending_heist_cut
         ));
     }
     out
@@ -1985,6 +1989,8 @@ fn decode_soldiers(raw: &str) -> Vec<Soldier> {
         let look = parts.get(11).map_or_else(Vec::new, |l| decode_look(l));
         // v0.5.9: specialty-trained High-Risk Op elite bitmask (0 for older saves).
         let elite_ops = parts.get(12).and_then(|v| u8::from_str_radix(v, 16).ok()).unwrap_or(0);
+        // v0.6.8: held Big Heist second-half cut for jailed soldiers (0 for older saves).
+        let pending_heist_cut = parts.get(13).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let status = match st_code {
             1 => SoldierStatus::Imprisoned {
                 bail_cost: st_val.min(u32::MAX as u64) as u32,
@@ -2005,6 +2011,7 @@ fn decode_soldiers(raw: &str) -> Vec<Soldier> {
             missions_done,
             status,
             elite_ops,
+            pending_heist_cut,
         });
     }
     out
@@ -2754,6 +2761,18 @@ struct ModState {
     pub(crate) properties: properties::PropertiesState,
     /// v0.6.6: runtime blips, guards, stamina buff & coexistence tracker for Empire Properties.
     pub(crate) properties_world: properties::PropertiesWorld,
+    /// v0.6.8: Weekly combined clean payroll timestamp & missed-weeks escalation counter.
+    pub(crate) last_payroll_min: u64,
+    pub(crate) missed_payroll_weeks: u32,
+    /// v0.6.8: Clean money owed to families of fallen Big Heist soldiers (auto-pays once Clean Vault has a safe cushion).
+    pub(crate) family_owed: u64,
+    /// v0.6.8: Total boss-net clean cash laundered today across Vault, Manager, Accountant & Fronts.
+    pub(crate) laundered_today_day: u64,
+    pub(crate) laundered_today_total: u64,
+    /// v0.6.8: Pending boss decisions for fallen Big Heist soldiers (Keep It vs Send to Family).
+    pub(crate) pending_fallen_choices: Vec<specialists::FallenCutChoice>,
+    /// v0.6.8: Former crew/managers who walked out over missed payroll — saved here so they can be rehired!
+    pub(crate) skilled_associates: Vec<specialists::FormerAssociate>,
 }
 
 impl Default for ModState {
@@ -2889,6 +2908,13 @@ impl Default for ModState {
             last_mod_spend_ms: 0,
             properties: properties::PropertiesState::default(),
             properties_world: properties::PropertiesWorld::default(),
+            last_payroll_min: 0,
+            missed_payroll_weeks: 0,
+            family_owed: 0,
+            laundered_today_day: 0,
+            laundered_today_total: 0,
+            pending_fallen_choices: Vec::new(),
+            skilled_associates: Vec::new(),
         }
     }
 }
@@ -3284,6 +3310,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(properties::STORE_PROPERTIES) {
         st.properties = properties::PropertiesState::decode(&s);
     }
+    if let Some(s) = store.get(specialists::STORE_PAYROLL) {
+        specialists::decode_payroll(&s, &mut st);
+    }
     // v0.6.2 / v0.6.4: auto-unlock earned heist specialists for veteran saves (zero spoilers!).
     specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
@@ -3354,6 +3383,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
         ),
     );
     let _ = store.set(properties::STORE_PROPERTIES, st.properties.encode());
+    let _ = store.set(specialists::STORE_PAYROLL, specialists::encode_payroll(st));
     let _ = store.save();
 }
 
@@ -3569,6 +3599,7 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
                 missions_done: 0,
                 status: SoldierStatus::Available,
                 elite_ops: 0,
+                pending_heist_cut: 0,
             };
             let mut line = format!(
                 "Recruited {} (CMB {} STL {} DRV {} | Cut {}%)",
@@ -4860,10 +4891,26 @@ fn action_pay_bail(g: &Game<'_>, state: &Rc<RefCell<ModState>>, sid: u32) -> Res
         return g.notify("Could not take the bail money from your wallet.");
     }
     st.soldiers[idx].status = SoldierStatus::Available;
-    st.push_log(format!("[BAIL] Bailed out {} for ${}", s.codename, bail_cost));
+    let held_cut = st.soldiers[idx].pending_heist_cut;
+    let mut held_note = String::new();
+    if held_cut > 0 {
+        let paid = st.dirty_cash.min(held_cut);
+        st.dirty_cash = st.dirty_cash.saturating_sub(paid);
+        st.soldiers[idx].pending_heist_cut = 0;
+        held_note = format!(" + paid held heist 2nd half ({} Dirty Cash)", fmt_money(paid));
+        st.push_log(format!(
+            "[HEIST 2ND HALF] Paid {} their held {} Dirty Cash upon bail release",
+            s.codename,
+            fmt_money(paid)
+        ));
+    }
+    st.push_log(format!("[BAIL] Bailed out {} for ${}{held_note}", s.codename, bail_cost));
     save_store(g, &st);
     drop(st);
-    let _ = g.subtitle(&format!("Paid ${} bail. {} is back on the street.", bail_cost, s.codename), 4000);
+    let _ = g.subtitle(
+        &format!("Paid ${} bail. {} is back on the street{held_note}.", bail_cost, s.codename),
+        4500,
+    );
     Ok(())
 }
 
@@ -4960,6 +5007,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
                     missions_done: 0,
                     status: SoldierStatus::Available,
                     elite_ops: 0,
+                    pending_heist_cut: 0,
                 });
                 added += 1;
             }
@@ -5751,13 +5799,15 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                             fmt_money(out.boss_clean),
                             specialists::MANAGER_LAUNDER_CUT_PCT
                         ));
-                        loud_lines.push(format!(
-                            "Manager {} laundered {} -> {} Clean Vault{crew_note} ({}% cut).",
-                            mgr.codename,
-                            fmt_money(out.gross_dirty),
-                            fmt_money(out.boss_clean),
-                            specialists::MANAGER_LAUNDER_CUT_PCT
-                        ));
+                        if everything {
+                            loud_lines.push(format!(
+                                "Manager {} laundered {} -> {} Clean Vault{crew_note} ({}% cut).",
+                                mgr.codename,
+                                fmt_money(out.gross_dirty),
+                                fmt_money(out.boss_clean),
+                                specialists::MANAGER_LAUNDER_CUT_PCT
+                            ));
+                        }
                         changed = true;
                     }
                 }
@@ -5801,6 +5851,7 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     missions_done: 0,
                     status: SoldierStatus::Available,
                     elite_ops: 0,
+                    pending_heist_cut: 0,
                 });
                 st.managers[idx].ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
                 st.managers[idx].ops_managed = st.managers[idx].ops_managed.saturating_add(1);
@@ -6750,11 +6801,29 @@ impl SyndicateMenu {
             SoldierStatus::Imprisoned { bail_cost } => format!("In jail (bail ${bail_cost})"),
         };
         let yes_no = |b: bool, yes: &str| String::from(if b { yes } else { "-" });
+        let heist_cut_note = if let Some(total_cut) = st
+            .heist
+            .active_op
+            .as_ref()
+            .and_then(|op| op.crew_cuts.iter().find(|(id, _)| *id == s.id).map(|(_, c)| *c))
+        {
+            let half = total_cut / 2;
+            format!(
+                " | Big Heist cut: {} ({} advance + {} on win)",
+                fmt_money(total_cut),
+                fmt_money(half),
+                fmt_money(total_cut.saturating_sub(half))
+            )
+        } else if s.pending_heist_cut > 0 {
+            format!(" | Held Heist 2nd half: {} (pays on release)", fmt_money(s.pending_heist_cut))
+        } else {
+            String::new()
+        };
         vec![
             Row::action(format!("{}{}", s.codename, if s.elite { " (Elite)" } else { "" }))
                 .detail(status)
                 .description(format!(
-                    "CMB {} | STL {} | DRV {} | Cut {}% | {} jobs done",
+                    "CMB {} | STL {} | DRV {} | Cut {}% | {} jobs done{heist_cut_note}",
                     s.combat, s.stealth, s.driving, s.cut_pct, s.missions_done
                 )),
             Row::action("\"Come to me\"")
@@ -6929,7 +6998,7 @@ impl SyndicateMenu {
         let b_det = if st.heist.active_op.as_ref().is_some_and(|a| a.op == heist::HighRiskOp::Bank) {
             String::from("In progress")
         } else if !b_open {
-            format!("{}/4 crew, {}/2 wins", st.soldiers.len(), st.successful_ops)
+            format!("{}/{} crew, {}/{} wins", st.soldiers.len(), heist::BANK_MIN_SOLDIERS, st.successful_ops, heist::BANK_MIN_WINS)
         } else if !st.heist.bank_accepted {
             String::from("Meet managers")
         } else {
@@ -6975,7 +7044,7 @@ impl SyndicateMenu {
         rows.push(
             Row::submenu("Op 2: Reserve Bank Heist")
                 .detail(b_det)
-                .description("Hit Leonida Reserve Bank downtown ($3.2M vault haul + high-level financial contact). Unlocks at 35 crew & 18 wins."),
+                .description("Hit Leonida Reserve Bank downtown ($2M Dirty Cash haul + unlocks The Accountant to launder it right away). Unlocks at 12 crew & 5 wins."),
         );
         rows.push(
             Row::submenu("Op 3: Military Jet Heist")
@@ -7403,6 +7472,8 @@ impl SyndicateMenu {
     fn build_vault_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         let rem_today = specialists::vault_daily_remaining_ro(&st);
+        let laundered_today = specialists::laundered_today_ro(&st);
+        let daily_limit = specialists::total_daily_launder_limit(&st);
         let cut = st.properties.effective_launder_cut_pct(st.specialists.accountant_hired);
         let front_3h = st.properties.effective_launder_batch(st.specialists.accountant_hired);
         let acct_blocked = st.specialists.accountant_unlocked || st.specialists.accountant_hired;
@@ -7411,23 +7482,36 @@ impl SyndicateMenu {
             .iter()
             .find(|m| m.order == ManagerOrder::Laundering)
             .map(|m| m.codename.clone());
-        let unpaid_days = if st.owed_crew_cuts > 0 && st.owed_crew_since_min > 0 {
-            st.clock.minutes.saturating_sub(st.owed_crew_since_min) / specialists::GAME_DAY_MIN
+        let (weekly_total, s_n, m_n, sp_n) = specialists::weekly_payroll_amount(&st);
+        let next_payroll_eta = if weekly_total == 0 {
+            String::from("None")
+        } else if st.missed_payroll_weeks > 0 {
+            format!("OVERDUE ({} wk!)", st.missed_payroll_weeks)
+        } else if st.last_payroll_min == 0 {
+            String::from("in 7d")
         } else {
-            0
+            let due_at = st.last_payroll_min.saturating_add(specialists::WEEKLY_PAYROLL_MIN);
+            if st.clock.minutes >= due_at {
+                String::from("Due now")
+            } else {
+                format!("in {}", remaining_label(due_at, st.clock.minutes))
+            }
         };
         let mut rows = vec![
             Row::action("Withdraw Clean Cash -> Wallet / BuckMe")
-                .detail(if st.safe > 0 { fmt_money(st.safe) } else { String::from("Empty") })
-                .description("ONLY clean laundered cash can enter your actual GTA VI wallet / BuckMe bank account. Dirty Cash can be spent on gang gear, fronts & heists, or laundered first."),
+                .detail(format!("Clean {} | Dirty {}", fmt_money(st.safe), fmt_money(st.dirty_cash)))
+                .description("Clean Vault feeds your GTA VI wallet, BuckMe bank, Safehouses, Vice Tower HQ & Weekly Payroll. Dirty Cash covers Garage, Armory, Heist Preps & Front Businesses."),
             Row::action("Manual Launder Dirty Cash")
-                .detail(format!("{}/day left ({cut}% cut)", fmt_money(rem_today)))
+                .detail(format!("Today {} / {}", fmt_money(laundered_today), fmt_money(daily_limit)))
                 .description(format!(
-                    "Dirty Vault: {}. Launders up to {}/day boss net clean into your Clean Vault (auto-settling {} owed crew cuts FIRST!).",
-                    fmt_money(st.dirty_cash),
-                    fmt_money(specialists::VAULT_DAILY_BOSS_CAP),
+                    "Vault daily cap left: {} ({cut}% cut). Fronts wash {}/3h. Settled {} owed crew cuts automatically first.",
+                    fmt_money(rem_today),
+                    fmt_money(front_3h),
                     fmt_money(st.owed_crew_cuts)
                 )),
+            Row::action(format!("Emergency Instant Launder ({}% fee)", specialists::EMERGENCY_LAUNDER_CUT_PCT))
+                .detail(format!("Up to {} clean", fmt_money(specialists::EMERGENCY_LAUNDER_MAX_CLEAN)))
+                .description("Bypasses the daily cap at a steep 22% fee so you can cover urgent weekly payroll or a Clean-only purchase right away."),
         ];
         if !acct_blocked {
             rows.push(
@@ -7447,25 +7531,52 @@ impl SyndicateMenu {
                     } else {
                         String::from("Hire Elena ($85K)")
                     })
-                    .description("The Accountant supersedes manager laundering: high daily auto-laundering volume + +50% bonus on every owned Front Business's 3-hour launder cycle!"),
+                    .description("The Accountant supersedes manager laundering: $96K-$120K/day auto-laundering + +50% bonus on every owned Front Business's 3-hour cycle!"),
             );
         }
+        let owed_detail = if st.family_owed == 0 && st.owed_crew_cuts == 0 {
+            String::from("Clear")
+        } else if st.family_owed > 0 {
+            let need = st.family_owed.saturating_add(specialists::family_owed_cushion(st.family_owed));
+            format!("Auto-pays at {} Clean", fmt_money(need))
+        } else {
+            format!("{} crew cuts on launder", fmt_money(st.owed_crew_cuts))
+        };
         rows.push(
-            Row::action(format!("Owed Crew Cuts: {}", fmt_money(st.owed_crew_cuts)))
-                .detail(if st.owed_crew_cuts == 0 {
-                    String::from("Settled")
-                } else if unpaid_days >= 3 {
-                    format!("OVERDUE ({unpaid_days}d!)")
-                } else {
-                    format!("Auto-paid on launder ({unpaid_days}d)")
-                })
-                .description("Accumulated soldier/manager cuts from completed jobs. Paid automatically FIRST when you launder cash! Leaving crew unpaid for 3+ days drops morale and risks walkouts after 5 days."),
+            Row::action(format!("Owed (Family Payouts): {}", fmt_money(st.family_owed)))
+                .detail(owed_detail)
+                .description(format!(
+                    "Fallen Big Heist family payouts auto-pay from Clean Vault once it holds a safe cushion (never leaves you broke at $0). Pending crew job cuts: {}.",
+                    fmt_money(st.owed_crew_cuts)
+                )),
         );
         rows.push(
-            Row::action(format!("Front Businesses: {}/3h", fmt_money(front_3h)))
-                .detail(format!("{}/12h clean", fmt_money(st.properties.total_passive_revenue_12h())))
-                .description("Owned Front Businesses & Vice Tower HQ auto-launder Dirty Cash every 3 in-game hours (boosted +50% by The Accountant!)."),
+            Row::action(format!("Next Weekly Payroll: {}", fmt_money(weekly_total)))
+                .detail(next_payroll_eta)
+                .description(format!(
+                    "One combined weekly Clean Vault bill ({s_n} crew @ $150, {m_n} mgrs @ $1,200, {sp_n} specialists @ $2,500). Sleep-safe! Missing: wk1 warn, wk2 morale drop, wk3+ leave to Skilled Associates."
+                )),
         );
+        for f in &st.pending_fallen_choices {
+            rows.push(
+                Row::action(format!("Send {} Clean to {}'s Family", fmt_money(f.amount), f.soldier_name))
+                    .detail("+5 Morale")
+                    .description("Queues their unpaid Big Heist 2nd half in Owed (auto-pays once Clean Vault has a safe cushion)."),
+            );
+            rows.push(
+                Row::action(format!("Keep {}'s 2nd Half ({})", f.soldier_name, fmt_money(f.amount)))
+                    .detail("-2 Morale")
+                    .description("Keep the fallen soldier's unpaid second half in the Syndicate treasury."),
+            );
+        }
+        for a in &st.skilled_associates {
+            let role = if a.is_manager { "Mgr" } else if a.elite { "Elite" } else { "Crew" };
+            rows.push(
+                Row::action(format!("Rehire {role} {}", a.codename))
+                    .detail(fmt_money(a.rehire_cost as u64))
+                    .description("Former associate who left over missed payroll — rehire them back onto your active roster with their full stats & experience!"),
+            );
+        }
         rows
     }
 
@@ -8137,7 +8248,8 @@ impl MenuHandler for SyndicateMenu {
             PAGE_VAULT => match row {
                 0 => action_collect_safe(g, &self.state)?,
                 1 => specialists::action_launder_dirty_cash(g, &self.state)?,
-                2 => {
+                2 => specialists::action_emergency_launder(g, &self.state)?,
+                3 => {
                     let acct = {
                         let st = self.state.borrow();
                         st.specialists.accountant_unlocked || st.specialists.accountant_hired
@@ -8148,7 +8260,19 @@ impl MenuHandler for SyndicateMenu {
                         action_assign_manager_launder(g, &self.state)?;
                     }
                 }
-                _ => {}
+                4 | 5 => {}
+                dyn_row => {
+                    let offset = dyn_row - 6;
+                    let fallen_rows = self.state.borrow().pending_fallen_choices.len() * 2;
+                    if offset < fallen_rows {
+                        let fidx = offset / 2;
+                        let send_family = offset % 2 == 0;
+                        specialists::action_decide_fallen_cut(g, &self.state, fidx, send_family)?;
+                    } else {
+                        let aidx = offset - fallen_rows;
+                        specialists::action_rehire_associate(g, &self.state, aidx)?;
+                    }
+                }
             },
             PAGE_BRIEFING => {
                 if row > 0 {
@@ -8355,6 +8479,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         missions_done: 1,
                         status: SoldierStatus::Imprisoned { bail_cost: 8_000 },
                         elite_ops: 0,
+                        pending_heist_cut: 0,
                     });
                     let before_funds = st.safe + st.dirty_cash;
                     let now = g.now_ms();
@@ -8418,6 +8543,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                             missions_done: 0,
                             status: SoldierStatus::Available,
                             elite_ops: 0,
+                            pending_heist_cut: 0,
                         });
                     }
                 }
@@ -8507,6 +8633,189 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     });
                     Ok(())
                 });
+                Ok(())
+            }
+            (Some("test_v068"), _, _) => {
+                // v0.6.8 live Mac headless verification of ALL 7 economy refinements:
+                // 1) Bank Heist mid-size unlock (12 crew & 5 wins, $2M Dirty Cash) + hire Accountant ($96K-$120K/day)
+                // 2) Laundering scale: Fronts $20K-$40K/day, Vice Tower HQ $48K/day (+50% with Accountant)
+                // 3) Clean-only Lifestyle: Safehouse & Vice Tower HQ refuse Dirty-only; Front accepts Dirty; Safehouse succeeds with Clean
+                // 4) Big Heist two-half cuts + prep-spent advance credit + jailed pending_heist_cut payout on bail
+                // 5) Fallen Big Heist soldier -> Send to Family -> family_owed waits on cushion, then auto-pays cleanly
+                // 6) Weekly combined payroll escalation (wk1 warn -> wk2 morale -> wk3 Skilled Associates -> rehire) + Emergency 22% wash + Sleep safety
+                // 7) STORE_PAYROLL save/load roundtrip
+                let bank_unlock_ok = heist::is_bank_unlocked(12, 5, false)
+                    && !heist::is_bank_unlocked(11, 5, false)
+                    && !heist::is_bank_unlocked(12, 4, false)
+                    && heist::BANK_REWARD_CASH == 2_000_000;
+                let acct_scale_ok = specialists::accountant_daily_boss_cap(0) == 96_000
+                    && specialists::accountant_daily_boss_cap(3) == 120_000;
+                let front_scale_ok = properties::CATALOG_PROPERTIES[6].kind.launder_per_3h() * 8 == 20_000
+                    && properties::CATALOG_PROPERTIES[5].kind.launder_per_3h() * 8 == 24_000
+                    && properties::CATALOG_PROPERTIES[9].kind.launder_per_3h() * 8 == 40_000
+                    && properties::CATALOG_PROPERTIES[4].kind.launder_per_3h() * 8 == 48_000;
+
+                // Step 1: Clean-Only Lifestyle vs Dirty Front Business
+                {
+                    let mut st = state.borrow_mut();
+                    st.safe = 0;
+                    st.dirty_cash = 500_000;
+                    st.owed_crew_cuts = 0;
+                    st.family_owed = 0;
+                    st.pending_fallen_choices.clear();
+                    st.skilled_associates.clear();
+                    st.properties = properties::PropertiesState::default();
+                    st.specialists = specialists::SpecialistsState::default();
+                    st.heist = heist::HeistState::default();
+                    st.clock.minutes = 10_080; // Day 7
+                    st.last_payroll_min = 10_080;
+                    st.missed_payroll_weeks = 0;
+                    st.morale = 70;
+                    st.soldiers.clear();
+                    st.managers.clear();
+                }
+                // Try buying Watson Bay Safehouse ($250K, CLEAN ONLY) with $0 Clean & $500K Dirty -> MUST fail and leave dirty untouched!
+                let _ = properties::action_buy_catalog_property(g, state, 0);
+                let safehouse_blocked_dirty = {
+                    let st = state.borrow();
+                    !st.properties.is_catalog_owned(0) && st.dirty_cash == 500_000
+                };
+                // Buy Southside Corner Diner Front (idx 6, $450K) with Dirty Cash -> MUST succeed!
+                let _ = properties::action_buy_catalog_property(g, state, 6);
+                let front_bought_dirty = state.borrow().properties.is_catalog_owned(6);
+                // Now fund Clean Vault $300K and buy Watson Bay Safehouse ($250K) -> MUST succeed!
+                state.borrow_mut().safe = 300_000;
+                let _ = properties::action_buy_catalog_property(g, state, 0);
+                let safehouse_bought_clean = {
+                    let st = state.borrow();
+                    st.properties.is_catalog_owned(0) && st.safe == 50_000
+                };
+
+                // Step 2: Big Heist two-half cuts + prep-spent credit + jailed pending_heist_cut on bail
+                let (heist_advance_ok, jailed_bail_paid_ok) = {
+                    let mut st = state.borrow_mut();
+                    st.heist.force_unlocked = true;
+                    st.heist.bank_accepted = true;
+                    st.heist.bank_vault_intel = true;
+                    st.heist.bank_elite_trained = true;
+                    st.heist.bank_getaway_ready = true;
+                    st.heist.prep_spent[heist::heist_op_slot(heist::HighRiskOp::Bank)] = 120_000;
+                    st.dirty_cash = 800_000;
+                    for i in 1..=12u32 {
+                        st.soldiers.push(Soldier {
+                            id: 500 + i,
+                            codename: format!("HeistSol-{i}"),
+                            elite: true,
+                            combat: 8,
+                            stealth: 8,
+                            driving: 8,
+                            cut_pct: 15,
+                            model_hash: 0x1,
+                            look: Vec::new(),
+                            missions_done: 3,
+                            status: SoldierStatus::Available,
+                            elite_ops: heist::ELITE_OP_BANK,
+                            pending_heist_cut: 0,
+                        });
+                    }
+                    let before_dirty = st.dirty_cash;
+                    drop(st);
+                    let _ = heist::launch_high_risk_op(g, state, heist::HighRiskOp::Bank);
+                    let st = state.borrow();
+                    let spent_upfront = before_dirty.saturating_sub(st.dirty_cash);
+                    let cuts_ok = st
+                        .heist
+                        .active_op
+                        .as_ref()
+                        .is_some_and(|a| a.crew_cuts.len() == heist::BANK_CREW_REQUIRED);
+                    // 30% of $2M = $600K total crew cut -> 1st half = $300K -> minus $120K prep_spent credit = $180K upfront!
+                    let adv_ok = cuts_ok && spent_upfront <= 185_000 && spent_upfront >= 175_000;
+                    drop(st);
+
+                    // Simulate jailed soldier with held 2nd half cut -> Lawyer auto-bail frees & pays held 2nd half!
+                    let mut st = state.borrow_mut();
+                    st.specialists.lawyer_hired = true;
+                    st.safe = st.safe.max(20_000);
+                    st.soldiers[0].status = SoldierStatus::Imprisoned { bail_cost: 4_000 };
+                    st.soldiers[0].pending_heist_cut = 37_500;
+                    let dirty_before_bail = st.dirty_cash;
+                    let freed = specialists::step_lawyer_auto_bail_pure(&mut st);
+                    let paid_ok = freed.len() == 1
+                        && st.soldiers[0].pending_heist_cut == 0
+                        && matches!(st.soldiers[0].status, SoldierStatus::Available)
+                        && dirty_before_bail.saturating_sub(st.dirty_cash) >= 37_500;
+                    (adv_ok, paid_ok)
+                };
+
+                // Step 3: Fallen Big Heist soldier -> Send to Family -> waits on cushion -> auto-pays
+                let (family_waited_ok, family_autopaid_ok) = {
+                    {
+                        let mut st = state.borrow_mut();
+                        st.safe = 40_000; // less than 30K + 25K cushion = 55K
+                        st.family_owed = 0;
+                        st.pending_fallen_choices.push(specialists::FallenCutChoice {
+                            soldier_name: String::from("Vega-09"),
+                            amount: 30_000,
+                        });
+                    }
+                    let _ = specialists::action_decide_fallen_cut(g, state, 0, true);
+                    let waited = {
+                        let st = state.borrow();
+                        st.family_owed == 30_000 && st.safe == 40_000
+                    };
+                    let mut st = state.borrow_mut();
+                    st.safe = 60_000; // >= 55K -> auto-pays 30K, leaves 30K safe cushion!
+                    let paid = specialists::step_family_owed_autopay(&mut st);
+                    let autopaid = paid == Some(30_000) && st.family_owed == 0 && st.safe == 30_000;
+                    (waited, autopaid)
+                };
+
+                // Step 4: Emergency 22% wash + Weekly Payroll escalation (wk1 -> wk2 -> wk3 -> rehire) + Sleep safety
+                let (emerg_ok, payroll_esc_ok, rehire_ok, sleep_safe_ok, save_ok) = {
+                    {
+                        let mut st = state.borrow_mut();
+                        st.safe = 0;
+                        st.dirty_cash = 100_000;
+                        st.owed_crew_cuts = 0;
+                    }
+                    let _ = specialists::action_emergency_launder(g, state);
+                    let e_ok = state.borrow().safe == 50_000;
+
+                    let mut st = state.borrow_mut();
+                    st.safe = 0; // force missed payroll
+                    st.last_payroll_min = 10_080;
+                    st.missed_payroll_weeks = 0;
+                    // Sleep absorbs 8h cleanly without triggering payroll
+                    specialists::absorb_clock_skip_for_payroll(&mut st, 8 * 60);
+                    let s_safe = st.last_payroll_min == 10_080 + 480;
+
+                    st.last_payroll_min = 10_080;
+                    // Week 1: warning only (even if clock jumps 3 weeks at once, never stacks!)
+                    let w1 = specialists::step_weekly_payroll(&mut st, 10_080 + 3 * specialists::WEEKLY_PAYROLL_MIN);
+                    // Week 2: morale drop
+                    let w2 = specialists::step_weekly_payroll(&mut st, 10_080 + 4 * specialists::WEEKLY_PAYROLL_MIN);
+                    // Week 3: associate leaves to skilled_associates
+                    let before_cnt = st.soldiers.len();
+                    let w3 = specialists::step_weekly_payroll(&mut st, 10_080 + 5 * specialists::WEEKLY_PAYROLL_MIN);
+                    let esc_ok = matches!(w1, Some(specialists::WeeklyPayrollEvent::MissedWarning { weeks: 1, .. }))
+                        && matches!(w2, Some(specialists::WeeklyPayrollEvent::MissedLoyaltyDrop { weeks: 2, .. }))
+                        && matches!(w3, Some(specialists::WeeklyPayrollEvent::MissedLeft { weeks: 3, .. }))
+                        && st.soldiers.len() + 1 == before_cnt
+                        && st.skilled_associates.len() == 1;
+                    st.dirty_cash = 50_000;
+                    drop(st);
+
+                    let _ = specialists::action_rehire_associate(g, state, 0);
+                    let st = state.borrow();
+                    let rh_ok = st.skilled_associates.is_empty() && st.soldiers.len() == before_cnt;
+                    save_store(g, &st);
+                    let sv_ok = g.store().get(specialists::STORE_PAYROLL).is_some();
+                    (e_ok, esc_ok, rh_ok, s_safe, sv_ok)
+                };
+
+                viper::log!(
+                    "crime-syndicate: test_v068 DONE bank={bank_unlock_ok} acct={acct_scale_ok} fronts={front_scale_ok} clean_only_blocked={safehouse_blocked_dirty} front_dirty={front_bought_dirty} safehouse_clean={safehouse_bought_clean} heist_adv={heist_advance_ok} jailed_bail={jailed_bail_paid_ok} fam_wait={family_waited_ok} fam_pay={family_autopaid_ok} emerg={emerg_ok} payroll_esc={payroll_esc_ok} rehire={rehire_ok} sleep_safe={sleep_safe_ok} save_ok={save_ok}"
+                );
                 Ok(())
             }
             (Some("test_v067"), _, _) => {
@@ -8910,6 +9219,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         missions_done: 1,
                         status: SoldierStatus::Available,
                         elite_ops: 0,
+                        pending_heist_cut: 0,
                     });
                 }
                 save_store(g, &st);
@@ -9051,6 +9361,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         missions_done: 2,
                         status: SoldierStatus::Available,
                         elite_ops: 0,
+                        pending_heist_cut: 0,
                     });
                 }
                 st.managers.clear();
@@ -9126,6 +9437,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         missions_done: 1,
                         status: SoldierStatus::Available,
                         elite_ops: 0,
+                        pending_heist_cut: 0,
                     });
                 }
                 specialists::on_yacht_heist_won(&mut st);
@@ -10479,6 +10791,7 @@ mod tests {
             missions_done: 0,
             status: SoldierStatus::Available,
             elite_ops: 0,
+            pending_heist_cut: 0,
         }
     }
 

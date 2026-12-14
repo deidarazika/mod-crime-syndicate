@@ -841,6 +841,7 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
                 missions_done: 0,
                 status: SoldierStatus::Available,
                 elite_ops: 0,
+                pending_heist_cut: 0,
             });
             st.push_log(format!("[RECRUIT {}] +Soldier {} (their cousin, {} via {})", f.asker, p.codename, fmt_money(f.cost as u64), paid_via));
             format!(
@@ -976,6 +977,7 @@ mod tests {
                 missions_done: 0,
                 status: SoldierStatus::Available,
                 elite_ops: 0,
+                pending_heist_cut: 0,
             });
         }
         for s in 0..100 {

@@ -423,6 +423,75 @@ pub(crate) fn spend(g: &Game<'_>, st: &mut ModState, amount: u32) -> core::resul
     Ok(())
 }
 
+/// v0.6.8: Pure planner for Clean-Only lifestyle purchases (Safehouses, Vice Tower HQ).
+/// Spends strictly from Clean Vault (`safe`) -> BuckMe Bank -> Wallet. NEVER touches `dirty_cash`!
+pub(crate) fn plan_clean_only_payment(cost: u64, safe: u64, buckme: u64, wallet: u64) -> Option<(u64, u64, u64)> {
+    let total = safe.saturating_add(buckme).saturating_add(wallet);
+    if total < cost {
+        return None;
+    }
+    let from_safe = safe.min(cost);
+    let rem1 = cost - from_safe;
+    let from_buckme = buckme.min(rem1);
+    let from_wallet = rem1 - from_buckme;
+    Some((from_safe, from_buckme, from_wallet))
+}
+
+/// v0.6.8: Lifestyle purchase spender (Safehouses & The Vice Tower HQ) — CLEAN MONEY ONLY!
+/// Never spends Dirty Cash; uses Clean Vault (`st.safe`) -> BuckMe Bank -> Wallet.
+pub(crate) fn spend_clean_only(g: &Game<'_>, st: &mut ModState, amount: u32) -> core::result::Result<(), String> {
+    let me = g.player().map_err(|_| String::from("Not in the world."))?;
+    let inv_opt = crate::bank::active_inventory();
+    let (cash, buckme, unified) = if let Some(ref inv) = inv_opt {
+        let uni = crate::bank::is_unified_currency(inv.inv);
+        let w = crate::bank::read_slot_balance(inv.inv, crate::bank::SLOT_WALLET_CASH).max(0) as u64;
+        let b = if uni { 0 } else { crate::bank::read_bank_balance(inv.inv).max(0) as u64 };
+        (w, b, uni)
+    } else {
+        (me.cash().unwrap_or(0) as u64, 0, false)
+    };
+    let Some((from_safe, from_buckme, from_wallet)) =
+        plan_clean_only_payment(amount as u64, st.safe, buckme, cash)
+    else {
+        let have = st.safe.saturating_add(buckme).saturating_add(cash);
+        return Err(format!(
+            "Lifestyle purchases require CLEAN money: need {} (Clean Vault {} + BuckMe {} + Wallet {} = {}). Launder Dirty Cash first!",
+            fmt_money(amount as u64),
+            fmt_money(st.safe),
+            fmt_money(buckme),
+            fmt_money(cash),
+            fmt_money(have)
+        ));
+    };
+    if from_buckme > 0 && !unified {
+        let Some(ref inv) = inv_opt else {
+            return Err(String::from("Could not access BuckMe bank for this clean purchase."));
+        };
+        let target = buckme.saturating_sub(from_buckme) as i64;
+        if crate::bank::set_bank_balance(inv.inv, target).is_err() {
+            return Err(String::from("Could not debit BuckMe bank for this clean purchase."));
+        }
+    }
+    if from_wallet > 0 {
+        st.last_mod_spend_ms = g.now_ms();
+        let ok = if let Some(ref inv) = inv_opt {
+            crate::bank::remove_currency_from_slot(inv.inv, crate::bank::SLOT_WALLET_CASH, from_wallet as i64).is_ok()
+        } else {
+            false
+        };
+        if !ok && me.remove_item(Item::CURRENCY_CASH, from_wallet as u32).is_err() {
+            if from_buckme > 0 && !unified {
+                if let Some(ref inv) = inv_opt {
+                    let _ = crate::bank::set_bank_balance(inv.inv, buckme as i64);
+                }
+            }
+            return Err(String::from("Could not take clean cash from your wallet."));
+        }
+    }
+    st.safe = st.safe.saturating_sub(from_safe);
+    Ok(())
+}
+
 /// v0.5.8: breakdown of a 3-tier request payment (`Wallet -> BuckMe Bank -> Gang Vault`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PaymentBreakdown {

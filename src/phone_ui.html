@@ -445,7 +445,7 @@ const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let crewInboxOpen = false;
 let state = {
-  version: "0.6.7",
+  version: "0.6.8",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -463,9 +463,21 @@ let state = {
   owedDays: 0,
   vaultRem: 10000,
   vaultRemLabel: "$10,000",
+  launderedToday: 0,
+  launderedTodayLabel: "$0",
+  launderLimit: 10000,
+  launderLimitLabel: "$10,000",
+  familyOwed: 0,
+  familyOwedLabel: "$0",
+  nextPayroll: 0,
+  nextPayrollLabel: "$0",
+  nextPayrollEta: "None",
+  missedWeeks: 0,
+  fallenChoices: [],
+  skilledAssoc: [],
   mgrLaunder: "",
   canMgrLaunder: false,
-  acctDaily: "$75,000",
+  acctDaily: "$96,000",
   morale: 60,
   moraleLabel: "Steady",
   fundOn: false,
@@ -693,28 +705,55 @@ function renderHQ() {
   const sp = s.specialists || {};
   const owedWarn = (s.owedCuts || 0) > 0 && (s.owedDays || 0) >= 3;
   const laundererLbl = sp.accountantHired
-    ? `Elena Vance (${esc(s.acctDaily || "$75K")}/d +50% Fronts)`
+    ? `Elena Vance (${esc(s.acctDaily || "$96K")}/d +50% Fronts)`
     : s.mgrLaunder
     ? `Manager ${esc(s.mgrLaunder)} ($10K/d \u2022 15%)`
     : `Manual Vault (${esc(s.vaultRemLabel || "$10,000")}/$10K left)`;
+  const payrollWarn = (s.missedWeeks || 0) > 0;
+  const fallenHtml = (s.fallenChoices || []).map((f, i) => `
+    <div class="op-card" style="margin:6px 0 0;padding:8px;border-color:rgba(255,107,129,0.5)">
+      <div class="btn-sub" style="color:#ff9aa8;margin-bottom:5px">Fallen on Big Heist: <b>${esc(f.n)}</b> (${esc(f.a)} unpaid 2nd half)</div>
+      <div class="grid2">
+        <button class="btn sm green" data-act="fallen_family" data-idx="${i}">Send to Family (+5)</button>
+        <button class="btn sm crimson" data-act="fallen_keep" data-idx="${i}">Keep It (-2)</button>
+      </div>
+    </div>
+  `).join("");
+  const rehireHtml = (s.skilledAssoc || []).length ? `
+    <div class="btn-sub" style="margin-top:7px;color:var(--cyan)">Skilled Associates (left over missed pay \u2014 rehire):</div>
+    ${(s.skilledAssoc || []).map((a, i) => `
+      <button class="btn sm cyan rowbtn" style="margin-top:4px" data-act="rehire_assoc" data-idx="${i}">
+        <div><div>Rehire ${esc(a.r)} ${esc(a.n)}</div><div class="btn-sub">Restores full stats &amp; experience</div></div>
+        <span class="btn-val gold">${esc(a.c)}</span>
+      </button>
+    `).join("")}
+  ` : "";
   const dirtyHtml = `
-    <div class="sec-title">Syndicate Vault <span class="sec-sub">${laundererLbl}</span></div>
-    <div class="card ${owedWarn ? "crimson" : "accent"}">
-      <div class="grid2" style="margin-bottom:6px">
-        <div class="op-card" style="margin:0;padding:8px">
-          <div><div class="btn-sub">DIRTY VAULT</div><div class="op-title" style="color:var(--gold)">${esc(s.dirtyCashLabel || "$0")}</div></div>
+    <div class="sec-title">Syndicate Money Panel <span class="sec-sub">${laundererLbl}</span></div>
+    <div class="card ${owedWarn || payrollWarn ? "crimson" : "accent"}">
+      <div class="grid2" style="margin-bottom:5px">
+        <div class="op-card" style="margin:0;padding:7px">
+          <div><div class="btn-sub">DIRTY</div><div class="op-title" style="color:var(--gold)">${esc(s.dirtyCashLabel || "$0")}</div></div>
         </div>
-        <div class="op-card" style="margin:0;padding:8px">
-          <div><div class="btn-sub">CLEAN VAULT</div><div class="op-title" style="color:var(--green)">${esc(s.safeLabel || "$0")}</div></div>
+        <div class="op-card" style="margin:0;padding:7px">
+          <div><div class="btn-sub">CLEAN</div><div class="op-title" style="color:var(--green)">${esc(s.safeLabel || "$0")}</div></div>
         </div>
       </div>
-      ${(s.owedCuts || 0) > 0 ? `<div class="btn-sub" style="margin-bottom:6px;color:${owedWarn ? "#ff6b81" : "var(--gold)"}">Owed Crew Cuts: <b>${esc(s.owedCutsLabel)}</b>${owedWarn ? ` (OVERDUE ${s.owedDays}d \u2014 launder now to stop morale loss &amp; walkouts!)` : " (auto-settled FIRST when laundering)"}</div>` : ""}
+      <div class="op-card" style="margin:0 0 6px;padding:7px">
+        <div class="btn-sub">Laundered today: <b style="color:var(--cyan)">${esc(s.launderedTodayLabel || "$0")}</b> / <b>${esc(s.launderLimitLabel || "$10,000")}</b></div>
+        <div class="btn-sub">Owed (family): <b style="color:${(s.familyOwed || 0) > 0 ? "var(--gold)" : "var(--green)"}">${esc(s.familyOwedLabel || "$0")}</b>${(s.owedCuts || 0) > 0 ? ` &bull; Crew cuts: <b>${esc(s.owedCutsLabel)}</b>` : ""}</div>
+        <div class="btn-sub">Next payroll: <b style="color:${payrollWarn ? "#ff6b81" : "#fff"}">${esc(s.nextPayrollLabel || "$0")}</b> (${esc(s.nextPayrollEta || "None")})</div>
+      </div>
       <button class="btn gold rowbtn" data-act="launder_dirty_cash">
-        <div><div>Manual Launder Dirty Cash</div><div class="btn-sub">${esc(s.vaultRemLabel || "$0")}/$10K left today &bull; ${s.launderCutPct || 15}% cut &rarr; Clean Vault</div></div>
+        <div><div>Manual Launder Dirty Cash</div><div class="btn-sub">${esc(s.vaultRemLabel || "$0")}/$10K vault cap left &bull; ${s.launderCutPct || 15}% cut &rarr; Clean</div></div>
         <span class="btn-val gold">WASH</span>
       </button>
+      <button class="btn sm crimson rowbtn" style="margin-top:5px" data-act="emergency_launder">
+        <div><div>Emergency Instant Launder (22% fee)</div><div class="btn-sub">Bypasses daily cap up to $50K clean for urgent payroll</div></div>
+        <span class="btn-val gold">22%</span>
+      </button>
       <button class="btn ${s.safe > 0 ? "green" : ""} rowbtn" style="margin-top:5px" data-act="collect_safe">
-        <div><div>Withdraw Clean Cash &rarr; Wallet / BuckMe</div><div class="btn-sub">${s.safe > 0 ? "Only clean laundered cash enters your personal wallet" : "Clean Vault empty \u2014 launder Dirty Cash first"}</div></div>
+        <div><div>Withdraw Clean Cash &rarr; Wallet / BuckMe</div><div class="btn-sub">${s.safe > 0 ? "Clean funds also buy Safehouses, Tower HQ &amp; Payroll" : "Clean Vault empty \u2014 launder Dirty Cash first"}</div></div>
         <span class="btn-val ${s.safe > 0 ? "green" : ""}">${s.safe > 0 ? esc(s.safeLabel) : "EMPTY"}</span>
       </button>
       ${s.canMgrLaunder ? `
@@ -723,6 +762,8 @@ function renderHQ() {
           <span class="btn-val cyan">${s.mgrLaunder ? "ACTIVE" : "ASSIGN"}</span>
         </button>
       ` : ""}
+      ${fallenHtml}
+      ${rehireHtml}
     </div>
   `;
   let nearPropHtml = "";
@@ -772,12 +813,12 @@ function renderHQ() {
       pr.tower ? "Vice Tower HQ" : ""
     ].filter(Boolean).join(" \u2022 ");
     const buyKinds = [
-      { idx: 0, lbl: "Safehouse", price: "$250K", sub: "Zero-Heat, Sleep, Armory, Wardrobe" },
-      { idx: 1, lbl: "Gas Station", price: "$600K", sub: "FREE Repair/Wash + $32K/3h launder" },
-      { idx: 2, lbl: "Restaurant", price: "$450K", sub: "FREE Meal/Morale + $24K/3h launder" },
-      { idx: 3, lbl: "Gym", price: "$750K", sub: "FREE Stamina + 15% faster + $40K/3h" },
-      { idx: 4, lbl: "Pawn Shop", price: "$950K", sub: "FREE Ammo + 15% off + $52K/3h launder" },
-      { idx: 5, lbl: "Nightclub", price: "$1.8M", sub: "VIP Lounge + $110K/3h launder" }
+      { idx: 0, lbl: "Safehouse (CLEAN ONLY)", price: "$250K", sub: "Zero-Heat, Sleep, Armory, Wardrobe" },
+      { idx: 1, lbl: "Gas Station", price: "$600K", sub: "FREE Repair/Wash + $24K/day ($3K/3h) launder" },
+      { idx: 2, lbl: "Restaurant", price: "$450K", sub: "FREE Meal/Morale + $20K/day ($2.5K/3h)" },
+      { idx: 3, lbl: "Gym", price: "$750K", sub: "FREE Stamina + 15% faster + $28K/day" },
+      { idx: 4, lbl: "Pawn Shop", price: "$950K", sub: "FREE Ammo + 15% off + $32K/day launder" },
+      { idx: 5, lbl: "Nightclub", price: "$1.8M", sub: "VIP Lounge + $40K/day ($5K/3h) launder" }
     ];
     propsHtml = `
       <div class="sec-title">Empire Properties &amp; Fronts <span class="sec-sub">${pr.owned || 0} owned</span></div>
@@ -1205,34 +1246,34 @@ function renderHeists() {
     `;
   }
 
-  // Op 1 (Early): Leonida Reserve Bank Heist (unlocks The Accountant!)
+  // Op 1: Leonida Reserve Bank Heist (unlocks The Accountant!)
   const bStatus = !h.bankUnlocked
-    ? `Locked (${state.crewCount}/4 crew, ${state.wins}/2 wins)`
+    ? `Locked (${state.crewCount}/12 crew, ${state.wins}/5 wins)`
     : !h.bankAccepted
     ? "Meet Managers first"
     : `Prep ${h.bankPreps}/3 \u2022 ${h.bankOdds}% odds${h.bankDone ? " \u2022 Cleared" : ""}`;
   const bankBlock = `
-    <div class="sec-title">Early Op: Reserve Bank Heist <span class="sec-sub">${esc(bStatus)}</span></div>
+    <div class="sec-title">Op 1: Reserve Bank Heist <span class="sec-sub">${esc(bStatus)}</span></div>
     <div class="card accent">
-      <div class="btn-sub">Starter vault job (4 crew, 2 wins). Reward: $350K Dirty Cash + unlocks The Accountant (high-volume laundering + +50% Fronts)!</div>
+      <div class="btn-sub">Mid-size vault job (12 crew, 5 wins). Reward: $2M Dirty Cash + unlocks The Accountant ($96K-$120K/day + +50% Fronts)!</div>
       <button class="btn gold rowbtn" data-act="meet_managers" data-idx="2">
         <div><div>Meet Managers (Bank SUV)</div><div class="btn-sub">Cruising Reserve Bank briefing</div></div>
         <span class="btn-val gold">${h.bankAccepted ? "Accepted" : "Call SUV"}</span>
       </button>
       <button class="btn sm rowbtn ${h.bankIntel ? "green" : ""}" data-act="bank_intel">
         <span>1. Vault Blueprints &amp; Thermal Drill</span>
-        <span class="btn-val ${h.bankIntel ? "green" : "gold"}">${esc(h.bankIntelTxt || "$35K (12h, +16%)")}</span>
+        <span class="btn-val ${h.bankIntel ? "green" : "gold"}">${esc(h.bankIntelTxt || "$60K (12h, +16%)")}</span>
       </button>
       <button class="btn sm rowbtn ${h.bankElite ? "green" : ""}" data-act="bank_elite">
-        <span>2. Train Vault Squad (4 Bank)</span>
-        <span class="btn-val ${h.bankElite ? "green" : "gold"}">${esc(h.bankEliteTxt || "$45K (1d, +18%)")}</span>
+        <span>2. Train Vault Squad (6 Bank)</span>
+        <span class="btn-val ${h.bankElite ? "green" : "gold"}">${esc(h.bankEliteTxt || "$75K (1d, +18%)")}</span>
       </button>
       <button class="btn sm rowbtn ${h.bankGetaway ? "green" : ""}" data-act="bank_getaway">
         <span>3. Armored Getaway &amp; Blackout</span>
-        <span class="btn-val ${h.bankGetaway ? "green" : "gold"}">${esc(h.bankGetawayTxt || "$30K (12h, +15%)")}</span>
+        <span class="btn-val ${h.bankGetaway ? "green" : "gold"}">${esc(h.bankGetawayTxt || "$50K (12h, +15%)")}</span>
       </button>
       <button class="btn primary center" data-act="bank_launch" style="padding:11px">
-        LAUNCH BANK HEIST (${h.bankOdds}% &bull; 4 CREW &bull; ~6H)
+        LAUNCH BANK HEIST (${h.bankOdds}% &bull; 8 CREW &bull; ~6H)
       </button>
     </div>
   `;

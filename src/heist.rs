@@ -27,9 +27,9 @@ use crate::{fmt_game_span, fmt_money, gang_model_hash, is_ped_living, mix64, sav
 pub(crate) const STORE_HEIST: &str = "syndicate.heist";
 pub(crate) const STORE_SUCCESSFUL_OPS: &str = "syndicate.successful_ops";
 
-/// Unlock thresholds (v0.6.7: Bank Heist unlocking The Accountant is now the FIRST early heist!).
-pub(crate) const BANK_MIN_SOLDIERS: usize = 4;
-pub(crate) const BANK_MIN_WINS: u32 = 2;
+/// Unlock thresholds (v0.6.8: Reserve Bank Heist unlocking The Accountant = 12 soldiers & 5 ops!).
+pub(crate) const BANK_MIN_SOLDIERS: usize = 12;
+pub(crate) const BANK_MIN_WINS: u32 = 5;
 pub(crate) const YACHT_MIN_SOLDIERS: usize = 25;
 pub(crate) const YACHT_MIN_WINS: u32 = 10;
 pub(crate) const JET_MIN_SOLDIERS: usize = 50;
@@ -38,16 +38,16 @@ pub(crate) const JET_MIN_WINS: u32 = 30;
 /// Crew commitments and durations (game minutes).
 pub(crate) const YACHT_CREW_REQUIRED: usize = 12;
 pub(crate) const YACHT_DURATION_MIN: u64 = 480; // 8 game hours
-pub(crate) const BANK_CREW_REQUIRED: usize = 4;
-pub(crate) const BANK_DURATION_MIN: u64 = 360; // 6 game hours
+pub(crate) const BANK_CREW_REQUIRED: usize = 8;
+pub(crate) const BANK_DURATION_MIN: u64 = 480; // 8 game hours
 pub(crate) const JET_CREW_REQUIRED: usize = 20;
 pub(crate) const JET_DURATION_MIN: u64 = 720; // 12 game hours
 pub(crate) const PRISON_CREW_REQUIRED: usize = 8;
 pub(crate) const PRISON_DURATION_MIN: u64 = 360; // 6 game hours
 
-/// v0.5.9 / v0.6.4 / v0.6.7: Persistent specialty-trained Elite team sizes (4 for early Bank Heist, 12 for Yacht/Jet).
+/// v0.5.9 / v0.6.4 / v0.6.8: Persistent specialty-trained Elite team sizes (6 for Reserve Bank, 12 for Yacht/Jet).
 pub(crate) const HEIST_ELITE_TEAM_SIZE: usize = 12;
-pub(crate) const BANK_ELITE_TEAM_SIZE: usize = 4;
+pub(crate) const BANK_ELITE_TEAM_SIZE: usize = 6;
 /// Soldier specialty bitmask flags (`Soldier::elite_ops`).
 pub(crate) const ELITE_OP_YACHT: u8 = 1 << 0;
 pub(crate) const ELITE_OP_JET: u8 = 1 << 1;
@@ -83,9 +83,9 @@ pub(crate) const COST_APPROACH_SEA_HELI: u32 = 220_000;
 pub(crate) const COST_YACHT_ELITE: u32 = 150_000;
 pub(crate) const COST_YACHT_BRIBE: u32 = 120_000;
 
-pub(crate) const COST_BANK_INTEL: u32 = 35_000;
-pub(crate) const COST_BANK_ELITE: u32 = 45_000;
-pub(crate) const COST_BANK_GETAWAY: u32 = 30_000;
+pub(crate) const COST_BANK_INTEL: u32 = 60_000;
+pub(crate) const COST_BANK_ELITE: u32 = 75_000;
+pub(crate) const COST_BANK_GETAWAY: u32 = 50_000;
 
 pub(crate) const COST_JET_INSIDE_MAN: u32 = 250_000;
 pub(crate) const COST_JET_ELITE: u32 = 300_000;
@@ -94,11 +94,11 @@ pub(crate) const COST_JET_RADAR_JAM: u32 = 350_000;
 pub(crate) const COST_PRISON_HELI_RIG: u32 = 100_000;
 pub(crate) const COST_PRISON_GUARD_INTEL: u32 = 85_000;
 
-/// Rewards on success (all routed to Dirty Cash in v0.6.7).
+/// Rewards on success (all routed to Dirty Cash).
 pub(crate) const YACHT_REWARD_CASH: u32 = 1_250_000;
 pub(crate) const YACHT_REWARD_REP: u32 = 500;
-pub(crate) const BANK_REWARD_CASH: u32 = 350_000;
-pub(crate) const BANK_REWARD_REP: u32 = 250;
+pub(crate) const BANK_REWARD_CASH: u32 = 2_000_000;
+pub(crate) const BANK_REWARD_REP: u32 = 400;
 pub(crate) const JET_REWARD_CASH: u32 = 2_500_000;
 pub(crate) const JET_REWARD_REP: u32 = 1_000;
 pub(crate) const PRISON_REWARD_CASH: u32 = 450_000;
@@ -581,6 +581,56 @@ pub(crate) struct ActiveHighRiskOp {
     pub(crate) soldier_ids: Vec<u32>,
     pub(crate) started_min: u64,
     pub(crate) complete_at_min: u64,
+    /// v0.6.8: Fixed total heist cut `(soldier_id, total_cut)` assigned when picking the squad.
+    /// Half paid upfront (minus prep credit) in Dirty Cash; second half paid in Dirty Cash on win!
+    pub(crate) crew_cuts: Vec<(u32, u64)>,
+}
+
+/// v0.6.8: Base cash reward for a High-Profile Heist (used to fix two-half crew cuts at launch).
+pub(crate) const fn heist_base_reward(op: HighRiskOp) -> u64 {
+    match op {
+        HighRiskOp::Yacht => YACHT_REWARD_CASH as u64,
+        HighRiskOp::Bank => BANK_REWARD_CASH as u64,
+        HighRiskOp::MilitaryJet => JET_REWARD_CASH as u64,
+        HighRiskOp::PrisonBreak => PRISON_REWARD_CASH as u64,
+    }
+}
+
+pub(crate) const fn heist_op_slot(op: HighRiskOp) -> usize {
+    match op {
+        HighRiskOp::Yacht => 0,
+        HighRiskOp::MilitaryJet => 1,
+        HighRiskOp::Bank => 2,
+        HighRiskOp::PrisonBreak => 3,
+    }
+}
+
+/// v0.6.8: Fixes each selected squad member's total Big Heist cut proportionally by their `cut_pct`
+/// out of a 30% crew pool (rounded to $100) so the player sees exact cuts on launch & soldier pages!
+pub(crate) fn compute_heist_crew_cuts(op: HighRiskOp, squad: &[(u32, u8)]) -> Vec<(u32, u64)> {
+    if squad.is_empty() {
+        return Vec::new();
+    }
+    let crew_pool = (heist_base_reward(op) * 30) / 100;
+    let weight_sum: u64 = squad.iter().map(|&(_, c)| (c as u64).max(5)).sum();
+    squad
+        .iter()
+        .map(|&(id, c)| {
+            let raw = (crew_pool * (c as u64).max(5)) / weight_sum.max(1);
+            let rounded = ((raw + 50) / 100) * 100;
+            (id, rounded.max(1_000))
+        })
+        .collect()
+}
+
+/// v0.6.8: Computes the Big Heist launch advance `(total_first_half, prep_credited, advance_due)`.
+/// Money already spent on prep (bribes, training, equipment) counts toward the upfront first half
+/// up to `total_first_half`, so the boss NEVER pays twice!
+pub(crate) fn compute_heist_launch_advance(cuts: &[(u32, u64)], prep_spent: u64) -> (u64, u64, u64) {
+    let first_half: u64 = cuts.iter().map(|&(_, c)| c / 2).sum();
+    let prep_credit = prep_spent.min(first_half);
+    let advance_due = first_half.saturating_sub(prep_credit);
+    (first_half, prep_credit, advance_due)
 }
 
 /// Persisted High-Risk Ops state (saved under `syndicate.heist`).
@@ -627,6 +677,9 @@ pub(crate) struct HeistState {
     pub(crate) prison_break_done: bool,
     pub(crate) prison_break_captive_id: Option<u32>,
     pub(crate) prison_break_captive_name: String,
+    /// v0.6.8: Money spent on prep per High-Profile Heist (`[Yacht, Jet, Bank, PrisonBreak]`),
+    /// credited toward the squad's upfront first-half advance on launch!
+    pub(crate) prep_spent: [u64; 4],
 }
 
 impl HeistState {
@@ -687,7 +740,17 @@ impl HeistState {
         if self.prison_break_done { flags |= 1 << 24; }
         let act = match &self.active_op {
             Some(a) => {
-                let ids: Vec<String> = a.soldier_ids.iter().map(|id| format!("{id}")).collect();
+                let ids: Vec<String> = a
+                    .soldier_ids
+                    .iter()
+                    .map(|id| {
+                        if let Some(&(_, cut)) = a.crew_cuts.iter().find(|&&(cid, _)| cid == *id) {
+                            format!("{id}={cut}")
+                        } else {
+                            format!("{id}")
+                        }
+                    })
+                    .collect();
                 format!("{}:{}:{}:{}", a.op.to_u8(), a.started_min, a.complete_at_min, ids.join(","))
             }
             None => String::new(),
@@ -711,18 +774,22 @@ impl HeistState {
             })
             .collect();
         format!(
-            "{flags}|{}|{act}|{}|{ax},{ay},{},{},{},{}|{cap_id}:{cap_name}",
+            "{flags}|{}|{act}|{}|{ax},{ay},{},{},{},{}|{cap_id}:{cap_name}|{},{},{},{}",
             self.yacht_approach.to_u8(),
             preps.join(";"),
             self.armory_big1,
             self.armory_big2,
             self.armory_small,
             self.yacht_radio_station,
+            self.prep_spent[0],
+            self.prep_spent[1],
+            self.prep_spent[2],
+            self.prep_spent[3],
         )
     }
 
     pub(crate) fn decode(s: &str) -> Self {
-        let mut parts = s.splitn(6, '|');
+        let mut parts = s.splitn(7, '|');
         let flags = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
         let approach = parts.next().and_then(|v| v.parse::<u8>().ok()).map(YachtApproach::from_u8).unwrap_or_default();
         let active_op = parts.next().and_then(|raw| {
@@ -733,12 +800,18 @@ impl HeistState {
             let op = HighRiskOp::from_u8(p.next()?.parse().ok()?);
             let started_min = p.next()?.parse().ok()?;
             let complete_at_min = p.next()?.parse().ok()?;
-            let soldier_ids: Vec<u32> = p
-                .next()
-                .unwrap_or("")
-                .split(',')
-                .filter_map(|x| x.parse::<u32>().ok())
-                .collect();
+            let mut soldier_ids: Vec<u32> = Vec::new();
+            let mut crew_cuts: Vec<(u32, u64)> = Vec::new();
+            for tok in p.next().unwrap_or("").split(',').filter(|t| !t.is_empty()) {
+                if let Some((is, cs)) = tok.split_once('=') {
+                    if let (Ok(id), Ok(cut)) = (is.parse::<u32>(), cs.parse::<u64>()) {
+                        soldier_ids.push(id);
+                        crew_cuts.push((id, cut));
+                    }
+                } else if let Ok(id) = tok.parse::<u32>() {
+                    soldier_ids.push(id);
+                }
+            }
             if soldier_ids.is_empty() {
                 return None;
             }
@@ -747,6 +820,7 @@ impl HeistState {
                 soldier_ids,
                 started_min,
                 complete_at_min,
+                crew_cuts,
             })
         });
         let active_preps: Vec<ActivePrep> = parts
@@ -814,6 +888,12 @@ impl HeistState {
                 prison_break_captive_name = String::from(nm);
             }
         }
+        let mut prep_spent = [0u64; 4];
+        if let Some(ps) = parts.next() {
+            for (i, tok) in ps.split(',').take(4).enumerate() {
+                prep_spent[i] = tok.parse::<u64>().unwrap_or(0);
+            }
+        }
         Self {
             force_unlocked: flags & (1 << 0) != 0,
             yacht_unlock_notified: flags & (1 << 1) != 0,
@@ -850,6 +930,7 @@ impl HeistState {
             prison_break_done: flags & (1 << 24) != 0,
             prison_break_captive_id,
             prison_break_captive_name,
+            prep_spent,
         }
     }
 
@@ -1106,6 +1187,7 @@ pub(crate) fn debug_trigger_elite_prison_capture(st: &mut ModState) -> String {
                 missions_done: ELITE_CAPTURE_MIN_OPS,
                 status: SoldierStatus::Available,
                 elite_ops: ELITE_OP_YACHT,
+                pending_heist_cut: 0,
             });
             id
         });
@@ -2529,6 +2611,8 @@ pub(crate) fn buy_yacht_approach(g: &Game<'_>, state: &core::cell::RefCell<ModSt
             drop(st);
             return g.notify(&msg);
         }
+        st.heist.prep_spent[heist_op_slot(HighRiskOp::Yacht)] =
+            st.heist.prep_spent[heist_op_slot(HighRiskOp::Yacht)].saturating_add(cost as u64);
     }
     st.heist.yacht_approach = want;
     st.push_log(format!("[YACHT PREP] Approach staged: {} ({})", want.label(), fmt_money(cost as u64)));
@@ -2609,6 +2693,8 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
         drop(st);
         return crate::cs_notify(g, &msg);
     }
+    st.heist.prep_spent[heist_op_slot(op)] =
+        st.heist.prep_spent[heist_op_slot(op)].saturating_add(actual_cost as u64);
     // Pick the strongest available untrained soldiers to drill into specialty Elites.
     candidates.sort_by(|&a, &b| st.soldiers[b].combat.cmp(&st.soldiers[a].combat));
     let actual_dur = st.properties.gym_adjusted_duration(quote.duration_min);
@@ -2683,6 +2769,8 @@ pub(crate) fn buy_prep_step(g: &Game<'_>, state: &core::cell::RefCell<ModState>,
         drop(st);
         return crate::cs_notify(g, &msg);
     }
+    st.heist.prep_spent[heist_op_slot(op)] =
+        st.heist.prep_spent[heist_op_slot(op)].saturating_add(actual_cost as u64);
     let dur_min = st.specialists.apply_prep_duration(dur_min);
     st.heist.active_preps.push(ActivePrep {
         kind: prep_kind,
@@ -2751,6 +2839,30 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
             .then_with(|| st.soldiers[b].combat.cmp(&st.soldiers[a].combat))
     });
     let chosen: Vec<usize> = avail.into_iter().take(need_crew).collect();
+    // v0.6.8: Fix each squad member's total Big Heist cut & charge 1st-half advance in Dirty Cash
+    // (crediting prep already spent on this heist up to the advance amount so the boss never pays twice!).
+    let squad_specs: Vec<(u32, u8)> = chosen
+        .iter()
+        .map(|&i| (st.soldiers[i].id, st.soldiers[i].cut_pct))
+        .collect();
+    let crew_cuts = compute_heist_crew_cuts(op, &squad_specs);
+    let prep_spent = st.heist.prep_spent[heist_op_slot(op)];
+    let (first_half, prep_credit, advance_due) = compute_heist_launch_advance(&crew_cuts, prep_spent);
+    if advance_due > 0 {
+        if let Err(msg) = empire::spend(g, &mut st, advance_due as u32) {
+            drop(st);
+            return crate::cs_notify(
+                g,
+                &format!(
+                    "Need {} upfront advance (1st half {} minus {} prep credit) to launch {}: {msg}",
+                    fmt_money(advance_due),
+                    fmt_money(first_half),
+                    fmt_money(prep_credit),
+                    op.label()
+                ),
+            );
+        }
+    }
     let now_min = st.clock.minutes;
     let complete_at = now_min + dur_min;
     let mut ids = Vec::with_capacity(need_crew);
@@ -2769,18 +2881,23 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
         soldier_ids: ids,
         started_min: now_min,
         complete_at_min: complete_at,
+        crew_cuts,
     });
     st.push_log(format!(
-        "[HIGH-RISK] Launched {} ({need_crew} crew, {odds}% odds, ~{})",
+        "[HIGH-RISK] Launched {} ({need_crew} crew, {odds}% odds, ~{}, 1st-half advance {} [prep credit {}])",
         op.label(),
-        fmt_game_span(dur_min)
+        fmt_game_span(dur_min),
+        fmt_money(advance_due),
+        fmt_money(prep_credit)
     ));
     save_store(g, &st);
     drop(st);
     g.notify(&format!(
-        "{} launched! {need_crew} soldiers committed ({odds}% odds, ~{}). Expect heavy resistance.",
+        "{} launched! {need_crew} crew ({odds}% odds, ~{}). 1st half paid ({} + {} prep credit); 2nd half pays on win.",
         op.label(),
-        fmt_game_span(dur_min)
+        fmt_game_span(dur_min),
+        fmt_money(advance_due),
+        fmt_money(prep_credit)
     ))
 }
 
@@ -2850,7 +2967,11 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                         }
                     }
                     let total_spec = count_specialty_elites(&st.soldiers, op);
-                    if total_spec >= HEIST_ELITE_TEAM_SIZE {
+                    let target_elites = match op {
+                        HighRiskOp::Bank => BANK_ELITE_TEAM_SIZE,
+                        _ => HEIST_ELITE_TEAM_SIZE,
+                    };
+                    if total_spec >= target_elites {
                         match op {
                             HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
                             HighRiskOp::Bank => st.heist.bank_elite_trained = true,
@@ -2859,16 +2980,14 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                         }
                     }
                     st.push_log(format!(
-                        "[HIGH-RISK] {} complete: {graduated} soldier(s) graduated ({total_spec}/{} {} Elites ready)",
+                        "[HIGH-RISK] {} complete: {graduated} soldier(s) graduated ({total_spec}/{target_elites} {} Elites ready)",
                         p.kind.label(),
-                        HEIST_ELITE_TEAM_SIZE,
                         op.specialty_label()
                     ));
                     notify_lines.push(format!(
-                        "{} complete! {graduated} soldier(s) are now permanent {} Elite Soldiers ({total_spec}/{}).",
+                        "{} complete! {graduated} soldier(s) are now permanent {} Elite Soldiers ({total_spec}/{target_elites}).",
                         p.kind.label(),
                         op.specialty_label(),
-                        HEIST_ELITE_TEAM_SIZE
                     ));
                 }
                 PrepKind::YachtBribe => {
@@ -2935,25 +3054,53 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                 st.total_ops = st.total_ops.saturating_add(1);
                 favours::add_morale(&mut st, res.morale_delta);
 
+                // v0.6.8: Reset prep credit for this heist & settle two-half crew cuts!
+                st.heist.prep_spent[heist_op_slot(act.op)] = 0;
+
                 // Apply casualties (KIA + jailed) and free survivors.
                 let mut kia_names: Vec<String> = Vec::new();
                 for s in &squad {
                     if res.kia_ids.contains(&s.id) {
                         kia_names.push(s.codename.clone());
                         favours::mourn(&mut st, &s.codename, s.elite, s.missions_done);
+                        // Fallen soldier on a Big Heist: boss chooses Keep It vs Send to Family (clean)!
+                        if let Some(&(_, total_cut)) = act.crew_cuts.iter().find(|&&(cid, _)| cid == s.id) {
+                            let second_half = total_cut.saturating_sub(total_cut / 2);
+                            if second_half > 0 {
+                                st.pending_fallen_choices.push(specialists::FallenCutChoice {
+                                    soldier_name: s.codename.clone(),
+                                    amount: second_half,
+                                });
+                            }
+                        }
                     }
                 }
                 st.soldiers.retain(|s| !res.kia_ids.contains(&s.id));
+                let mut paid_second_half_names: Vec<String> = Vec::new();
+                let mut paid_second_half_total: u64 = 0;
                 for s in &mut st.soldiers {
                     if !act.soldier_ids.contains(&s.id) {
                         continue;
                     }
+                    let second_half = act
+                        .crew_cuts
+                        .iter()
+                        .find(|&&(cid, _)| cid == s.id)
+                        .map_or(0, |&(_, total_cut)| total_cut.saturating_sub(total_cut / 2));
                     if let Some(&(_, bail)) = res.jailed_ids.iter().find(|&&(id, _)| id == s.id) {
                         s.status = SoldierStatus::Imprisoned { bail_cost: bail };
+                        // Jailed soldier receives their 2nd half in Dirty Cash once released or bailed out!
+                        if res.succeeded && second_half > 0 {
+                            s.pending_heist_cut = s.pending_heist_cut.saturating_add(second_half);
+                        }
                     } else {
                         s.status = SoldierStatus::Available;
                         if res.succeeded {
                             s.missions_done = s.missions_done.saturating_add(1);
+                            if second_half > 0 {
+                                paid_second_half_total = paid_second_half_total.saturating_add(second_half);
+                                paid_second_half_names.push(format!("{} {}", s.codename, fmt_money(second_half)));
+                            }
                         }
                     }
                 }
@@ -2966,6 +3113,15 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     };
                     if act.op == HighRiskOp::PrisonBreak {
                         let (freed_name, bucket) = complete_prison_break_win(&mut st, res.cash_reward, res.rep_reward);
+                        if paid_second_half_total > 0 {
+                            let pay = st.dirty_cash.min(paid_second_half_total);
+                            st.dirty_cash = st.dirty_cash.saturating_sub(pay);
+                            st.push_log(format!(
+                                "[HEIST 2ND HALF] Paid {} Dirty Cash in one payout: {}",
+                                fmt_money(pay),
+                                paid_second_half_names.join(", ")
+                            ));
+                        }
                         st.push_log(format!(
                             "[PRISON BREAK WIN] Extracted Elite {freed_name}! +{} {bucket}, +{} Rep ({cas})",
                             fmt_money(res.cash_reward as u64),
@@ -2978,6 +3134,15 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     } else {
                         st.successful_ops = st.successful_ops.saturating_add(1);
                         let bucket = credit_heist_payout(&mut st, res.cash_reward as u64);
+                        if paid_second_half_total > 0 {
+                            let pay = st.dirty_cash.min(paid_second_half_total);
+                            st.dirty_cash = st.dirty_cash.saturating_sub(pay);
+                            st.push_log(format!(
+                                "[HEIST 2ND HALF] Paid {} Dirty Cash in one payout: {}",
+                                fmt_money(pay),
+                                paid_second_half_names.join(", ")
+                            ));
+                        }
                         st.total_earned = st.total_earned.saturating_add(res.cash_reward as u64);
                         st.rep = st.rep.saturating_add(res.rep_reward);
                         let reward_name = match act.op {
@@ -2991,9 +3156,9 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                                 // Bank Heist stays replayable: security preps reset, surviving Bank Elites keep training!
                                 st.heist.bank_vault_intel = false;
                                 st.heist.bank_getaway_ready = false;
-                                st.heist.bank_elite_trained = count_specialty_elites(&st.soldiers, HighRiskOp::Bank) >= HEIST_ELITE_TEAM_SIZE;
+                                st.heist.bank_elite_trained = count_specialty_elites(&st.soldiers, HighRiskOp::Bank) >= BANK_ELITE_TEAM_SIZE;
                                 specialists::on_bank_heist_won(&mut st);
-                                "RESERVE VAULT EMPTIED — check SYNDICATE OS > Crew > Messages!"
+                                "RESERVE VAULT EMPTIED — hire The Accountant right away in Crew > Messages!"
                             }
                             HighRiskOp::MilitaryJet => {
                                 st.heist.jet_owned = true;
@@ -4897,6 +5062,7 @@ mod tests {
             missions_done: 2,
             status: SoldierStatus::Available,
             elite_ops: 0,
+            pending_heist_cut: 0,
         }
     }
 
@@ -5019,6 +5185,7 @@ mod tests {
                 soldier_ids: vec![1, 2, 3, 4],
                 started_min: 500,
                 complete_at_min: 1220,
+                crew_cuts: vec![(1, 50_000), (2, 50_000), (3, 40_000), (4, 40_000)],
             }),
             active_preps: vec![ActivePrep {
                 kind: PrepKind::YachtElite,
@@ -5045,6 +5212,7 @@ mod tests {
             prison_break_done: true,
             prison_break_captive_id: Some(42),
             prison_break_captive_name: String::from("Vex-07"),
+            prep_spent: [85_000, 0, 185_000, 0],
         };
         let enc = orig.encode();
         let dec = HeistState::decode(&enc);
@@ -5059,12 +5227,27 @@ mod tests {
 
     #[test]
     fn bank_heist_and_prison_break_odds_dirty_cop_bonus_and_capture_event() {
-        // v0.6.7: Bank Heist (unlocks The Accountant) is the FIRST early-tier heist (4 soldiers, 2 wins)!
-        assert!(!is_bank_unlocked(3, 2, false));
-        assert!(!is_bank_unlocked(4, 1, false));
-        assert!(is_bank_unlocked(4, 2, false));
+        // v0.6.8: Reserve Bank Heist (unlocks The Accountant) = mid-size crew (12 soldiers, 5 wins, $2M Dirty Cash)!
+        assert!(!is_bank_unlocked(11, 5, false));
+        assert!(!is_bank_unlocked(12, 4, false));
+        assert!(is_bank_unlocked(12, 5, false));
         assert!(is_bank_unlocked(0, 0, true));
+        assert_eq!(BANK_REWARD_CASH, 2_000_000);
         assert_eq!(elite_training_quote(HighRiskOp::Bank, 0).target, BANK_ELITE_TEAM_SIZE);
+
+        // Two-half Big Heist crew cuts & prep-spent advance credit!
+        let cuts = compute_heist_crew_cuts(HighRiskOp::Bank, &[(1, 10), (2, 10), (3, 10), (4, 10)]);
+        assert_eq!(cuts.len(), 4);
+        let total_cuts: u64 = cuts.iter().map(|&(_, c)| c).sum();
+        assert_eq!(total_cuts, 600_000); // 30% of $2M
+        let (first_half, prep_credit, advance_due) = compute_heist_launch_advance(&cuts, 185_000);
+        assert_eq!(first_half, 300_000);
+        assert_eq!(prep_credit, 185_000);
+        assert_eq!(advance_due, 115_000);
+        // When prep spent exceeds first_half, advance_due is $0 (boss never pays twice!).
+        let (_, credit_cap, due_zero) = compute_heist_launch_advance(&cuts, 500_000);
+        assert_eq!(credit_cap, 300_000);
+        assert_eq!(due_zero, 0);
 
         let mut h = HeistState::default();
         let u = Upgrades::default();
