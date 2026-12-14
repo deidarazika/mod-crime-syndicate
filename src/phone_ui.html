@@ -445,7 +445,7 @@ const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let crewInboxOpen = false;
 let state = {
-  version: "0.6.5",
+  version: "0.6.6",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -573,6 +573,7 @@ let state = {
   specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0, accountantUnlocked: false, accountantHired: false, lawyerUnlocked: false, lawyerHired: false },
   messages: [],
   gangBases: [],
+  props: { owned: 0, fronts: 0, tower: false, guards: true, gym: 0, pawn: 0, launder: "$0", rev: "$0", totL: "$0", totR: "$0", ward: [0, 0, 0], near: null, cat: [], cust: [] },
   chat: ["[SYNDICATE OS] Encrypted link online. Ready for orders, boss."]
 };
 
@@ -693,9 +694,108 @@ function renderHQ() {
       </div>
     `;
   }
+  let nearPropHtml = "";
+  const pr = s.props || {};
+  if (pr.near) {
+    const np = pr.near;
+    const wardOpen = !!crewSectionsOpen.wardrobe;
+    const wardSlots = pr.ward || [0, 0, 0];
+    nearPropHtml = `
+      <div class="sec-title">On-Site Property <span class="sec-sub">${esc(np.tag)}</span></div>
+      <div class="card green">
+        <div class="op-title" style="margin-bottom:6px">${esc(np.name)}</div>
+        <button class="btn green rowbtn" data-act="prop_perk">
+          <div><div>${esc(np.cta)}</div><div class="btn-sub">Instant Owner Perk (or press E / D-Pad Right)</div></div>
+          <span class="btn-val green">USE</span>
+        </button>
+        ${np.safe ? `
+          <div class="grid2" style="margin-top:6px">
+            <button class="btn gold" data-act="prop_sleep"><span>Sleep &amp; Save</span><span class="btn-sub">+8h &bull; Heal</span></button>
+            <button class="btn" data-act="prop_clear_npcs"><span>Clear NPCs</span><span class="btn-sub">Empty interior</span></button>
+            <button class="btn cyan" data-act="ui_toggle_section" data-sec="wardrobe"><span>${wardOpen ? "\u25BE" : "\u25B8"} Wardrobe</span><span class="btn-sub">3 Outfit Slots</span></button>
+            <button class="btn" data-act="prop_guards"><span>Guards: ${pr.guards ? "ON" : "OFF"}</span><span class="btn-sub">2 idle crew</span></button>
+          </div>
+          ${np.tower ? `<button class="btn primary rowbtn" style="margin-top:6px" data-act="prop_tower_heli"><div><div>Spawn Vice Tower HQ Chopper</div><div class="btn-sub">Player-owned luxury heli on HQ pad</div></div><span class="btn-val" style="color:#fff">HELI</span></button>` : ""}
+          ${wardOpen ? `
+            <div style="margin-top:6px">
+              ${[0, 1, 2].map(sl => `
+                <div class="grid2" style="margin-top:4px">
+                  <button class="btn sm" data-act="prop_ward_wear" data-idx="${sl}">Wear Slot ${sl + 1} (${wardSlots[sl] || 0})</button>
+                  <button class="btn sm gold" data-act="prop_ward_save" data-idx="${sl}">Save Slot ${sl + 1}</button>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+        ` : ""}
+      </div>
+    `;
+  }
+
+  let propsHtml = "";
+  {
+    const propsOpen = !!crewSectionsOpen.props;
+    const buyHereOpen = !!crewSectionsOpen.buy_here;
+    const perksTag = [
+      pr.gym ? `Gym -${pr.gym}% train` : "",
+      pr.pawn ? `Pawn -${pr.pawn}% fees` : "",
+      pr.tower ? "Vice Tower HQ" : ""
+    ].filter(Boolean).join(" \u2022 ");
+    const buyKinds = [
+      { idx: 0, lbl: "Safehouse", price: "$250K", sub: "Zero-Heat, Sleep, Armory, Wardrobe" },
+      { idx: 1, lbl: "Gas Station", price: "$350K", sub: "FREE Repair/Wash + $25K/3h launder" },
+      { idx: 2, lbl: "Restaurant", price: "$300K", sub: "FREE Meal/Morale + $20K/3h launder" },
+      { idx: 3, lbl: "Gym", price: "$400K", sub: "FREE Stamina + 15% faster training" },
+      { idx: 4, lbl: "Pawn Shop", price: "$500K", sub: "FREE Ammo/Armor + 15% fee discount" },
+      { idx: 5, lbl: "Nightclub", price: "$1.2M", sub: "VIP Lounge + $85K/3h launder" }
+    ];
+    propsHtml = `
+      <div class="sec-title">Empire Properties &amp; Fronts <span class="sec-sub">${pr.owned || 0} owned</span></div>
+      <div class="card">
+        <button class="btn ${propsOpen ? "cyan" : "gold"} rowbtn" data-act="ui_toggle_section" data-sec="props">
+          <div>
+            <div>${propsOpen ? "\u25BE" : "\u25B8"} Real Estate &amp; Fronts (${pr.owned || 0})</div>
+            <div class="btn-sub">Launder ${esc(pr.launder || "$0")}/3h (${s.launderCutPct || 15}% cut) &bull; Clean ${esc(pr.rev || "$0")}/12h${perksTag ? " \u2022 " + esc(perksTag) : ""}</div>
+          </div>
+          <span class="btn-val ${propsOpen ? "cyan" : "gold"}">${propsOpen ? "HIDE" : "OPEN"}</span>
+        </button>
+        ${propsOpen ? `
+          <button class="btn sm cyan rowbtn" style="margin-top:6px" data-act="ui_toggle_section" data-sec="buy_here">
+            <div><div>${buyHereOpen ? "\u25BE" : "\u25B8"} Buy Current Location Here</div><div class="btn-sub">Claim where you stand as Safehouse or Front</div></div>
+            <span class="btn-val cyan">CLAIM</span>
+          </button>
+          ${buyHereOpen ? buyKinds.map(k => `
+            <button class="btn sm rowbtn" style="margin-top:4px" data-act="prop_buy_here" data-idx="${k.idx}">
+              <div><div>Claim ${esc(k.lbl)} Here</div><div class="btn-sub">${esc(k.sub)}</div></div>
+              <span class="btn-val gold">${esc(k.price)}</span>
+            </button>
+          `).join("") : ""}
+          ${(pr.cat || []).map(p => `
+            <button class="btn sm rowbtn" style="margin-top:5px" data-act="${p.o ? "prop_travel" : "prop_buy_cat"}" data-idx="${p.i}">
+              <div><div>${esc(p.n)}</div><div class="btn-sub">${esc(p.t)}${p.o ? " \u2022 Tap to Fast Travel" : " \u2022 Tap to Acquire"}</div></div>
+              <span class="btn-val ${p.o ? "green" : "gold"}">${p.o ? "TRAVEL" : esc(p.p)}</span>
+            </button>
+          `).join("")}
+          ${(pr.cust || []).map(c => `
+            <button class="btn sm rowbtn" style="margin-top:5px" data-act="prop_travel" data-idx="${c.i}">
+              <div><div>${esc(c.n)}</div><div class="btn-sub">CUSTOM ${esc(c.t)} \u2022 Tap to Fast Travel</div></div>
+              <span class="btn-val green">TRAVEL</span>
+            </button>
+          `).join("")}
+          ${pr.tower ? `
+            <button class="btn sm primary rowbtn" style="margin-top:6px" data-act="prop_tower_heli">
+              <div><div>Spawn Vice Tower HQ Chopper</div><div class="btn-sub">Ready on your HQ Helipad</div></div>
+              <span class="btn-val" style="color:#fff">HELI</span>
+            </button>
+          ` : ""}
+        ` : ""}
+      </div>
+    `;
+  }
+
   return `
     ${renderRidingBar()}
     ${renderBriefingCard()}
+    ${nearPropHtml}
     ${favHtml}
     ${dirtyHtml}
     <div class="sec-title">Quick Actions <span class="sec-sub">${s.totalOps} total ops</span></div>
@@ -717,6 +817,7 @@ function renderHQ() {
         <span class="btn-sub">Return followers</span>
       </button>
     </div>
+    ${propsHtml}
     ${opsHtml}
     ${upgHtml}
   `;

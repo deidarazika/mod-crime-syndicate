@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.6.6
+
+- **Empire Properties, Safehouses, The Vice Tower HQ & Front Businesses (`src/properties.rs`)**:
+  - **Standalone + Coexistence with `viper-mods/mod-safehouses`**: Works 100% standalone with zero external dependencies, and automatically detects `viper_safehouses.toml` if `mod-safehouses` is installed so map blips never duplicate over overlapping houses.
+  - **Purchasable Safehouses ($250K–$1.5M) & The Vice Tower HQ ($5,000,000 prestige sink)**:
+    - Curated verified Leonida locations: *Watson Bay Stilt Hideout*, *Calder Beachfront Condo*, *North Vice Compound*, *Ocean View Suite 701* (with Lobby <-> Penthouse elevator travel), and **The Vice Tower HQ**.
+    - Every owned Safehouse / Tower HQ grants: permanent map blip, **Zero-Heat Sanctuary** (auto-clears wanted level inside), **Sleep & Autosave (+8h, full heal & save)**, **Syndicate Armory** (Full Health, 2x Body Armor & full weapon ammo refill), **3-Slot Wardrobe** (save/wear outfits via `viper::appearance::Outfit`), **Clear Interior Stray NPCs**, and optional **Safehouse Guards** (up to 2 idle named syndicate soldiers standing watch outside).
+    - **The Vice Tower HQ** adds a permanent **HQ Helipad** (*Spawn Vice Tower HQ Chopper* — player-owned, tracker-stripped luxury heli), `+$120K/3h` Dirty Cash laundering (`-3%` cut), `+$35K/12h` clean corporate revenue, and `+10` Morale!
+  - **Purchasable Front Businesses + "Buy Current Location" Anywhere in Leonida**:
+    - 5 curated Leonida storefronts PLUS **"Buy Current Location"** (claim up to 24 custom spots anywhere on the map as a Safehouse or any Front Business type!):
+      - **Gas Station / Auto Shop** (`$350K`): **FREE Vehicle Repair & Wash** (both automatically when pulling in damaged/dirty AND on-demand + 1x Body Armor), `+$25K/3h` launder, `+$6.5K/12h` clean.
+      - **Restaurant / Diner** (`$300K`): **FREE Full Health Hot Meal + `+3` Crew Morale**, `+$20K/3h` launder, `+$5.5K/12h` clean.
+      - **Gym / Fight Club** (`$400K`): **FREE Workout (Full Heal + 10 min Infinite Stamina)** + **`15%` faster Elite training**, `+$28K/3h` launder, `+$7K/12h` clean.
+      - **Pawn Shop / Surplus** (`$500K`): **FREE Full Ammo & 2x Body Armor** + **`15%` Syndicate Discount** on vehicle call-in fees & heist preps, `+$38K/3h` launder, `+$9K/12h` clean.
+      - **Nightclub / VIP Lounge** (`$1.2M`): **FREE VIP Heal, `+4` Crew Morale & $25K Dirty Cash VIP Sweep**, `+$85K/3h` launder, `+$18K/12h` clean.
+  - **Deep Dirty Cash Laundering & Revenue Loop**:
+    - Every 3 game hours, owned Front Businesses & Vice Tower HQ automatically launder Dirty Cash into clean BuckMe/Safe funds (`12%` base cut, `-1%` per owned front, `-3%` for Vice Tower HQ, down to `3%` solo or **`2%` with The Accountant**!).
+    - Every 12 game hours, all owned Front Businesses & Vice Tower HQ pay their combined legitimate clean revenue into BuckMe / Syndicate Safe.
+  - **SYNDICATE OS 3D Phone UI + Classic Menu + Backwards-Compatible Save**:
+    - Instant **On-Site Property Card** on `HQ` when visiting any owned property (`E` / D-Pad Right on-site interact, Photo-Mode safe!), collapsible **Real Estate & Fronts** drawer in `HQ`, and a full **Properties & Fronts** Classic Menu page. Persisted cleanly under `syndicate.properties` (100% backwards-compatible with `v0.6.5` saves).
+
 ## v0.6.5
 
 - **Calder CB69 Superyacht Living Overhaul**:

@@ -105,6 +105,17 @@ pub(crate) enum PhoneAction {
     CyclePrompts,
     CyclePadChord,
     ToggleMarkers,
+    PropBuyCatalog(usize),
+    PropBuyHere(usize),
+    PropWaypoint(usize),
+    PropTravel(usize),
+    PropSleep,
+    PropPerk,
+    PropClearNpcs,
+    PropTowerHeli,
+    PropToggleGuards,
+    PropWardSave(usize),
+    PropWardWear(usize),
     DebugAction(usize),
 }
 
@@ -200,6 +211,17 @@ impl PhoneAction {
             "cycle_prompts" => Some(Self::CyclePrompts),
             "cycle_pad_chord" => Some(Self::CyclePadChord),
             "toggle_markers" => Some(Self::ToggleMarkers),
+            "prop_buy_cat" => Some(Self::PropBuyCatalog(idx()?)),
+            "prop_buy_here" => Some(Self::PropBuyHere(idx()?)),
+            "prop_wp" => Some(Self::PropWaypoint(idx()?)),
+            "prop_travel" => Some(Self::PropTravel(idx()?)),
+            "prop_sleep" => Some(Self::PropSleep),
+            "prop_perk" => Some(Self::PropPerk),
+            "prop_clear_npcs" => Some(Self::PropClearNpcs),
+            "prop_tower_heli" => Some(Self::PropTowerHeli),
+            "prop_guards" => Some(Self::PropToggleGuards),
+            "prop_ward_save" => Some(Self::PropWardSave(idx()?)),
+            "prop_ward_wear" => Some(Self::PropWardWear(idx()?)),
             "dbg" => Some(Self::DebugAction(idx()?)),
             _ => None,
         }
@@ -270,11 +292,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"dirtyCash\":{}", st.dirty_cash));
     j.push_str(&format!(",\"dirtyCashLabel\":\"{}\"", json_escape(&fmt_money(st.dirty_cash))));
     j.push_str(&format!(",\"dirtyCashMode\":{}", st.dirty_cash_mode));
-    let launder_cut = if st.specialists.accountant_hired {
-        specialists::ACCOUNTANT_LAUNDER_CUT_PCT
-    } else {
-        specialists::MANUAL_LAUNDER_CUT_PCT
-    };
+    let launder_cut = st
+        .properties
+        .effective_launder_cut_pct(st.specialists.accountant_hired);
     j.push_str(&format!(",\"launderCutPct\":{launder_cut}"));
     j.push_str(&format!(",\"morale\":{}", st.morale));
     j.push_str(&format!(",\"moraleLabel\":\"{}\"", json_escape(favours::morale_label(st.morale))));
@@ -848,6 +868,94 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     }
     j.push(']');
 
+    // v0.6.6: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses (compact JSON).
+    {
+        let pr = &st.properties;
+        j.push_str(",\"props\":{");
+        j.push_str(&format!("\"owned\":{}", pr.owned_count()));
+        j.push_str(&format!(",\"fronts\":{}", pr.owned_front_count()));
+        j.push_str(&format!(",\"tower\":{}", pr.owns_tower_hq()));
+        j.push_str(&format!(",\"guards\":{}", pr.house_guards));
+        j.push_str(&format!(",\"gym\":{}", pr.gym_training_speed_cut_pct()));
+        j.push_str(&format!(",\"pawn\":{}", pr.pawn_discount_pct()));
+        j.push_str(&format!(",\"launder\":\"{}\"", json_escape(&fmt_money(pr.total_launder_batch()))));
+        j.push_str(&format!(",\"rev\":\"{}\"", json_escape(&fmt_money(pr.total_passive_revenue_12h()))));
+        j.push_str(&format!(",\"totL\":\"{}\"", json_escape(&fmt_money(pr.total_laundered))));
+        j.push_str(&format!(",\"totR\":\"{}\"", json_escape(&fmt_money(pr.total_front_revenue))));
+        j.push_str(&format!(
+            ",\"ward\":[{},{},{}]",
+            pr.wardrobe[0].items.len(),
+            pr.wardrobe[1].items.len(),
+            pr.wardrobe[2].items.len()
+        ));
+        // Nearest owned property within 34m XY of player's last known position for instant On-Site card!
+        let near_prop = st.last_player_pos.and_then(|(px, py)| {
+            let mut best: Option<(properties::PropertyRef, f32)> = None;
+            for (i, p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
+                if !pr.is_catalog_owned(i) {
+                    continue;
+                }
+                let d1 = crate::sqrt_f32((px - p.pos[0]) * (px - p.pos[0]) + (py - p.pos[1]) * (py - p.pos[1]));
+                let d = p.lobby.map_or(d1, |lob| {
+                    d1.min(crate::sqrt_f32(
+                        (px - lob[0]) * (px - lob[0]) + (py - lob[1]) * (py - lob[1]),
+                    ))
+                });
+                if d <= 34.0 && best.map_or(true, |b| d < b.1) {
+                    best = Some((properties::PropertyRef::Catalog(i), d));
+                }
+            }
+            for (i, c) in pr.custom.iter().enumerate() {
+                let d = crate::sqrt_f32((px - c.pos[0]) * (px - c.pos[0]) + (py - c.pos[1]) * (py - c.pos[1]));
+                if d <= 34.0 && best.map_or(true, |b| d < b.1) {
+                    best = Some((properties::PropertyRef::Custom(i), d));
+                }
+            }
+            best.and_then(|(pref, _)| pr.resolve(pref).map(|r| (pref, r)))
+        });
+        j.push_str(",\"near\":");
+        if let Some((pref, (name, kind, ..))) = near_prop {
+            j.push_str(&format!(
+                "{{\"idx\":{},\"name\":\"{}\",\"tag\":\"{}\",\"cta\":\"{}\",\"safe\":{},\"tower\":{}}}",
+                pref.to_wire_idx(),
+                json_escape(&name),
+                json_escape(kind.short_tag()),
+                json_escape(kind.on_site_cta()),
+                kind.is_safehouse_like(),
+                kind == properties::PropertyKind::TowerHq
+            ));
+        } else {
+            j.push_str("null");
+        }
+        j.push_str(",\"cat\":[");
+        for (i, p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
+            if i > 0 {
+                j.push(',');
+            }
+            j.push_str(&format!(
+                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"p\":\"{}\",\"o\":{}}}",
+                i,
+                json_escape(p.name),
+                json_escape(p.kind.short_tag()),
+                json_escape(&fmt_money(p.price as u64)),
+                pr.is_catalog_owned(i)
+            ));
+        }
+        j.push_str("],\"cust\":[");
+        for (i, c) in pr.custom.iter().enumerate() {
+            if i > 0 {
+                j.push(',');
+            }
+            j.push_str(&format!(
+                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\"}}",
+                100 + i,
+                json_escape(&c.name),
+                json_escape(c.kind.short_tag())
+            ));
+        }
+        j.push_str("]}");
+    }
+
     // Encrypted Ops Log (capped)
     j.push_str(",\"chat\":[");
     for (i, line) in st.ops_log.iter().take(MAX_PHONE_CHAT).enumerate() {
@@ -1312,6 +1420,23 @@ impl PhoneApp for SyndicatePhone {
                 drop(st);
                 g.notify(if on { "Crew map markers: On." } else { "Crew map markers: Off." })
             }
+            PhoneAction::PropBuyCatalog(idx) => properties::action_buy_catalog_property(g, &self.state, idx),
+            PhoneAction::PropBuyHere(kind_idx) => {
+                if let Some(&kind) = properties::PropertyKind::BUY_HERE_KINDS.get(kind_idx) {
+                    properties::action_buy_current_location(g, &self.state, kind)
+                } else {
+                    Ok(())
+                }
+            }
+            PhoneAction::PropWaypoint(wire) => properties::action_property_waypoint(g, &self.state, wire),
+            PhoneAction::PropTravel(wire) => properties::action_property_travel(g, &self.state, wire),
+            PhoneAction::PropSleep => properties::action_property_sleep(g, &self.state),
+            PhoneAction::PropPerk => properties::action_trigger_owner_perk(g, &self.state),
+            PhoneAction::PropClearNpcs => properties::action_property_clear_npcs(g, &self.state),
+            PhoneAction::PropTowerHeli => properties::action_tower_spawn_chopper(g, &self.state),
+            PhoneAction::PropToggleGuards => properties::action_toggle_house_guards(g, &self.state),
+            PhoneAction::PropWardSave(slot) => properties::action_wardrobe_save(g, &self.state, slot),
+            PhoneAction::PropWardWear(slot) => properties::action_wardrobe_wear(g, &self.state, slot),
             PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
         };
         self.push_state(g, phone, true);

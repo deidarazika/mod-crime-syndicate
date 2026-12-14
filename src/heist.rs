@@ -2606,13 +2606,15 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
             ),
         );
     }
-    if let Err(msg) = empire::spend(g, &mut st, quote.cost) {
+    let actual_cost = st.properties.discounted_cost(quote.cost);
+    if let Err(msg) = empire::spend(g, &mut st, actual_cost) {
         drop(st);
         return crate::cs_notify(g, &msg);
     }
     // Pick the strongest available untrained soldiers to drill into specialty Elites.
     candidates.sort_by(|&a, &b| st.soldiers[b].combat.cmp(&st.soldiers[a].combat));
-    let complete_at = now_min + quote.duration_min;
+    let actual_dur = st.properties.gym_adjusted_duration(quote.duration_min);
+    let complete_at = now_min + actual_dur;
     let mut trainee_ids = Vec::with_capacity(quote.need_train);
     for i in candidates.into_iter().take(quote.need_train) {
         st.soldiers[i].status = SoldierStatus::OnMission { return_at_min: complete_at };
@@ -2629,12 +2631,12 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
     } else {
         String::new()
     };
-    let span = fmt_game_span(quote.duration_min);
+    let span = fmt_game_span(actual_dur);
     st.push_log(format!(
         "[HIGH-RISK] Drilling {} soldier(s) for {} ({}, ~{}){mentor_tag}",
         quote.need_train,
         op.specialty_label(),
-        fmt_money(quote.cost as u64),
+        fmt_money(actual_cost as u64),
         span
     ));
     save_store(g, &st);
@@ -2646,7 +2648,7 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
             prep_kind.label(),
             quote.need_train,
             span,
-            fmt_money(quote.cost as u64)
+            fmt_money(actual_cost as u64)
         ),
     )
 }
@@ -2678,7 +2680,8 @@ pub(crate) fn buy_prep_step(g: &Game<'_>, state: &core::cell::RefCell<ModState>,
         drop(st);
         return crate::cs_notify(g, &format!("{title} already underway ({left} left)."));
     }
-    if let Err(msg) = empire::spend(g, &mut st, cost) {
+    let actual_cost = st.properties.discounted_cost(cost);
+    if let Err(msg) = empire::spend(g, &mut st, actual_cost) {
         drop(st);
         return crate::cs_notify(g, &msg);
     }
@@ -2690,10 +2693,10 @@ pub(crate) fn buy_prep_step(g: &Game<'_>, state: &core::cell::RefCell<ModState>,
         trainee_ids: Vec::new(),
     });
     let span = fmt_game_span(dur_min);
-    st.push_log(format!("[HIGH-RISK] Started {title} ({}, ~{span})", fmt_money(cost as u64)));
+    st.push_log(format!("[HIGH-RISK] Started {title} ({}, ~{span})", fmt_money(actual_cost as u64)));
     save_store(g, &st);
     drop(st);
-    crate::cs_notify(g, &format!("{title} underway (~{span}, {}).", fmt_money(cost as u64)))
+    crate::cs_notify(g, &format!("{title} underway (~{span}, {}).", fmt_money(actual_cost as u64)))
 }
 
 /// v0.5.9: Debug helper (called by Finish Jobs Now) completing all in-progress multi-day preps!

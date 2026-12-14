@@ -2177,7 +2177,8 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
         VehicleClass::Plane => Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2),
     };
     let stage = if item.class == VehicleClass::Plane { DeliveryStage::AtAirstrip } else { DeliveryStage::Loading };
-    let call_fee = effective_call_cost(idx, st.debug_free_calls);
+    let base_fee = effective_call_cost(idx, st.debug_free_calls);
+    let call_fee = st.properties.discounted_cost(base_fee);
     if call_fee > 0 {
         if let Err(msg) = spend(g, &mut st, call_fee) {
             drop(st);

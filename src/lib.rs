@@ -100,6 +100,8 @@ mod phone;
 mod specialists;
 /// v0.6.5: Real wearable GTA VI Scuba Gear (catalog discovery + prior-outfit save/restore).
 mod scuba;
+/// v0.6.6: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses.
+mod properties;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
 use context::*;
@@ -407,6 +409,9 @@ const PAGE_YACHT_ARMORY: u32 = 23;
 const PAGE_SPECIALISTS: u32 = 24;
 const PAGE_BANK: u32 = 25;
 const PAGE_PRISON_BREAK: u32 = 26;
+const PAGE_PROPERTIES: u32 = 27;
+const PAGE_PROPERTY_BUY_HERE: u32 = 28;
+const PAGE_WARDROBE: u32 = 29;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -2715,6 +2720,10 @@ struct ModState {
     pub(crate) last_wanted_level: u32,
     pub(crate) wanted_seen_ms: u64,
     pub(crate) last_mod_spend_ms: u64,
+    /// v0.6.6: persisted Empire Properties, Safehouses, Vice Tower HQ & Front Businesses.
+    pub(crate) properties: properties::PropertiesState,
+    /// v0.6.6: runtime blips, guards, stamina buff & coexistence tracker for Empire Properties.
+    pub(crate) properties_world: properties::PropertiesWorld,
 }
 
 impl Default for ModState {
@@ -2844,6 +2853,8 @@ impl Default for ModState {
             last_wanted_level: 0,
             wanted_seen_ms: 0,
             last_mod_spend_ms: 0,
+            properties: properties::PropertiesState::default(),
+            properties_world: properties::PropertiesWorld::default(),
         }
     }
 }
@@ -3231,6 +3242,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(specialists::STORE_DIRTY_CASH_MODE) {
         st.dirty_cash_mode = v != 0;
     }
+    if let Some(s) = store.get(properties::STORE_PROPERTIES) {
+        st.properties = properties::PropertiesState::decode(&s);
+    }
     // v0.6.2 / v0.6.4: auto-unlock earned heist specialists for veteran saves (zero spoilers!).
     specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
@@ -3290,6 +3304,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
     let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);
     let _ = store.set(specialists::STORE_DIRTY_CASH_MODE, st.dirty_cash_mode as u8);
+    let _ = store.set(properties::STORE_PROPERTIES, st.properties.encode());
     let _ = store.save();
 }
 
@@ -5098,6 +5113,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         heist::tick_lazer_world(g, &mut st, now);
         heist::tick_prison_break_scene(g, &mut st, now);
         specialists::tick_specialists(g, &mut st, now);
+        properties::tick_properties(g, &mut st, now);
     }
 
     // 1b2. v0.3.12: crew morale's daily drift and unanswered requests.
@@ -5833,9 +5849,18 @@ impl SyndicateMenu {
             Row::submenu("Orders")
                 .detail(st.lethality.label())
                 .description("Standing orders for the whole crew: the Lethality Directive and a fence for each kind of loot."),
-            Row::submenu("Investments")
-                .detail(format!("{}/{} tiers", st.upgrades.armory + st.upgrades.intel + st.upgrades.fronts, UPGRADE_MAX * 3))
-                .description("Armory (better odds and guns), Intel Network (shorter jobs), Front Businesses (bigger scores)."),
+            Row::submenu("Investments & Properties")
+                .detail(format!(
+                    "{} props | {}/{} tiers",
+                    st.properties.owned_count(),
+                    st.upgrades.armory + st.upgrades.intel + st.upgrades.fronts,
+                    UPGRADE_MAX * 3
+                ))
+                .description(format!(
+                    "Buy Safehouses, The Vice Tower HQ ($5M) & Front Businesses (launder {}/3h, clean {}/12h), plus Armory, Intel & Front tiers.",
+                    fmt_money(st.properties.total_launder_batch()),
+                    fmt_money(st.properties.total_passive_revenue_12h())
+                )),
             Row::submenu("Settings")
                 .description("Gang colour, notifications, crew speech, keys."),
             Row::submenu("Debug")
@@ -6055,28 +6080,35 @@ impl SyndicateMenu {
 
     fn build_invest_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
-        let mut rows: Vec<Row> = UpgradeKind::ALL
-            .iter()
-            .map(|k| {
-                let tier = st.upgrades.get(*k);
-                let (detail, desc) = match k.next_price(tier) {
-                    Some(price) => (
-                        format!("Buy {}", fmt_money(price as u64)),
-                        format!(
-                            "Now: {} ({}). Next: {} ({}). Select to buy.",
-                            k.tier_name(tier),
-                            k.effect(tier),
-                            k.tier_name(tier + 1),
-                            k.effect(tier + 1)
-                        ),
+        let mut rows: Vec<Row> = vec![
+            Row::submenu("Empire Properties & Fronts")
+                .detail(format!("{} owned", st.properties.owned_count()))
+                .description(format!(
+                    "Buy Safehouses, The Vice Tower HQ ($5M) & Front Businesses (Gas, Diner, Gym, Pawn, Nightclub) or claim your current location. Launder {}/3h ({}% cut), clean {}/12h.",
+                    fmt_money(st.properties.total_launder_batch()),
+                    st.properties.effective_launder_cut_pct(st.specialists.accountant_hired),
+                    fmt_money(st.properties.total_passive_revenue_12h())
+                )),
+        ];
+        rows.extend(UpgradeKind::ALL.iter().map(|k| {
+            let tier = st.upgrades.get(*k);
+            let (detail, desc) = match k.next_price(tier) {
+                Some(price) => (
+                    format!("Buy {}", fmt_money(price as u64)),
+                    format!(
+                        "Now: {} ({}). Next: {} ({}). Select to buy.",
+                        k.tier_name(tier),
+                        k.effect(tier),
+                        k.tier_name(tier + 1),
+                        k.effect(tier + 1)
                     ),
-                    None => (String::from("Max"), format!("Fully upgraded: {} ({}).", k.tier_name(tier), k.effect(tier))),
-                };
-                Row::action(k.label()).detail(detail).description(desc)
-            })
-            .collect();
+                ),
+                None => (String::from("Max"), format!("Fully upgraded: {} ({}).", k.tier_name(tier), k.effect(tier))),
+            };
+            Row::action(k.label()).detail(detail).description(desc)
+        }));
         rows.push(Row::action(format!("Funds: {}", fmt_money(st.safe))).description(
-            "Purchases are paid from the Syndicate Safe first, then your wallet.",
+            "Purchases are paid from Dirty Cash first, then the Syndicate Safe, then your wallet.",
         ));
         rows
     }
@@ -7121,6 +7153,89 @@ impl SyndicateMenu {
         ]
     }
 
+    fn build_properties_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let cut = st.properties.effective_launder_cut_pct(st.specialists.accountant_hired);
+        let mut rows = vec![
+            Row::action("Use On-Site Property Perk")
+                .detail("Stand <= 28m")
+                .description("Triggers the active perk of the owned Safehouse, Vice Tower HQ, or Front Business you are at (Repair/Wash, Meal, Stamina Workout, Ammo, Armory, VIP Sweep)."),
+            Row::action("Sleep & Autosave (+8h)")
+                .detail("Safehouse / HQ")
+                .description("Advances the clock +8 hours, heals you, clears wanted level, and triggers a game autosave at any owned Safehouse or Vice Tower HQ."),
+            Row::submenu("Wardrobe (3 Outfit Slots)")
+                .detail("Save / Wear")
+                .description("Save up to 3 character outfits and equip them cleanly at your Safehouses or Vice Tower HQ."),
+            Row::action("Clear Interior Stray NPCs")
+                .detail("Safehouse")
+                .description("Removes stray civilian peds inside your owned property without touching crew or partner."),
+            Row::action("Safehouse Guards")
+                .detail(if st.properties.house_guards { "ON" } else { "OFF" })
+                .description("Spawns up to 2 idle named syndicate soldiers standing watch outside your owned Safehouses & Vice Tower HQ."),
+            Row::action("Spawn Vice Tower HQ Chopper")
+                .detail(if st.properties.owns_tower_hq() { "Ready" } else { "Requires Tower" })
+                .description("Spawns a player-owned, tracker-stripped luxury helicopter on The Vice Tower HQ pad."),
+            Row::submenu("Buy Current Location...")
+                .detail(format!("{}/{} custom", st.properties.custom.len(), properties::MAX_CUSTOM_PROPERTIES))
+                .description(format!(
+                    "Claim the exact spot you are standing at as a Safehouse or Front Business! Current laundering: {}/3h ({cut}% cut) | Clean: {}/12h.",
+                    fmt_money(st.properties.total_launder_batch()),
+                    fmt_money(st.properties.total_passive_revenue_12h())
+                )),
+        ];
+        for (i, p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
+            let owned = st.properties.is_catalog_owned(i);
+            let det = if owned {
+                String::from("OWNED (Travel)")
+            } else {
+                fmt_money(p.price as u64)
+            };
+            rows.push(
+                Row::action(format!("{} [{}]", p.name, p.kind.short_tag()))
+                    .detail(det)
+                    .description(format!("{} — {}. {}", p.district, p.kind.label(), p.kind.perk_summary())),
+            );
+        }
+        for c in &st.properties.custom {
+            rows.push(
+                Row::action(format!("{} [{}]", c.name, c.kind.short_tag()))
+                    .detail("OWNED (Travel)")
+                    .description(format!("Custom location ({:.0}, {:.0}) — {}", c.pos[0], c.pos[1], c.kind.perk_summary())),
+            );
+        }
+        rows
+    }
+
+    fn build_property_buy_here_rows(&self) -> Vec<Row> {
+        properties::PropertyKind::BUY_HERE_KINDS
+            .iter()
+            .map(|&kind| {
+                Row::action(format!("Claim Here as {}", kind.label()))
+                    .detail(fmt_money(kind.buy_here_price() as u64))
+                    .description(kind.perk_summary())
+            })
+            .collect()
+    }
+
+    fn build_wardrobe_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let mut rows = Vec::with_capacity(6);
+        for slot in 0..3 {
+            let n = st.properties.wardrobe[slot].items.len();
+            rows.push(
+                Row::action(format!("Wear Outfit Slot {}", slot + 1))
+                    .detail(if n > 0 { format!("{n} pieces") } else { String::from("Empty") })
+                    .description("Equip the outfit saved in this Wardrobe slot."),
+            );
+            rows.push(
+                Row::action(format!("Save Current Outfit -> Slot {}", slot + 1))
+                    .detail(if n > 0 { format!("Overwrite ({n})") } else { String::from("Empty") })
+                    .description("Save everything your character is currently wearing into this slot."),
+            );
+        }
+        rows
+    }
+
     fn build_ops_log_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         if st.ops_log.is_empty() {
@@ -7175,6 +7290,9 @@ impl SyndicateMenu {
             PAGE_GANG_BASES => self.build_gang_bases_rows(),
             PAGE_YACHT_ARMORY => self.build_yacht_armory_rows(),
             PAGE_SPECIALISTS => self.build_specialists_rows(),
+            PAGE_PROPERTIES => self.build_properties_rows(),
+            PAGE_PROPERTY_BUY_HERE => self.build_property_buy_here_rows(),
+            PAGE_WARDROBE => self.build_wardrobe_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -7256,7 +7374,7 @@ impl MenuHandler for SyndicateMenu {
                     return Ok(());
                 }
                 ROW_MAIN_INVEST => {
-                    m.push(Page::new(PAGE_INVEST, "Investments", self.build_invest_rows()));
+                    m.push(Page::new(PAGE_INVEST, "Investments & Properties", self.build_invest_rows()));
                     return Ok(());
                 }
                 ROW_MAIN_SETTINGS => {
@@ -7404,7 +7522,11 @@ impl MenuHandler for SyndicateMenu {
             },
             PAGE_DEBUG => debug_action(g, &self.state, row)?,
             PAGE_INVEST => {
-                if let Some(k) = UpgradeKind::ALL.get(row).copied() {
+                if row == 0 {
+                    m.push(Page::new(PAGE_PROPERTIES, "Properties & Fronts", self.build_properties_rows()));
+                    return Ok(());
+                }
+                if let Some(k) = UpgradeKind::ALL.get(row - 1).copied() {
                     action_buy_upgrade(g, &self.state, k)?;
                 }
             }
@@ -7735,6 +7857,49 @@ impl MenuHandler for SyndicateMenu {
                 4 => heist::launch_live_prison_break(g, &self.state)?,
                 _ => {}
             },
+            PAGE_PROPERTIES => match row {
+                0 => properties::action_trigger_owner_perk(g, &self.state)?,
+                1 => properties::action_property_sleep(g, &self.state)?,
+                2 => {
+                    m.push(Page::new(PAGE_WARDROBE, "Wardrobe", self.build_wardrobe_rows()));
+                    return Ok(());
+                }
+                3 => properties::action_property_clear_npcs(g, &self.state)?,
+                4 => properties::action_toggle_house_guards(g, &self.state)?,
+                5 => properties::action_tower_spawn_chopper(g, &self.state)?,
+                6 => {
+                    m.push(Page::new(PAGE_PROPERTY_BUY_HERE, "Buy Current Location", self.build_property_buy_here_rows()));
+                    return Ok(());
+                }
+                r => {
+                    let idx = r - 7;
+                    let cat_len = properties::CATALOG_PROPERTIES.len();
+                    if idx < cat_len {
+                        let owned = self.state.borrow().properties.is_catalog_owned(idx);
+                        if owned {
+                            properties::action_property_travel(g, &self.state, idx)?;
+                        } else {
+                            properties::action_buy_catalog_property(g, &self.state, idx)?;
+                        }
+                    } else {
+                        let cust_idx = idx - cat_len;
+                        properties::action_property_travel(g, &self.state, 100 + cust_idx)?;
+                    }
+                }
+            },
+            PAGE_PROPERTY_BUY_HERE => {
+                if let Some(&kind) = properties::PropertyKind::BUY_HERE_KINDS.get(row) {
+                    properties::action_buy_current_location(g, &self.state, kind)?;
+                }
+            }
+            PAGE_WARDROBE => {
+                let slot = row / 2;
+                if row % 2 == 0 {
+                    properties::action_wardrobe_wear(g, &self.state, slot)?;
+                } else {
+                    properties::action_wardrobe_save(g, &self.state, slot)?;
+                }
+            }
             PAGE_BRIEFING => {
                 if row > 0 {
                     let _ = heist::choose_briefing_option(g, &self.state, row - 1)?;
@@ -8086,6 +8251,158 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                             } else {
                                 viper::log!("crime-syndicate: test_v065 step4 lazer_board not_spawned_yet");
                             }
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                    Ok(())
+                });
+                Ok(())
+            }
+            (Some("test_v066"), _, _) => {
+                // v0.6.6 live Mac headless verification:
+                // 1) Fund $10M clean safe + $250K dirty cash; buy Watson Bay Safehouse, Vice Tower HQ ($5M),
+                //    Keys Highway Gas & Auto Shop, Vice Beach Gym, Sunrise Pawn Shop, AND Buy Current Location
+                //    as a custom Restaurant front where the player stands!
+                // 2) Verify Dirty Cash laundering (3h) + Clean Front Revenue (12h) + Pawn 15% discount + Gym 15% speedup.
+                // 3) Verify Owner Perks live in-game:
+                //    - Custom Restaurant perk (Full Heal + Morale)
+                //    - Travel to Keys Highway Gas & Auto -> spawn damaged dirty car -> Gas Station Free Repair & Wash
+                //    - Travel to Watson Bay Safehouse -> set wanted=2 -> Zero-Heat Sanctuary clears wanted=0 + Sleep & Autosave
+                //    - Wardrobe save/wear roundtrip + Vice Tower HQ Rooftop Chopper spawn (player-owned)
+                //    - Persistence encode/decode roundtrip!
+                {
+                    let mut st = state.borrow_mut();
+                    st.safe = st.safe.saturating_add(10_000_000);
+                    st.dirty_cash = st.dirty_cash.saturating_add(250_000);
+                    st.properties = properties::PropertiesState::default();
+                }
+                let _ = properties::action_buy_catalog_property(g, state, 0); // Watson Bay Safehouse
+                let _ = properties::action_buy_catalog_property(g, state, 4); // The Vice Tower HQ ($5M)
+                let _ = properties::action_buy_catalog_property(g, state, 5); // Keys Highway Gas & Auto
+                let _ = properties::action_buy_catalog_property(g, state, 7); // Vice Beach Iron Club Gym
+                let _ = properties::action_buy_catalog_property(g, state, 8); // Sunrise Pawn & Surplus
+                let _ = properties::action_buy_current_location(g, state, properties::PropertyKind::Restaurant);
+
+                let (owned_cnt, custom_cnt, batch_3h, rev_12h, cut_pct, gym_cut, pawn_cut) = {
+                    let st = state.borrow();
+                    (
+                        st.properties.owned_count(),
+                        st.properties.custom.len(),
+                        st.properties.total_launder_batch(),
+                        st.properties.total_passive_revenue_12h(),
+                        st.properties.effective_launder_cut_pct(st.specialists.accountant_hired),
+                        st.properties.gym_training_speed_cut_pct(),
+                        st.properties.pawn_discount_pct(),
+                    )
+                };
+                viper::log!(
+                    "crime-syndicate: test_v066 step1 bought owned={} custom={} batch_3h={} rev_12h={} cut_pct={} gym_cut={} pawn_cut={}",
+                    owned_cnt, custom_cnt, batch_3h, rev_12h, cut_pct, gym_cut, pawn_cut
+                );
+
+                // Step 2: Add fresh $250K Dirty Cash AFTER buying properties, advance game clock by 12h
+                // (720 min) & tick properties -> verify full dirty cash launder + clean 12h revenue!
+                let (dirty_before, safe_before) = {
+                    let mut st = state.borrow_mut();
+                    st.dirty_cash = 250_000;
+                    let db = st.dirty_cash;
+                    let sb = st.safe;
+                    st.clock.minutes = st.clock.minutes.saturating_add(720);
+                    let now = g.now_ms();
+                    properties::tick_properties(g, &mut st, now);
+                    (db, sb)
+                };
+                let (dirty_after, safe_after, tot_l, tot_r) = {
+                    let st = state.borrow();
+                    (st.dirty_cash, st.safe, st.properties.total_laundered, st.properties.total_front_revenue)
+                };
+                viper::log!(
+                    "crime-syndicate: test_v066 step2 economy dirty={}->{} safe={}->{} total_laundered={} total_front_rev={}",
+                    dirty_before, dirty_after, safe_before, safe_after, tot_l, tot_r
+                );
+
+                // Step 3: Trigger Restaurant perk at current custom location + Wardrobe save/wear,
+                // travel to Keys Gas & request test car model.
+                let _ = properties::action_trigger_owner_perk(g, state);
+                let _ = properties::action_wardrobe_save(g, state, 0);
+                let _ = properties::action_wardrobe_wear(g, state, 0);
+                let ward_n = state.borrow().properties.wardrobe[0].items.len();
+
+                let _ = properties::action_property_travel(g, state, 5); // Keys Highway Gas & Auto
+                let car_model = {
+                    let vms = g.vehicle_models();
+                    vms.iter()
+                        .find(|vm| vm.name.eq_ignore_ascii_case("Buffalo") || vm.name.eq_ignore_ascii_case("Dominator"))
+                        .or_else(|| vms.first())
+                        .map(|vm| vm.model)
+                };
+                if let Some(cm) = car_model {
+                    let _ = g.request_model(cm);
+                }
+
+                let st_gas = Rc::clone(state);
+                g.after(2_500, move |g| {
+                    let spawned_car = if let (Ok(me), Some(cm)) = (g.player(), car_model) {
+                        if let Ok(p) = me.position() {
+                            g.spawn_vehicle(cm, Vec3::new(p.x + 4.0, p.y, p.z + 0.5), 0.0)
+                                .ok()
+                                .and_then(|v| v.handle().ok())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let st_gas2 = Rc::clone(&st_gas);
+                    g.after(1_800, move |g| {
+                        let mut gas_repaired = false;
+                        if let (Ok(me), Some(vh)) = (g.player(), spawned_car) {
+                            if let Some(v) = g.vehicle_from_handle(vh) {
+                                let _ = v.set_dirt(12.0);
+                                let _ = me.put_in_vehicle(&v, Seat::Driver);
+                                let _ = properties::action_trigger_owner_perk(g, &st_gas2);
+                                let dirt_after = v.dirt().unwrap_or(99.0);
+                                gas_repaired = dirt_after < 0.5;
+                                let _ = v.delete();
+                            }
+                        }
+
+                        // Step 4: Travel to The Vice Tower HQ -> test Zero-Heat Sanctuary (wanted 2 -> 0),
+                        // Sleep & Autosave, AND Vice Tower HQ Helicopter spawn + 1.8 s settle!
+                        let _ = properties::action_property_travel(g, &st_gas2, 4);
+                        let mut wanted_cleared = false;
+                        if let Ok(me) = g.player() {
+                            let _ = me.set_wanted_level(2);
+                            let now = g.now_ms();
+                            {
+                                let mut st = st_gas2.borrow_mut();
+                                st.properties_world.last_sanctuary_ms = 0;
+                                properties::tick_properties(g, &mut st, now);
+                            }
+                            wanted_cleared = me.wanted_level().unwrap_or(99) == 0;
+                        }
+                        let _ = properties::action_property_sleep(g, &st_gas2);
+                        let _ = properties::action_tower_spawn_chopper(g, &st_gas2);
+
+                        let st_done = Rc::clone(&st_gas2);
+                        g.after(6_000, move |_g| {
+                            let (tower_heli_ok, tower_settled, blips_cnt, roundtrip_ok) = {
+                                let st = st_done.borrow();
+                                let enc = st.properties.encode();
+                                let dec = properties::PropertiesState::decode(&enc);
+                                (
+                                    st.properties_world.tower_heli.is_some(),
+                                    st.properties_world.tower_heli_settled,
+                                    st.properties_world.blips.len(),
+                                    dec.owned_catalog == st.properties.owned_catalog
+                                        && dec.custom.len() == st.properties.custom.len(),
+                                )
+                            };
+                            viper::log!(
+                                "crime-syndicate: test_v066 step3 perks ward_pieces={} gas_repaired={} sanctuary_cleared={} tower_heli={} tower_settled={} blips={} roundtrip={}",
+                                ward_n, gas_repaired, wanted_cleared, tower_heli_ok, tower_settled, blips_cnt, roundtrip_ok
+                            );
                             Ok(())
                         });
                         Ok(())
@@ -9628,6 +9945,7 @@ fn register(m: &mut Mod) {
             g.every(50, move |g| {
                 favours::poll_pad(g, &pad_st);
                 poll_pad_menu_hotkey(g, &pad_st);
+                properties::poll_property_interact(g, &pad_st);
                 Ok(viper::Flow::Continue)
             });
             let tick_st = Rc::clone(&st);
@@ -9691,6 +10009,7 @@ fn register(m: &mut Mod) {
                 heist::cleanup_prison_break_scene(g, &mut s.prison_break_scene);
                 heist::cleanup_yacht_world(g, &mut s.yacht_world);
                 heist::cleanup_lazer_world(g, &mut s.lazer_world);
+                properties::cleanup_properties_world(g, &mut s.properties_world);
                 for m in s.active_missions.iter_mut() {
                     if let Some(b) = m.target_blip.take() {
                         let _ = g.remove_blip(b);

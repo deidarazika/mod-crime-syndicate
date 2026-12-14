@@ -866,17 +866,24 @@ pub(crate) fn action_launder_dirty_cash(g: &Game<'_>, state: &RefCell<ModState>)
         drop(st);
         return crate::cs_notify(g, "No Dirty Cash to launder right now.");
     }
-    let cap = if st.specialists.accountant_hired {
+    let base_cap = if st.specialists.accountant_hired {
         accountant_batch_cap(st.upgrades.fronts)
     } else {
         MANUAL_LAUNDER_BATCH
     };
-    let (gross, clean, fee) = launder_batch_calc(st.dirty_cash, cap, st.specialists.accountant_hired);
+    let cap = base_cap.saturating_add(st.properties.total_launder_batch());
+    let cut_pct = st
+        .properties
+        .effective_launder_cut_pct(st.specialists.accountant_hired);
+    let gross = st.dirty_cash.min(cap);
+    let fee = (gross * cut_pct as u64) / 100;
+    let clean = gross.saturating_sub(fee);
     if gross == 0 {
         drop(st);
         return Ok(());
     }
     st.dirty_cash = st.dirty_cash.saturating_sub(gross);
+    st.properties.total_laundered = st.properties.total_laundered.saturating_add(gross);
     let deposited_bank = if clean > 0 {
         let dep = crate::bank::capped_deposit(clean);
         crate::bank::active_inventory()
@@ -890,7 +897,6 @@ pub(crate) fn action_launder_dirty_cash(g: &Game<'_>, state: &RefCell<ModState>)
     let to_safe = clean.saturating_sub(deposited_bank);
     st.safe = st.safe.saturating_add(to_safe);
     let left = st.dirty_cash;
-    let cut_pct = if st.specialists.accountant_hired { ACCOUNTANT_LAUNDER_CUT_PCT } else { MANUAL_LAUNDER_CUT_PCT };
     let dest = if deposited_bank > 0 && to_safe > 0 {
         format!("{} to BuckMe + {} to Clean Safe", fmt_money(deposited_bank), fmt_money(to_safe))
     } else if deposited_bank > 0 {
