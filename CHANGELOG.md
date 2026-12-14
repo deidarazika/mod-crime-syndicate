@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.1
+
+- **Plane & Vehicle Anti-Theft Tracker Fix (IDA-Verified)**:
+  - Added GTA VI `SET_ENTITY_CAN_BE_STOLEN(veh, false)` (`0x61DEA2C9_752A9062`, setting `Comp30 + 0xE0` bit 2 `0x04` so the GPS anti-theft tracker and theft wanted gatekeeper never arm) and `CLEAR_IMMOBILISER_B(veh, false)` (`0xEF71_85CF_3B34_C7C6`) to every owned syndicate vehicle at spawn-settle, boarding, and 1 Hz steady state.
+  - Added a persistent bounded `owned_vehicles` list (cap 24, pruned only when the vehicle entity is deleted) across all Garage cars/boats/helis/planes, Manager SUV, P-996 LAZER, and Calder CB69 convoy fleet so `is_owned_syndicate_vehicle` and the 1 Hz tracker strip never stop working after `tick_deliveries` hands a plane or car over to the boss.
+- **3D Phone UI Responsiveness & Zero Stock-Phone Flash**:
+  - Updated pinned VIper SDK runtime so 3D phone D-Pad Up/Down navigation polls at 30 Hz pre-gate with zero missed presses, and `OVERRIDE_ACTIVE` / 900 ms hysteresis / bounded spinlock eliminate the ~1 s stock-phone flash.
+
 ## v0.6.0
 
 Ideas & playtesting: deidara zika.

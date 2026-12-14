@@ -1560,6 +1560,7 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                         // Never touch vehicle properties/engine/ground on the spawn frame — wait for finalize!
                         if let Ok(vh) = v.handle() {
                             m.vehicle = Some(vh);
+                            crate::empire::register_owned_vehicle(st, Some(vh));
                         }
                         if let Ok(b) = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &v) {
                             let _ = g.set_blip_style(b, BlipType::GREEN, true);
@@ -2764,6 +2765,7 @@ fn launch_yacht_shuttle(
     };
     let Ok(boat) = g.spawn_vehicle(bm, start, YACHT_HEADING) else { return };
     let Ok(bh) = boat.handle() else { return };
+    crate::empire::register_owned_vehicle(st, Some(bh));
     // Never touch vehicle properties (`paint` / `secure_vehicle`) on the spawn frame — wait for settle!
     let drv_m = Model::from_hash(empire::SPECIALIST_CAPTAIN.model_hash);
     let _ = g.request_model(drv_m);
@@ -3139,6 +3141,7 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                     if let Ok(v) = g.spawn_vehicle(ym, spawn_pos, YACHT_HEADING) {
                         if let Ok(yh) = v.handle() {
                             st.yacht_world.yacht = Some(yh);
+                            crate::empire::register_owned_vehicle(st, Some(yh));
                             st.yacht_world.yacht_model_label = ylabel.clone();
                             st.yacht_world.yacht_spawned_ms = now;
                             st.yacht_world.yacht_settled = false;
@@ -3201,6 +3204,7 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                     if let Ok(hv) = g.spawn_vehicle(hm, heli_pos, YACHT_HEADING) {
                         if let Ok(hh) = hv.handle() {
                             st.yacht_world.sea_heli = Some(hh);
+                            crate::empire::register_owned_vehicle(st, Some(hh));
                             st.yacht_world.sea_heli_spawned_ms = now;
                             st.yacht_world.sea_heli_settled = false;
                             viper::log!(
@@ -3236,7 +3240,9 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
                     let bp = rotate_local(Vec3::new(anchor.x, anchor.y, wz + 0.4), YACHT_HEADING, -14.0, -4.0, 0.0);
                     if let Ok(bv) = g.spawn_vehicle(bm, bp, YACHT_HEADING) {
-                        st.yacht_world.moored_boat = bv.handle().ok();
+                        let bh = bv.handle().ok();
+                        st.yacht_world.moored_boat = bh;
+                        crate::empire::register_owned_vehicle(st, bh);
                         st.yacht_world.moored_boat_spawned_ms = now;
                         st.yacht_world.moored_boat_settled = false;
                     }
@@ -3258,7 +3264,9 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
                     let jp = rotate_local(Vec3::new(anchor.x, anchor.y, wz + 0.4), YACHT_HEADING, -12.0, 5.0, 0.0);
                     if let Ok(jv) = g.spawn_vehicle(jm, jp, YACHT_HEADING) {
-                        st.yacht_world.moored_jetski = jv.handle().ok();
+                        let jh = jv.handle().ok();
+                        st.yacht_world.moored_jetski = jh;
+                        crate::empire::register_owned_vehicle(st, jh);
                         st.yacht_world.moored_jetski_spawned_ms = now;
                         st.yacht_world.moored_jetski_settled = false;
                     }
@@ -3410,6 +3418,7 @@ pub(crate) fn tick_lazer_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if let Ok(v) = g.spawn_vehicle(lm, dest + Vec3::new(0.0, 0.0, 1.0), AIRSTRIP_HEADING) {
                     if let Ok(vh) = v.handle() {
                         st.lazer_world.vehicle = Some(vh);
+                        crate::empire::register_owned_vehicle(st, Some(vh));
                         st.lazer_world.spawned_ms = now;
                         st.lazer_world.placed = true;
                         st.lazer_world.settled = false;

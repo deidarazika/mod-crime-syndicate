@@ -2598,6 +2598,10 @@ struct ModState {
     selected_manager: Option<u32>,
     /// v0.5.9: throttle timestamp for periodic owned-vehicle tracker/trunk reinforcement.
     pub(crate) last_tracker_strip_ms: u64,
+    /// v0.6.1: persistent bounded list (cap 24) of spawned Syndicate vehicle handles so
+    /// `is_owned_syndicate_vehicle()` stays true even after `tick_deliveries` hands control over
+    /// to the boss (`boss took the Plane/Seaplane/Car`). Pruned only when vehicle is deleted.
+    pub(crate) owned_vehicles: Vec<ScriptHandle>,
     /// v0.5.9: persisted hint notification frequency (`Always` / `Occasional` / `Never`).
     pub(crate) hint_mode: HintMode,
     /// v0.5.9: value read from `[mod] hint_notifications` in `viper_crime_syndicate.toml` on boot.
@@ -2728,6 +2732,7 @@ impl Default for ModState {
             enter_blocked_ticks: 0,
             selected_manager: None,
             last_tracker_strip_ms: 0,
+            owned_vehicles: Vec::new(),
             hint_mode: HintMode::Occasional,
             config_hint_mode: None,
             hint_seen: [0; HINT_SLOT_COUNT],
@@ -7740,6 +7745,82 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 if let Ok(me) = g.player() {
                     if let Ok(Some(v)) = me.vehicle() {
                         let _ = me.leave_vehicle_warp(&v);
+                    }
+                }
+                Ok(())
+            }
+            (Some("test_v061_board_driver"), which, _) => {
+                // v0.6.1 headless proof: board an owned Garage Plane (or Race Car) as Seat::Driver
+                // so `tick_deliveries` fires `boss took the ...` and evicts the delivery — proving
+                // `owned_vehicles` keeps `is_owned_syndicate_vehicle() == true` & `wanted == 0`!
+                let want_car = which == Some("car");
+                let vh = state.borrow().deliveries.iter().rev().find_map(|d| {
+                    let ok = if want_car {
+                        GARAGE[d.item].class == empire::VehicleClass::Car
+                    } else {
+                        matches!(GARAGE[d.item].class, empire::VehicleClass::Plane | empire::VehicleClass::Seaplane)
+                    };
+                    if ok { d.vehicle } else { None }
+                });
+                if let (Some(vh), Ok(me)) = (vh, g.player()) {
+                    if let Some(v) = g.vehicle_from_handle(vh) {
+                        let mut had_drv = false;
+                        if let Ok(Some(drv)) = v.driver() {
+                            if drv.address() != me.address() {
+                                had_drv = true;
+                                let _ = drv.leave_vehicle_warp(&v);
+                                let _ = drv.delete();
+                            }
+                        }
+                        if let Some(d) = state.borrow_mut().deliveries.iter_mut().find(|d| d.vehicle == Some(vh)) {
+                            d.boss_took_wheel = true;
+                        }
+                        let _ = me.clear_tasks();
+                        let res = me.put_in_vehicle(&v, Seat::Driver);
+                        if res.is_err() || had_drv {
+                            let st_cb = Rc::clone(state);
+                            let _ = g.after(400, move |g| {
+                                if let (Ok(me), Some(v)) = (g.player(), g.vehicle_from_handle(vh)) {
+                                    let _ = me.clear_tasks();
+                                    let r2 = me.put_in_vehicle(&v, Seat::Driver);
+                                    let (c1, c2) = empire::apply_owned_tracker_strip_diag(g, &v);
+                                    let acc = empire::vehicle_access(g, &v);
+                                    let is_owned = empire::is_owned_syndicate_vehicle(g, &st_cb.borrow(), v.address());
+                                    viper::log!(
+                                        "crime-syndicate: test_v061_board_driver retry want_car={want_car} put={r2:?} is_owned={is_owned} can_be_stolen_cmd={c1} immob_b_cmd={c2} access={acc:?}"
+                                    );
+                                }
+                                Ok(())
+                            });
+                        }
+                        let (can_be_stolen_ok, immob_b_ok) = empire::apply_owned_tracker_strip_diag(g, &v);
+                        let access = empire::vehicle_access(g, &v);
+                        viper::log!(
+                            "crime-syndicate: test_v061_board_driver want_car={want_car} put={res:?} can_be_stolen_cmd={can_be_stolen_ok} immob_b_cmd={immob_b_ok} access={access:?}"
+                        );
+                    }
+                } else {
+                    viper::log!("crime-syndicate: test_v061_board_driver no_match want_car={want_car}");
+                }
+                Ok(())
+            }
+            (Some("test_v061_tracker_check"), _, _) => {
+                if let Ok(me) = g.player() {
+                    let wanted = me.wanted_level().unwrap_or(0);
+                    let st = state.borrow();
+                    let in_deliveries = st.deliveries.len();
+                    let owned_count = st.owned_vehicles.len();
+                    if let Ok(Some(v)) = me.vehicle() {
+                        let is_owned = empire::is_owned_syndicate_vehicle(g, &st, v.address());
+                        let (can_be_stolen_ok, immob_b_ok) = empire::apply_owned_tracker_strip_diag(g, &v);
+                        let access = empire::vehicle_access(g, &v);
+                        viper::log!(
+                            "crime-syndicate: test_v061_tracker_check in_veh=true is_owned={is_owned} deliveries={in_deliveries} owned_list={owned_count} wanted={wanted} can_be_stolen_cmd={can_be_stolen_ok} immob_b_cmd={immob_b_ok} access={access:?}"
+                        );
+                    } else {
+                        viper::log!(
+                            "crime-syndicate: test_v061_tracker_check in_veh=false deliveries={in_deliveries} owned_list={owned_count} wanted={wanted}"
+                        );
                     }
                 }
                 Ok(())

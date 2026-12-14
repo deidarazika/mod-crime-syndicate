@@ -1082,6 +1082,13 @@ const CMD_SET_VEHICLE_CAN_SAVE_IN_GARAGE: u64 = 0x644F_AD83_099B_CA80; // (veh, 
 const CMD_SET_VEHICLE_NOT_STEALABLE_AMBIENTLY: u64 = 0xA654_094D_F636_8F51; // (veh, bool)
 const CMD_SET_VEHICLE_ALARM: u64 = 0xAF1B_44AD_E11A_2AB3; // (veh, bool)
 const CMD_STOP_BRINGING_VEHICLE_TO_HALT: u64 = 0x0225_E7D1_83F9_CCF4; // (veh)
+// v0.6.1 (IDA 9.5 verified 1.0.2.1):
+// - SET_ENTITY_CAN_BE_STOLEN(veh, false) sets Comp30 + 0xE0 bit 2 (0x04), which kills the GPS
+//   tracker (`sub_14301D550`) and stops `sub_144FC0DB0` from re-setting `IS_STOLEN` / firing
+//   `Wanted_OnCrime` on planes, seaplanes, helicopters, and sports/race cars!
+// - CLEAR_IMMOBILISER_B(veh, false) clears Comp18 + 0x10 bit 12.
+pub(crate) const CMD_SET_ENTITY_CAN_BE_STOLEN: u64 = 0x61DEA2C9_752A9062; // (veh, bool)
+pub(crate) const CMD_CLEAR_IMMOBILISER_B: u64 = 0xEF71_85CF_3B34_C7C6; // (veh, bool)
 const VEHICLE_UNLOCKED: i32 = 1;
 
 /// The vehicle's lock state, stolen flag and whether it is drivable (for the log).
@@ -1099,32 +1106,42 @@ pub(crate) fn vehicle_access(g: &Game<'_>, v: &Vehicle<'_>) -> Option<(i32, bool
     Some((lock, stolen, drivable))
 }
 
-/// v0.5.9: strips anti-theft police trackers, alarm, immobilizer, hotwire, and stolen flags, and
-/// marks `v` as a player-owned personal vehicle (enabling its trunk and garage ownership) without
-/// changing door-lock state or spamming logs.
-pub(crate) fn apply_owned_tracker_strip_quiet(g: &Game<'_>, v: &Vehicle<'_>) {
-    let Ok(h) = v.handle() else { return };
-    let call_bool = |hash: u64, val: bool| {
+/// v0.5.9 / v0.6.1: strips anti-theft police trackers, alarm, immobilizer (A & B), hotwire, and
+/// stolen flags, sets `Comp30 + 0xE0` bit 2 (`SET_ENTITY_CAN_BE_STOLEN(veh, false)`) so the GPS
+/// tracker (`sub_14301D550`) and theft gatekeeper (`sub_144FC0DB0`) never arm, and marks `v` as a
+/// player-owned personal vehicle (usable trunk + garage ownership) without changing door locks.
+/// Returns `(can_be_stolen_ok, immobiliser_b_ok)` indicating both v0.6.1 hashes resolved & ran.
+pub(crate) fn apply_owned_tracker_strip_diag(g: &Game<'_>, v: &Vehicle<'_>) -> (bool, bool) {
+    let Ok(h) = v.handle() else { return (false, false) };
+    let call_bool = |hash: u64, val: bool| -> bool {
         let mut a = viper::commands::Args::new();
         a.handle(h).bool(val);
         // SAFETY: each verified GTA VI 1.0.2.1 command takes (Vehicle, BOOL) -> void.
-        let _ = unsafe { g.call_by_hash(hash, &a, 0) };
+        unsafe { g.call_by_hash(hash, &a, 0) }.is_some()
     };
-    call_bool(CMD_SET_VEHICLE_IS_STOLEN, false);
-    call_bool(CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, true);
-    call_bool(CMD_SET_VEHICLE_IS_CONSIDERED_BY_PLAYER, true);
-    call_bool(CMD_SET_VEHICLE_CAN_SAVE_IN_GARAGE, true);
-    call_bool(CMD_SET_VEHICLE_NOT_STEALABLE_AMBIENTLY, true);
-    call_bool(CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL, false);
-    call_bool(CMD_SET_VEHICLE_ALARM, false);
-    call_bool(CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED, false);
-    call_bool(CMD_SET_VEHICLE_UNDRIVEABLE, false);
+    let can_be_stolen_ok = call_bool(CMD_SET_ENTITY_CAN_BE_STOLEN, false);
+    let immobiliser_b_ok = call_bool(CMD_CLEAR_IMMOBILISER_B, false);
+    let _ = call_bool(CMD_SET_VEHICLE_IS_STOLEN, false);
+    let _ = call_bool(CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, true);
+    let _ = call_bool(CMD_SET_VEHICLE_IS_CONSIDERED_BY_PLAYER, true);
+    let _ = call_bool(CMD_SET_VEHICLE_CAN_SAVE_IN_GARAGE, true);
+    let _ = call_bool(CMD_SET_VEHICLE_NOT_STEALABLE_AMBIENTLY, true);
+    let _ = call_bool(CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL, false);
+    let _ = call_bool(CMD_SET_VEHICLE_ALARM, false);
+    let _ = call_bool(CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED, false);
+    let _ = call_bool(CMD_SET_VEHICLE_UNDRIVEABLE, false);
     {
         let mut a = viper::commands::Args::new();
         a.handle(h);
         // SAFETY: VEHICLE::STOP_BRINGING_VEHICLE_TO_HALT(Vehicle) -> void.
         let _ = unsafe { g.call_by_hash(CMD_STOP_BRINGING_VEHICLE_TO_HALT, &a, 0) };
     }
+    (can_be_stolen_ok, immobiliser_b_ok)
+}
+
+/// Quiet wrapper around [`apply_owned_tracker_strip_diag`] for steady-state ticks & spawn-settle.
+pub(crate) fn apply_owned_tracker_strip_quiet(g: &Game<'_>, v: &Vehicle<'_>) {
+    let _ = apply_owned_tracker_strip_diag(g, v);
 }
 
 /// Makes a gang vehicle the boss's personal owned vehicle: doors & trunk unlocked for the player,
@@ -2194,7 +2211,7 @@ pub(crate) fn forget_delivery(g: &Game<'_>, d: &Delivery, boss_car: Option<usize
 }
 
 /// Spawns the delivery's vehicle at `at` (and a driver unless `parked`).
-fn spawn_delivery(g: &Game<'_>, _st: &ModState, d: &mut Delivery, at: Vec3, heading: f32, with_driver: bool) -> Result<()> {
+fn spawn_delivery(g: &Game<'_>, st: &mut ModState, d: &mut Delivery, at: Vec3, heading: f32, with_driver: bool) -> Result<()> {
     if !g.request_model(d.model)? {
         return Err(viper::Error::ModelStreaming);
     }
@@ -2221,6 +2238,7 @@ fn spawn_delivery(g: &Game<'_>, _st: &ModState, d: &mut Delivery, at: Vec3, head
     // Nothing else touches the vehicle this tick: it finishes its setup first (`seat_driver`).
     let v = g.spawn_vehicle(d.model, at, heading)?;
     d.vehicle = v.handle().ok();
+    register_owned_vehicle(st, d.vehicle);
     d.placed_at = Some(at);
     viper::log!("crime-syndicate: delivery {} spawned at ({:.0}, {:.0}, {:.1})", GARAGE[d.item].label, at.x, at.y, at.z);
     d.driver_model = driver_model;
@@ -2512,24 +2530,64 @@ impl OwnedVehicleTheftGuard {
     }
 }
 
-/// Returns `true` if `veh_addr` belongs to any tracked owned syndicate vehicle (garage cars/boats/
-/// helis/planes, owned `P-996 LAZER`, owned Luxury Yacht / moored Sea Sparrow, or Manager SUV).
-fn is_owned_syndicate_vehicle(g: &Game<'_>, st: &ModState, veh_addr: usize) -> bool {
+/// Maximum number of persistent spawned Syndicate vehicle handles kept in `ModState::owned_vehicles`.
+pub(crate) const MAX_OWNED_VEHICLES: usize = 24;
+
+/// Records `handle` in the persistent bounded owned-vehicle list (deduped, MRU-refreshed, capped at
+/// `MAX_OWNED_VEHICLES`). Never removed when `tick_deliveries` hands control over to the boss!
+pub(crate) fn record_owned_vehicle_handle(list: &mut Vec<ScriptHandle>, handle: ScriptHandle) {
+    if handle == ScriptHandle::NONE {
+        return;
+    }
+    if let Some(pos) = list.iter().position(|&h| h == handle) {
+        list.remove(pos);
+    }
+    list.push(handle);
+    while list.len() > MAX_OWNED_VEHICLES {
+        list.remove(0);
+    }
+}
+
+/// Prunes only handles whose underlying world vehicle no longer exists.
+pub(crate) fn prune_owned_vehicle_handles<F>(list: &mut Vec<ScriptHandle>, mut exists: F)
+where
+    F: FnMut(ScriptHandle) -> bool,
+{
+    list.retain(|&h| h != ScriptHandle::NONE && exists(h));
+}
+
+/// Registers any spawned Syndicate vehicle handle (delivery, plane, Lazer, yacht/heli/boat/shuttle,
+/// or Manager SUV) in `st.owned_vehicles` so ownership survives delivery handover.
+pub(crate) fn register_owned_vehicle(st: &mut ModState, handle: Option<ScriptHandle>) {
+    if let Some(h) = handle {
+        record_owned_vehicle_handle(&mut st.owned_vehicles, h);
+    }
+}
+
+/// Returns `true` if `veh_addr` belongs to any tracked owned syndicate vehicle (persistent
+/// `owned_vehicles` list, active garage deliveries, owned `P-996 LAZER`, owned Luxury Yacht /
+/// moored Sea Sparrow / boats / shuttle, or Manager SUV).
+pub(crate) fn is_owned_syndicate_vehicle(g: &Game<'_>, st: &ModState, veh_addr: usize) -> bool {
     let matches_handle = |h: Option<ScriptHandle>| {
         h.and_then(|x| g.vehicle_from_handle(x))
             .is_some_and(|v| v.address() == veh_addr)
     };
-    st.deliveries.iter().any(|d| matches_handle(d.vehicle))
+    st.owned_vehicles.iter().any(|&h| matches_handle(Some(h)))
+        || st.deliveries.iter().any(|d| matches_handle(d.vehicle))
         || matches_handle(st.lazer_world.vehicle)
         || matches_handle(st.yacht_world.yacht)
         || matches_handle(st.yacht_world.sea_heli)
+        || matches_handle(st.yacht_world.moored_boat)
+        || matches_handle(st.yacht_world.moored_jetski)
+        || matches_handle(st.yacht_world.shuttle.as_ref().and_then(|s| s.boat))
         || matches_handle(st.meeting.as_ref().and_then(|m| m.vehicle))
 }
 
-/// v0.5.0 / v0.5.9: 10 Hz guard called from the fast loop — re-secures any owned syndicate vehicle
-/// on boarding, keeps anti-theft police trackers stripped & player-owned/trunk flags active while
-/// driving (especially during wanted chases on racecars/supercars!), and clears GTA VI's bogus
-/// 1–2 star aircraft/vehicle theft wanted spike within 10 s.
+/// v0.5.0 / v0.5.9 / v0.6.1: 10 Hz guard called from the fast loop — re-secures any owned
+/// syndicate vehicle on boarding, keeps anti-theft police trackers (`Comp30 + 0xE0` bit 2 &
+/// `CLEAR_IMMOBILISER_B`) stripped & player-owned/trunk flags active continuously while driving/
+/// flying (including handed-over Planes, Seaplanes, Helis, Boats, and Race Cars!), and clears
+/// GTA VI's bogus 1–2 star aircraft/vehicle theft wanted spike within 10 s.
 pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
     let Ok(me) = g.player() else { return };
     let wanted = me.wanted_level().unwrap_or(0);
@@ -2543,26 +2601,36 @@ pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
             secure_vehicle(g, v, "owned-board");
         }
     } else if let Some(ref v) = owned_veh {
-        // v0.5.9: keep tracker/alarm/immobilizer stripped & personal-owned flags active continuously
-        // (~1 Hz) so police trackers never report the player's location when wanted!
+        // v0.5.9 / v0.6.1: keep tracker/alarm/immobilizer stripped & personal-owned flags active
+        // continuously (~1 Hz) so police trackers never report the player's location when wanted!
         if now.saturating_sub(st.last_tracker_strip_ms) >= 1_000 {
             st.last_tracker_strip_ms = now;
             apply_owned_tracker_strip_quiet(g, v);
         }
     } else if now.saturating_sub(st.last_tracker_strip_ms) >= 2_000 {
-        // v0.5.9: while on foot near a parked syndicate vehicle (e.g. walking up to the trunk!),
-        // ensure personal-owned + considered-by-player flags remain set so the trunk stays usable!
+        // v0.5.9 / v0.6.1: prune deleted handles and refresh ALL nearby owned syndicate vehicles
+        // (including handed-over cars/planes!) so their trunks & anti-theft strip stay intact.
         st.last_tracker_strip_ms = now;
+        prune_owned_vehicle_handles(&mut st.owned_vehicles, |h| g.vehicle_from_handle(h).is_some());
         if let Ok(mp) = me.position() {
+            let locked = st.locked_ride;
+            let mut seen: Vec<ScriptHandle> = Vec::new();
+            for &vh in &st.owned_vehicles {
+                if locked != Some(vh) && !seen.contains(&vh) {
+                    seen.push(vh);
+                }
+            }
             for d in &st.deliveries {
                 if let Some(vh) = d.vehicle {
-                    if st.locked_ride == Some(vh) {
-                        continue;
+                    if locked != Some(vh) && !seen.contains(&vh) {
+                        seen.push(vh);
                     }
-                    if let Some(v) = g.vehicle_from_handle(vh) {
-                        if v.position().is_ok_and(|vp| vp.distance(mp) <= 12.0) {
-                            apply_owned_tracker_strip_quiet(g, &v);
-                        }
+                }
+            }
+            for vh in seen {
+                if let Some(v) = g.vehicle_from_handle(vh) {
+                    if v.position().is_ok_and(|vp| vp.distance(mp) <= 18.0) {
+                        apply_owned_tracker_strip_quiet(g, &v);
                     }
                 }
             }
@@ -3779,6 +3847,9 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         if let Some(b) = d.blip.take() {
                             let _ = g.remove_blip(b);
                         }
+                        // v0.6.1: keep handle in `owned_vehicles` so theft guard & 1 Hz tracker
+                        // strip remain active after `tick_deliveries` hands control to the boss!
+                        register_owned_vehicle(st, d.vehicle);
                         viper::log!("crime-syndicate: boss took the {}", item.label);
                         return false;
                     }
@@ -3786,6 +3857,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     if let Some(b) = d.blip.take() {
                         let _ = g.remove_blip(b);
                     }
+                    // v0.6.1: Planes/Seaplanes have no driver; keep handle in `owned_vehicles`!
+                    register_owned_vehicle(st, d.vehicle);
                     viper::log!("crime-syndicate: boss took the {}", item.label);
                     return false;
                 }
@@ -6761,6 +6834,38 @@ mod land_watch_tests {
         let mut guard3 = OwnedVehicleTheftGuard::default();
         assert_eq!(guard3.step(None, 2, 1_000), (false, false));
         assert_eq!(guard3.step(Some(0xCAFE), 2, 2_000), (true, false));
+    }
+
+    #[test]
+    fn owned_vehicles_persist_after_handover_dedupe_cap_24_and_prune_deleted() {
+        let mut owned: Vec<ScriptHandle> = Vec::new();
+        let plane = ScriptHandle([0x1001, 1]);
+        let car = ScriptHandle([0x1002, 1]);
+
+        // Ignore ScriptHandle::NONE.
+        record_owned_vehicle_handle(&mut owned, ScriptHandle::NONE);
+        assert!(owned.is_empty());
+
+        // Register Plane + Race Car at spawn, then re-register Plane on handover ("boss took the Plane"):
+        // must stay present and deduplicated.
+        record_owned_vehicle_handle(&mut owned, plane);
+        record_owned_vehicle_handle(&mut owned, car);
+        record_owned_vehicle_handle(&mut owned, plane);
+        assert_eq!(owned, alloc::vec![car, plane]);
+
+        // Cap at MAX_OWNED_VEHICLES (24), evicting oldest only.
+        for i in 0..30u64 {
+            record_owned_vehicle_handle(&mut owned, ScriptHandle([0x2000 + i, 1]));
+        }
+        assert_eq!(owned.len(), MAX_OWNED_VEHICLES);
+        assert!(!owned.contains(&plane), "oldest evicted after 24 newer spawns");
+        assert!(owned.contains(&ScriptHandle([0x2000 + 29, 1])));
+
+        // Pruning drops ONLY handles whose entity no longer exists in the world.
+        let kept_a = ScriptHandle([0x2000 + 28, 1]);
+        let kept_b = ScriptHandle([0x2000 + 29, 1]);
+        prune_owned_vehicle_handles(&mut owned, |h| h == kept_a || h == kept_b);
+        assert_eq!(owned, alloc::vec![kept_a, kept_b]);
     }
 
     #[test]
