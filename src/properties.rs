@@ -23,7 +23,7 @@ use viper::appearance::{Item as OutfitItem, Outfit};
 use viper::{Blip, BlipType, Game, Model, Player, Result, ScriptHandle, Seat, Vec3};
 
 use crate::{
-    bank, cs_notify, empire, fmt_money, sanitize_field, save_store, ModState, SoldierStatus,
+    cs_notify, empire, fmt_money, sanitize_field, save_store, ModState, SoldierStatus,
 };
 
 pub(crate) const STORE_PROPERTIES: &str = "syndicate.properties";
@@ -137,28 +137,29 @@ impl PropertyKind {
     }
 
     /// Standard acquisition price when claiming your current location.
+    /// v0.6.7: Front businesses are expensive, high-impact laundering milestones!
     pub(crate) const fn buy_here_price(self) -> u32 {
         match self {
             Self::Safehouse => 250_000,
             Self::TowerHq => 5_000_000,
-            Self::GasStation => 350_000,
-            Self::Restaurant => 300_000,
-            Self::Gym => 400_000,
-            Self::PawnShop => 500_000,
-            Self::Nightclub => 1_200_000,
+            Self::GasStation => 600_000,
+            Self::Restaurant => 450_000,
+            Self::Gym => 750_000,
+            Self::PawnShop => 950_000,
+            Self::Nightclub => 1_800_000,
         }
     }
 
-    /// Dirty Cash laundering capacity added per 3-hour cycle.
+    /// Dirty Cash boss-net laundering capacity added per 3-hour cycle (+50% more with The Accountant!).
     pub(crate) const fn launder_per_3h(self) -> u64 {
         match self {
             Self::Safehouse => 0,
-            Self::TowerHq => 120_000,
-            Self::GasStation => 25_000,
-            Self::Restaurant => 20_000,
-            Self::Gym => 28_000,
-            Self::PawnShop => 38_000,
-            Self::Nightclub => 85_000,
+            Self::TowerHq => 160_000,
+            Self::GasStation => 32_000,
+            Self::Restaurant => 24_000,
+            Self::Gym => 40_000,
+            Self::PawnShop => 52_000,
+            Self::Nightclub => 110_000,
         }
     }
 
@@ -166,12 +167,12 @@ impl PropertyKind {
     pub(crate) const fn clean_revenue_12h(self) -> u64 {
         match self {
             Self::Safehouse => 0,
-            Self::TowerHq => 35_000,
-            Self::GasStation => 6_500,
-            Self::Restaurant => 5_500,
-            Self::Gym => 7_000,
-            Self::PawnShop => 9_000,
-            Self::Nightclub => 18_000,
+            Self::TowerHq => 45_000,
+            Self::GasStation => 8_500,
+            Self::Restaurant => 6_500,
+            Self::Gym => 10_000,
+            Self::PawnShop => 13_000,
+            Self::Nightclub => 26_000,
         }
     }
 
@@ -179,12 +180,12 @@ impl PropertyKind {
     pub(crate) const fn perk_summary(self) -> &'static str {
         match self {
             Self::Safehouse => "Zero-Heat Sanctuary, Sleep/Save, Armory, Wardrobe & Guards",
-            Self::TowerHq => "Safehouse + Rooftop Chopper, $120K/3h launder (-3% cut), $35K/12h clean",
-            Self::GasStation => "FREE Vehicle Repair & Wash + Armor, $25K/3h launder, $6.5K/12h clean",
-            Self::Restaurant => "FREE Full Heal Meal + +3 Crew Morale, $20K/3h launder, $5.5K/12h clean",
-            Self::Gym => "FREE 10m Infinite Stamina + 15% faster Elite training, $28K/3h launder",
-            Self::PawnShop => "FREE Full Ammo & Armor + 15% garage/prep discount, $38K/3h launder",
-            Self::Nightclub => "FREE VIP Heal/Morale + Bonus Sweep, $85K/3h launder, $18K/12h clean",
+            Self::TowerHq => "Safehouse + Rooftop Chopper, $160K/3h launder (+50% w/ Accountant), $45K/12h clean",
+            Self::GasStation => "FREE Repair & Wash + Armor, $32K/3h launder (+50% w/ Accountant), $8.5K/12h clean",
+            Self::Restaurant => "FREE Hot Meal + +3 Morale, $24K/3h launder (+50% w/ Accountant), $6.5K/12h clean",
+            Self::Gym => "FREE 10m Inf Stamina + 15% faster training, $40K/3h launder (+50% w/ Accountant)",
+            Self::PawnShop => "FREE Ammo/Armor + 15% garage/prep discount, $52K/3h launder (+50% w/ Accountant)",
+            Self::Nightclub => "FREE VIP Heal/Morale + Sweep, $110K/3h launder (+50% w/ Accountant), $26K/12h clean",
         }
     }
 
@@ -290,7 +291,7 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
         name: "Keys Highway Gas & Auto",
         district: "Key Lento",
         kind: PropertyKind::GasStation,
-        price: 350_000,
+        price: 600_000,
         pos: [-2400.0, -5647.0, 3.50],
         heading: 45.0,
         lobby: None,
@@ -301,7 +302,7 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
         name: "Southside Corner Diner",
         district: "Southside",
         kind: PropertyKind::Restaurant,
-        price: 300_000,
+        price: 450_000,
         pos: [-1356.46, -726.73, 4.48],
         heading: 90.0,
         lobby: None,
@@ -312,7 +313,7 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
         name: "Vice Beach Iron Club Gym",
         district: "Vice Beach",
         kind: PropertyKind::Gym,
-        price: 400_000,
+        price: 750_000,
         pos: [1785.0, 750.0, 10.00],
         heading: 180.0,
         lobby: None,
@@ -323,7 +324,7 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
         name: "Sunrise Pawn & Surplus",
         district: "Sunrise",
         kind: PropertyKind::PawnShop,
-        price: 500_000,
+        price: 950_000,
         pos: [-947.42, -930.32, 3.20],
         heading: 270.0,
         lobby: None,
@@ -334,7 +335,7 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
         name: "Velvet Palm VIP Club",
         district: "Vice City",
         kind: PropertyKind::Nightclub,
-        price: 1_200_000,
+        price: 1_800_000,
         pos: [-1139.60, -971.80, 2.40],
         heading: 180.0,
         lobby: None,
@@ -490,6 +491,17 @@ impl PropertiesState {
             total = total.saturating_add(c.kind.launder_per_3h());
         }
         total
+    }
+
+    /// v0.6.7: Effective 3-hour Front Business + Vice Tower HQ boss-net laundering throughput,
+    /// applying **+50% Accountant Synergy Bonus** when Elena Vance is hired!
+    pub(crate) fn effective_launder_batch(&self, accountant_hired: bool) -> u64 {
+        let base = self.total_launder_batch();
+        if accountant_hired {
+            base.saturating_mul(100 + crate::specialists::ACCOUNTANT_FRONT_SYNERGY_PCT) / 100
+        } else {
+            base
+        }
     }
 
     /// Total legitimate clean passive revenue across all owned Front Businesses + Vice Tower HQ per 12 game hours.
@@ -822,16 +834,24 @@ fn check_safehouses_coexistence(g: &Game<'_>, pw: &mut PropertiesWorld) {
     }
 }
 
-/// Pure economy step for Front Businesses & Vice Tower HQ:
-/// - Every `LAUNDER_INTERVAL_MIN` (180 game min), launders up to `total_launder_batch()` from `st.dirty_cash`
-///   at `effective_launder_cut_pct()`.
-/// - Every `REVENUE_INTERVAL_MIN` (720 game min), pays `total_passive_revenue_12h()` in clean legitimate income.
-/// Returns `(laundered_gross, laundered_clean, cut_pct, passive_clean)`.
-pub(crate) fn step_properties_economy(st: &mut ModState, now_min: u64) -> (u64, u64, u8, u64) {
-    let batch_cap = st.properties.total_launder_batch();
+/// Pure economy step for Front Businesses & Vice Tower HQ (3-hour laundering cycles + 12-hour clean revenue):
+/// - Every `LAUNDER_INTERVAL_MIN` (180 game min), runs net-cut laundering up to
+///   `effective_launder_batch(accountant_hired)` (+50% with The Accountant!) via
+///   `specialists::launder_with_crew_settlement`, clearing `owed_crew_cuts` FIRST and delivering
+///   boss clean to `st.safe` (Clean Vault).
+/// - Every `REVENUE_INTERVAL_MIN` (720 game min), pays `total_passive_revenue_12h()` in clean revenue
+///   into `st.safe` (Clean Vault).
+/// Returns `(outcome, cut_pct, passive_clean)`.
+pub(crate) fn step_properties_economy(
+    st: &mut ModState,
+    now_min: u64,
+) -> (crate::specialists::LaunderOutcome, u8, u64) {
+    let accountant = st.specialists.accountant_hired;
+    let batch_cap = st.properties.effective_launder_batch(accountant);
     let rev_12h = st.properties.total_passive_revenue_12h();
+    let cut_pct = st.properties.effective_launder_cut_pct(accountant);
     if batch_cap == 0 && rev_12h == 0 {
-        return (0, 0, st.properties.effective_launder_cut_pct(st.specialists.accountant_hired), 0);
+        return (crate::specialists::LaunderOutcome::default(), cut_pct, 0);
     }
 
     if st.properties.last_launder_min == 0 {
@@ -841,12 +861,7 @@ pub(crate) fn step_properties_economy(st: &mut ModState, now_min: u64) -> (u64, 
         st.properties.last_revenue_min = now_min;
     }
 
-    let cut_pct = st
-        .properties
-        .effective_launder_cut_pct(st.specialists.accountant_hired);
-    let mut laundered_gross = 0u64;
-    let mut laundered_clean = 0u64;
-
+    let mut outcome = crate::specialists::LaunderOutcome::default();
     if batch_cap > 0 && now_min.saturating_sub(st.properties.last_launder_min) >= LAUNDER_INTERVAL_MIN {
         let cycles = ((now_min - st.properties.last_launder_min) / LAUNDER_INTERVAL_MIN).min(8);
         st.properties.last_launder_min = st
@@ -854,14 +869,19 @@ pub(crate) fn step_properties_economy(st: &mut ModState, now_min: u64) -> (u64, 
             .last_launder_min
             .saturating_add(cycles * LAUNDER_INTERVAL_MIN);
         let cap = batch_cap.saturating_mul(cycles);
-        let gross = st.dirty_cash.min(cap);
-        if gross > 0 {
-            let fee = (gross * cut_pct as u64) / 100;
-            let clean = gross.saturating_sub(fee);
-            st.dirty_cash = st.dirty_cash.saturating_sub(gross);
-            st.properties.total_laundered = st.properties.total_laundered.saturating_add(gross);
-            laundered_gross = gross;
-            laundered_clean = clean;
+        outcome = crate::specialists::launder_with_crew_settlement(
+            &mut st.dirty_cash,
+            &mut st.owed_crew_cuts,
+            cap,
+            cut_pct,
+        );
+        if outcome.gross_dirty > 0 {
+            st.safe = st.safe.saturating_add(outcome.boss_clean);
+            st.properties.total_laundered = st
+                .properties
+                .total_laundered
+                .saturating_add(outcome.gross_dirty);
+            crate::specialists::finalize_launder_ledger(st, outcome.boss_clean, false);
         }
     }
 
@@ -873,32 +893,15 @@ pub(crate) fn step_properties_economy(st: &mut ModState, now_min: u64) -> (u64, 
             .last_revenue_min
             .saturating_add(cycles * REVENUE_INTERVAL_MIN);
         passive_clean = rev_12h.saturating_mul(cycles);
+        st.safe = st.safe.saturating_add(passive_clean);
+        st.total_earned = st.total_earned.saturating_add(passive_clean);
         st.properties.total_front_revenue = st
             .properties
             .total_front_revenue
             .saturating_add(passive_clean);
     }
 
-    (laundered_gross, laundered_clean, cut_pct, passive_clean)
-}
-
-/// Deposits clean funds into BuckMe Bank first, spilling any remainder cleanly into the Syndicate Safe.
-fn credit_clean_income(st: &mut ModState, amount: u64) -> (u64, u64) {
-    if amount == 0 {
-        return (0, 0);
-    }
-    let to_bank = {
-        let dep = bank::capped_deposit(amount);
-        bank::active_inventory()
-            .and_then(|inv| bank::add_currency_to_bank(inv.inv, dep).ok())
-            .filter(|&a| a > 0)
-            .map(|a| a as u64)
-            .unwrap_or(0)
-    };
-    let to_safe = amount.saturating_sub(to_bank);
-    st.safe = st.safe.saturating_add(to_safe);
-    st.total_earned = st.total_earned.saturating_add(amount);
-    (to_bank, to_safe)
+    (outcome, cut_pct, passive_clean)
 }
 
 /// Buys a curated Empire Property from `CATALOG_PROPERTIES[idx]`.
@@ -1385,18 +1388,34 @@ pub(crate) fn action_trigger_owner_perk(g: &Game<'_>, state: &RefCell<ModState>)
                 } else {
                     ""
                 };
-                // Bonus VIP night-drop launder sweep (up to $25K Dirty Cash on the spot!).
+                // Bonus VIP night-drop launder sweep (up to $25K boss net clean into Clean Vault!).
                 let mut s_msg = String::new();
                 if st.dirty_cash > 0 {
                     let cut = st
                         .properties
                         .effective_launder_cut_pct(st.specialists.accountant_hired);
-                    let gross = st.dirty_cash.min(25_000);
-                    let clean = gross.saturating_sub((gross * cut as u64) / 100);
-                    st.dirty_cash = st.dirty_cash.saturating_sub(gross);
-                    st.properties.total_laundered = st.properties.total_laundered.saturating_add(gross);
-                    let _ = credit_clean_income(&mut st, clean);
-                    s_msg = format!(" VIP drop cleaned {} -> {} ({cut}% cut).", fmt_money(gross), fmt_money(clean));
+                    let out = {
+                        let s = &mut *st;
+                        crate::specialists::launder_with_crew_settlement(
+                            &mut s.dirty_cash,
+                            &mut s.owed_crew_cuts,
+                            25_000,
+                            cut,
+                        )
+                    };
+                    if out.gross_dirty > 0 {
+                        st.safe = st.safe.saturating_add(out.boss_clean);
+                        st.properties.total_laundered = st
+                            .properties
+                            .total_laundered
+                            .saturating_add(out.gross_dirty);
+                        crate::specialists::finalize_launder_ledger(&mut st, out.boss_clean, false);
+                        s_msg = format!(
+                            " VIP drop cleaned {} -> {} Clean Vault ({cut}% cut).",
+                            fmt_money(out.gross_dirty),
+                            fmt_money(out.boss_clean)
+                        );
+                    }
                 }
                 save_store(g, &st);
                 (m_msg, s_msg)
@@ -1608,49 +1627,46 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
     }
 
-    // 3. Automated Dirty Cash Laundering (every 3h) + Clean Front Revenue (every 12h).
+    // 3. Automated Dirty Cash Laundering (every 3h, net-cut settling crew cuts -> Clean Vault) + Clean Front Revenue (every 12h).
     let now_min = st.clock.minutes;
-    let (gross, clean_l, cut_pct, passive_rev) = step_properties_economy(st, now_min);
-    if gross > 0 || passive_rev > 0 {
-        let total_clean = clean_l.saturating_add(passive_rev);
-        let (to_bank, to_safe) = credit_clean_income(st, total_clean);
-        let dest = if to_bank > 0 && to_safe > 0 {
-            format!("{} BuckMe + {} Safe", fmt_money(to_bank), fmt_money(to_safe))
-        } else if to_bank > 0 {
-            format!("{} -> BuckMe", fmt_money(to_bank))
+    let (out, cut_pct, passive_rev) = step_properties_economy(st, now_min);
+    if out.gross_dirty > 0 || passive_rev > 0 {
+        let crew_note = if out.paid_crew > 0 {
+            format!(", settled {} crew cuts", fmt_money(out.paid_crew))
         } else {
-            format!("{} -> Clean Safe", fmt_money(to_safe))
+            String::new()
         };
-        if gross > 0 {
+        if out.gross_dirty > 0 {
             st.push_log(format!(
-                "[FRONTS] Laundered {} -> {} ({cut_pct}% cut; {} dirty left)",
-                fmt_money(gross),
-                fmt_money(clean_l),
+                "[FRONTS] Laundered {} -> {} Clean Vault{crew_note} ({cut_pct}% cut; {} dirty left)",
+                fmt_money(out.gross_dirty),
+                fmt_money(out.boss_clean),
                 fmt_money(st.dirty_cash)
             ));
         }
         if passive_rev > 0 {
             st.push_log(format!(
-                "[FRONTS] Legitimate business revenue: +{} ({dest})",
+                "[FRONTS] Legitimate business revenue: +{} -> Clean Vault",
                 fmt_money(passive_rev)
             ));
         }
-        if gross > 0 && passive_rev > 0 {
+        if out.gross_dirty > 0 && passive_rev > 0 {
             let _ = cs_notify(
                 g,
                 &format!(
-                    "Front Businesses laundered {} ({cut_pct}% cut) + paid {} clean revenue ({dest}).",
-                    fmt_money(gross),
+                    "Front Businesses laundered {} -> {} Clean Vault{crew_note} ({cut_pct}% cut) + {} clean revenue.",
+                    fmt_money(out.gross_dirty),
+                    fmt_money(out.boss_clean),
                     fmt_money(passive_rev)
                 ),
             );
-        } else if gross > 0 {
+        } else if out.gross_dirty > 0 {
             let _ = cs_notify(
                 g,
                 &format!(
-                    "Front Businesses laundered {} -> {} ({cut_pct}% cut; {} dirty left).",
-                    fmt_money(gross),
-                    fmt_money(clean_l),
+                    "Front Businesses laundered {} -> {} Clean Vault{crew_note} ({cut_pct}% cut; {} dirty left).",
+                    fmt_money(out.gross_dirty),
+                    fmt_money(out.boss_clean),
                     fmt_money(st.dirty_cash)
                 ),
             );
@@ -1658,7 +1674,7 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
             let _ = cs_notify(
                 g,
                 &format!(
-                    "Empire Fronts paid {} clean revenue ({dest}).",
+                    "Empire Fronts paid +{} clean revenue to your Clean Vault.",
                     fmt_money(passive_rev)
                 ),
             );
@@ -1814,29 +1830,34 @@ mod tests {
     }
 
     #[test]
-    fn launder_cut_scales_with_fronts_tower_and_accountant() {
+    fn launder_cut_and_accountant_synergy_scale_with_fronts_and_tower() {
         let mut p = PropertiesState::default();
-        // Street rate with no fronts / no Accountant = 15%, Accountant alone = 5%.
+        // Street rate with no fronts / no Accountant = 15%, Accountant alone = 10%.
         assert_eq!(p.effective_launder_cut_pct(false), 15);
-        assert_eq!(p.effective_launder_cut_pct(true), 5);
+        assert_eq!(p.effective_launder_cut_pct(true), 10);
 
-        // 1 Gas Station front: 12% - 1% = 11% solo; with Accountant = 3%.
+        // 1 Gas Station front ($32K/3h solo, $48K/3h with Accountant +50% synergy!):
+        // Cut: 12% - 1% = 11% solo; with Accountant = min(11, 10) - 2 = 8%.
         p.set_catalog_owned(5); // Keys Highway Gas & Auto
-        assert_eq!(p.total_launder_batch(), 25_000);
-        assert_eq!(p.total_passive_revenue_12h(), 6_500);
+        assert_eq!(p.total_launder_batch(), 32_000);
+        assert_eq!(p.effective_launder_batch(false), 32_000);
+        assert_eq!(p.effective_launder_batch(true), 48_000);
+        assert_eq!(p.total_passive_revenue_12h(), 8_500);
         assert_eq!(p.effective_launder_cut_pct(false), 11);
-        assert_eq!(p.effective_launder_cut_pct(true), 3);
+        assert_eq!(p.effective_launder_cut_pct(true), 8);
 
         // Add Vice Tower HQ (-3%) + all other 4 fronts (-4% more): 12 - 5 - 3 = 4% solo; 2% floor with Accountant!
-        p.set_catalog_owned(4); // Vice Tower HQ
-        p.set_catalog_owned(6); // Diner
-        p.set_catalog_owned(7); // Gym
-        p.set_catalog_owned(8); // Pawn Shop
-        p.set_catalog_owned(9); // Nightclub
+        p.set_catalog_owned(4); // Vice Tower HQ ($160K/3h, $45K/12h)
+        p.set_catalog_owned(6); // Diner ($24K/3h, $6.5K/12h)
+        p.set_catalog_owned(7); // Gym ($40K/3h, $10K/12h)
+        p.set_catalog_owned(8); // Pawn Shop ($52K/3h, $13K/12h)
+        p.set_catalog_owned(9); // Nightclub ($110K/3h, $26K/12h)
         assert_eq!(p.effective_launder_cut_pct(false), 4);
         assert_eq!(p.effective_launder_cut_pct(true), 2);
-        assert_eq!(p.total_launder_batch(), 120_000 + 25_000 + 20_000 + 28_000 + 38_000 + 85_000);
-        assert_eq!(p.total_passive_revenue_12h(), 35_000 + 6_500 + 5_500 + 7_000 + 9_000 + 18_000);
+        let base_batch = 160_000 + 32_000 + 24_000 + 40_000 + 52_000 + 110_000;
+        assert_eq!(p.total_launder_batch(), base_batch);
+        assert_eq!(p.effective_launder_batch(true), base_batch * 150 / 100);
+        assert_eq!(p.total_passive_revenue_12h(), 45_000 + 8_500 + 6_500 + 10_000 + 13_000 + 26_000);
     }
 
     #[test]
@@ -1896,29 +1917,33 @@ mod tests {
     }
 
     #[test]
-    fn step_properties_economy_launders_dirty_cash_and_pays_clean_revenue() {
+    fn step_properties_economy_launders_with_crew_settlement_and_accountant_synergy() {
         let mut st = ModState::default();
-        st.dirty_cash = 200_000;
-        st.properties.set_catalog_owned(4); // Vice Tower HQ ($120k/3h, $35k/12h)
-        st.properties.set_catalog_owned(5); // Gas Station ($25k/3h, $6.5k/12h)
+        st.dirty_cash = 350_000;
+        st.owed_crew_cuts = 10_000;
+        st.owed_crew_since_min = 100;
+        st.properties.set_catalog_owned(4); // Vice Tower HQ ($160k/3h, $45k/12h)
+        st.properties.set_catalog_owned(5); // Gas Station ($32k/3h, $8.5k/12h)
         st.properties.last_launder_min = 100;
         st.properties.last_revenue_min = 100;
 
-        // Advance 3 game hours (180 min) -> launders $145K at 8% cut (12 - 1 - 3 = 8%).
-        let (gross, clean, cut, rev) = step_properties_economy(&mut st, 280);
+        // Advance 3 game hours (180 min) -> $192K boss cap @ 8% cut, clearing $10K crew cuts FIRST!
+        let (out1, cut, rev) = step_properties_economy(&mut st, 280);
         assert_eq!(cut, 8);
-        assert_eq!(gross, 145_000);
-        assert_eq!(clean, 145_000 - (145_000 * 8) / 100);
-        assert_eq!(st.dirty_cash, 55_000);
+        assert_eq!(out1.paid_crew, 10_000);
+        assert_eq!(out1.boss_clean, 192_000);
+        assert_eq!(st.owed_crew_cuts, 0);
+        assert_eq!(st.safe, 192_000);
         assert_eq!(rev, 0);
 
-        // Advance to 820 min (720 min elapsed since 100) -> pays remaining $55K launder + $41.5K clean rev!
-        let (gross2, _, _, rev2) = step_properties_economy(&mut st, 820);
-        assert_eq!(gross2, 55_000);
+        // Advance to 820 min (720 min elapsed since 100) -> cleans remaining dirty + pays $53.5K clean rev!
+        let (out2, _, rev2) = step_properties_economy(&mut st, 820);
+        assert!(out2.gross_dirty > 0);
         assert_eq!(st.dirty_cash, 0);
-        assert_eq!(rev2, 41_500);
-        assert_eq!(st.properties.total_laundered, 200_000);
-        assert_eq!(st.properties.total_front_revenue, 41_500);
+        assert_eq!(rev2, 53_500);
+        assert_eq!(st.safe, 192_000 + out2.boss_clean + 53_500);
+        assert_eq!(st.properties.total_laundered, 350_000);
+        assert_eq!(st.properties.total_front_revenue, 53_500);
     }
 
     #[test]

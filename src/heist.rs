@@ -27,26 +27,27 @@ use crate::{fmt_game_span, fmt_money, gang_model_hash, is_ped_living, mix64, sav
 pub(crate) const STORE_HEIST: &str = "syndicate.heist";
 pub(crate) const STORE_SUCCESSFUL_OPS: &str = "syndicate.successful_ops";
 
-/// Unlock thresholds (deidarazika's spec).
+/// Unlock thresholds (v0.6.7: Bank Heist unlocking The Accountant is now the FIRST early heist!).
+pub(crate) const BANK_MIN_SOLDIERS: usize = 4;
+pub(crate) const BANK_MIN_WINS: u32 = 2;
 pub(crate) const YACHT_MIN_SOLDIERS: usize = 25;
 pub(crate) const YACHT_MIN_WINS: u32 = 10;
-pub(crate) const BANK_MIN_SOLDIERS: usize = 35;
-pub(crate) const BANK_MIN_WINS: u32 = 18;
 pub(crate) const JET_MIN_SOLDIERS: usize = 50;
 pub(crate) const JET_MIN_WINS: u32 = 30;
 
 /// Crew commitments and durations (game minutes).
 pub(crate) const YACHT_CREW_REQUIRED: usize = 12;
 pub(crate) const YACHT_DURATION_MIN: u64 = 480; // 8 game hours
-pub(crate) const BANK_CREW_REQUIRED: usize = 16;
-pub(crate) const BANK_DURATION_MIN: u64 = 600; // 10 game hours
+pub(crate) const BANK_CREW_REQUIRED: usize = 4;
+pub(crate) const BANK_DURATION_MIN: u64 = 360; // 6 game hours
 pub(crate) const JET_CREW_REQUIRED: usize = 20;
 pub(crate) const JET_DURATION_MIN: u64 = 720; // 12 game hours
 pub(crate) const PRISON_CREW_REQUIRED: usize = 8;
 pub(crate) const PRISON_DURATION_MIN: u64 = 360; // 6 game hours
 
-/// v0.5.9 / v0.6.4: Persistent specialty-trained Elite team size per heist type (12 trained veterans).
+/// v0.5.9 / v0.6.4 / v0.6.7: Persistent specialty-trained Elite team sizes (4 for early Bank Heist, 12 for Yacht/Jet).
 pub(crate) const HEIST_ELITE_TEAM_SIZE: usize = 12;
+pub(crate) const BANK_ELITE_TEAM_SIZE: usize = 4;
 /// Soldier specialty bitmask flags (`Soldier::elite_ops`).
 pub(crate) const ELITE_OP_YACHT: u8 = 1 << 0;
 pub(crate) const ELITE_OP_JET: u8 = 1 << 1;
@@ -67,9 +68,9 @@ pub(crate) const PRISON_ESCAPE_RADIUS_M: f32 = 220.0;
 pub(crate) const GAME_DAY_MIN: u64 = 1_440;
 pub(crate) const PREP_YACHT_ELITE_MIN: u64 = 3 * GAME_DAY_MIN; // 3 in-game days for 12 fresh soldiers
 pub(crate) const PREP_YACHT_BRIBE_MIN: u64 = 2 * GAME_DAY_MIN; // 2 in-game days
-pub(crate) const PREP_BANK_INTEL_MIN: u64 = 2 * GAME_DAY_MIN;  // 2 in-game days
-pub(crate) const PREP_BANK_ELITE_MIN: u64 = 3 * GAME_DAY_MIN;  // 3 in-game days for 12 fresh soldiers
-pub(crate) const PREP_BANK_GETAWAY_MIN: u64 = 2 * GAME_DAY_MIN; // 2 in-game days
+pub(crate) const PREP_BANK_INTEL_MIN: u64 = 720;               // 12 game hours (early Accountant heist)
+pub(crate) const PREP_BANK_ELITE_MIN: u64 = GAME_DAY_MIN;      // 1 in-game day for 4 Vault Elites
+pub(crate) const PREP_BANK_GETAWAY_MIN: u64 = 720;             // 12 game hours
 pub(crate) const PREP_JET_INSIDE_MAN_MIN: u64 = 2 * GAME_DAY_MIN; // 2 in-game days
 pub(crate) const PREP_JET_ELITE_MIN: u64 = 4 * GAME_DAY_MIN; // 4 in-game days for 12 fresh soldiers
 pub(crate) const PREP_JET_RADAR_JAM_MIN: u64 = 3 * GAME_DAY_MIN; // 3 in-game days
@@ -82,9 +83,9 @@ pub(crate) const COST_APPROACH_SEA_HELI: u32 = 220_000;
 pub(crate) const COST_YACHT_ELITE: u32 = 150_000;
 pub(crate) const COST_YACHT_BRIBE: u32 = 120_000;
 
-pub(crate) const COST_BANK_INTEL: u32 = 180_000;
-pub(crate) const COST_BANK_ELITE: u32 = 220_000;
-pub(crate) const COST_BANK_GETAWAY: u32 = 160_000;
+pub(crate) const COST_BANK_INTEL: u32 = 35_000;
+pub(crate) const COST_BANK_ELITE: u32 = 45_000;
+pub(crate) const COST_BANK_GETAWAY: u32 = 30_000;
 
 pub(crate) const COST_JET_INSIDE_MAN: u32 = 250_000;
 pub(crate) const COST_JET_ELITE: u32 = 300_000;
@@ -93,11 +94,11 @@ pub(crate) const COST_JET_RADAR_JAM: u32 = 350_000;
 pub(crate) const COST_PRISON_HELI_RIG: u32 = 100_000;
 pub(crate) const COST_PRISON_GUARD_INTEL: u32 = 85_000;
 
-/// Rewards on success.
+/// Rewards on success (all routed to Dirty Cash in v0.6.7).
 pub(crate) const YACHT_REWARD_CASH: u32 = 1_250_000;
 pub(crate) const YACHT_REWARD_REP: u32 = 500;
-pub(crate) const BANK_REWARD_CASH: u32 = 3_200_000;
-pub(crate) const BANK_REWARD_REP: u32 = 750;
+pub(crate) const BANK_REWARD_CASH: u32 = 350_000;
+pub(crate) const BANK_REWARD_REP: u32 = 250;
 pub(crate) const JET_REWARD_CASH: u32 = 2_500_000;
 pub(crate) const JET_REWARD_REP: u32 = 1_000;
 pub(crate) const PRISON_REWARD_CASH: u32 = 450_000;
@@ -493,7 +494,10 @@ pub(crate) fn elite_training_quote(op: HighRiskOp, existing_elites: usize) -> El
             duration_min: 0,
         };
     }
-    let target = HEIST_ELITE_TEAM_SIZE;
+    let target = match op {
+        HighRiskOp::Bank => BANK_ELITE_TEAM_SIZE,
+        _ => HEIST_ELITE_TEAM_SIZE,
+    };
     let existing = existing_elites.min(target);
     let need_train = target.saturating_sub(existing);
     if need_train == 0 {
@@ -1113,16 +1117,10 @@ pub(crate) fn debug_trigger_elite_prison_capture(st: &mut ModState) -> String {
     }
 }
 
-/// Routes a syndicate heist cash reward into Dirty Cash when `dirty_cash_mode` is active,
-/// otherwise straight into the clean Syndicate Safe.
+/// v0.6.7: Always-on Dirty Money Economy — every syndicate heist cash reward lands in Dirty Cash.
 pub(crate) fn credit_heist_payout(st: &mut ModState, amount: u64) -> &'static str {
-    if st.dirty_cash_mode {
-        st.dirty_cash = st.dirty_cash.saturating_add(amount);
-        "Dirty Cash"
-    } else {
-        st.safe = st.safe.saturating_add(amount);
-        "Safe"
-    }
+    st.dirty_cash = st.dirty_cash.saturating_add(amount);
+    "Dirty Cash"
 }
 
 /// Completes the Prison Break Heist (called by BOTH off-screen strike crew win AND live chopper drop-in!),
@@ -5061,10 +5059,12 @@ mod tests {
 
     #[test]
     fn bank_heist_and_prison_break_odds_dirty_cop_bonus_and_capture_event() {
-        assert!(!is_bank_unlocked(34, 18, false));
-        assert!(!is_bank_unlocked(35, 17, false));
-        assert!(is_bank_unlocked(35, 18, false));
+        // v0.6.7: Bank Heist (unlocks The Accountant) is the FIRST early-tier heist (4 soldiers, 2 wins)!
+        assert!(!is_bank_unlocked(3, 2, false));
+        assert!(!is_bank_unlocked(4, 1, false));
+        assert!(is_bank_unlocked(4, 2, false));
         assert!(is_bank_unlocked(0, 0, true));
+        assert_eq!(elite_training_quote(HighRiskOp::Bank, 0).target, BANK_ELITE_TEAM_SIZE);
 
         let mut h = HeistState::default();
         let u = Upgrades::default();
@@ -5103,8 +5103,7 @@ mod tests {
         assert!(st.auto_open_inbox);
         assert!(matches!(st.soldiers[0].status, SoldierStatus::Imprisoned { bail_cost: 0 }));
 
-        // Winning Prison Break frees S9, awards Dirty Cash (when dirty_cash_mode on), and unlocks The Lawyer!
-        st.dirty_cash_mode = true;
+        // Winning Prison Break frees S9, awards Dirty Cash (always-on in v0.6.7), and unlocks The Lawyer!
         let (freed, bucket) = complete_prison_break_win(&mut st, PRISON_REWARD_CASH, PRISON_REWARD_REP);
         assert_eq!(freed, "S9");
         assert_eq!(bucket, "Dirty Cash");

@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.6.7
+
+- **Full Always-On Dirty Money Economy (No Disable Toggle)**:
+  - **Every Gang Dollar Is Dirty**: Removed the optional Dirty Cash ON/OFF toggle from SYNDICATE OS, Classic Menu, and Launcher UI. All squad mission scores and heist payouts flow 100% into the **Dirty Vault**, never straight into your personal wallet.
+  - **Strict Clean vs. Dirty Spending**: Dirty Cash spends directly on Syndicate operations (Garage vehicles & upgrades, Heist Preps, Front Businesses, Safehouses/Towers, Investments, Bribes). **ONLY Clean Laundered Cash** in your **Clean Vault** can be withdrawn into Jason/Lucia's actual GTA VI wallet / BuckMe bank account!
+  - **Early-Game Gang Vault Laundering (`$10K / in-game day` Boss Net Cap)**:
+    - **Manual Vault Laundering**: Launder Dirty Cash in the Syndicate Vault up to **`$10,000` boss net per in-game day** (resets every 24h game time, showing remaining daily allowance).
+    - **Assign a Manager to Launder (`ManagerOrder::Laundering`)**: Delegate that same `$10,000/day` auto-laundering to an Operations Manager (`15%` cut, processed every 3 game hours) from the Vault or Manager Orders!
+    - **Accountant Supersedes Manager**: The instant **The Accountant** is unlocked, any Manager laundering assignment is automatically cleared back to `Idle` and manager laundering is permanently disabled in favor of Elena Vance's operation.
+  - **Early Unlock for The Accountant Heist (`Leonida Reserve Bank Heist`) + `+50%` Front Synergy**:
+    - Moved the **Leonida Reserve Bank Heist** to the **first accessible early heist** (**4 soldiers & 2 wins**, 4 Vault Elites, affordable 12h–1d preps, `$350K` Dirty Cash + unlocks **Elena Vance** for `$85K` retainer).
+    - **The Accountant (`Elena Vance`)** auto-launders up to **`$75,000/day`** base (up to `$120,000/day` with Fronts upgrades) on 3-hour cycles (`10%` base cut, dropping to `2%` floor with owned fronts) AND grants a **`+50%` Synergy Bonus** to every owned Front Business's 3-hour laundering batch!
+  - **Expensive, High-Impact Front Businesses (3-Hour Cycles)**:
+    - Rebalanced Front Business investments (*Diner `$450K` / `$24K/3h`*, *Gas Station `$600K` / `$32K/3h`*, *Gym `$750K` / `$40K/3h`*, *Pawn Shop `$950K` / `$52K/3h`*, *Nightclub `$1.8M` / `$110K/3h`*, *Vice Tower HQ `$5M` / `$160K/3h`*) — all boosted `+50%` when The Accountant is hired!
+  - **Automatic Net-Cut Crew Settlement & Unpaid Payroll Consequences**:
+    - Crew & manager cuts from completed ops accumulate in **`Owed Crew Cuts`** and are **settled FIRST automatically** whenever cash is laundered (manual, Manager, Accountant, or Front Businesses), so your daily/3h allowance is strictly **YOUR net clean cut**!
+    - Hoarding dirty cash without laundering for **3+ in-game days** while crew cuts go unpaid triggers morale warnings (`-5`/day), and after **5+ unpaid days** idle soldiers/managers risk walking out until you launder and settle payroll.
+  - **Refreshed Syndicate Vault UI**: Dedicated **Syndicate Vault** card on SYNDICATE OS `HQ` (and `Syndicate Vault` submenu on Classic Menu Row 0) showing Dirty Vault, Clean Vault, Owed Crew Cuts, daily allowance, active launderer, and one-tap Wash / Withdraw / Manager-Assign controls. Backwards-compatible with `v0.6.6` saves!
+
 ## v0.6.6
 
 - **Empire Properties, Safehouses, The Vice Tower HQ & Front Businesses (`src/properties.rs`)**:

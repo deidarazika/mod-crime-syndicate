@@ -342,8 +342,6 @@ const BACKUP_DEFEND_RADIUS_M: f32 = 40.0;
 const BACKUP_AMMO: u32 = 300;
 /// The game's own pocket-cash limit; what does not fit goes to the Syndicate Safe.
 const WALLET_CAP: u32 = 20_000;
-/// The crew's cut leaves the wallet this long after the score lands, so the player sees both.
-const CUT_DEDUCT_DELAY_MS: u64 = 2_500;
 /// Real milliseconds per game minute when the clock is stopped (the game's default pace).
 const DEFAULT_GAME_MINUTE_MS: u64 = 5_000;
 /// How often (real ms) the Digest notification mode sends the bundled manager report.
@@ -412,6 +410,7 @@ const PAGE_PRISON_BREAK: u32 = 26;
 const PAGE_PROPERTIES: u32 = 27;
 const PAGE_PROPERTY_BUY_HERE: u32 = 28;
 const PAGE_WARDROBE: u32 = 29;
+const PAGE_VAULT: u32 = 30;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -455,8 +454,7 @@ const ROW_SET_PROMPTS: usize = 4;
 const ROW_SET_PAD_MENU: usize = 5;
 const ROW_SET_HELI_CAM: usize = 6;
 const ROW_SET_PHONE_MODE: usize = 7;
-const ROW_SET_DIRTY_CASH: usize = 8;
-const ROW_SET_KEYS: usize = 9;
+const ROW_SET_KEYS: usize = 8;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -1396,7 +1394,7 @@ impl Soldier {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ManagerOrder {
+pub(crate) enum ManagerOrder {
     Idle,
     AutoGangRaids,
     AutoJewelryHeists,
@@ -1404,16 +1402,20 @@ enum ManagerOrder {
     AutoRansomOps,
     /// The fourth slot's job: bring in new soldiers, slowly.
     Recruiting,
+    /// v0.6.7: Auto-launders up to `$10,000` boss net / in-game day (15% cut).
+    /// Automatically cleared & disabled once The Accountant is unlocked!
+    Laundering,
 }
 
 impl ManagerOrder {
-    const CYCLE: [ManagerOrder; 6] = [
+    const CYCLE: [ManagerOrder; 7] = [
         Self::Idle,
         Self::AutoGangRaids,
         Self::AutoJewelryHeists,
         Self::AutoConvoyHits,
         Self::AutoRansomOps,
         Self::Recruiting,
+        Self::Laundering,
     ];
 
     fn from_u8(v: u8) -> Self {
@@ -1423,6 +1425,7 @@ impl ManagerOrder {
             3 => Self::AutoRansomOps,
             4 => Self::Recruiting,
             5 => Self::AutoConvoyHits,
+            6 => Self::Laundering,
             _ => Self::Idle,
         }
     }
@@ -1435,10 +1438,11 @@ impl ManagerOrder {
             Self::AutoRansomOps => 3,
             Self::Recruiting => 4,
             Self::AutoConvoyHits => 5,
+            Self::Laundering => 6,
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Idle => "Idle",
             Self::AutoGangRaids => "Runs Gang Raids",
@@ -1446,12 +1450,13 @@ impl ManagerOrder {
             Self::AutoConvoyHits => "Runs Convoy Hits",
             Self::AutoRansomOps => "Runs Ransom Ops",
             Self::Recruiting => "Recruiter",
+            Self::Laundering => "Launders Cash",
         }
     }
 
     fn mission_kind(self) -> Option<MissionKind> {
         match self {
-            Self::Idle | Self::Recruiting => None,
+            Self::Idle | Self::Recruiting | Self::Laundering => None,
             Self::AutoGangRaids => Some(MissionKind::GangBaseRaid),
             Self::AutoJewelryHeists => Some(MissionKind::JewelryHeist),
             Self::AutoConvoyHits => Some(MissionKind::ArmoredConvoyHit),
@@ -1461,8 +1466,15 @@ impl ManagerOrder {
 }
 
 /// The next standing order for manager `idx` that the slots allow: at most `job_slots`
-/// managers run jobs and at most `recruit_slots` recruit; Idle is always allowed.
-fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usize, recruit_slots: usize) -> ManagerOrder {
+/// managers run jobs, at most `recruit_slots` recruit, and at most 1 manager launders when
+/// `allow_launder == true` (disabled the moment The Accountant is unlocked!).
+pub(crate) fn next_manager_order_with(
+    managers: &[OperationsManager],
+    idx: usize,
+    job_slots: usize,
+    recruit_slots: usize,
+    allow_launder: bool,
+) -> ManagerOrder {
     let cur = managers[idx].order;
     let others = |pred: &dyn Fn(ManagerOrder) -> bool| {
         managers
@@ -1473,12 +1485,14 @@ fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usi
     };
     let job_busy = others(&|o| o.mission_kind().is_some());
     let recruiting = others(&|o| o == ManagerOrder::Recruiting);
+    let laundering = others(&|o| o == ManagerOrder::Laundering);
     let start = ManagerOrder::CYCLE.iter().position(|o| *o == cur).unwrap_or(0);
     for step in 1..=ManagerOrder::CYCLE.len() {
         let o = ManagerOrder::CYCLE[(start + step) % ManagerOrder::CYCLE.len()];
         let ok = match o {
             ManagerOrder::Idle => true,
             ManagerOrder::Recruiting => recruiting < recruit_slots,
+            ManagerOrder::Laundering => allow_launder && laundering == 0,
             _ => job_busy < job_slots,
         };
         if ok {
@@ -1486,6 +1500,12 @@ fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usi
         }
     }
     ManagerOrder::Idle
+}
+
+/// Legacy wrapper for existing slot unit tests (without Laundering enabled).
+#[cfg(test)]
+fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usize, recruit_slots: usize) -> ManagerOrder {
+    next_manager_order_with(managers, idx, job_slots, recruit_slots, false)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1545,10 +1565,10 @@ pub(crate) fn reconcile_manager_squads(managers: &mut [OperationsManager], now_m
         return;
     }
 
-    // Below max capacity: deduplicate squads and clear squad on Recruiting managers.
+    // Below max capacity: deduplicate squads and clear squad on Recruiting / Laundering managers.
     let mut taken = [false; MAX_SQUADS];
     for m in managers.iter_mut() {
-        if m.order == ManagerOrder::Recruiting {
+        if matches!(m.order, ManagerOrder::Recruiting | ManagerOrder::Laundering) {
             m.squad = None;
             continue;
         }
@@ -1600,7 +1620,7 @@ pub(crate) fn cycle_manager_squad(managers: &mut [OperationsManager], idx: usize
     let pos = choices.iter().position(|&c| c == cur).unwrap_or(choices.len() - 1);
     let next = choices[(pos + 1) % choices.len()];
     managers[idx].squad = next;
-    if next.is_some() && managers[idx].order == ManagerOrder::Recruiting {
+    if next.is_some() && matches!(managers[idx].order, ManagerOrder::Recruiting | ManagerOrder::Laundering) {
         managers[idx].order = ManagerOrder::Idle;
     }
     next
@@ -2708,11 +2728,21 @@ struct ModState {
     pub(crate) auto_open_inbox: bool,
     /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
     pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
-    /// v0.6.4: Dirty Gang Cash (spendable directly on gang ops/garage/investments OR laundered
-    /// into clean BuckMe/Safe funds by manual laundering or The Accountant!).
+    /// v0.6.7: Always-on Dirty Gang Cash in the Vault (all gang earnings land here; spendable
+    /// on underground Syndicate ops/garage/heist preps/fronts/safehouses, or laundered into the
+    /// Clean Vault `st.safe` before withdrawing to Jason/Lucia's personal wallet / BuckMe!).
     pub(crate) dirty_cash: u64,
-    /// v0.6.4: Optional Dirty Cash Economy toggle (`On` by default; existing Clean Safe never locked).
-    pub(crate) dirty_cash_mode: bool,
+    /// v0.6.7: Accumulated unpaid crew/manager cuts from completed ops, auto-settled FIRST whenever
+    /// dirty cash is laundered (so your daily/3h laundering cap is strictly YOUR net clean cut!).
+    pub(crate) owed_crew_cuts: u64,
+    /// Game minute when `owed_crew_cuts` first became non-zero (0 when fully settled).
+    pub(crate) owed_crew_since_min: u64,
+    /// Last unpaid-days count already warned/penalized (prevents duplicate same-day warnings).
+    pub(crate) owed_last_warn_day: u32,
+    /// Current in-game day index (`clock.minutes / 1440`) for the early `$10K/day` manual/manager cap.
+    pub(crate) vault_launder_day: u64,
+    /// Boss clean cash already laundered today via manual Vault or assigned Manager (`<= $10K/day`).
+    pub(crate) vault_launder_used: u64,
     /// v0.6.4: Live Helicopter Prison Break extraction scene at Leonida State Penitentiary.
     pub(crate) prison_break_scene: Option<heist::PrisonBreakScene>,
     /// v0.6.4: Player wallet & wanted trackers for The Lawyer's 60% busted cash-loss refund.
@@ -2847,7 +2877,11 @@ impl Default for ModState {
             auto_open_inbox: false,
             dirty_cop_encounter: None,
             dirty_cash: 0,
-            dirty_cash_mode: true,
+            owed_crew_cuts: 0,
+            owed_crew_since_min: 0,
+            owed_last_warn_day: 0,
+            vault_launder_day: 0,
+            vault_launder_used: 0,
             prison_break_scene: None,
             last_wallet_cash: None,
             last_wanted_level: 0,
@@ -3239,8 +3273,13 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(specialists::STORE_DIRTY_CASH) {
         st.dirty_cash = v.max(0) as u64;
     }
-    if let Some(v) = store.get_i64(specialists::STORE_DIRTY_CASH_MODE) {
-        st.dirty_cash_mode = v != 0;
+    if let Some(raw) = store.get(specialists::STORE_DIRTY_LEDGER) {
+        let mut it = raw.split(',').map(|x| x.trim().parse::<u64>().unwrap_or(0));
+        st.owed_crew_cuts = it.next().unwrap_or(0);
+        st.owed_crew_since_min = it.next().unwrap_or(0);
+        st.owed_last_warn_day = it.next().unwrap_or(0) as u32;
+        st.vault_launder_day = it.next().unwrap_or(0);
+        st.vault_launder_used = it.next().unwrap_or(0).min(specialists::VAULT_DAILY_BOSS_CAP);
     }
     if let Some(s) = store.get(properties::STORE_PROPERTIES) {
         st.properties = properties::PropertiesState::decode(&s);
@@ -3303,7 +3342,17 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(specialists::STORE_SPECIALISTS, st.specialists.encode());
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
     let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);
-    let _ = store.set(specialists::STORE_DIRTY_CASH_MODE, st.dirty_cash_mode as u8);
+    let _ = store.set(
+        specialists::STORE_DIRTY_LEDGER,
+        format!(
+            "{},{},{},{},{}",
+            st.owed_crew_cuts,
+            st.owed_crew_since_min,
+            st.owed_last_warn_day,
+            st.vault_launder_day,
+            st.vault_launder_used
+        ),
+    );
     let _ = store.set(properties::STORE_PROPERTIES, st.properties.encode());
     let _ = store.save();
 }
@@ -5212,57 +5261,55 @@ struct Payout {
 }
 
 /// Puts the score in the wallet and takes the crew's cut back out a moment later (so the
-/// player sees both), or, when the score does not fit under `WALLET_CAP`, pays only the boss's
-/// share: what fits into the wallet, the rest into the Syndicate Safe.
+/// v0.6.7 Always-On Dirty Money Economy:
+/// Every dollar earned by the gang lands in **Dirty Cash** (`st.dirty_cash`), and the crew's +
+/// manager's share accumulates automatically in **`st.owed_crew_cuts`** (auto-settled FIRST
+/// whenever dirty cash is laundered, leaving your daily/3h laundering cap as your NET clean cut!).
+/// Dirty Cash NEVER enters Jason/Lucia's personal GTA VI wallet directly — launder it into the
+/// Clean Vault first, then withdraw Clean Cash to BuckMe / Wallet.
 fn pay_out(g: &Game<'_>, st: &mut ModState, res: &MissionResolution, cut_note: Option<String>) -> Payout {
-    let Ok(me) = g.player() else {
-        st.safe += res.net_payout as u64;
-        return Payout { gross_to_wallet: false, to_wallet: 0, to_safe: res.net_payout };
-    };
-    let cash = me.cash().unwrap_or(WALLET_CAP);
-    let room = WALLET_CAP.saturating_sub(cash);
-    if res.fenced_gross > 0 && res.fenced_gross <= room && me.give_cash(res.fenced_gross).is_ok() {
-        let amount = res.crew_cut;
-        g.after(CUT_DEDUCT_DELAY_MS, move |g| {
-            let me = g.player()?;
-            let take = amount.min(me.cash().unwrap_or(0));
-            if take > 0 {
-                let _ = me.remove_item(Item::CURRENCY_CASH, take);
-            }
-            if let Some(note) = &cut_note {
-                let _ = cs_notify(g, note);
-            }
-            Ok(())
-        });
-        return Payout { gross_to_wallet: true, to_wallet: res.net_payout, to_safe: 0 };
-    }
-    let wallet = res.net_payout.min(room);
-    let wallet = if wallet > 0 && me.give_cash(wallet).is_ok() { wallet } else { 0 };
-    let safe = res.net_payout - wallet;
-    if st.dirty_cash_mode {
-        st.dirty_cash = st.dirty_cash.saturating_add(safe as u64);
-    } else {
-        st.safe += safe as u64;
+    let gross = (res.fenced_gross as u64).max((res.net_payout as u64).saturating_add(res.crew_cut as u64));
+    let crew_cut = res.crew_cut as u64;
+    st.dirty_cash = st.dirty_cash.saturating_add(gross);
+    if crew_cut > 0 {
+        if st.owed_crew_cuts == 0 {
+            st.owed_crew_since_min = st.clock.minutes.max(1);
+            st.owed_last_warn_day = 0;
+        }
+        st.owed_crew_cuts = st.owed_crew_cuts.saturating_add(crew_cut);
     }
     if let Some(note) = cut_note {
-        cs_notify_or_defer(g, st, note);
+        cs_notify_or_defer(
+            g,
+            st,
+            format!(
+                "{note} (Dirty Vault +{}, owed crew cuts: {})",
+                fmt_money(gross),
+                fmt_money(st.owed_crew_cuts)
+            ),
+        );
     }
-    Payout { gross_to_wallet: false, to_wallet: wallet, to_safe: safe }
+    Payout { gross_to_wallet: false, to_wallet: 0, to_safe: res.net_payout }
 }
 
-/// Moves as much of the Syndicate Safe as fits into the wallet.
+/// v0.6.7: Withdraws ONLY **Clean Laundered Cash** (`st.safe`) into Jason/Lucia's actual GTA VI
+/// BuckMe bank account / wallet! Dirty Cash can NEVER be withdrawn directly to your personal wallet.
 fn action_collect_safe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
     let me = g.player()?;
-    {
-        let st = state.borrow();
-        if st.safe == 0 && st.dirty_cash > 0 {
-            drop(st);
-            return specialists::action_launder_dirty_cash(g, state);
-        }
-    }
     let mut st = state.borrow_mut();
     if st.safe == 0 {
-        return g.notify("The Syndicate Safe is empty.");
+        let dirty = st.dirty_cash;
+        drop(st);
+        if dirty > 0 {
+            return cs_notify(
+                g,
+                &format!(
+                    "Clean Vault is empty — only laundered cash can go to your wallet/BuckMe! Launder your {} Dirty Cash first.",
+                    fmt_money(dirty)
+                ),
+            );
+        }
+        return cs_notify(g, "Your Clean Vault is empty.");
     }
     // v0.3.12: the Safe goes into your bank account (BuckMe), which has no $20,000 cap; only when
     // the bank refuses it, what fits goes to the wallet as before. v0.3.15: at most what BuckMe
@@ -5312,6 +5359,52 @@ fn action_collect_safe(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()
         fmt_money(take as u64),
         fmt_money(left)
     ))
+}
+
+/// v0.6.7: One-tap action from the Syndicate Vault / Phone UI to assign (or unassign) a Manager
+/// to auto-launder Dirty Cash (`$10K` boss net / in-game day, 15% cut).
+/// Automatically disabled once The Accountant (`Elena Vance`) is unlocked or hired!
+pub(crate) fn action_assign_manager_launder(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if st.specialists.accountant_unlocked || st.specialists.accountant_hired {
+        specialists::clear_manager_laundering(&mut st);
+        save_store(g, &st);
+        drop(st);
+        return cs_notify(
+            g,
+            "The Accountant (Elena Vance) handles laundering now — managers can no longer be assigned to launder.",
+        );
+    }
+    if let Some(m) = st.managers.iter_mut().find(|m| m.order == ManagerOrder::Laundering) {
+        let name = m.codename.clone();
+        m.order = ManagerOrder::Idle;
+        st.push_log(format!("[VAULT] Manager {name} taken off laundering (Idle)"));
+        save_store(g, &st);
+        drop(st);
+        return cs_notify(g, &format!("Manager {name} stopped laundering and returned to Idle."));
+    }
+    let pick = st
+        .managers
+        .iter()
+        .position(|m| m.order == ManagerOrder::Idle)
+        .or_else(|| st.managers.iter().position(|m| m.order != ManagerOrder::Recruiting))
+        .or_else(|| (!st.managers.is_empty()).then_some(0));
+    let Some(idx) = pick else {
+        drop(st);
+        return cs_notify(g, "Recruit an Operations Manager first to delegate Vault laundering.");
+    };
+    let now_min = st.clock.minutes;
+    st.managers[idx].order = ManagerOrder::Laundering;
+    st.managers[idx].squad = None;
+    st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
+    let name = st.managers[idx].codename.clone();
+    st.push_log(format!("[VAULT] Assigned Manager {name} to auto-launder up to $10K/day (15% cut)"));
+    save_store(g, &st);
+    drop(st);
+    cs_notify(
+        g,
+        &format!("Assigned Manager {name} to auto-launder up to $10,000/day (15% cut)."),
+    )
 }
 
 fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMission) {
@@ -5609,9 +5702,67 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         let now_min = st.clock.minutes;
         let everything = st.notify == NotifyMode::Everything;
         reconcile_manager_squads(&mut st.managers, now_min);
+        if st.specialists.accountant_unlocked || st.specialists.accountant_hired {
+            let cleared = specialists::clear_manager_laundering(&mut st);
+            if !cleared.is_empty() {
+                changed = true;
+            }
+        }
 
         for idx in 0..st.managers.len() {
             let mgr = st.managers[idx].clone();
+            if mgr.order == ManagerOrder::Laundering {
+                if mgr.ready_at_min == 0 {
+                    st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
+                    continue;
+                }
+                if now_min < mgr.ready_at_min {
+                    continue;
+                }
+                st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
+                let rem_cap = specialists::vault_daily_remaining(&mut st);
+                if st.dirty_cash > 0 && (rem_cap > 0 || st.owed_crew_cuts > 0) {
+                    let out = {
+                        let s = &mut *st;
+                        specialists::launder_with_crew_settlement(
+                            &mut s.dirty_cash,
+                            &mut s.owed_crew_cuts,
+                            rem_cap,
+                            specialists::MANAGER_LAUNDER_CUT_PCT,
+                        )
+                    };
+                    if out.gross_dirty > 0 {
+                        st.safe = st.safe.saturating_add(out.boss_clean);
+                        st.properties.total_laundered = st
+                            .properties
+                            .total_laundered
+                            .saturating_add(out.gross_dirty);
+                        specialists::finalize_launder_ledger(&mut st, out.boss_clean, true);
+                        st.managers[idx].ops_managed = st.managers[idx].ops_managed.saturating_add(1);
+                        let crew_note = if out.paid_crew > 0 {
+                            format!(", settled {} crew cuts", fmt_money(out.paid_crew))
+                        } else {
+                            String::new()
+                        };
+                        st.push_log(format!(
+                            "[MGR LAUNDER {}] {} -> {} Clean Vault{crew_note} ({}% cut)",
+                            mgr.codename,
+                            fmt_money(out.gross_dirty),
+                            fmt_money(out.boss_clean),
+                            specialists::MANAGER_LAUNDER_CUT_PCT
+                        ));
+                        loud_lines.push(format!(
+                            "Manager {} laundered {} -> {} Clean Vault{crew_note} ({}% cut).",
+                            mgr.codename,
+                            fmt_money(out.gross_dirty),
+                            fmt_money(out.boss_clean),
+                            specialists::MANAGER_LAUNDER_CUT_PCT
+                        ));
+                        changed = true;
+                    }
+                }
+                continue;
+            }
             if mgr.order == ManagerOrder::Recruiting {
                 if mgr.ready_at_min == 0 {
                     st.managers[idx].ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
@@ -5819,9 +5970,14 @@ impl SyndicateMenu {
             (false, j) => format!("{j} jailed"),
         };
         vec![
-            Row::action("Syndicate Safe")
-                .detail(if st.safe > 0 { fmt_money(st.safe) } else { String::from("Empty") })
-                .description("Your share that did not fit in the $20,000 wallet. Select to move it all to your bank account (BuckMe). Purchases pay from here first."),
+            Row::submenu("Syndicate Vault")
+                .detail(format!("Clean {} | Dirty {}", fmt_money(st.safe), fmt_money(st.dirty_cash)))
+                .description(format!(
+                    "Dirty Vault {} (spend on gang gear/fronts/heists or launder) | Clean Vault {} (withdraw to wallet/BuckMe). Owed crew cuts: {}.",
+                    fmt_money(st.dirty_cash),
+                    fmt_money(st.safe),
+                    fmt_money(st.owed_crew_cuts)
+                )),
             Row::submenu("Dispatch Squad Mission")
                 .detail(format!("{} out", st.active_missions.len()))
                 .description("Send 1-10 soldiers to your waypoint or a district, or lead the job yourself. Jobs take in-game hours."),
@@ -5957,9 +6113,6 @@ impl SyndicateMenu {
             Row::action("3D Phone UI")
                 .detail(if st.phone_ui_default { "Syndicate OS" } else { "Stock GTA Phone" })
                 .description("Choose what opens on D-Pad Up / Up Arrow: Syndicate OS or Stock GTA Phone. Press Y / Triangle / Tab anytime while holding the phone to switch between both!"),
-            Row::action("Dirty Cash Economy")
-                .detail(if st.dirty_cash_mode { "On" } else { "Off" })
-                .description("On: heist/op safe payouts land as Dirty Cash (spendable on gang gear or laundered into clean BuckMe/Safe cash). Off: payouts go straight to clean Safe."),
             Row::action("Keys")
                 .detail(format!("{} / {} / {}", st.keys.scan, st.keys.backup, st.keys.dismiss))
                 .description(style.keys_desc(st.menu_key.as_deref(), st.pad_menu_chord)),
@@ -6668,10 +6821,10 @@ impl SyndicateMenu {
         let job_slots = max_managers_for_rep(st.rep);
         rows.extend(st.managers.iter().map(|m| {
             let active_cnt = st.active_missions.iter().filter(|j| j.manager_id == Some(m.id)).count();
-            let sq_tag = if m.order == ManagerOrder::Recruiting {
-                "Recruiting"
-            } else {
-                squad_label(m.squad)
+            let sq_tag = match m.order {
+                ManagerOrder::Recruiting => "Recruiting",
+                ManagerOrder::Laundering => "Laundering",
+                _ => squad_label(m.squad),
             };
             let state = match m.order {
                 ManagerOrder::Idle => String::from("Idle"),
@@ -6680,6 +6833,13 @@ impl SyndicateMenu {
                         format!("next recruit in {}", remaining_label(m.ready_at_min, now_min))
                     } else {
                         String::from("looking for recruits")
+                    }
+                }
+                ManagerOrder::Laundering => {
+                    if m.ready_at_min > now_min {
+                        format!("next wash in {}", remaining_label(m.ready_at_min, now_min))
+                    } else {
+                        String::from("washing up to $10K/day (15% cut)")
                     }
                 }
                 _ if active_cnt > 0 => format!("{active_cnt} op(s) running"),
@@ -6707,10 +6867,10 @@ impl SyndicateMenu {
         };
         let active_cnt = st.active_missions.iter().filter(|j| j.manager_id == Some(m.id)).count();
         let locked_7 = st.managers.len() >= MAX_SQUADS + 1;
-        let sq_det = if m.order == ManagerOrder::Recruiting {
-            String::from("Recruiting")
-        } else {
-            String::from(squad_label(m.squad))
+        let sq_det = match m.order {
+            ManagerOrder::Recruiting => String::from("Recruiting"),
+            ManagerOrder::Laundering => String::from("Laundering"),
+            _ => String::from(squad_label(m.squad)),
         };
         let sq_info = match m.squad {
             Some(sq) => {
@@ -6769,7 +6929,7 @@ impl SyndicateMenu {
         let b_det = if st.heist.active_op.as_ref().is_some_and(|a| a.op == heist::HighRiskOp::Bank) {
             String::from("In progress")
         } else if !b_open {
-            format!("{}/35 crew, {}/18 wins", st.soldiers.len(), st.successful_ops)
+            format!("{}/4 crew, {}/2 wins", st.soldiers.len(), st.successful_ops)
         } else if !st.heist.bank_accepted {
             String::from("Meet managers")
         } else {
@@ -6850,14 +7010,14 @@ impl SyndicateMenu {
                 String::from("Other op active")
             }
         } else {
-            format!("{odds}% | 16 crew")
+            format!("{odds}% | {} crew", heist::BANK_CREW_REQUIRED)
         };
         let intel_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::BankVaultIntel) {
             format!("In prog ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
         } else if st.heist.bank_vault_intel {
             String::from("Done (+16%)")
         } else {
-            format!("{} (2d, +16%)", fmt_money(heist::COST_BANK_INTEL as u64))
+            format!("{} (12h, +16%)", fmt_money(heist::COST_BANK_INTEL as u64))
         };
         let elite_q = heist::elite_training_quote_with(
             heist::HighRiskOp::Bank,
@@ -6867,9 +7027,9 @@ impl SyndicateMenu {
         let elite_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::BankElite) {
             format!("Training ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
         } else if st.heist.bank_elite_trained && elite_q.need_train == 0 {
-            String::from("12/12 Ready (+18%)")
+            format!("{}/{} Ready (+18%)", heist::BANK_ELITE_TEAM_SIZE, heist::BANK_ELITE_TEAM_SIZE)
         } else if elite_q.need_train == 0 {
-            String::from("12/12 Ready")
+            format!("{}/{} Ready", heist::BANK_ELITE_TEAM_SIZE, heist::BANK_ELITE_TEAM_SIZE)
         } else {
             format!("{} ({} to train)", fmt_money(elite_q.cost as u64), elite_q.need_train)
         };
@@ -6878,30 +7038,34 @@ impl SyndicateMenu {
         } else if st.heist.bank_getaway_ready {
             String::from("Done (+15%)")
         } else {
-            format!("{} (2d, +15%)", fmt_money(heist::COST_BANK_GETAWAY as u64))
+            format!("{} (12h, +15%)", fmt_money(heist::COST_BANK_GETAWAY as u64))
         };
         vec![
             Row::action("Meet up with Managers")
                 .detail(if st.heist.bank_accepted { "Accepted" } else { "Briefing" })
-                .description("Ride in the gang SUV to review and green-light the Leonida Reserve Bank Heist."),
+                .description("Ride in the gang SUV to review and green-light the early Leonida Reserve Bank Heist (unlocks The Accountant!)."),
             Row::action("Prep 1: Vault Blueprints & Drill")
                 .detail(intel_det)
-                .description("2 in-game days to pull Reserve vault schematics & thermal drill rig (+16% odds)."),
-            Row::action("Prep 2: Train Elite Vault-Breach Squad")
+                .description("12 game hours to pull Reserve vault schematics & thermal drill rig (+16% odds)."),
+            Row::action("Prep 2: Train Vault-Breach Squad")
                 .detail(elite_det)
                 .description(format!(
-                    "Trains 12 Bank-specialty Elites ({}/12 ready, {} needed, ~{}). Surviving Elites mentor replacements (+18% odds).",
+                    "Trains {} Bank-specialty Elites ({}/{} ready, {} needed, ~{}). Surviving Elites mentor replacements (+18% odds).",
+                    heist::BANK_ELITE_TEAM_SIZE,
                     elite_q.existing,
+                    heist::BANK_ELITE_TEAM_SIZE,
                     elite_q.need_train,
                     fmt_game_span(elite_q.duration_min)
                 )),
             Row::action("Prep 3: Armored Getaway & Blackout")
                 .detail(get_det)
-                .description("2 in-game days to stage armored vans & downtown traffic blackout (+15% odds)."),
+                .description("12 game hours to stage armored vans & traffic blackout (+15% odds)."),
             Row::action(">> LAUNCH RESERVE BANK HEIST <<")
                 .detail(launch_det)
                 .description(format!(
-                    "Commits 16 Available soldiers for ~10h ({odds}% odds). Reward: $3.2M + high-level financial contact!"
+                    "Commits {} Available soldiers for ~6h ({odds}% odds). Reward: {} Dirty Cash + unlocks The Accountant!",
+                    heist::BANK_CREW_REQUIRED,
+                    fmt_money(heist::BANK_REWARD_CASH as u64)
                 )),
         ]
     }
@@ -7236,6 +7400,75 @@ impl SyndicateMenu {
         rows
     }
 
+    fn build_vault_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let rem_today = specialists::vault_daily_remaining_ro(&st);
+        let cut = st.properties.effective_launder_cut_pct(st.specialists.accountant_hired);
+        let front_3h = st.properties.effective_launder_batch(st.specialists.accountant_hired);
+        let acct_blocked = st.specialists.accountant_unlocked || st.specialists.accountant_hired;
+        let mgr_launderer = st
+            .managers
+            .iter()
+            .find(|m| m.order == ManagerOrder::Laundering)
+            .map(|m| m.codename.clone());
+        let unpaid_days = if st.owed_crew_cuts > 0 && st.owed_crew_since_min > 0 {
+            st.clock.minutes.saturating_sub(st.owed_crew_since_min) / specialists::GAME_DAY_MIN
+        } else {
+            0
+        };
+        let mut rows = vec![
+            Row::action("Withdraw Clean Cash -> Wallet / BuckMe")
+                .detail(if st.safe > 0 { fmt_money(st.safe) } else { String::from("Empty") })
+                .description("ONLY clean laundered cash can enter your actual GTA VI wallet / BuckMe bank account. Dirty Cash can be spent on gang gear, fronts & heists, or laundered first."),
+            Row::action("Manual Launder Dirty Cash")
+                .detail(format!("{}/day left ({cut}% cut)", fmt_money(rem_today)))
+                .description(format!(
+                    "Dirty Vault: {}. Launders up to {}/day boss net clean into your Clean Vault (auto-settling {} owed crew cuts FIRST!).",
+                    fmt_money(st.dirty_cash),
+                    fmt_money(specialists::VAULT_DAILY_BOSS_CAP),
+                    fmt_money(st.owed_crew_cuts)
+                )),
+        ];
+        if !acct_blocked {
+            rows.push(
+                Row::action(if let Some(ref name) = mgr_launderer {
+                    format!("Manager Launderer: {name} (Unassign)")
+                } else {
+                    String::from("Assign Manager to Launder")
+                })
+                .detail(if mgr_launderer.is_some() { "Active ($10K/d)" } else { "15% cut" })
+                .description("Delegates your $10,000/day Vault laundering to an Operations Manager automatically (automatically replaced once you unlock The Accountant!)."),
+            );
+        } else {
+            rows.push(
+                Row::action("Accountant Laundering Active")
+                    .detail(if st.specialists.accountant_hired {
+                        format!("{}/day +50% Fronts", fmt_money(specialists::accountant_daily_boss_cap(st.upgrades.fronts)))
+                    } else {
+                        String::from("Hire Elena ($85K)")
+                    })
+                    .description("The Accountant supersedes manager laundering: high daily auto-laundering volume + +50% bonus on every owned Front Business's 3-hour launder cycle!"),
+            );
+        }
+        rows.push(
+            Row::action(format!("Owed Crew Cuts: {}", fmt_money(st.owed_crew_cuts)))
+                .detail(if st.owed_crew_cuts == 0 {
+                    String::from("Settled")
+                } else if unpaid_days >= 3 {
+                    format!("OVERDUE ({unpaid_days}d!)")
+                } else {
+                    format!("Auto-paid on launder ({unpaid_days}d)")
+                })
+                .description("Accumulated soldier/manager cuts from completed jobs. Paid automatically FIRST when you launder cash! Leaving crew unpaid for 3+ days drops morale and risks walkouts after 5 days."),
+        );
+        rows.push(
+            Row::action(format!("Front Businesses: {}/3h", fmt_money(front_3h)))
+                .detail(format!("{}/12h clean", fmt_money(st.properties.total_passive_revenue_12h())))
+                .description("Owned Front Businesses & Vice Tower HQ auto-launder Dirty Cash every 3 in-game hours (boosted +50% by The Accountant!)."),
+        );
+        rows
+    }
+
     fn build_ops_log_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         if st.ops_log.is_empty() {
@@ -7293,6 +7526,7 @@ impl SyndicateMenu {
             PAGE_PROPERTIES => self.build_properties_rows(),
             PAGE_PROPERTY_BUY_HERE => self.build_property_buy_here_rows(),
             PAGE_WARDROBE => self.build_wardrobe_rows(),
+            PAGE_VAULT => self.build_vault_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -7346,7 +7580,10 @@ impl MenuHandler for SyndicateMenu {
 
         match page {
             PAGE_MAIN => match row {
-                ROW_MAIN_SAFE => action_collect_safe(g, &self.state)?,
+                ROW_MAIN_SAFE => {
+                    m.push(Page::new(PAGE_VAULT, "Syndicate Vault", self.build_vault_rows()));
+                    return Ok(());
+                }
                 ROW_MAIN_DISPATCH => {
                     self.state.borrow_mut().last_waypoint = g.waypoint();
                     m.push(Page::new(PAGE_DISPATCH, "Dispatch", self.build_dispatch_rows()));
@@ -7503,18 +7740,6 @@ impl MenuHandler for SyndicateMenu {
                         "3D Phone default: Syndicate OS (press Y / Triangle / Tab anytime for Stock GTA Phone)."
                     } else {
                         "3D Phone default: Stock GTA Phone (press Y / Triangle / Tab anytime for Syndicate OS)."
-                    })?;
-                }
-                ROW_SET_DIRTY_CASH => {
-                    let mut st = self.state.borrow_mut();
-                    st.dirty_cash_mode = !st.dirty_cash_mode;
-                    let on = st.dirty_cash_mode;
-                    save_store(g, &st);
-                    drop(st);
-                    cs_notify(g, if on {
-                        "Dirty Cash Economy: On (heist/op payouts earn Dirty Cash; spend on gang gear or launder into clean BuckMe cash)."
-                    } else {
-                        "Dirty Cash Economy: Off (all payouts go straight to your clean Safe)."
                     })?;
                 }
                 ROW_SET_KEYS => {}
@@ -7765,11 +7990,20 @@ impl MenuHandler for SyndicateMenu {
                         match row {
                             1 => {
                                 let job_slots = max_managers_for_rep(st.rep);
-                                let order = next_manager_order(&st.managers, idx, job_slots, max_recruiters_for_rep(st.rep));
+                                let allow_launder = !st.specialists.accountant_unlocked && !st.specialists.accountant_hired;
+                                let order = next_manager_order_with(
+                                    &st.managers,
+                                    idx,
+                                    job_slots,
+                                    max_recruiters_for_rep(st.rep),
+                                    allow_launder,
+                                );
                                 let now_min = st.clock.minutes;
                                 st.managers[idx].order = order;
                                 if order == ManagerOrder::Recruiting {
                                     st.managers[idx].ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
+                                } else if order == ManagerOrder::Laundering {
+                                    st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
                                 }
                                 reconcile_manager_squads(&mut st.managers, now_min);
                                 let note = format!(
@@ -7900,6 +8134,22 @@ impl MenuHandler for SyndicateMenu {
                     properties::action_wardrobe_save(g, &self.state, slot)?;
                 }
             }
+            PAGE_VAULT => match row {
+                0 => action_collect_safe(g, &self.state)?,
+                1 => specialists::action_launder_dirty_cash(g, &self.state)?,
+                2 => {
+                    let acct = {
+                        let st = self.state.borrow();
+                        st.specialists.accountant_unlocked || st.specialists.accountant_hired
+                    };
+                    if acct {
+                        specialists::hire_accountant(g, &self.state)?;
+                    } else {
+                        action_assign_manager_launder(g, &self.state)?;
+                    }
+                }
+                _ => {}
+            },
             PAGE_BRIEFING => {
                 if row > 0 {
                     let _ = heist::choose_briefing_option(g, &self.state, row - 1)?;
@@ -8257,6 +8507,114 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     });
                     Ok(())
                 });
+                Ok(())
+            }
+            (Some("test_v067"), _, _) => {
+                // v0.6.7 live Mac headless verification of the Full Always-On Dirty Money Economy:
+                // 1) All gang earnings -> Dirty Cash + owed_crew_cuts (zero personal wallet drop!)
+                // 2) Strict Clean Vault withdrawal refuses when Clean Vault == 0 (even with Dirty Cash!)
+                // 3) Manual Vault $10,000/day boss-net laundering clears owed_crew_cuts FIRST and puts
+                //    exact $10,000 into Clean Vault, then blocks extra laundering same day!
+                // 4) Manager assigned to ManagerOrder::Laundering auto-launders next day up to $10K/day!
+                // 5) Early Bank Heist unlocks at 4 soldiers & 2 wins -> unlocking The Accountant auto-clears
+                //    Manager from Laundering to Idle and permanently disables Manager Laundering!
+                // 6) Hiring The Accountant applies +50% Front Business synergy on 3h cycles!
+                {
+                    let mut st = state.borrow_mut();
+                    st.safe = 0;
+                    st.dirty_cash = 0;
+                    st.owed_crew_cuts = 0;
+                    st.owed_crew_since_min = 0;
+                    st.owed_last_warn_day = 0;
+                    st.vault_launder_day = 0;
+                    st.vault_launder_used = 0;
+                    st.clock.minutes = 2_880; // Day 2
+                    st.specialists = specialists::SpecialistsState::default();
+                    st.properties = properties::PropertiesState::default();
+                    st.managers = vec![OperationsManager {
+                        id: 901,
+                        codename: String::from("M-Launder"),
+                        cut_pct: 15,
+                        order: ManagerOrder::Idle,
+                        ready_at_min: 0,
+                        ops_managed: 0,
+                        squad: None,
+                    }];
+                    let res = MissionResolution {
+                        succeeded: true,
+                        success_chance_pct: 90,
+                        gross_loot: 20_000,
+                        fenced_gross: 20_000,
+                        total_cut_pct: 10,
+                        crew_cut: 2_000,
+                        net_payout: 18_000,
+                        soldier_cuts: Vec::new(),
+                        manager_cut: 0,
+                        rep_delta: 25,
+                        alignment_delta: 0,
+                        casualties: Vec::new(),
+                    };
+                    let _ = pay_out(g, &mut st, &res, None);
+                }
+                let (d1, s1, o1) = {
+                    let st = state.borrow();
+                    (st.dirty_cash, st.safe, st.owed_crew_cuts)
+                };
+                let _ = action_collect_safe(g, state);
+                let withdraw_blocked = {
+                    let st = state.borrow();
+                    st.dirty_cash == d1 && st.safe == 0
+                };
+                let _ = specialists::action_launder_dirty_cash(g, state);
+                let (d2, s2, o2, rem2) = {
+                    let st = state.borrow();
+                    (st.dirty_cash, st.safe, st.owed_crew_cuts, specialists::vault_daily_remaining_ro(&st))
+                };
+                let _ = specialists::action_launder_dirty_cash(g, state);
+                let cap_held = state.borrow().safe == s2;
+
+                let _ = action_assign_manager_launder(g, state);
+                let mgr_assigned = state.borrow().managers[0].order == ManagerOrder::Laundering;
+                {
+                    let mut st = state.borrow_mut();
+                    st.dirty_cash = st.dirty_cash.saturating_add(30_000);
+                    st.owed_crew_cuts = 1_500;
+                    st.clock.minutes = 4_320 + 200; // Day 3 + 200 min
+                    st.managers[0].ready_at_min = 4_320;
+                }
+                tick_managers(g, state);
+                let (s3, o3) = {
+                    let st = state.borrow();
+                    (st.safe, st.owed_crew_cuts)
+                };
+
+                let bank_early_ok = heist::is_bank_unlocked(4, 2, false) && !heist::is_bank_unlocked(3, 2, false);
+                {
+                    let mut st = state.borrow_mut();
+                    specialists::on_bank_heist_won(&mut st);
+                }
+                let mgr_cleared_on_acct = state.borrow().managers[0].order == ManagerOrder::Idle;
+                let _ = action_assign_manager_launder(g, state);
+                let mgr_still_blocked = state.borrow().managers[0].order == ManagerOrder::Idle;
+
+                {
+                    let mut st = state.borrow_mut();
+                    st.dirty_cash = st.dirty_cash.saturating_add(300_000);
+                    st.properties.set_catalog_owned(5); // Gas Station
+                }
+                let _ = specialists::hire_accountant(g, state);
+                let (acct_hired, front_3h_syn, save_ok) = {
+                    let st = state.borrow();
+                    save_store(g, &st);
+                    (
+                        st.specialists.accountant_hired,
+                        st.properties.effective_launder_batch(st.specialists.accountant_hired),
+                        g.store().get(specialists::STORE_DIRTY_LEDGER).is_some(),
+                    )
+                };
+                viper::log!(
+                    "crime-syndicate: test_v067 DONE d1={d1} s1={s1} o1={o1} withdraw_blocked={withdraw_blocked} d2={d2} s2={s2} o2={o2} rem2={rem2} cap_held={cap_held} mgr_assigned={mgr_assigned} s3={s3} o3={o3} bank_early={bank_early_ok} mgr_cleared={mgr_cleared_on_acct} mgr_blocked={mgr_still_blocked} acct_hired={acct_hired} front_3h_syn={front_3h_syn} save_ok={save_ok}"
+                );
                 Ok(())
             }
             (Some("test_v066"), _, _) => {
@@ -10896,5 +11254,35 @@ mod tests {
         // Refreshing extends deadline without duplicating.
         record_dismissed_friendly(&mut recent, h, 70_000);
         assert_eq!(recent, vec![(h, 250_000)]);
+    }
+
+    #[test]
+    fn manager_laundering_order_and_accountant_supersession() {
+        let mk = |id, order| OperationsManager {
+            id,
+            codename: format!("M{id}"),
+            cut_pct: 15,
+            order,
+            ready_at_min: 0,
+            ops_managed: 0,
+            squad: None,
+        };
+        // With Accountant NOT unlocked (`allow_launder = true`), a manager cycles through Laundering
+        // (and at most ONE manager may launder at once).
+        let ms = vec![mk(1, ManagerOrder::Recruiting), mk(2, ManagerOrder::Idle)];
+        assert_eq!(next_manager_order_with(&ms, 0, 0, 1, true), ManagerOrder::Laundering);
+        let ms2 = vec![mk(1, ManagerOrder::Laundering), mk(2, ManagerOrder::Recruiting)];
+        assert_eq!(next_manager_order_with(&ms2, 1, 0, 1, true), ManagerOrder::Idle);
+
+        // Once Accountant IS unlocked (`allow_launder = false`), Laundering is completely disabled!
+        assert_eq!(next_manager_order_with(&ms, 0, 0, 1, false), ManagerOrder::Idle);
+
+        // Unlocking The Accountant via on_bank_heist_won automatically clears any laundering manager back to Idle!
+        let mut st = ModState::default();
+        st.managers = vec![mk(1, ManagerOrder::Laundering), mk(2, ManagerOrder::AutoGangRaids)];
+        specialists::on_bank_heist_won(&mut st);
+        assert!(st.specialists.accountant_unlocked);
+        assert_eq!(st.managers[0].order, ManagerOrder::Idle);
+        assert_eq!(st.managers[1].order, ManagerOrder::AutoGangRaids);
     }
 }

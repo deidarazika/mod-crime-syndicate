@@ -28,7 +28,8 @@ use crate::{fmt_money, is_ped_living, mix64, save_store, ModState};
 pub(crate) const STORE_SPECIALISTS: &str = "syndicate.specialists";
 pub(crate) const STORE_MESSAGES: &str = "syndicate.messages";
 pub(crate) const STORE_DIRTY_CASH: &str = "syndicate.dirty_cash";
-pub(crate) const STORE_DIRTY_CASH_MODE: &str = "syndicate.dirty_cash_mode";
+/// v0.6.7: Persisted dirty-money ledger (owed crew cuts, unpaid days, daily manual/manager vault cap).
+pub(crate) const STORE_DIRTY_LEDGER: &str = "syndicate.dirty_ledger";
 
 pub(crate) const MAX_INBOX: usize = 16;
 
@@ -37,17 +38,27 @@ pub(crate) const COST_HIRE_HACKER: u32 = 250_000;
 pub(crate) const COST_HIRE_SOVIET: u32 = 350_000;
 pub(crate) const COST_BRIBE_DIRTY_COP: u32 = 150_000;
 pub(crate) const COST_CLEAR_WANTED: u32 = 5_000;
-pub(crate) const COST_HIRE_ACCOUNTANT: u32 = 300_000;
+/// v0.6.7: Affordable early retainer right after the early Leonida Reserve Bank Heist.
+pub(crate) const COST_HIRE_ACCOUNTANT: u32 = 85_000;
 pub(crate) const COST_HIRE_LAWYER: u32 = 200_000;
 
-/// v0.6.4: Dirty Cash & Accountant auto-laundering tuning.
+/// v0.6.7: Always-on Dirty Money Economy & Laundering Pipeline constants.
+/// - Early manual / manager vault laundering: `$10,000` boss net clean per in-game day (1,440 min).
+/// - The Accountant (`Elena Vance`): `$75,000/day` base (`$9,375/3h`) scaling to `$120,000/day` with
+///   Investments -> Fronts Lv 1–3, `10%` base cut (drops with owned Front Businesses & Vice Tower HQ
+///   down to `2%` floor), PLUS **`+50%` Front Business Synergy Bonus** on every owned front's 3h cycle!
+pub(crate) const GAME_DAY_MIN: u64 = 1_440;
+pub(crate) const VAULT_DAILY_BOSS_CAP: u64 = 10_000;
+pub(crate) const MANUAL_LAUNDER_CUT_PCT: u32 = 15;
+pub(crate) const MANAGER_LAUNDER_CUT_PCT: u8 = 15;
 pub(crate) const ACCOUNTANT_LAUNDER_INTERVAL_MIN: u64 = 180; // every 3 in-game hours
 pub(crate) const ACCOUNTANT_PASSIVE_INTERVAL_MIN: u64 = 720; // every 12 in-game hours
-pub(crate) const MANUAL_LAUNDER_CUT_PCT: u32 = 15;
-pub(crate) const ACCOUNTANT_LAUNDER_CUT_PCT: u32 = 5;
-pub(crate) const MANUAL_LAUNDER_BATCH: u64 = 100_000;
-pub(crate) const ACCOUNTANT_BASE_BATCH: u64 = 150_000;
-pub(crate) const ACCOUNTANT_FRONTS_BATCH_BONUS: u64 = 50_000;
+pub(crate) const ACCOUNTANT_LAUNDER_CUT_PCT: u32 = 10;
+pub(crate) const ACCOUNTANT_DAILY_BOSS_BASE: u64 = 75_000; // $75K/day = $9,375 per 3h cycle
+pub(crate) const ACCOUNTANT_DAILY_FRONTS_BONUS: u64 = 15_000; // +$15K/day per Fronts tier (up to $120K/day)
+pub(crate) const ACCOUNTANT_FRONT_SYNERGY_PCT: u64 = 50; // +50% on every owned Front Business's 3h cycle!
+pub(crate) const UNPAID_CREW_WARN_DAYS: u32 = 3;
+pub(crate) const UNPAID_CREW_WALKOUT_DAYS: u32 = 5;
 
 /// v0.6.4: The Lawyer bail & busted-loss reduction percentages.
 pub(crate) const LAWYER_BAIL_DISCOUNT_PCT: u32 = 50;
@@ -455,9 +466,25 @@ pub(crate) fn reconcile_unlocked_specialists(st: &mut ModState) {
     if st.heist.bank_heist_done && !st.specialists.accountant_unlocked {
         on_bank_heist_won(st);
     }
+    if st.specialists.accountant_unlocked || st.specialists.accountant_hired {
+        clear_manager_laundering(st);
+    }
     if st.heist.prison_break_done && !st.specialists.lawyer_unlocked {
         on_prison_break_won(st);
     }
+}
+
+/// v0.6.7: Clears any Manager assigned to `ManagerOrder::Laundering` once The Accountant is
+/// unlocked or hired (returning them to `Idle` so Elena exclusively leads laundering).
+pub(crate) fn clear_manager_laundering(st: &mut ModState) -> Vec<String> {
+    let mut cleared = Vec::new();
+    for m in &mut st.managers {
+        if m.order == crate::ManagerOrder::Laundering {
+            m.order = crate::ManagerOrder::Idle;
+            cleared.push(m.codename.clone());
+        }
+    }
+    cleared
 }
 
 /// Called on Leonida Reserve Bank Heist victory: unlocks Specialist #4 (The Accountant) spoiler-free!
@@ -467,14 +494,18 @@ pub(crate) fn on_bank_heist_won(st: &mut ModState) {
     }
     st.specialists.accountant_unlocked = true;
     st.auto_open_inbox = true;
+    let cleared = clear_manager_laundering(st);
     push_inbox(
         st,
         "Elena Vance (Accountant)",
         2,
-        "Cleaning $3M+ in hot Reserve bills takes real offshore shells, boss. Put me on retainer ($300K): I auto-launder your dirty gang cash into clean BuckMe funds at just 5% cut (vs 15%) and run passive Front revenue on top.",
+        "Saw your crew hit the Leonida Reserve, boss. Put me on retainer ($85K): I'll auto-launder up to $75K/day (10% cut, dropping with fronts), settle owed crew cuts automatically, AND boost every Front Business you buy by +50%.",
         MsgAction::HireAccountant,
     );
-    st.push_log(String::from("[SPECIALIST] Unlocked The Accountant (Elena Vance) — check SYNDICATE OS > Crew > Messages ($300K)"));
+    st.push_log(String::from("[SPECIALIST] Unlocked The Accountant (Elena Vance) — check SYNDICATE OS > Crew > Messages ($85K)"));
+    for name in cleared {
+        st.push_log(format!("[VAULT] The Accountant unlocked — Manager {name} returned from Laundering to Idle"));
+    }
 }
 
 /// Called on Prison Break Heist victory: unlocks Specialist #5 (The Lawyer) spoiler-free!
@@ -763,20 +794,24 @@ pub(crate) fn hire_accountant(g: &Game<'_>, state: &RefCell<ModState>) -> Result
     st.specialists.accountant_hired = true;
     st.specialists.last_launder_min = st.clock.minutes;
     st.specialists.last_passive_min = st.clock.minutes;
+    let cleared = clear_manager_laundering(&mut st);
     push_inbox(
         &mut st,
         "Elena Vance (Accountant)",
         2,
-        "Retainer wired. Your offshore shells are live: I'll auto-launder dirty gang cash every 3h at just 5% cut and deposit passive Front revenue straight into your clean Safe.",
+        "Retainer wired. Your offshore shells are live: I'll auto-launder up to $75K/day into your Clean Vault (10% cut, less with fronts), settle crew cuts automatically, and boost every owned Front Business by +50%.",
         MsgAction::None,
     );
     st.push_log(format!(
         "[SPECIALIST] Hired The Accountant (Elena Vance) ({})",
         fmt_money(COST_HIRE_ACCOUNTANT as u64)
     ));
+    for name in &cleared {
+        st.push_log(format!("[VAULT] Manager {name} returned from Laundering to Idle (Elena now runs laundering)"));
+    }
     save_store(g, &st);
     drop(st);
-    crate::cs_notify(g, "Hired Elena Vance (The Accountant)! Auto-laundering dirty cash (5% cut) + passive Front income active.")
+    crate::cs_notify(g, "Hired Elena Vance (The Accountant)! $75K+/day auto-laundering + +50% Front Business synergy active.")
 }
 
 pub(crate) fn hire_lawyer(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
@@ -812,24 +847,123 @@ pub(crate) fn hire_lawyer(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()>
 }
 
 // -------------------------------------------------------------------------------------------------
-// v0.6.4: Dirty Cash Laundering (The Accountant) & Auto-Bail / Busted Protection (The Lawyer)
+// v0.6.7: Always-On Dirty Money Economy, Net-Cut Laundering & Crew Cut Settlement
 // -------------------------------------------------------------------------------------------------
 
-/// Pure laundering batch calculation: returns `(gross_taken, clean_out, fee)`.
-pub(crate) fn launder_batch_calc(dirty: u64, batch_cap: u64, accountant_hired: bool) -> (u64, u64, u64) {
-    let gross = dirty.min(batch_cap);
-    if gross == 0 {
-        return (0, 0, 0);
-    }
-    let cut_pct = if accountant_hired { ACCOUNTANT_LAUNDER_CUT_PCT } else { MANUAL_LAUNDER_CUT_PCT } as u64;
-    let fee = (gross * cut_pct) / 100;
-    let clean = gross.saturating_sub(fee);
-    (gross, clean, fee)
+/// Result of a single net-cut laundering pass across Manual Vault, Manager, Accountant, or Fronts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LaunderOutcome {
+    /// Total dirty cash removed from `st.dirty_cash`.
+    pub(crate) gross_dirty: u64,
+    /// Laundering fee taken by street launderer / manager / accountant / front shells.
+    pub(crate) fee: u64,
+    /// Owed crew cuts settled automatically from the laundered batch.
+    pub(crate) paid_crew: u64,
+    /// Clean cash delivered to the boss's Clean Vault (`st.safe`), guaranteed `<= boss_net_cap`.
+    pub(crate) boss_clean: u64,
 }
 
-/// Accountant scheduled batch capacity scales with Front Businesses tier (`$150K` -> `$300K`).
-pub(crate) fn accountant_batch_cap(fronts_tier: u8) -> u64 {
-    ACCOUNTANT_BASE_BATCH + (fronts_tier.min(3) as u64) * ACCOUNTANT_FRONTS_BATCH_BONUS
+/// Pure net-cut laundering calculation used by EVERY laundering channel in Crime Syndicate:
+/// - Clears accumulated `owed_crew` FIRST from the net laundered amount, so `boss_net_cap` is
+///   strictly the boss's net clean take (never starved by crew cuts!).
+/// - Example: with `$2,000` owed to crew, `$10,000` daily boss cap, and `15%` cut, the gross dirty
+///   laundered is `$14,118` -> `$2,118` fee, `$2,000` settles crew cuts, **`$10,000` lands clean in
+///   the boss's Clean Vault**!
+pub(crate) fn launder_with_crew_settlement(
+    dirty: &mut u64,
+    owed_crew: &mut u64,
+    boss_net_cap: u64,
+    cut_pct: u8,
+) -> LaunderOutcome {
+    let keep_pct = (100u64).saturating_sub((cut_pct as u64).min(95)).max(5);
+    let target_net = (*owed_crew).saturating_add(boss_net_cap);
+    if *dirty == 0 || target_net == 0 {
+        return LaunderOutcome::default();
+    }
+    // Ceiling division so boss_clean hits boss_net_cap cleanly when enough dirty cash is present.
+    let mut gross = (*dirty).min(
+        target_net
+            .saturating_mul(100)
+            .saturating_add(keep_pct - 1)
+            / keep_pct,
+    );
+    let mut fee = (gross.saturating_mul(cut_pct as u64)) / 100;
+    let mut net_clean = gross.saturating_sub(fee);
+    // Guard against 1-dollar ceiling overshoot past target_net.
+    if net_clean > target_net && gross > 1 {
+        let g_alt = gross - 1;
+        let f_alt = (g_alt.saturating_mul(cut_pct as u64)) / 100;
+        let n_alt = g_alt.saturating_sub(f_alt);
+        if n_alt >= target_net {
+            gross = g_alt;
+            fee = f_alt;
+            net_clean = n_alt;
+        } else {
+            // Keep exact cap on boss_clean; extra $1 folds into laundering fee.
+            let extra = net_clean - target_net;
+            fee = fee.saturating_add(extra);
+            net_clean = target_net;
+        }
+    }
+    let paid_crew = net_clean.min(*owed_crew);
+    let boss_clean = net_clean.saturating_sub(paid_crew);
+    *dirty = (*dirty).saturating_sub(gross);
+    *owed_crew = (*owed_crew).saturating_sub(paid_crew);
+    LaunderOutcome {
+        gross_dirty: gross,
+        fee,
+        paid_crew,
+        boss_clean,
+    }
+}
+
+/// Resets the daily `$10,000` manual/manager vault allowance whenever a new in-game day begins,
+/// and returns remaining boss net allowance for today.
+pub(crate) fn vault_daily_remaining(st: &mut ModState) -> u64 {
+    let day = st.clock.minutes / GAME_DAY_MIN;
+    if st.vault_launder_day != day {
+        st.vault_launder_day = day;
+        st.vault_launder_used = 0;
+    }
+    VAULT_DAILY_BOSS_CAP.saturating_sub(st.vault_launder_used)
+}
+
+/// Read-only remaining daily manual/manager vault allowance (for UI / JSON snapshots).
+pub(crate) fn vault_daily_remaining_ro(st: &ModState) -> u64 {
+    let day = st.clock.minutes / GAME_DAY_MIN;
+    if st.vault_launder_day != day {
+        VAULT_DAILY_BOSS_CAP
+    } else {
+        VAULT_DAILY_BOSS_CAP.saturating_sub(st.vault_launder_used)
+    }
+}
+
+/// Records `boss_clean` against today's `$10,000` early manual/manager vault allowance and resets
+/// unpaid crew timers if `st.owed_crew_cuts` just reached `0`.
+pub(crate) fn finalize_launder_ledger(st: &mut ModState, boss_clean: u64, count_toward_vault_cap: bool) {
+    if count_toward_vault_cap {
+        let day = st.clock.minutes / GAME_DAY_MIN;
+        if st.vault_launder_day != day {
+            st.vault_launder_day = day;
+            st.vault_launder_used = 0;
+        }
+        st.vault_launder_used = st.vault_launder_used.saturating_add(boss_clean).min(VAULT_DAILY_BOSS_CAP);
+    }
+    if st.owed_crew_cuts == 0 && st.owed_crew_since_min != 0 {
+        st.owed_crew_since_min = 0;
+        st.owed_last_warn_day = 0;
+        st.morale = st.morale.saturating_add(2).min(100);
+    }
+}
+
+/// Accountant daily boss-net laundering cap (`$75K/day` base + `+$15K/day` per Fronts upgrade tier).
+pub(crate) fn accountant_daily_boss_cap(fronts_tier: u8) -> u64 {
+    ACCOUNTANT_DAILY_BOSS_BASE + (fronts_tier.min(3) as u64) * ACCOUNTANT_DAILY_FRONTS_BONUS
+}
+
+/// Accountant per-3-hour-cycle boss-net laundering cap (`daily / 8`).
+pub(crate) fn accountant_3h_boss_cap(fronts_tier: u8) -> u64 {
+    accountant_daily_boss_cap(fronts_tier) / 8
 }
 
 /// Passive clean Front shell-company income generated by Elena Vance every 12 game hours.
@@ -859,73 +993,75 @@ pub(crate) fn compute_busted_refund(cash_before: u32, cash_after: u32, lawyer_hi
     ((lost * LAWYER_BUSTED_REFUND_PCT as u64) / 100) as u32
 }
 
-/// Manual dirty cash laundering action (usable anytime from HQ / Classic menu; 15% cut, or 5% with Elena).
+/// Manual Gang Vault laundering action (always capped at `$10,000` boss net per in-game day;
+/// clears `owed_crew_cuts` first and deposits clean cash strictly into the **Clean Vault `st.safe`**!).
 pub(crate) fn action_launder_dirty_cash(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     let mut st = state.borrow_mut();
     if st.dirty_cash == 0 {
         drop(st);
-        return crate::cs_notify(g, "No Dirty Cash to launder right now.");
+        return crate::cs_notify(g, "No Dirty Cash in the Vault to launder right now.");
     }
-    let base_cap = if st.specialists.accountant_hired {
-        accountant_batch_cap(st.upgrades.fronts)
-    } else {
-        MANUAL_LAUNDER_BATCH
-    };
-    let cap = base_cap.saturating_add(st.properties.total_launder_batch());
+    let rem_cap = vault_daily_remaining(&mut st);
+    if rem_cap == 0 && st.owed_crew_cuts == 0 {
+        drop(st);
+        return crate::cs_notify(
+            g,
+            &format!(
+                "Daily manual Vault limit reached ({}/day). Wait for tomorrow, unlock The Accountant, or buy Front Businesses!",
+                fmt_money(VAULT_DAILY_BOSS_CAP)
+            ),
+        );
+    }
     let cut_pct = st
         .properties
         .effective_launder_cut_pct(st.specialists.accountant_hired);
-    let gross = st.dirty_cash.min(cap);
-    let fee = (gross * cut_pct as u64) / 100;
-    let clean = gross.saturating_sub(fee);
-    if gross == 0 {
+    let out = {
+        let s = &mut *st;
+        launder_with_crew_settlement(&mut s.dirty_cash, &mut s.owed_crew_cuts, rem_cap, cut_pct)
+    };
+    if out.gross_dirty == 0 {
         drop(st);
         return Ok(());
     }
-    st.dirty_cash = st.dirty_cash.saturating_sub(gross);
-    st.properties.total_laundered = st.properties.total_laundered.saturating_add(gross);
-    let deposited_bank = if clean > 0 {
-        let dep = crate::bank::capped_deposit(clean);
-        crate::bank::active_inventory()
-            .and_then(|inv| crate::bank::add_currency_to_bank(inv.inv, dep).ok())
-            .filter(|&a| a > 0)
-            .map(|a| a as u64)
-            .unwrap_or(0)
+    st.safe = st.safe.saturating_add(out.boss_clean);
+    st.properties.total_laundered = st.properties.total_laundered.saturating_add(out.gross_dirty);
+    finalize_launder_ledger(&mut st, out.boss_clean, true);
+    let left_dirty = st.dirty_cash;
+    let left_today = vault_daily_remaining_ro(&st);
+    let crew_note = if out.paid_crew > 0 {
+        format!(", settled {} crew cuts", fmt_money(out.paid_crew))
     } else {
-        0
-    };
-    let to_safe = clean.saturating_sub(deposited_bank);
-    st.safe = st.safe.saturating_add(to_safe);
-    let left = st.dirty_cash;
-    let dest = if deposited_bank > 0 && to_safe > 0 {
-        format!("{} to BuckMe + {} to Clean Safe", fmt_money(deposited_bank), fmt_money(to_safe))
-    } else if deposited_bank > 0 {
-        format!("{} straight to BuckMe", fmt_money(deposited_bank))
-    } else {
-        format!("{} to Clean Safe", fmt_money(to_safe))
+        String::new()
     };
     st.push_log(format!(
-        "[LAUNDER] Cleaned {} -> {dest} ({cut_pct}% cut {}, {} dirty left)",
-        fmt_money(gross),
-        fmt_money(fee),
-        fmt_money(left)
+        "[VAULT] Manual wash {} dirty -> {} Clean Vault{crew_note} ({cut_pct}% cut {}, {}/day left)",
+        fmt_money(out.gross_dirty),
+        fmt_money(out.boss_clean),
+        fmt_money(out.fee),
+        fmt_money(left_today)
     ));
     save_store(g, &st);
     drop(st);
     crate::cs_notify(
         g,
-        &format!("Laundered {} -> {dest} ({cut_pct}% cut, {} dirty left).", fmt_money(gross), fmt_money(left)),
+        &format!(
+            "Laundered {} -> {} to Clean Vault{crew_note} ({cut_pct}% cut; {} daily allowance left, {} dirty left).",
+            fmt_money(out.gross_dirty),
+            fmt_money(out.boss_clean),
+            fmt_money(left_today),
+            fmt_money(left_dirty)
+        ),
     )
 }
 
-/// Pure tick step for The Accountant's scheduled auto-laundering & passive Front income.
-/// Returns `(laundered_gross, clean_added, passive_added)` — testable on host without a live Game!
-pub(crate) fn step_accountant_schedule(st: &mut ModState, now_min: u64) -> (u64, u64, u64) {
+/// Pure tick step for The Accountant's scheduled 3-hour auto-laundering & 12-hour passive Front income.
+/// Returns `(outcome, cut_pct, passive_added)` — testable on host without a live Game!
+pub(crate) fn step_accountant_schedule(st: &mut ModState, now_min: u64) -> (LaunderOutcome, u8, u64) {
+    let cut_pct = st.properties.effective_launder_cut_pct(true);
     if !st.specialists.accountant_hired {
-        return (0, 0, 0);
+        return (LaunderOutcome::default(), cut_pct, 0);
     }
-    let mut laundered_gross = 0u64;
-    let mut clean_added = 0u64;
+    let mut outcome = LaunderOutcome::default();
     let mut passive_added = 0u64;
 
     if st.specialists.last_launder_min == 0 {
@@ -936,13 +1072,17 @@ pub(crate) fn step_accountant_schedule(st: &mut ModState, now_min: u64) -> (u64,
     }
 
     if st.dirty_cash > 0 && now_min.saturating_sub(st.specialists.last_launder_min) >= ACCOUNTANT_LAUNDER_INTERVAL_MIN {
-        let cap = accountant_batch_cap(st.upgrades.fronts);
-        let (gross, clean, _fee) = launder_batch_calc(st.dirty_cash, cap, true);
-        if gross > 0 {
-            st.dirty_cash = st.dirty_cash.saturating_sub(gross);
-            st.specialists.last_launder_min = now_min;
-            laundered_gross = gross;
-            clean_added = clean;
+        let cycles = ((now_min - st.specialists.last_launder_min) / ACCOUNTANT_LAUNDER_INTERVAL_MIN).min(8);
+        st.specialists.last_launder_min = st
+            .specialists
+            .last_launder_min
+            .saturating_add(cycles * ACCOUNTANT_LAUNDER_INTERVAL_MIN);
+        let cap = accountant_3h_boss_cap(st.upgrades.fronts).saturating_mul(cycles);
+        outcome = launder_with_crew_settlement(&mut st.dirty_cash, &mut st.owed_crew_cuts, cap, cut_pct);
+        if outcome.gross_dirty > 0 {
+            st.safe = st.safe.saturating_add(outcome.boss_clean);
+            st.properties.total_laundered = st.properties.total_laundered.saturating_add(outcome.gross_dirty);
+            finalize_launder_ledger(st, outcome.boss_clean, false);
         }
     }
     if now_min.saturating_sub(st.specialists.last_passive_min) >= ACCOUNTANT_PASSIVE_INTERVAL_MIN {
@@ -952,7 +1092,52 @@ pub(crate) fn step_accountant_schedule(st: &mut ModState, now_min: u64) -> (u64,
         st.specialists.last_passive_min = now_min;
         passive_added = inc;
     }
-    (laundered_gross, clean_added, passive_added)
+    (outcome, cut_pct, passive_added)
+}
+
+/// Pure daily watchdog for unpaid crew cuts (`st.owed_crew_cuts > 0`):
+/// - At `>= 3` unpaid in-game days: drops morale `-5` / day and warns the boss to launder cash.
+/// - At `>= 5` unpaid in-game days (and every 2 unpaid days thereafter): 1 idle soldier (or idle
+///   manager if no idle soldiers) walks out over unpaid cuts!
+/// Returns `Some((days_unpaid, morale_drop, walked_out_name))` when a daily penalty fires.
+pub(crate) fn step_unpaid_crew_cuts(st: &mut ModState, now_min: u64) -> Option<(u32, u8, Option<String>)> {
+    if st.owed_crew_cuts == 0 {
+        st.owed_crew_since_min = 0;
+        st.owed_last_warn_day = 0;
+        return None;
+    }
+    if st.owed_crew_since_min == 0 {
+        st.owed_crew_since_min = now_min;
+        return None;
+    }
+    let days_unpaid = (now_min.saturating_sub(st.owed_crew_since_min) / GAME_DAY_MIN) as u32;
+    if days_unpaid < UNPAID_CREW_WARN_DAYS || days_unpaid <= st.owed_last_warn_day {
+        return None;
+    }
+    st.owed_last_warn_day = days_unpaid;
+    let before_m = st.morale;
+    st.morale = st.morale.saturating_sub(5).max(10);
+    let drop = before_m.saturating_sub(st.morale);
+
+    let mut walked: Option<String> = None;
+    if days_unpaid >= UNPAID_CREW_WALKOUT_DAYS && (days_unpaid - UNPAID_CREW_WALKOUT_DAYS) % 2 == 0 {
+        if let Some(pos) = st
+            .soldiers
+            .iter()
+            .position(|s| matches!(s.status, crate::SoldierStatus::Available))
+        {
+            let s = st.soldiers.remove(pos);
+            walked = Some(format!("Soldier {}", s.codename));
+        } else if let Some(pos) = st
+            .managers
+            .iter()
+            .position(|m| m.order == crate::ManagerOrder::Idle)
+        {
+            let m = st.managers.remove(pos);
+            walked = Some(format!("Manager {}", m.codename));
+        }
+    }
+    Some((days_unpaid, drop, walked))
 }
 
 /// Pure tick step for The Lawyer's automatic soldier bailout (pays from Clean Safe -> Dirty Cash).
@@ -1087,26 +1272,19 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
 
-    // 0. v0.6.4: The Accountant (Elena Vance) scheduled auto-laundering & passive Front income.
+    // 0. v0.6.7: The Accountant (Elena Vance) scheduled 3h auto-laundering (net-cut crew settlement -> Clean Vault) & 12h passive Front income.
     if st.specialists.accountant_hired {
-        let (gross, clean, passive) = step_accountant_schedule(st, st.clock.minutes);
-        if gross > 0 {
-            let dep_bank = if clean > 0 {
-                let d = crate::bank::capped_deposit(clean);
-                crate::bank::active_inventory()
-                    .and_then(|inv| crate::bank::add_currency_to_bank(inv.inv, d).ok())
-                    .filter(|&a| a > 0)
-                    .map(|a| a as u64)
-                    .unwrap_or(0)
+        let (out, cut_pct, passive) = step_accountant_schedule(st, st.clock.minutes);
+        if out.gross_dirty > 0 {
+            let crew_note = if out.paid_crew > 0 {
+                format!(", settled {} crew cuts", fmt_money(out.paid_crew))
             } else {
-                0
+                String::new()
             };
-            let to_safe = clean.saturating_sub(dep_bank);
-            st.safe = st.safe.saturating_add(to_safe);
             st.push_log(format!(
-                "[ACCOUNTANT] Elena auto-laundered {} -> {} clean (5% cut, {} dirty left)",
-                fmt_money(gross),
-                fmt_money(clean),
+                "[ACCOUNTANT] Elena auto-laundered {} -> {} Clean Vault{crew_note} ({cut_pct}% cut, {} dirty left)",
+                fmt_money(out.gross_dirty),
+                fmt_money(out.boss_clean),
                 fmt_money(st.dirty_cash)
             ));
             save_store(g, st);
@@ -1114,17 +1292,31 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 g,
                 st,
                 format!(
-                    "Elena Vance auto-laundered {} dirty cash -> {} clean ({} dirty left).",
-                    fmt_money(gross),
-                    fmt_money(clean),
+                    "Elena Vance auto-laundered {} -> {} Clean Vault{crew_note} ({cut_pct}% cut, {} dirty left).",
+                    fmt_money(out.gross_dirty),
+                    fmt_money(out.boss_clean),
                     fmt_money(st.dirty_cash)
                 ),
             );
         }
         if passive > 0 {
-            st.push_log(format!("[ACCOUNTANT] Elena's Front shells netted +{} clean to Safe", fmt_money(passive)));
+            st.push_log(format!("[ACCOUNTANT] Elena's Front shells netted +{} clean to Vault", fmt_money(passive)));
             save_store(g, st);
         }
+    }
+
+    // 0a. v0.6.7: Daily watchdog for unpaid crew cuts (morale drop after 3 days, walkouts after 5+ days).
+    if let Some((days, drop, walked)) = step_unpaid_crew_cuts(st, st.clock.minutes) {
+        let owed = fmt_money(st.owed_crew_cuts);
+        let msg = if let Some(who) = walked {
+            st.push_log(format!("[PAYROLL] {who} walked out over {days}d unpaid crew cuts ({owed} owed)!"));
+            format!("{who} walked out! Crew cuts ({owed}) unpaid for {days} days — launder Dirty Cash in the Vault to settle payroll!")
+        } else {
+            st.push_log(format!("[PAYROLL] Crew morale -{drop} over {days}d unpaid crew cuts ({owed} owed)"));
+            format!("Crew cuts unpaid ({owed} for {days} days, morale -{drop}) — launder Dirty Cash in the Vault to settle payroll!")
+        };
+        save_store(g, st);
+        crate::cs_notify_or_defer(g, st, msg);
     }
 
     // 0b. v0.6.4: The Lawyer (Saul 'Slick' Mercer) automatic soldier bailouts (50% off) & busted refund (60%)!
@@ -1465,37 +1657,89 @@ mod tests {
     }
 
     #[test]
-    fn accountant_auto_laundering_and_passive_front_income() {
-        // Manual laundering takes 15% cut; Accountant takes 5% cut.
-        assert_eq!(launder_batch_calc(100_000, MANUAL_LAUNDER_BATCH, false), (100_000, 85_000, 15_000));
-        assert_eq!(launder_batch_calc(100_000, ACCOUNTANT_BASE_BATCH, true), (100_000, 95_000, 5_000));
-        assert_eq!(accountant_batch_cap(0), 150_000);
-        assert_eq!(accountant_batch_cap(3), 300_000);
-        assert_eq!(accountant_passive_income(0), 25_000);
-        assert_eq!(accountant_passive_income(3), 85_000);
+    fn accountant_auto_laundering_net_cut_and_passive_front_income() {
+        // Net-cut settlement: $2,000 owed crew cuts + $10,000 daily boss cap @ 15% cut
+        // -> launders enough dirty cash to settle crew cuts FIRST and leave boss with exact $10,000 clean!
+        let mut dirty = 25_000;
+        let mut owed = 2_000;
+        let o = launder_with_crew_settlement(&mut dirty, &mut owed, VAULT_DAILY_BOSS_CAP, 15);
+        assert_eq!(o.paid_crew, 2_000);
+        assert_eq!(o.boss_clean, 10_000);
+        assert_eq!(owed, 0);
+        assert_eq!(o.gross_dirty, o.fee + o.paid_crew + o.boss_clean);
+        assert!(o.gross_dirty > 12_000 && dirty < 13_000);
+
+        // Accountant capacity: $75K/day base -> $120K/day at Fronts Lv 3.
+        assert_eq!(accountant_daily_boss_cap(0), 75_000);
+        assert_eq!(accountant_daily_boss_cap(3), 120_000);
+        assert_eq!(accountant_3h_boss_cap(0), 9_375);
+        assert_eq!(accountant_3h_boss_cap(3), 15_000);
 
         let mut st = ModState::default();
-        st.dirty_cash = 500_000;
-        st.upgrades.fronts = 2; // batch cap $250K, passive $65K
+        st.dirty_cash = 100_000;
+        st.owed_crew_cuts = 3_000;
+        st.owed_crew_since_min = 100;
+        st.upgrades.fronts = 2; // $105K/day -> $13,125/3h boss net cap, passive $65K
         st.specialists.accountant_hired = true;
         st.specialists.last_launder_min = 100;
         st.specialists.last_passive_min = 100;
 
         // Before 180 min: nothing runs.
-        assert_eq!(step_accountant_schedule(&mut st, 250), (0, 0, 0));
-        // At +180 min: auto-launders $250K -> $237,500 clean (5% cut), leaving $250K dirty!
-        let (gross, clean, passive) = step_accountant_schedule(&mut st, 280);
-        assert_eq!(gross, 250_000);
-        assert_eq!(clean, 237_500);
-        assert_eq!(passive, 0);
-        assert_eq!(st.dirty_cash, 250_000);
+        let (o0, _, p0) = step_accountant_schedule(&mut st, 250);
+        assert_eq!(o0.gross_dirty, 0);
+        assert_eq!(p0, 0);
+
+        // At +180 min: auto-launders settling $3,000 crew cuts + $13,125 boss clean to st.safe!
+        let (o1, cut1, p1) = step_accountant_schedule(&mut st, 280);
+        assert_eq!(cut1, 10);
+        assert_eq!(o1.paid_crew, 3_000);
+        assert_eq!(o1.boss_clean, 13_125);
+        assert_eq!(st.owed_crew_cuts, 0);
+        assert_eq!(st.owed_crew_since_min, 0);
+        assert_eq!(st.safe, 13_125);
+        assert_eq!(p1, 0);
+
         // At +720 min: also triggers passive Front shell income ($65K -> st.safe)!
-        let (g2, c2, p2) = step_accountant_schedule(&mut st, 820);
-        assert_eq!(g2, 250_000);
-        assert_eq!(c2, 237_500);
+        let (o2, _, p2) = step_accountant_schedule(&mut st, 820);
+        assert!(o2.boss_clean > 0);
         assert_eq!(p2, 65_000);
-        assert_eq!(st.dirty_cash, 0);
-        assert_eq!(st.safe, 65_000);
+        assert_eq!(st.safe, 13_125 + o2.boss_clean + 65_000);
+    }
+
+    #[test]
+    fn unpaid_crew_cuts_warn_at_3_days_and_walk_out_at_5_days() {
+        let mut st = ModState::default();
+        st.morale = 60;
+        st.owed_crew_cuts = 4_000;
+        st.owed_crew_since_min = 100;
+        st.soldiers.push(crate::Soldier {
+            id: 1,
+            codename: String::from("Vega-01"),
+            elite: false,
+            combat: 6,
+            stealth: 5,
+            driving: 5,
+            cut_pct: 12,
+            model_hash: 0x1,
+            look: Vec::new(),
+            missions_done: 1,
+            status: crate::SoldierStatus::Available,
+            elite_ops: 0,
+        });
+
+        // Day 2: no warning yet.
+        assert_eq!(step_unpaid_crew_cuts(&mut st, 100 + 2 * GAME_DAY_MIN), None);
+        // Day 3: morale warning (-5), nobody walks out yet.
+        let r3 = step_unpaid_crew_cuts(&mut st, 100 + 3 * GAME_DAY_MIN);
+        assert_eq!(r3, Some((3, 5, None)));
+        assert_eq!(st.morale, 55);
+        assert_eq!(st.soldiers.len(), 1);
+        // Same day repeat: idempotent.
+        assert_eq!(step_unpaid_crew_cuts(&mut st, 100 + 3 * GAME_DAY_MIN + 60), None);
+        // Day 5: morale drop + soldier walks out!
+        let r5 = step_unpaid_crew_cuts(&mut st, 100 + 5 * GAME_DAY_MIN);
+        assert_eq!(r5, Some((5, 5, Some(String::from("Soldier Vega-01")))));
+        assert!(st.soldiers.is_empty());
     }
 
     #[test]

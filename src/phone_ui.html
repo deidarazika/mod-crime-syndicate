@@ -445,7 +445,7 @@ const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let crewInboxOpen = false;
 let state = {
-  version: "0.6.6",
+  version: "0.6.7",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -457,8 +457,15 @@ let state = {
   safeLabel: "$0",
   dirtyCash: 0,
   dirtyCashLabel: "$0",
-  dirtyCashMode: true,
   launderCutPct: 15,
+  owedCuts: 0,
+  owedCutsLabel: "$0",
+  owedDays: 0,
+  vaultRem: 10000,
+  vaultRemLabel: "$10,000",
+  mgrLaunder: "",
+  canMgrLaunder: false,
+  acctDaily: "$75,000",
   morale: 60,
   moraleLabel: "Steady",
   fundOn: false,
@@ -683,17 +690,41 @@ function renderHQ() {
         `).join("")}
       </div>`;
   }
-  let dirtyHtml = "";
-  if ((s.dirtyCash || 0) > 0) {
-    dirtyHtml = `
-      <div class="card accent">
-        <button class="btn gold rowbtn" data-act="launder_dirty_cash">
-          <div><div>Launder Dirty Cash (${esc(s.dirtyCashLabel)})</div><div class="btn-sub">Spends free on gang gear &bull; Launder clean at ${s.launderCutPct || 15}% cut</div></div>
-          <span class="btn-val gold">CLEAN</span>
-        </button>
+  const sp = s.specialists || {};
+  const owedWarn = (s.owedCuts || 0) > 0 && (s.owedDays || 0) >= 3;
+  const laundererLbl = sp.accountantHired
+    ? `Elena Vance (${esc(s.acctDaily || "$75K")}/d +50% Fronts)`
+    : s.mgrLaunder
+    ? `Manager ${esc(s.mgrLaunder)} ($10K/d \u2022 15%)`
+    : `Manual Vault (${esc(s.vaultRemLabel || "$10,000")}/$10K left)`;
+  const dirtyHtml = `
+    <div class="sec-title">Syndicate Vault <span class="sec-sub">${laundererLbl}</span></div>
+    <div class="card ${owedWarn ? "crimson" : "accent"}">
+      <div class="grid2" style="margin-bottom:6px">
+        <div class="op-card" style="margin:0;padding:8px">
+          <div><div class="btn-sub">DIRTY VAULT</div><div class="op-title" style="color:var(--gold)">${esc(s.dirtyCashLabel || "$0")}</div></div>
+        </div>
+        <div class="op-card" style="margin:0;padding:8px">
+          <div><div class="btn-sub">CLEAN VAULT</div><div class="op-title" style="color:var(--green)">${esc(s.safeLabel || "$0")}</div></div>
+        </div>
       </div>
-    `;
-  }
+      ${(s.owedCuts || 0) > 0 ? `<div class="btn-sub" style="margin-bottom:6px;color:${owedWarn ? "#ff6b81" : "var(--gold)"}">Owed Crew Cuts: <b>${esc(s.owedCutsLabel)}</b>${owedWarn ? ` (OVERDUE ${s.owedDays}d \u2014 launder now to stop morale loss &amp; walkouts!)` : " (auto-settled FIRST when laundering)"}</div>` : ""}
+      <button class="btn gold rowbtn" data-act="launder_dirty_cash">
+        <div><div>Manual Launder Dirty Cash</div><div class="btn-sub">${esc(s.vaultRemLabel || "$0")}/$10K left today &bull; ${s.launderCutPct || 15}% cut &rarr; Clean Vault</div></div>
+        <span class="btn-val gold">WASH</span>
+      </button>
+      <button class="btn ${s.safe > 0 ? "green" : ""} rowbtn" style="margin-top:5px" data-act="collect_safe">
+        <div><div>Withdraw Clean Cash &rarr; Wallet / BuckMe</div><div class="btn-sub">${s.safe > 0 ? "Only clean laundered cash enters your personal wallet" : "Clean Vault empty \u2014 launder Dirty Cash first"}</div></div>
+        <span class="btn-val ${s.safe > 0 ? "green" : ""}">${s.safe > 0 ? esc(s.safeLabel) : "EMPTY"}</span>
+      </button>
+      ${s.canMgrLaunder ? `
+        <button class="btn sm cyan rowbtn" style="margin-top:5px" data-act="assign_mgr_launder">
+          <div><div>${s.mgrLaunder ? `Manager Launderer: ${esc(s.mgrLaunder)} (Unassign)` : "Assign Manager to Launder"}</div><div class="btn-sub">Auto-washes up to $10K/day (15% cut) until Accountant unlocked</div></div>
+          <span class="btn-val cyan">${s.mgrLaunder ? "ACTIVE" : "ASSIGN"}</span>
+        </button>
+      ` : ""}
+    </div>
+  `;
   let nearPropHtml = "";
   const pr = s.props || {};
   if (pr.near) {
@@ -742,11 +773,11 @@ function renderHQ() {
     ].filter(Boolean).join(" \u2022 ");
     const buyKinds = [
       { idx: 0, lbl: "Safehouse", price: "$250K", sub: "Zero-Heat, Sleep, Armory, Wardrobe" },
-      { idx: 1, lbl: "Gas Station", price: "$350K", sub: "FREE Repair/Wash + $25K/3h launder" },
-      { idx: 2, lbl: "Restaurant", price: "$300K", sub: "FREE Meal/Morale + $20K/3h launder" },
-      { idx: 3, lbl: "Gym", price: "$400K", sub: "FREE Stamina + 15% faster training" },
-      { idx: 4, lbl: "Pawn Shop", price: "$500K", sub: "FREE Ammo/Armor + 15% fee discount" },
-      { idx: 5, lbl: "Nightclub", price: "$1.2M", sub: "VIP Lounge + $85K/3h launder" }
+      { idx: 1, lbl: "Gas Station", price: "$600K", sub: "FREE Repair/Wash + $32K/3h launder" },
+      { idx: 2, lbl: "Restaurant", price: "$450K", sub: "FREE Meal/Morale + $24K/3h launder" },
+      { idx: 3, lbl: "Gym", price: "$750K", sub: "FREE Stamina + 15% faster + $40K/3h" },
+      { idx: 4, lbl: "Pawn Shop", price: "$950K", sub: "FREE Ammo + 15% off + $52K/3h launder" },
+      { idx: 5, lbl: "Nightclub", price: "$1.8M", sub: "VIP Lounge + $110K/3h launder" }
     ];
     propsHtml = `
       <div class="sec-title">Empire Properties &amp; Fronts <span class="sec-sub">${pr.owned || 0} owned</span></div>
@@ -805,8 +836,8 @@ function renderHQ() {
         <span class="btn-sub" style="color:rgba(255,255,255,0.85)">&le; 12m &bull; ${s.prospects.length} found</span>
       </button>
       <button class="btn gold" data-act="collect_safe">
-        <span>Collect Safe</span>
-        <span class="btn-val green">${s.safe > 0 ? esc(s.safeLabel) + " ready" : "Empty"}</span>
+        <span>Withdraw Clean</span>
+        <span class="btn-val green">${s.safe > 0 ? esc(s.safeLabel) + " ready" : "Launder first"}</span>
       </button>
       <button class="btn green" data-act="call_backup">
         <span>Call Backup</span>
@@ -1174,34 +1205,34 @@ function renderHeists() {
     `;
   }
 
-  // Op 2: Leonida Reserve Bank Heist
+  // Op 1 (Early): Leonida Reserve Bank Heist (unlocks The Accountant!)
   const bStatus = !h.bankUnlocked
-    ? `Locked (${state.crewCount}/35 crew, ${state.wins}/18 wins)`
+    ? `Locked (${state.crewCount}/4 crew, ${state.wins}/2 wins)`
     : !h.bankAccepted
     ? "Meet Managers first"
     : `Prep ${h.bankPreps}/3 \u2022 ${h.bankOdds}% odds${h.bankDone ? " \u2022 Cleared" : ""}`;
   const bankBlock = `
-    <div class="sec-title">Op 2: Reserve Bank Heist <span class="sec-sub">${esc(bStatus)}</span></div>
+    <div class="sec-title">Early Op: Reserve Bank Heist <span class="sec-sub">${esc(bStatus)}</span></div>
     <div class="card accent">
-      <div class="btn-sub">Hit Leonida Reserve Bank downtown. Reward: $3.2M vault haul + high-level financial contact. Max 79% odds, real KIA risk!</div>
+      <div class="btn-sub">Starter vault job (4 crew, 2 wins). Reward: $350K Dirty Cash + unlocks The Accountant (high-volume laundering + +50% Fronts)!</div>
       <button class="btn gold rowbtn" data-act="meet_managers" data-idx="2">
         <div><div>Meet Managers (Bank SUV)</div><div class="btn-sub">Cruising Reserve Bank briefing</div></div>
         <span class="btn-val gold">${h.bankAccepted ? "Accepted" : "Call SUV"}</span>
       </button>
       <button class="btn sm rowbtn ${h.bankIntel ? "green" : ""}" data-act="bank_intel">
         <span>1. Vault Blueprints &amp; Thermal Drill</span>
-        <span class="btn-val ${h.bankIntel ? "green" : "gold"}">${esc(h.bankIntelTxt || "$180K (2d, +16%)")}</span>
+        <span class="btn-val ${h.bankIntel ? "green" : "gold"}">${esc(h.bankIntelTxt || "$35K (12h, +16%)")}</span>
       </button>
       <button class="btn sm rowbtn ${h.bankElite ? "green" : ""}" data-act="bank_elite">
-        <span>2. Train Elite Squad (12 Bank)</span>
-        <span class="btn-val ${h.bankElite ? "green" : "gold"}">${esc(h.bankEliteTxt || "$220K (+18%)")}</span>
+        <span>2. Train Vault Squad (4 Bank)</span>
+        <span class="btn-val ${h.bankElite ? "green" : "gold"}">${esc(h.bankEliteTxt || "$45K (1d, +18%)")}</span>
       </button>
       <button class="btn sm rowbtn ${h.bankGetaway ? "green" : ""}" data-act="bank_getaway">
         <span>3. Armored Getaway &amp; Blackout</span>
-        <span class="btn-val ${h.bankGetaway ? "green" : "gold"}">${esc(h.bankGetawayTxt || "$160K (2d, +15%)")}</span>
+        <span class="btn-val ${h.bankGetaway ? "green" : "gold"}">${esc(h.bankGetawayTxt || "$30K (12h, +15%)")}</span>
       </button>
       <button class="btn primary center" data-act="bank_launch" style="padding:11px">
-        LAUNCH BANK HEIST (${h.bankOdds}% &bull; 16 CREW &bull; ~10H)
+        LAUNCH BANK HEIST (${h.bankOdds}% &bull; 4 CREW &bull; ~6H)
       </button>
     </div>
   `;
@@ -1416,7 +1447,6 @@ function renderComms() {
     <div class="sec-title">Settings &amp; Directives</div>
     <div class="card">
       <button class="btn sm rowbtn" data-act="toggle_phone_mode"><span>Phone Mode (Y/Tab Switches)</span><span class="btn-val gold">${s.phoneUiDefault ? "Syndicate OS" : "Stock GTA Phone"}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_dirty_cash_mode"><span>Dirty Cash Economy</span><span class="btn-val ${s.dirtyCashMode ? "gold" : "green"}">${s.dirtyCashMode ? "On" : "Off"}</span></button>
       <button class="btn sm rowbtn" data-act="toggle_helicam"><span>Heli Passenger Camera</span><span class="btn-val cyan">${s.heliCam ? "Outside 3rd" : "Game Default"}</span></button>
       <button class="btn sm rowbtn" data-act="toggle_stance"><span>Backup Stance</span><span class="btn-val">${s.hangOut ? "Hang Out" : "Reinforcements"}</span></button>
       <button class="btn sm rowbtn" data-act="cycle_lethality"><span>Lethality Directive</span><span class="btn-val crimson">${esc(s.lethality)}</span></button>

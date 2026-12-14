@@ -72,7 +72,7 @@ pub(crate) enum PhoneAction {
     HireAccountant,
     HireLawyer,
     LaunderDirtyCash,
-    ToggleDirtyCashMode,
+    AssignManagerLaunder,
     BankIntel,
     BankElite,
     BankGetaway,
@@ -178,7 +178,7 @@ impl PhoneAction {
             "hire_accountant" => Some(Self::HireAccountant),
             "hire_lawyer" => Some(Self::HireLawyer),
             "launder_dirty_cash" => Some(Self::LaunderDirtyCash),
-            "toggle_dirty_cash_mode" => Some(Self::ToggleDirtyCashMode),
+            "assign_mgr_launder" => Some(Self::AssignManagerLaunder),
             "bank_intel" => Some(Self::BankIntel),
             "bank_elite" => Some(Self::BankElite),
             "bank_getaway" => Some(Self::BankGetaway),
@@ -291,11 +291,33 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"safeLabel\":\"{}\"", json_escape(&fmt_money(st.safe))));
     j.push_str(&format!(",\"dirtyCash\":{}", st.dirty_cash));
     j.push_str(&format!(",\"dirtyCashLabel\":\"{}\"", json_escape(&fmt_money(st.dirty_cash))));
-    j.push_str(&format!(",\"dirtyCashMode\":{}", st.dirty_cash_mode));
     let launder_cut = st
         .properties
         .effective_launder_cut_pct(st.specialists.accountant_hired);
     j.push_str(&format!(",\"launderCutPct\":{launder_cut}"));
+    let rem_today = specialists::vault_daily_remaining_ro(st);
+    let owed_days = if st.owed_crew_cuts > 0 && st.owed_crew_since_min > 0 {
+        st.clock.minutes.saturating_sub(st.owed_crew_since_min) / specialists::GAME_DAY_MIN
+    } else {
+        0
+    };
+    let mgr_launder = st
+        .managers
+        .iter()
+        .find(|m| m.order == ManagerOrder::Laundering)
+        .map_or("", |m| m.codename.as_str());
+    let can_mgr_launder = !st.specialists.accountant_unlocked
+        && !st.specialists.accountant_hired
+        && !st.managers.is_empty();
+    let acct_daily = specialists::accountant_daily_boss_cap(st.upgrades.fronts);
+    j.push_str(&format!(",\"owedCuts\":{}", st.owed_crew_cuts));
+    j.push_str(&format!(",\"owedCutsLabel\":\"{}\"", json_escape(&fmt_money(st.owed_crew_cuts))));
+    j.push_str(&format!(",\"owedDays\":{owed_days}"));
+    j.push_str(&format!(",\"vaultRem\":{rem_today}"));
+    j.push_str(&format!(",\"vaultRemLabel\":\"{}\"", json_escape(&fmt_money(rem_today))));
+    j.push_str(&format!(",\"mgrLaunder\":\"{}\"", json_escape(mgr_launder)));
+    j.push_str(&format!(",\"canMgrLaunder\":{can_mgr_launder}"));
+    j.push_str(&format!(",\"acctDaily\":\"{}\"", json_escape(&fmt_money(acct_daily))));
     j.push_str(&format!(",\"morale\":{}", st.morale));
     j.push_str(&format!(",\"moraleLabel\":\"{}\"", json_escape(favours::morale_label(st.morale))));
     j.push_str(&format!(",\"fundOn\":{}", st.fund_on));
@@ -474,10 +496,10 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             j.push(',');
         }
         let active_cnt = st.active_missions.iter().filter(|job| job.manager_id == Some(m.id)).count();
-        let sq = if m.order == ManagerOrder::Recruiting {
-            "Recruiting"
-        } else {
-            squad_label(m.squad)
+        let sq = match m.order {
+            ManagerOrder::Recruiting => "Recruiting",
+            ManagerOrder::Laundering => "Laundering",
+            _ => squad_label(m.squad),
         };
         let note = match m.order {
             ManagerOrder::Idle => String::from("Idle"),
@@ -486,6 +508,13 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
                     format!("next {}", remaining_label(m.ready_at_min, now_min))
                 } else {
                     String::from("scouting")
+                }
+            }
+            ManagerOrder::Laundering => {
+                if m.ready_at_min > now_min {
+                    format!("wash {}", remaining_label(m.ready_at_min, now_min))
+                } else {
+                    String::from("$10K/d (15%)")
                 }
             }
             _ if active_cnt > 0 => format!("{active_cnt} ops out"),
@@ -694,23 +723,29 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     } else if st.heist.bank_vault_intel {
         String::from("DONE (+16%)")
     } else {
-        String::from("$180K (2d, +16%)")
+        String::from("$35K (12h, +16%)")
     };
     let b_el_label = if !prep_eta(heist::PrepKind::BankElite).is_empty() {
         format!("Training ({})", prep_eta(heist::PrepKind::BankElite))
     } else if st.heist.bank_elite_trained && b_eq.need_train == 0 {
-        String::from("12/12 READY (+18%)")
+        format!("{}/{} READY (+18%)", heist::BANK_ELITE_TEAM_SIZE, heist::BANK_ELITE_TEAM_SIZE)
     } else if b_eq.need_train == 0 {
-        String::from("12/12 READY")
+        format!("{}/{} READY", heist::BANK_ELITE_TEAM_SIZE, heist::BANK_ELITE_TEAM_SIZE)
     } else {
-        format!("{} ({}/12, ~{})", fmt_money(b_eq.cost as u64), b_eq.existing, fmt_game_span(b_eq.duration_min))
+        format!(
+            "{} ({}/{}, ~{})",
+            fmt_money(b_eq.cost as u64),
+            b_eq.existing,
+            heist::BANK_ELITE_TEAM_SIZE,
+            fmt_game_span(b_eq.duration_min)
+        )
     };
     let b_gt_label = if !prep_eta(heist::PrepKind::BankGetaway).is_empty() {
         format!("In prog ({})", prep_eta(heist::PrepKind::BankGetaway))
     } else if st.heist.bank_getaway_ready {
         String::from("DONE (+15%)")
     } else {
-        String::from("$160K (2d, +15%)")
+        String::from("$30K (12h, +15%)")
     };
     let p_hl_label = if !prep_eta(heist::PrepKind::PrisonHeliRig).is_empty() {
         format!("In prog ({})", prep_eta(heist::PrepKind::PrisonHeliRig))
@@ -878,7 +913,10 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str(&format!(",\"guards\":{}", pr.house_guards));
         j.push_str(&format!(",\"gym\":{}", pr.gym_training_speed_cut_pct()));
         j.push_str(&format!(",\"pawn\":{}", pr.pawn_discount_pct()));
-        j.push_str(&format!(",\"launder\":\"{}\"", json_escape(&fmt_money(pr.total_launder_batch()))));
+        j.push_str(&format!(
+            ",\"launder\":\"{}\"",
+            json_escape(&fmt_money(pr.effective_launder_batch(st.specialists.accountant_hired)))
+        ));
         j.push_str(&format!(",\"rev\":\"{}\"", json_escape(&fmt_money(pr.total_passive_revenue_12h()))));
         j.push_str(&format!(",\"totL\":\"{}\"", json_escape(&fmt_money(pr.total_laundered))));
         j.push_str(&format!(",\"totR\":\"{}\"", json_escape(&fmt_money(pr.total_front_revenue))));
@@ -1069,11 +1107,20 @@ impl PhoneApp for SyndicatePhone {
                 let mut st = self.state.borrow_mut();
                 if idx < st.managers.len() {
                     let job_slots = max_managers_for_rep(st.rep);
-                    let order = next_manager_order(&st.managers, idx, job_slots, max_recruiters_for_rep(st.rep));
+                    let allow_launder = !st.specialists.accountant_unlocked && !st.specialists.accountant_hired;
+                    let order = next_manager_order_with(
+                        &st.managers,
+                        idx,
+                        job_slots,
+                        max_recruiters_for_rep(st.rep),
+                        allow_launder,
+                    );
                     let now_min = st.clock.minutes;
                     st.managers[idx].order = order;
                     if order == ManagerOrder::Recruiting {
                         st.managers[idx].ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
+                    } else if order == ManagerOrder::Laundering {
+                        st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
                     }
                     reconcile_manager_squads(&mut st.managers, now_min);
                     let note = format!(
@@ -1095,10 +1142,10 @@ impl PhoneApp for SyndicatePhone {
                     let sq = cycle_manager_squad(&mut st.managers, idx);
                     reconcile_manager_squads(&mut st.managers, now_min);
                     let name = st.managers[idx].codename.clone();
-                    let sq_lbl = if st.managers[idx].order == ManagerOrder::Recruiting {
-                        "Recruiting"
-                    } else {
-                        squad_label(sq)
+                    let sq_lbl = match st.managers[idx].order {
+                        ManagerOrder::Recruiting => "Recruiting",
+                        ManagerOrder::Laundering => "Laundering",
+                        _ => squad_label(sq),
                     };
                     st.push_log(format!("[MGR] {name} squad -> {sq_lbl}"));
                     save_store(g, &st);
@@ -1264,21 +1311,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::HireAccountant => specialists::hire_accountant(g, &self.state),
             PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
             PhoneAction::LaunderDirtyCash => specialists::action_launder_dirty_cash(g, &self.state),
-            PhoneAction::ToggleDirtyCashMode => {
-                let mut st = self.state.borrow_mut();
-                st.dirty_cash_mode = !st.dirty_cash_mode;
-                let on = st.dirty_cash_mode;
-                save_store(g, &st);
-                drop(st);
-                cs_notify(
-                    g,
-                    if on {
-                        "Dirty Cash Economy: On (heist/op payouts earn Dirty Cash; spend on gang gear or launder clean)."
-                    } else {
-                        "Dirty Cash Economy: Off (all payouts go straight to your clean Safe)."
-                    },
-                )
-            }
+            PhoneAction::AssignManagerLaunder => crate::action_assign_manager_launder(g, &self.state),
             PhoneAction::BankIntel => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Bank, 1),
             PhoneAction::BankElite => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::Bank),
             PhoneAction::BankGetaway => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::Bank, 3),
@@ -1653,7 +1686,8 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_accountant"}"#), Some(PhoneAction::HireAccountant));
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_lawyer"}"#), Some(PhoneAction::HireLawyer));
         assert_eq!(PhoneAction::parse(r#"{"action":"launder_dirty_cash"}"#), Some(PhoneAction::LaunderDirtyCash));
-        assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), Some(PhoneAction::ToggleDirtyCashMode));
+        assert_eq!(PhoneAction::parse(r#"{"action":"assign_mgr_launder"}"#), Some(PhoneAction::AssignManagerLaunder));
+        assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_elite"}"#), Some(PhoneAction::BankElite));
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_getaway"}"#), Some(PhoneAction::BankGetaway));
