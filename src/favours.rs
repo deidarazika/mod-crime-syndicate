@@ -666,6 +666,12 @@ pub(crate) fn poll_pad(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         | viper_rt::pad::BTN_DPAD_DOWN
         | viper_rt::pad::BTN_X
         | crate::padlatch::KEY_SPACE;
+    // v0.6.3: suppress & drain raw pad prompts during Photo Mode, Pause Menu, Cutscenes, Menus, or Phone.
+    if g.player().ok().is_some_and(|me| !crate::empire::is_gameplay_pad_allowed(g, &me, now)) {
+        let _ = crate::padlatch::take(want_mask);
+        state.borrow_mut().favour_pad_held = 0;
+        return;
+    }
     let latched = crate::padlatch::take(want_mask).unwrap_or(0);
     let any = up || chat || stop_up;
     let mut buttons = if any { viper_rt::pad::read_game_devices().map_or(0, |p| p.buttons) } else { 0 };

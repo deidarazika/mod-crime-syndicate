@@ -5115,6 +5115,55 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
     best.map(|(_, vh, instant, lbl)| (vh, false, instant, lbl))
 }
 
+/// v0.6.3: Returns `true` when the local player ped actively owns the gameplay controller (`PAD_ONE`),
+/// and `false` whenever GTA VI's built-in Photo Mode / Photo Studio, Pause Menu, Map, or any
+/// frontend UI has taken ownership of pad input (same verified Scarlett 1.0.2.1 check used by VIper's
+/// KBM mod). Falls back to `true` on unknown game builds (other layers still protect).
+pub(crate) fn player_owns_gameplay_pad(me: &Ped<'_>) -> bool {
+    const SCARLETT_1021_TS: u32 = 0x6af7_83d4;
+    const GAMEPLAY_PAD_OF_PED_RVA: u32 = 0x0507_18B0;
+    const PAD_ONE_RVA: u32 = 0x0AB7_78D0;
+    if viper_rt::link::game_timestamp() != SCARLETT_1021_TS {
+        return true;
+    }
+    let ped_addr = me.address();
+    if ped_addr == 0 {
+        return false;
+    }
+    // SAFETY: verified Scarlett 1.0.2.1 `GameplayPadOfPed(CPed*, u8) -> CPad*`.
+    unsafe {
+        let f: extern "system" fn(usize, u8) -> usize =
+            core::mem::transmute(viper_rt::link::game_addr(GAMEPLAY_PAD_OF_PED_RVA));
+        f(ped_addr, 1) == viper_rt::link::game_addr(PAD_ONE_RVA)
+    }
+}
+
+/// v0.6.3: Pure, unit-tested 5-layer gate deciding whether raw gameplay gamepad intercepts (such as
+/// Triangle/Y passenger boarding, ride prompts, or menu chords) are allowed to fire.
+/// Returns `false` in GTA VI Photo Mode / Photo Studio, Pause Menu, Map (`!owns_gameplay_pad`),
+/// VIper Photo Mode / script cameras (`cameras_rendering`), cutscenes (`cutscene_active`),
+/// any open VIper mod menu (`menu_blocking`), or open 3D/Stock Phone (`phone_rendering`).
+pub(crate) fn gameplay_pad_input_allowed(
+    owns_gameplay_pad: bool,
+    cameras_rendering: bool,
+    cutscene_active: bool,
+    menu_blocking: bool,
+    phone_rendering: bool,
+) -> bool {
+    owns_gameplay_pad && !cameras_rendering && !cutscene_active && !menu_blocking && !phone_rendering
+}
+
+/// Live 5-layer Photo Mode / Pause Menu / Script Camera / Cutscene / Menu / Phone guard.
+pub(crate) fn is_gameplay_pad_allowed(g: &Game<'_>, me: &Ped<'_>, now: u64) -> bool {
+    gameplay_pad_input_allowed(
+        player_owns_gameplay_pad(me),
+        g.cameras_rendering(),
+        g.cutscene_active(),
+        viper_rt::bus::any_menu_blocking(now),
+        viper_rt::surface::is_phone_rendering(now),
+    )
+}
+
 /// v0.5.2: runs EVERY FRAME (`g.every(0, ...)`) to disable `INPUT_ENTER` whenever the player is on
 /// foot beside an occupied Manager SUV or syndicate ride — preventing GTA VI's native carjacking
 /// `CTaskEnterVehicle` from EVER starting — while reading physical `Triangle/Y` / `F` directly to
@@ -5279,6 +5328,18 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     }
 
     // 2. Live per-frame check for occupied syndicate vehicle within boarding range.
+    // v0.6.3: NEVER intercept Triangle/Y/F or board vehicles during Photo Mode (GTA VI Photo
+    // Studio or VIper Photo Mode), Pause Menu, Map, Cutscenes, VIper Mod Menus, or 3D/Stock Phone!
+    // Also drain `padlatch` so pressing Triangle to hide UI in Photo Mode never lingers on exit.
+    if !is_gameplay_pad_allowed(g, &me, now) {
+        let _ = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F);
+        let mut st = state.borrow_mut();
+        st.ride_near = None;
+        st.ride_enter_down = false;
+        st.ride_press_ms = 0;
+        return;
+    }
+
     // Skip for 1.5 s right after seating into a vehicle so a 1-frame settle lag never re-locks it!
     let live_near = if boss_veh.is_none() && now.saturating_sub(state.borrow().boss_in_car_ms) >= 1_500 {
         me.position()
@@ -6754,6 +6815,22 @@ mod land_watch_tests {
         assert!(should_retarget_waypoint(far, old, Bail::Jump));
         assert!(!should_retarget_waypoint(far, old, Bail::Follow));
         assert!(!should_retarget_waypoint(far, old, Bail::Regroup));
+    }
+
+    #[test]
+    fn gameplay_pad_guard_blocks_photo_mode_pause_menu_cutscenes_and_phone() {
+        // Normal live gameplay: allowed.
+        assert!(gameplay_pad_input_allowed(true, false, false, false, false));
+        // GTA VI Photo Studio / Pause Menu / Map (`!owns_gameplay_pad`): BLOCKED!
+        assert!(!gameplay_pad_input_allowed(false, false, false, false, false));
+        // VIper Photo Mode / scripted camera (`cameras_rendering`): BLOCKED!
+        assert!(!gameplay_pad_input_allowed(true, true, false, false, false));
+        // Cutscene active: BLOCKED!
+        assert!(!gameplay_pad_input_allowed(true, false, true, false, false));
+        // Any VIper mod menu open: BLOCKED!
+        assert!(!gameplay_pad_input_allowed(true, false, false, true, false));
+        // 3D Phone or Stock GTA Phone open: BLOCKED!
+        assert!(!gameplay_pad_input_allowed(true, false, false, false, true));
     }
 
     #[test]

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.3
+
+- **Photo Mode & Pause Menu Input Guard**:
+  - Added a 5-layer gameplay-input guard (`GameplayPadOfPed` vs `PAD_ONE` for GTA VI Photo Studio / Pause Menu / Map, `cameras_rendering` for VIper Photo Mode / script cameras, `cutscene_active`, `any_menu_blocking`, and `is_phone_rendering`) across passenger boarding (`poll_boat_boarding`), ride prompts (`favours::poll_pad`), and the controller menu chord (`poll_pad_menu_hotkey`), draining latched buttons so pressing **Triangle/Y** to hide UI in Photo Mode never puts Jason/Lucia into a nearby helicopter or car!
+
 ## v0.6.2
 
 - **Escort Soldiers Parachute Safely from Helicopters**:

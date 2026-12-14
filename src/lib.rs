@@ -2932,6 +2932,12 @@ fn poll_pad_menu_hotkey(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if mask == 0 {
         return;
     }
+    // v0.6.3: never open Crime Syndicate's menu via controller chord during Photo Mode, Pause Menu,
+    // Cutscenes, another open VIper menu, or 3D/Stock Phone!
+    if g.player().ok().is_some_and(|me| !empire::is_gameplay_pad_allowed(g, &me, now)) {
+        let _ = padlatch::take(mask);
+        return;
+    }
     let latched = padlatch::take(mask).unwrap_or(0);
     let fire = state.borrow_mut().pad_chord_det.update(chord, held, latched, now);
     if fire {
@@ -8102,6 +8108,33 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     }
                 } else {
                     viper::log!("crime-syndicate: test_v062_heli_retarget no_heli");
+                }
+                Ok(())
+            }
+            (Some("test_v063_photomode"), mode, _) => {
+                // v0.6.3 headless proof:
+                // - "check": logs `owns_pad`, `cam_render`, `allowed`, `me_in_veh`, `blocked`
+                // - "on": activates a Photo Mode script camera (`create_camera` + `render_cameras`)
+                // - "off": stops script camera (`stop_rendering_cameras`)
+                if let Ok(me) = g.player() {
+                    let now = g.now_ms();
+                    if mode == Some("on") {
+                        let view = g.gameplay_camera();
+                        if let Ok(cam) = g.create_camera(view.position, view.rotation, view.fov) {
+                            let _ = g.render_cameras(&cam, 0);
+                        }
+                        state.borrow_mut().enter_blocked_ticks = 0;
+                    } else if mode == Some("off") {
+                        let _ = g.stop_rendering_cameras(0);
+                    }
+                    let owns_pad = empire::player_owns_gameplay_pad(&me);
+                    let cam_render = g.cameras_rendering();
+                    let allowed = empire::is_gameplay_pad_allowed(g, &me, now);
+                    let me_in_veh = me.vehicle().ok().flatten().is_some();
+                    let blocked = state.borrow().enter_blocked_ticks;
+                    viper::log!(
+                        "crime-syndicate: test_v063_photomode mode={mode:?} owns_pad={owns_pad} cam_render={cam_render} allowed={allowed} me_in_veh={me_in_veh} blocked={blocked}"
+                    );
                 }
                 Ok(())
             }
