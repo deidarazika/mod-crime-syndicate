@@ -36,9 +36,14 @@ const DOWN_GAP_MS: u64 = 9_000;
 const RELOAD_GAP_MS: u64 = 14_000;
 const MAN_DOWN_GAP_MS: u64 = 6_000;
 
-/// Maximum characters per single speech bubble chunk (comfortably fits `viper::speech`'s
-/// 360px × 4-line box without ever clipping to "…").
-pub(crate) const BUBBLE_MAX_CHARS: usize = 74;
+/// Maximum characters per single speech bubble chunk (conservatively sized at 58 chars so even
+/// wide uppercase words wrap to at most 3-4 lines inside `viper::speech`'s 360px × 4-line box
+/// and NEVER trigger "…" ellipsis truncation!).
+pub(crate) const BUBBLE_MAX_CHARS: usize = 58;
+/// Pause (ms) between consecutive chunks in `talk`'s sequencer — strictly greater than
+/// `viper::speech`'s `Limits::default().gap_ms` (350 ms) so each bubble has completely finished
+/// and cleared before the next bubble + subtitle pair fires in 1:1 lockstep!
+pub(crate) const SPEECH_BOARD_GAP_MS: u64 = 550;
 /// v0.5.8: maximum distance (metres) a driver/pilot may be from the boss and still speak queued
 /// ride/request lines — once shoved out or > 30 m away, their remaining lines are cancelled!
 pub(crate) const DRIVER_TALK_MAX_M: f32 = 30.0;
@@ -102,21 +107,36 @@ pub(crate) struct Talk {
     pub(crate) refused: u32,
 }
 
-/// v0.5.7: splits a long line into readable bubble-sized chunks (`<= max_chars` each) at clean
-/// sentence, clause, or word boundaries — never dropping text and never triggering "…" cutoff!
+/// v0.5.7 / v0.5.9: splits a long line into readable bubble-sized chunks (`<= max_chars` each) at
+/// clean sentence, clause, or word boundaries — NEVER dropping words, punctuation, or characters,
+/// and NEVER exceeding `BUBBLE_MAX_CHARS` so `viper::speech` never cuts off with "…"!
 pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() || max_chars == 0 {
         return Vec::new();
     }
-    if trimmed.chars().count() <= max_chars {
-        return alloc::vec![String::from(trimmed)];
+    // Collapse internal runs of whitespace into single spaces so word-boundary joins are exact.
+    let mut norm = String::with_capacity(trimmed.len());
+    let mut prev_ws = false;
+    for c in trimmed.chars() {
+        if c.is_whitespace() {
+            if !prev_ws {
+                norm.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            norm.push(c);
+            prev_ws = false;
+        }
+    }
+    let norm = norm.trim();
+    if norm.chars().count() <= max_chars {
+        return alloc::vec![String::from(norm)];
     }
     let mut out: Vec<String> = Vec::new();
-    let mut rest = trimmed;
+    let mut rest = norm;
     while !rest.is_empty() {
-        let count = rest.chars().count();
-        if count <= max_chars {
+        if rest.chars().count() <= max_chars {
             out.push(String::from(rest));
             break;
         }
@@ -138,18 +158,29 @@ pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
                 }
             }
         }
-        // 2. Next prefer clause boundary (", ", "; ", ": ", " — ", " - ").
+        // 2. Next prefer clause boundary (", ", "; ", ": ", " — ", " - "), keeping ALL punctuation!
         if split_at.is_none() {
-            for sep in [" — ", " - ", "; ", ": ", ", "] {
+            for sep in ["; ", ": ", ", "] {
                 if let Some(pos) = window.rfind(sep) {
-                    let end = if sep.starts_with(' ') { pos } else { pos + 1 };
+                    let end = pos + 1;
                     if end >= min_split {
                         split_at = Some(split_at.map_or(end, |prev| prev.max(end)));
                     }
                 }
             }
         }
-        // 3. Otherwise split at the last word boundary (space).
+        if split_at.is_none() {
+            for sep in [" — ", " - "] {
+                if let Some(pos) = window.rfind(sep) {
+                    // Keep the dash intact at the end of chunk 1 or start of chunk 2 (never drop it!).
+                    let end = pos + sep.len() - 1; // includes the dash, stops before trailing space
+                    if end >= min_split && rest[..end].chars().count() <= max_chars {
+                        split_at = Some(split_at.map_or(end, |prev| prev.max(end)));
+                    }
+                }
+            }
+        }
+        // 3. Otherwise split cleanly at the last word boundary (space).
         if split_at.is_none() {
             if let Some(pos) = window.rfind(' ') {
                 if pos > 0 {
@@ -157,20 +188,40 @@ pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
                 }
             }
         }
+        // If the character right at `limit_byte` is a space, we can keep the full `window` cleanly.
+        if split_at.is_none() && rest[limit_byte..].starts_with(' ') {
+            split_at = Some(limit_byte);
+        }
         let cut = split_at.unwrap_or(limit_byte);
-        let head = rest[..cut].trim().trim_end_matches("—").trim_end_matches('-').trim();
+        let head = rest[..cut].trim();
         if !head.is_empty() {
             out.push(String::from(head));
         }
-        rest = rest[cut..].trim_start_matches(|c: char| c.is_whitespace() || c == '—' || c == '-').trim_start();
+        rest = rest[cut..].trim_start();
     }
     out
 }
 
-/// v0.5.7: comfortable reading duration for one speech bubble chunk (ms).
+/// v0.5.7 / v0.5.9: comfortable reading duration for one speech bubble chunk (ms).
+/// Passed explicitly to BOTH `SayOpts::secs(...)` AND `g.subtitle(...)` so bubble and subtitle
+/// have identical lifetimes!
 pub(crate) fn chunk_read_ms(chunk: &str) -> u64 {
     let chars = chunk.chars().count() as u64;
-    (chars * 55).clamp(3_000, 6_200)
+    (1_600 + chars * 60).clamp(3_000, 5_400)
+}
+
+/// v0.5.9: pure 1:1 chunk timeline calculator returning `(emit_at_ms, duration_ms, chunk_text)`
+/// for every chunk of `text`, spaced by `duration_ms + SPEECH_BOARD_GAP_MS`.
+#[cfg(test)]
+pub(crate) fn schedule_chunk_timeline(text: &str, start_ms: u64) -> Vec<(u64, u64, String)> {
+    let mut t = start_ms;
+    let mut out = Vec::new();
+    for c in split_speech_chunks(text, BUBBLE_MAX_CHARS) {
+        let dur = chunk_read_ms(&c);
+        out.push((t, dur, c));
+        t += dur + SPEECH_BOARD_GAP_MS;
+    }
+    out
 }
 
 /// Whether the coordinated speech-bubble sequencer is currently holding the floor for a speaker.
@@ -341,20 +392,38 @@ pub(crate) fn define(g: &Game<'_>, colour: u8) {
     speech::define_style(g, STYLE, Style::new(tag_colour(colour)).icon('★'));
 }
 
-/// Emits one already-sized speech chunk immediately to `viper::speech` (and optional subtitle).
+/// Emits one already-sized speech chunk immediately to `viper::speech` and (optionally) to the
+/// game subtitle bar with the **exact same `dur_ms`** (`SayOpts::secs`) so bubble and subtitle
+/// appear, hold, and clear in strict 1:1 lockstep! Suppressed cleanly during cutscenes.
 fn say_raw(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, text: &str, prio: Priority, mode: Mode, also_subtitle: bool) -> bool {
+    if g.cutscene_active() {
+        return false;
+    }
+    let dur_ms = chunk_read_ms(text);
+    let dur_secs = dur_ms as f32 / 1000.0;
     if also_subtitle {
-        let ms = chunk_read_ms(text) as u32;
-        let _ = g.subtitle(&format!("{name}: {text}"), ms);
+        let _ = g.subtitle(&format!("{name}: {text}"), dur_ms as u32);
     }
     if !on {
         return also_subtitle;
     }
-    let opts = SayOpts::new().style(STYLE).name(name).priority(prio).mode(mode);
+    // When we already drive the game subtitle bar directly in 1:1 lockstep (`also_subtitle`),
+    // keep `viper::speech` in `Mode::Bubble` so it never fights over the subtitle bar!
+    let eff_mode = if also_subtitle && mode == Mode::Auto {
+        Mode::Bubble
+    } else {
+        mode
+    };
+    let opts = SayOpts::new()
+        .style(STYLE)
+        .name(name)
+        .priority(prio)
+        .mode(eff_mode)
+        .secs(dur_secs);
     match speech::say(g, ped, text, opts) {
         Ok(()) => {
             talk.sent += 1;
-            viper::log!("crime-syndicate: speech [{name}] {text:?}");
+            viper::log!("crime-syndicate: speech [{name}] ({dur_secs:.1}s) {text:?}");
             true
         }
         Err(e) => {
@@ -414,7 +483,7 @@ pub(crate) fn say_coordinated_scoped(
     if !busy {
         let first = &chunks[0];
         let ok = say_raw(g, talk, on, ped, name, first, prio, mode, also_subtitle);
-        let dur = chunk_read_ms(first) + 400;
+        let dur = chunk_read_ms(first) + SPEECH_BOARD_GAP_MS;
         talk.seq_busy_until_ms = now + dur;
         talk.seq_active_ped = Some(handle);
         for chunk in chunks.into_iter().skip(1) {
@@ -450,11 +519,12 @@ pub(crate) fn say_coordinated_scoped(
     true
 }
 
-/// v0.5.7 / v0.5.8: advances the coordinated multi-chunk speech-bubble queue (called at 4 Hz from
-/// `lib.rs`), automatically dropping queued lines from any driver/pilot who died, left their
+/// v0.5.7 / v0.5.9: advances the coordinated multi-chunk speech-bubble queue (called at 4 Hz from
+/// `lib.rs`), keeping bubbles and subtitles in strict 1:1 lockstep, pausing cleanly during
+/// cutscenes, and automatically dropping queued lines from any driver/pilot who died, left their
 /// vehicle, or fell > 30 m away!
 pub(crate) fn tick_speech_queue(g: &Game<'_>, talk: &mut Talk, on: bool, now: u64) {
-    if talk.seq_queue.is_empty() || now < talk.seq_busy_until_ms {
+    if g.cutscene_active() || talk.seq_queue.is_empty() || now < talk.seq_busy_until_ms {
         return;
     }
     while !talk.seq_queue.is_empty() {
@@ -470,13 +540,13 @@ pub(crate) fn tick_speech_queue(g: &Game<'_>, talk: &mut Talk, on: bool, now: u6
             cancel_speaker(talk, next.ped);
             continue;
         }
-        let dur = chunk_read_ms(&next.text) + 400;
-        talk.seq_busy_until_ms = now + dur;
+        let dur_ms = chunk_read_ms(&next.text);
+        talk.seq_busy_until_ms = now + dur_ms + SPEECH_BOARD_GAP_MS;
         talk.seq_active_ped = Some(next.ped);
         if let Some(p) = g.ped_from_handle(next.ped) {
             let _ = say_raw(g, talk, on, &p, &next.name, &next.text, next.prio, next.mode, next.also_subtitle);
         } else if next.also_subtitle {
-            let _ = g.subtitle(&format!("{}: {}", next.name, next.text), chunk_read_ms(&next.text) as u32);
+            let _ = g.subtitle(&format!("{}: {}", next.name, next.text), dur_ms as u32);
         }
         return;
     }
@@ -521,11 +591,15 @@ pub(crate) fn driver_arrived(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Optio
     say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), line, Priority::High);
 }
 
-/// v0.5.6: dedicated arrival line for both regular syndicate drivers and the Manager SUV driver.
+/// v0.5.6 / v0.5.9: dedicated arrival line for both regular syndicate drivers and the Manager SUV
+/// driver — emitted in 1:1 lockstep with subtitle and suppressed during cutscenes.
 pub(crate) fn say_pulled_up(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64) {
     let name = driver_name_of(g, drv, seed);
-    say_handle(g, talk, on, drv, name, "Pulled up for you, boss.", Priority::High);
-    let _ = g.subtitle(&format!("{name}: Pulled up for you, boss."), 4500);
+    if let Some(p) = drv.and_then(|h| g.ped_from_handle(h)) {
+        say_coordinated(g, talk, on, &p, name, "Pulled up for you, boss.", Priority::High, Mode::Auto, true);
+    } else {
+        let _ = crate::cs_subtitle(g, &format!("{name}: Pulled up for you, boss."), 3_400);
+    }
 }
 
 /// The boss walked up to the waiting vehicle.
@@ -906,7 +980,7 @@ fn ride_queue_step(g: &Game<'_>, talk: &mut Talk, drv: Option<ScriptHandle>, veh
         }
         return false;
     }
-    if now >= *due {
+    if now >= *due && !is_speaking(talk, now) {
         let (_, line, prio) = talk.ride_queue.remove(0);
         let name = driver_name_of(g, active_drv, seed);
         if prio == Priority::Ambient {
@@ -988,8 +1062,16 @@ pub(crate) fn ride_over(talk: &mut Talk) {
 }
 
 fn say_ambient(g: &Game<'_>, talk: &mut Talk, h: Option<ScriptHandle>, name: &str, text: &str) {
+    if g.cutscene_active() {
+        return;
+    }
     let Some(p) = h.and_then(|h| g.ped_from_handle(h)) else { return };
-    let opts = SayOpts::new().style(STYLE).name(name).priority(Priority::Ambient);
+    let dur_ms = chunk_read_ms(text);
+    let opts = SayOpts::new()
+        .style(STYLE)
+        .name(name)
+        .priority(Priority::Ambient)
+        .secs(dur_ms as f32 / 1000.0);
     if speech::say(g, &p, text, opts).is_ok() {
         talk.sent += 1;
         viper::log!("crime-syndicate: speech [{name}] {text:?} (ride chat)");
@@ -1306,27 +1388,43 @@ mod tests {
         let short = split_speech_chunks("Pulled up for you, boss.", BUBBLE_MAX_CHARS);
         assert_eq!(short, vec!["Pulled up for you, boss."]);
 
-        // Long briefing line (> 74 chars) splits cleanly into <= 74-char chunks at sentence/clause
-        // boundaries without dropping words!
-        let long = "Second, drill six veterans into an Elite CQB squad ($150K), and third, bribe Harbor Patrol ($120K) to blind their transponder.";
-        let chunks = split_speech_chunks(long, BUBBLE_MAX_CHARS);
-        assert!(chunks.len() >= 2, "expected >= 2 chunks, got {chunks:?}");
-        for c in &chunks {
-            assert!(!c.is_empty());
-            assert!(
-                c.chars().count() <= BUBBLE_MAX_CHARS,
-                "chunk too long ({} > {BUBBLE_MAX_CHARS}): {c:?}",
-                c.chars().count()
-            );
-        }
-        let rejoined = chunks.join(" ");
-        assert!(rejoined.contains("Elite CQB squad"));
-        assert!(rejoined.contains("Harbor Patrol"));
-        assert!(rejoined.contains("transponder."));
+        // Long briefing line (> BUBBLE_MAX_CHARS) splits cleanly into <= BUBBLE_MAX_CHARS chunks
+        // with ZERO lost words or dropped characters!
+        let samples = [
+            "Second, drill twelve veterans into an Elite CQB squad ($150K), and third, bribe Harbor Patrol ($120K) to blind their transponder.",
+            "Vault, helipad, private deck — the whole deal — plus a Sea Sparrow parked right beside the stern for fast exfil.",
+            "Open SYNDICATE OS on your phone (Heists tab) whenever you're ready to green-light preps or launch the strike team.",
+            "Wait — one more thing: don't fly near Vice City International Airport or Mile Zero without clearing radar first!",
+        ];
+        for sample in samples {
+            let chunks = split_speech_chunks(sample, BUBBLE_MAX_CHARS);
+            assert!(chunks.len() >= 2, "expected >= 2 chunks for {sample:?}");
+            for c in &chunks {
+                assert!(!c.is_empty());
+                assert!(
+                    c.chars().count() <= BUBBLE_MAX_CHARS,
+                    "chunk too long ({} > {BUBBLE_MAX_CHARS}): {c:?}",
+                    c.chars().count()
+                );
+            }
+            // Exact word-for-word preservation (ZERO lost words, punctuation, or dashes!).
+            let expected_words: Vec<&str> = sample.split_whitespace().collect();
+            let rejoined = chunks.join(" ");
+            let actual_words: Vec<&str> = rejoined.split_whitespace().collect();
+            assert_eq!(actual_words, expected_words, "lost or altered words in {sample:?}");
 
-        // Reading durations stay in comfortable 3.0–6.2 s range.
+            // Exact 1:1 bubble <-> subtitle lockstep timeline: strictly non-overlapping with >= 550 ms gap.
+            let tl = schedule_chunk_timeline(sample, 10_000);
+            assert_eq!(tl.len(), chunks.len());
+            for pair in tl.windows(2) {
+                let (t0, d0, _) = &pair[0];
+                let (t1, _, _) = &pair[1];
+                assert!(*t1 >= *t0 + *d0 + SPEECH_BOARD_GAP_MS);
+            }
+        }
+
+        // Reading durations stay in comfortable 3.0–5.4 s range.
         assert_eq!(chunk_read_ms("Short line."), 3_000);
-        assert!(chunk_read_ms(&chunks[0]) >= 3_000 && chunk_read_ms(&chunks[0]) <= 6_200);
 
         // Sequencer coordination: `is_speaking` holds true while queue non-empty or before busy_until.
         let mut t = Talk::default();

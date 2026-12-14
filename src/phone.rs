@@ -34,6 +34,7 @@ pub(crate) enum PhoneAction {
     SoldierBail(u32),
     SoldierCut(u32),
     CycleManager(usize),
+    CycleManagerSquad(usize),
     ToggleFund,
     ThrowParty,
     CycleMission,
@@ -71,6 +72,7 @@ pub(crate) enum PhoneAction {
     ToggleStance,
     CycleLethality,
     CycleNotify,
+    CycleHintMode,
     ToggleSpeech,
     CyclePrompts,
     CyclePadChord,
@@ -99,6 +101,7 @@ impl PhoneAction {
             "soldier_bail" => Some(Self::SoldierBail(id()?)),
             "soldier_cut" => Some(Self::SoldierCut(id()?)),
             "cycle_mgr" => Some(Self::CycleManager(idx()?)),
+            "cycle_mgr_squad" => Some(Self::CycleManagerSquad(idx()?)),
             "toggle_fund" => Some(Self::ToggleFund),
             "throw_party" => Some(Self::ThrowParty),
             "cycle_mission" => Some(Self::CycleMission),
@@ -136,6 +139,7 @@ impl PhoneAction {
             "toggle_stance" => Some(Self::ToggleStance),
             "cycle_lethality" => Some(Self::CycleLethality),
             "cycle_notify" => Some(Self::CycleNotify),
+            "cycle_hint_mode" => Some(Self::CycleHintMode),
             "toggle_speech" => Some(Self::ToggleSpeech),
             "cycle_prompts" => Some(Self::CyclePrompts),
             "cycle_pad_chord" => Some(Self::CyclePadChord),
@@ -221,6 +225,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"hangOut\":{}", st.hang_out));
     j.push_str(&format!(",\"lethality\":\"{}\"", json_escape(st.lethality.label())));
     j.push_str(&format!(",\"notify\":\"{}\"", json_escape(st.notify.label())));
+    j.push_str(&format!(",\"hintMode\":\"{}\"", json_escape(st.hint_mode.label())));
     j.push_str(&format!(",\"speech\":{}", st.speech));
     j.push_str(&format!(",\"heliCam\":{}", st.heli_outside_cam));
     j.push_str(&format!(",\"phoneUiDefault\":{}", st.phone_ui_default));
@@ -359,10 +364,11 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             SoldierStatus::Imprisoned { bail_cost } => ("jail", format!("Jail ${bail_cost}"), bail_cost),
         };
         j.push_str(&format!(
-            "{{\"id\":{},\"name\":\"{}\",\"elite\":{},\"state\":\"{}\",\"status\":\"{}\",\"cmb\":{},\"stl\":{},\"drv\":{},\"cut\":{},\"ops\":{},\"bail\":{}}}",
+            "{{\"id\":{},\"name\":\"{}\",\"elite\":{},\"spec\":{},\"state\":\"{}\",\"status\":\"{}\",\"cmb\":{},\"stl\":{},\"drv\":{},\"cut\":{},\"ops\":{},\"bail\":{}}}",
             s.id,
             json_escape(&s.codename),
             s.elite,
+            s.elite_ops,
             st_code,
             json_escape(&st_txt),
             s.combat,
@@ -377,10 +383,17 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
 
     // Operations managers (capped)
     j.push_str(",\"managers\":[");
+    let locked_7 = st.managers.len() >= MAX_SQUADS + 1;
     for (i, m) in st.managers.iter().take(MAX_PHONE_MANAGERS).enumerate() {
         if i > 0 {
             j.push(',');
         }
+        let active_cnt = st.active_missions.iter().filter(|job| job.manager_id == Some(m.id)).count();
+        let sq = if m.order == ManagerOrder::Recruiting {
+            "Recruiting"
+        } else {
+            squad_label(m.squad)
+        };
         let note = match m.order {
             ManagerOrder::Idle => String::from("Idle"),
             ManagerOrder::Recruiting => {
@@ -390,16 +403,16 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
                     String::from("scouting")
                 }
             }
-            _ => match st.active_missions.iter().find(|j| j.manager_id == Some(m.id)) {
-                Some(job) => format!("out {}", remaining_label(job.complete_at_min, now_min)),
-                None if m.ready_at_min > now_min => format!("rest {}", remaining_label(m.ready_at_min, now_min)),
-                None => String::from("ready"),
-            },
+            _ if active_cnt > 0 => format!("{active_cnt} ops out"),
+            _ if m.ready_at_min > now_min => format!("rest {}", remaining_label(m.ready_at_min, now_min)),
+            _ => String::from("ready"),
         };
         j.push_str(&format!(
-            "{{\"name\":\"{}\",\"order\":\"{}\",\"cut\":{},\"ops\":{},\"note\":\"{}\"}}",
+            "{{\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\"}}",
             json_escape(&m.codename),
             json_escape(m.order.label()),
+            json_escape(sq),
+            locked_7,
             m.cut_pct,
             m.ops_managed,
             json_escape(&note),
@@ -528,6 +541,60 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     let jet_fee = if st.debug_free_calls { 0 } else { heist::LAZER_CALL_COST };
     let jet_fee_str = if jet_fee > 0 { fmt_money(jet_fee as u64) } else { String::from("Free") };
 
+    let y_eq = heist::elite_training_quote(
+        heist::HighRiskOp::Yacht,
+        heist::count_specialty_elites(&st.soldiers, heist::HighRiskOp::Yacht),
+    );
+    let j_eq = heist::elite_training_quote(
+        heist::HighRiskOp::MilitaryJet,
+        heist::count_specialty_elites(&st.soldiers, heist::HighRiskOp::MilitaryJet),
+    );
+    let prep_eta = |k: heist::PrepKind| -> String {
+        st.heist
+            .active_prep_for(k)
+            .map(|p| remaining_label(p.complete_at_min, now_min))
+            .unwrap_or_default()
+    };
+    let y_el_label = if !prep_eta(heist::PrepKind::YachtElite).is_empty() {
+        format!("Training ({})", prep_eta(heist::PrepKind::YachtElite))
+    } else if st.heist.yacht_elite_trained && y_eq.need_train == 0 {
+        String::from("12/12 READY (+16%)")
+    } else if y_eq.need_train == 0 {
+        String::from("12/12 READY")
+    } else {
+        format!("{} ({}/12, ~{})", fmt_money(y_eq.cost as u64), y_eq.existing, fmt_game_span(y_eq.duration_min))
+    };
+    let y_br_label = if !prep_eta(heist::PrepKind::YachtBribe).is_empty() {
+        format!("In prog ({})", prep_eta(heist::PrepKind::YachtBribe))
+    } else if st.heist.yacht_patrol_bribed {
+        String::from("DONE (+14%)")
+    } else {
+        String::from("$120K (2d, +14%)")
+    };
+    let j_in_label = if !prep_eta(heist::PrepKind::JetInsideMan).is_empty() {
+        format!("In prog ({})", prep_eta(heist::PrepKind::JetInsideMan))
+    } else if st.heist.jet_inside_man {
+        String::from("DONE (+15%)")
+    } else {
+        String::from("$250K (2d, +15%)")
+    };
+    let j_el_label = if !prep_eta(heist::PrepKind::JetElite).is_empty() {
+        format!("Training ({})", prep_eta(heist::PrepKind::JetElite))
+    } else if st.heist.jet_elite_trained && j_eq.need_train == 0 {
+        String::from("12/12 READY (+18%)")
+    } else if j_eq.need_train == 0 {
+        String::from("12/12 READY")
+    } else {
+        format!("{} ({}/12, ~{})", fmt_money(j_eq.cost as u64), j_eq.existing, fmt_game_span(j_eq.duration_min))
+    };
+    let j_jm_label = if !prep_eta(heist::PrepKind::JetRadarJam).is_empty() {
+        format!("In prog ({})", prep_eta(heist::PrepKind::JetRadarJam))
+    } else if st.heist.jet_radar_jammed {
+        String::from("DONE (+17%)")
+    } else {
+        String::from("$350K (3d, +17%)")
+    };
+
     j.push_str(",\"heist\":{");
     j.push_str(&format!("\"forceUnlocked\":{}", st.heist.force_unlocked));
     j.push_str(&format!(",\"yachtUnlocked\":{}", y_unlocked));
@@ -537,6 +604,8 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"yachtApproach\":\"{}\"", y_approach));
     j.push_str(&format!(",\"yachtElite\":{}", st.heist.yacht_elite_trained));
     j.push_str(&format!(",\"yachtBribe\":{}", st.heist.yacht_patrol_bribed));
+    j.push_str(&format!(",\"yachtEliteTxt\":\"{}\"", json_escape(&y_el_label)));
+    j.push_str(&format!(",\"yachtBribeTxt\":\"{}\"", json_escape(&y_br_label)));
     j.push_str(&format!(",\"yachtPreps\":{}", st.heist.yacht_preps_done()));
     j.push_str(&format!(",\"yachtOdds\":{}", y_odds));
     j.push_str(&format!(",\"yachtHeliReady\":{}", st.yacht_world.sea_heli_settled));
@@ -546,6 +615,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"jetInside\":{}", st.heist.jet_inside_man));
     j.push_str(&format!(",\"jetElite\":{}", st.heist.jet_elite_trained));
     j.push_str(&format!(",\"jetJammer\":{}", st.heist.jet_radar_jammed));
+    j.push_str(&format!(",\"jetInsideTxt\":\"{}\"", json_escape(&j_in_label)));
+    j.push_str(&format!(",\"jetEliteTxt\":\"{}\"", json_escape(&j_el_label)));
+    j.push_str(&format!(",\"jetJammerTxt\":\"{}\"", json_escape(&j_jm_label)));
     j.push_str(&format!(",\"jetPreps\":{}", st.heist.jet_preps_done()));
     j.push_str(&format!(",\"jetOdds\":{}", j_odds));
     j.push_str(&format!(",\"jetCallFee\":\"{}\"", json_escape(&jet_fee_str)));
@@ -682,16 +754,46 @@ impl PhoneApp for SyndicatePhone {
                     let job_slots = max_managers_for_rep(st.rep);
                     let order = next_manager_order(&st.managers, idx, job_slots, max_recruiters_for_rep(st.rep));
                     let now_min = st.clock.minutes;
-                    let mgr = &mut st.managers[idx];
-                    mgr.order = order;
+                    st.managers[idx].order = order;
                     if order == ManagerOrder::Recruiting {
-                        mgr.ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
+                        st.managers[idx].ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
                     }
-                    let note = format!("{} -> {}", mgr.codename, order.label());
+                    reconcile_manager_squads(&mut st.managers, now_min);
+                    let note = format!(
+                        "{} -> {} [{}]",
+                        st.managers[idx].codename,
+                        st.managers[idx].order.label(),
+                        squad_label(st.managers[idx].squad)
+                    );
                     st.push_log(format!("[MGR] {note}"));
                     save_store(g, &st);
                 }
                 Ok(())
+            }
+            PhoneAction::CycleManagerSquad(idx) => {
+                let mut st = self.state.borrow_mut();
+                if idx < st.managers.len() {
+                    let now_min = st.clock.minutes;
+                    let locked = st.managers.len() >= MAX_SQUADS + 1;
+                    let sq = cycle_manager_squad(&mut st.managers, idx);
+                    reconcile_manager_squads(&mut st.managers, now_min);
+                    let name = st.managers[idx].codename.clone();
+                    let sq_lbl = if st.managers[idx].order == ManagerOrder::Recruiting {
+                        "Recruiting"
+                    } else {
+                        squad_label(sq)
+                    };
+                    st.push_log(format!("[MGR] {name} squad -> {sq_lbl}"));
+                    save_store(g, &st);
+                    drop(st);
+                    if locked {
+                        cs_notify(g, "At 7 managers, squads Alpha-Foxtrot + Recruiter #7 are auto-assigned.")
+                    } else {
+                        cs_notify(g, &format!("{name} assigned to {sq_lbl}."))
+                    }
+                } else {
+                    Ok(())
+                }
             }
             PhoneAction::ToggleFund => favours::action_toggle_fund(g, &self.state),
             PhoneAction::ThrowParty => favours::action_party(g, &self.state),
@@ -856,7 +958,15 @@ impl PhoneApp for SyndicatePhone {
                 let lbl = st.notify.label();
                 save_store(g, &st);
                 drop(st);
-                g.notify(&format!("Notifications: {lbl}."))
+                cs_notify(g, &format!("Notifications: {lbl}."))
+            }
+            PhoneAction::CycleHintMode => {
+                let mut st = self.state.borrow_mut();
+                st.hint_mode = st.hint_mode.cycle();
+                let lbl = st.hint_mode.label();
+                save_store(g, &st);
+                drop(st);
+                cs_notify(g, &format!("Hint notifications: {lbl}."))
             }
             PhoneAction::ToggleSpeech => {
                 let mut st = self.state.borrow_mut();
@@ -1053,6 +1163,7 @@ mod tests {
                 } else {
                     SoldierStatus::Available
                 },
+                elite_ops: if i <= 12 { heist::ELITE_OP_YACHT } else { 0 },
             });
         }
         for i in 0..MAX_OPS_LOG {
@@ -1087,6 +1198,8 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"recruit","idx":0}"#), Some(PhoneAction::Recruit(0)));
         assert_eq!(PhoneAction::parse(r#"{"action":"soldier_bail","id":42}"#), Some(PhoneAction::SoldierBail(42)));
         assert_eq!(PhoneAction::parse(r#"{"action":"cycle_mgr","idx":1}"#), Some(PhoneAction::CycleManager(1)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"cycle_mgr_squad","idx":2}"#), Some(PhoneAction::CycleManagerSquad(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"cycle_hint_mode"}"#), Some(PhoneAction::CycleHintMode));
         assert_eq!(PhoneAction::parse(r#"{"action":"dispatch_now"}"#), Some(PhoneAction::DispatchNow));
         assert_eq!(PhoneAction::parse(r#"{"action":"meet_managers","idx":1}"#), Some(PhoneAction::MeetManagers(1)));
         assert_eq!(PhoneAction::parse(r#"{"action":"brief_reply","idx":0}"#), Some(PhoneAction::BriefReply(0)));

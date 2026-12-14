@@ -38,6 +38,21 @@ pub(crate) const YACHT_DURATION_MIN: u64 = 480; // 8 game hours
 pub(crate) const JET_CREW_REQUIRED: usize = 20;
 pub(crate) const JET_DURATION_MIN: u64 = 720; // 12 game hours
 
+/// v0.5.9: Persistent specialty-trained Elite team size per heist type (12 trained veterans).
+pub(crate) const HEIST_ELITE_TEAM_SIZE: usize = 12;
+/// Soldier specialty bitmask flags (`Soldier::elite_ops`).
+pub(crate) const ELITE_OP_YACHT: u8 = 1 << 0;
+pub(crate) const ELITE_OP_JET: u8 = 1 << 1;
+
+/// v0.5.9: Realistic multi-day heist prep durations (game minutes; 1 game day = 1,440 min).
+/// Selecting/purchasing Speedboat vs Sea Heli stays instant; training & bribing/intel take days!
+pub(crate) const GAME_DAY_MIN: u64 = 1_440;
+pub(crate) const PREP_YACHT_ELITE_MIN: u64 = 3 * GAME_DAY_MIN; // 3 in-game days for 12 fresh soldiers
+pub(crate) const PREP_YACHT_BRIBE_MIN: u64 = 2 * GAME_DAY_MIN; // 2 in-game days
+pub(crate) const PREP_JET_INSIDE_MAN_MIN: u64 = 2 * GAME_DAY_MIN; // 2 in-game days
+pub(crate) const PREP_JET_ELITE_MIN: u64 = 4 * GAME_DAY_MIN; // 4 in-game days for 12 fresh soldiers
+pub(crate) const PREP_JET_RADAR_JAM_MIN: u64 = 3 * GAME_DAY_MIN; // 3 in-game days
+
 /// Prep costs.
 pub(crate) const COST_APPROACH_SPEEDBOAT: u32 = 85_000;
 pub(crate) const COST_APPROACH_SEA_HELI: u32 = 220_000;
@@ -173,6 +188,132 @@ impl HighRiskOp {
             _ => Self::Yacht,
         }
     }
+
+    pub(crate) fn elite_bit(self) -> u8 {
+        match self {
+            Self::Yacht => ELITE_OP_YACHT,
+            Self::MilitaryJet => ELITE_OP_JET,
+        }
+    }
+
+    pub(crate) fn specialty_label(self) -> &'static str {
+        match self {
+            Self::Yacht => "Yacht CQB",
+            Self::MilitaryJet => "Air-Raid",
+        }
+    }
+}
+
+/// v0.5.9: Multi-day timed prep activities (training & bribes/intel; approach vehicle stays instant).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrepKind {
+    YachtElite,
+    YachtBribe,
+    JetInsideMan,
+    JetElite,
+    JetRadarJam,
+}
+
+impl PrepKind {
+    pub(crate) fn to_u8(self) -> u8 {
+        match self {
+            Self::YachtElite => 0,
+            Self::YachtBribe => 1,
+            Self::JetInsideMan => 2,
+            Self::JetElite => 3,
+            Self::JetRadarJam => 4,
+        }
+    }
+
+    pub(crate) fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::YachtElite),
+            1 => Some(Self::YachtBribe),
+            2 => Some(Self::JetInsideMan),
+            3 => Some(Self::JetElite),
+            4 => Some(Self::JetRadarJam),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::YachtElite => "Yacht Elite CQB Training",
+            Self::YachtBribe => "Harbor Patrol Bribe & Coastal Intel",
+            Self::JetInsideMan => "Airfield Inside Man & Security Keycards",
+            Self::JetElite => "Military Jet Elite Air-Raid Training",
+            Self::JetRadarJam => "Radar Jammer & Extraction Chopper",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActivePrep {
+    pub(crate) kind: PrepKind,
+    pub(crate) started_min: u64,
+    pub(crate) complete_at_min: u64,
+    pub(crate) trainee_ids: Vec<u32>,
+}
+
+/// v0.5.9: Proportional & mentor-accelerated Elite Soldier training quote for a heist type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EliteTrainingQuote {
+    pub(crate) target: usize,
+    pub(crate) existing: usize,
+    pub(crate) need_train: usize,
+    pub(crate) mentored: bool,
+    pub(crate) cost: u32,
+    pub(crate) duration_min: u64,
+}
+
+/// Counts living soldiers on the roster who already completed specialty training for `op`.
+pub(crate) fn count_specialty_elites(soldiers: &[Soldier], op: HighRiskOp) -> usize {
+    let bit = op.elite_bit();
+    soldiers.iter().filter(|s| s.elite_ops & bit != 0).count()
+}
+
+/// Pure proportional cost & multi-day duration quote for training the `HEIST_ELITE_TEAM_SIZE` (12)
+/// Elite soldiers for `op`. Surviving Elites (`existing >= 1`) mentor replacements for 30% lower
+/// cost and 35% faster training time; 12+ surviving Elites need $0 and 0 min!
+pub(crate) fn elite_training_quote(op: HighRiskOp, existing_elites: usize) -> EliteTrainingQuote {
+    let (base_cost, base_dur) = match op {
+        HighRiskOp::Yacht => (COST_YACHT_ELITE, PREP_YACHT_ELITE_MIN),
+        HighRiskOp::MilitaryJet => (COST_JET_ELITE, PREP_JET_ELITE_MIN),
+    };
+    let target = HEIST_ELITE_TEAM_SIZE;
+    let existing = existing_elites.min(target);
+    let need_train = target.saturating_sub(existing);
+    if need_train == 0 {
+        return EliteTrainingQuote {
+            target,
+            existing,
+            need_train: 0,
+            mentored: true,
+            cost: 0,
+            duration_min: 0,
+        };
+    }
+    let mentored = existing >= 1;
+    let (cost, duration_min) = if !mentored {
+        (base_cost, base_dur)
+    } else {
+        let raw_cost = (base_cost as u64 * need_train as u64) / target as u64;
+        // 30% mentor discount, rounded to nearest $100, minimum $2,500.
+        let disc = (raw_cost * 70) / 100;
+        let rounded = ((disc + 50) / 100) * 100;
+        let raw_dur = (base_dur * need_train as u64) / target as u64;
+        // 35% mentor speedup, minimum 6 game hours (360 min).
+        let fast_dur = ((raw_dur * 65) / 100).max(360);
+        (rounded.max(2_500) as u32, fast_dur)
+    };
+    EliteTrainingQuote {
+        target,
+        existing,
+        need_train,
+        mentored,
+        cost,
+        duration_min,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -243,9 +384,15 @@ pub(crate) struct HeistState {
     pub(crate) jet_radar_jammed: bool,
     pub(crate) jet_owned: bool,
     pub(crate) active_op: Option<ActiveHighRiskOp>,
+    /// v0.5.9: multi-day timed heist preps (training & bribes/intel).
+    pub(crate) active_preps: Vec<ActivePrep>,
 }
 
 impl HeistState {
+    pub(crate) fn active_prep_for(&self, kind: PrepKind) -> Option<&ActivePrep> {
+        self.active_preps.iter().find(|p| p.kind == kind)
+    }
+
     pub(crate) fn encode(&self) -> String {
         let mut flags: u32 = 0;
         if self.force_unlocked { flags |= 1 << 0; }
@@ -268,11 +415,19 @@ impl HeistState {
             }
             None => String::new(),
         };
-        format!("{flags}|{}|{act}", self.yacht_approach.to_u8())
+        let preps: Vec<String> = self
+            .active_preps
+            .iter()
+            .map(|p| {
+                let ids: Vec<String> = p.trainee_ids.iter().map(|id| format!("{id}")).collect();
+                format!("{}:{}:{}:{}", p.kind.to_u8(), p.started_min, p.complete_at_min, ids.join(","))
+            })
+            .collect();
+        format!("{flags}|{}|{act}|{}", self.yacht_approach.to_u8(), preps.join(";"))
     }
 
     pub(crate) fn decode(s: &str) -> Self {
-        let mut parts = s.splitn(3, '|');
+        let mut parts = s.splitn(4, '|');
         let flags = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
         let approach = parts.next().and_then(|v| v.parse::<u8>().ok()).map(YachtApproach::from_u8).unwrap_or_default();
         let active_op = parts.next().and_then(|raw| {
@@ -299,6 +454,30 @@ impl HeistState {
                 complete_at_min,
             })
         });
+        let active_preps: Vec<ActivePrep> = parts
+            .next()
+            .unwrap_or("")
+            .split(';')
+            .filter(|raw| !raw.is_empty())
+            .filter_map(|raw| {
+                let mut p = raw.splitn(4, ':');
+                let kind = PrepKind::from_u8(p.next()?.parse().ok()?)?;
+                let started_min = p.next()?.parse().ok()?;
+                let complete_at_min = p.next()?.parse().ok()?;
+                let trainee_ids: Vec<u32> = p
+                    .next()
+                    .unwrap_or("")
+                    .split(',')
+                    .filter_map(|x| x.parse::<u32>().ok())
+                    .collect();
+                Some(ActivePrep {
+                    kind,
+                    started_min,
+                    complete_at_min,
+                    trainee_ids,
+                })
+            })
+            .collect();
         Self {
             force_unlocked: flags & (1 << 0) != 0,
             yacht_unlock_notified: flags & (1 << 1) != 0,
@@ -315,7 +494,12 @@ impl HeistState {
             jet_radar_jammed: flags & (1 << 11) != 0,
             jet_owned: flags & (1 << 12) != 0,
             active_op,
+            active_preps,
         }
+    }
+
+    pub(crate) fn prep_in_progress(&self, kind: PrepKind) -> Option<&ActivePrep> {
+        self.active_preps.iter().find(|p| p.kind == kind)
     }
 
     pub(crate) fn yacht_preps_done(&self) -> usize {
@@ -449,12 +633,16 @@ pub(crate) fn resolve_high_risk(
         (mix64(seed ^ 0xBA11_2) as usize % (jail_max + 1)).min(remain)
     };
 
-    // Order candidates so lower-combat non-elite soldiers take hits first (with randomness).
+    // Order candidates so lower-combat non-elite soldiers take hits first (with randomness);
+    // specialty-trained Elites for this op have stronger survival training (still real risk!).
+    let op_bit = op.elite_bit();
     let mut order: Vec<(usize, u32)> = squad
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let protect = (s.combat as u32) * 4 + if s.elite { 14 } else { 0 };
+            let protect = (s.combat as u32) * 4
+                + if s.elite { 14 } else { 0 }
+                + if s.elite_ops & op_bit != 0 { 10 } else { 0 };
             let jitter = (mix64(seed ^ ((s.id as u64) << 17) ^ i as u64) % 35) as u32;
             (i, protect + jitter)
         })
@@ -1254,7 +1442,7 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                 st.talk = talk;
                 m.stage = MeetingStage::WaitingForBoss;
                 m.stage_ms = now;
-                let _ = g.notify("Your managers pulled up in the Luxury SUV. Climb in the back for the briefing.");
+                crate::cs_notify_or_defer(g, st, "Your managers pulled up in the Luxury SUV. Climb in the back for the briefing.");
             } else {
                 // v0.5.2/v0.5.6: continuous live player targeting + wrong-way watchdog!
                 if let Some(drv) = m.driver.and_then(|h| g.ped_from_handle(h)) {
@@ -1400,7 +1588,12 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                         line
                     );
                     if m.brief_line_idx == 0 {
-                        let _ = g.notify("Briefing started! Listen in — then open your phone (SYNDICATE OS -> Heists) to give the order.");
+                        crate::cs_hint_notify(
+                            g,
+                            st,
+                            crate::HINT_MEETING,
+                            "Briefing started! Listen in — then open your phone (SYNDICATE OS -> Heists) to give the order.",
+                        );
                     }
                     m.brief_line_idx += 1;
                     m.next_brief_line_ms = now + 800;
@@ -1494,78 +1687,161 @@ pub(crate) fn buy_yacht_approach(g: &Game<'_>, state: &core::cell::RefCell<ModSt
 
 pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModState>, op: HighRiskOp) -> Result<()> {
     let mut st = state.borrow_mut();
-    let (already, accepted, min_crew, cost, promote_n) = match op {
-        HighRiskOp::Yacht => (st.heist.yacht_elite_trained, st.heist.yacht_accepted, YACHT_CREW_REQUIRED, COST_YACHT_ELITE, 6usize),
-        HighRiskOp::MilitaryJet => (st.heist.jet_elite_trained, st.heist.jet_accepted, JET_CREW_REQUIRED, COST_JET_ELITE, 8usize),
+    let (accepted, min_crew, prep_kind) = match op {
+        HighRiskOp::Yacht => (st.heist.yacht_accepted, YACHT_CREW_REQUIRED, PrepKind::YachtElite),
+        HighRiskOp::MilitaryJet => (st.heist.jet_accepted, JET_CREW_REQUIRED, PrepKind::JetElite),
     };
     if !accepted {
         drop(st);
-        return g.notify("Meet up with your managers first to green-light this op.");
+        return crate::cs_notify(g, "Meet up with your managers first to green-light this op.");
     }
-    if already {
+    let now_min = st.clock.minutes;
+    if let Some(p) = st.heist.prep_in_progress(prep_kind) {
+        let left = fmt_game_span(p.complete_at_min.saturating_sub(now_min));
         drop(st);
-        return g.notify("Your Elite Unit is already trained for this op.");
+        return crate::cs_notify(g, &format!("{} already in progress ({left} left).", prep_kind.label()));
+    }
+    let existing = count_specialty_elites(&st.soldiers, op);
+    let quote = elite_training_quote(op, existing);
+    if quote.need_train == 0 {
+        match op {
+            HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
+            HighRiskOp::MilitaryJet => st.heist.jet_elite_trained = true,
+        }
+        save_store(g, &st);
+        drop(st);
+        return crate::cs_notify(
+            g,
+            &format!(
+                "All {} {} Elite specialists are already trained and ready ($0 retraining)!",
+                quote.target,
+                op.specialty_label()
+            ),
+        );
     }
     if st.soldiers.len() < min_crew {
         let have = st.soldiers.len();
         drop(st);
-        return g.notify(&format!("Need at least {min_crew} soldiers in your crew to train an Elite Unit (have {have})."));
+        return crate::cs_notify(
+            g,
+            &format!("Need at least {min_crew} soldiers in your crew to train an Elite Unit (have {have})."),
+        );
     }
-    if let Err(msg) = empire::spend(g, &mut st, cost) {
+    let bit = op.elite_bit();
+    let mut candidates: Vec<usize> = st
+        .soldiers
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| matches!(s.status, SoldierStatus::Available) && (s.elite_ops & bit) == 0)
+        .map(|(i, _)| i)
+        .collect();
+    if candidates.len() < quote.need_train {
+        let have = candidates.len();
         drop(st);
-        return g.notify(&msg);
+        return crate::cs_notify(
+            g,
+            &format!(
+                "Need {} Available untrained soldier(s) for {} training (have {have}; {} surviving Elite(s) already trained).",
+                quote.need_train,
+                op.specialty_label(),
+                quote.existing
+            ),
+        );
     }
-    // Promote top soldiers to Elite and boost their combat/stealth.
-    let mut idxs: Vec<usize> = (0..st.soldiers.len()).collect();
-    idxs.sort_by(|&a, &b| st.soldiers[b].combat.cmp(&st.soldiers[a].combat));
-    let mut promoted = 0usize;
-    for i in idxs.into_iter().take(promote_n) {
-        let s = &mut st.soldiers[i];
-        s.elite = true;
-        s.combat = s.combat.saturating_add(1).min(10);
-        s.stealth = s.stealth.saturating_add(1).min(10);
-        promoted += 1;
+    if let Err(msg) = empire::spend(g, &mut st, quote.cost) {
+        drop(st);
+        return crate::cs_notify(g, &msg);
     }
-    match op {
-        HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
-        HighRiskOp::MilitaryJet => st.heist.jet_elite_trained = true,
+    // Pick the strongest available untrained soldiers to drill into specialty Elites.
+    candidates.sort_by(|&a, &b| st.soldiers[b].combat.cmp(&st.soldiers[a].combat));
+    let complete_at = now_min + quote.duration_min;
+    let mut trainee_ids = Vec::with_capacity(quote.need_train);
+    for i in candidates.into_iter().take(quote.need_train) {
+        st.soldiers[i].status = SoldierStatus::OnMission { return_at_min: complete_at };
+        trainee_ids.push(st.soldiers[i].id);
     }
-    st.push_log(format!("[HIGH-RISK] Trained {promoted} Elite soldiers for {} ({})", op.label(), fmt_money(cost as u64)));
+    st.heist.active_preps.push(ActivePrep {
+        kind: prep_kind,
+        started_min: now_min,
+        complete_at_min: complete_at,
+        trainee_ids,
+    });
+    let mentor_tag = if quote.mentored {
+        format!(" (mentored by {} surviving Elite(s) — faster & cheaper!)", quote.existing)
+    } else {
+        String::new()
+    };
+    let span = fmt_game_span(quote.duration_min);
+    st.push_log(format!(
+        "[HIGH-RISK] Drilling {} soldier(s) for {} ({}, ~{}){mentor_tag}",
+        quote.need_train,
+        op.specialty_label(),
+        fmt_money(quote.cost as u64),
+        span
+    ));
     save_store(g, &st);
     drop(st);
-    g.notify(&format!("Elite Unit ready! {promoted} veterans promoted to Elite for {}.", op.label()))
+    crate::cs_notify(
+        g,
+        &format!(
+            "{} started! {} soldier(s) drilling (~{}, {}){mentor_tag}",
+            prep_kind.label(),
+            quote.need_train,
+            span,
+            fmt_money(quote.cost as u64)
+        ),
+    )
 }
 
 pub(crate) fn buy_prep_step(g: &Game<'_>, state: &core::cell::RefCell<ModState>, op: HighRiskOp, step: u8) -> Result<()> {
     let mut st = state.borrow_mut();
-    let (accepted, done, cost, title) = match (op, step) {
-        (HighRiskOp::Yacht, 3) => (st.heist.yacht_accepted, st.heist.yacht_patrol_bribed, COST_YACHT_BRIBE, "Harbor Patrol Bribe & Coastal Intel"),
-        (HighRiskOp::MilitaryJet, 1) => (st.heist.jet_accepted, st.heist.jet_inside_man, COST_JET_INSIDE_MAN, "Airfield Inside Man & Security Keycards"),
-        (HighRiskOp::MilitaryJet, 3) => (st.heist.jet_accepted, st.heist.jet_radar_jammed, COST_JET_RADAR_JAM, "Radar Jammer & Extraction Chopper"),
+    let (accepted, done, cost, dur_min, prep_kind) = match (op, step) {
+        (HighRiskOp::Yacht, 3) => (st.heist.yacht_accepted, st.heist.yacht_patrol_bribed, COST_YACHT_BRIBE, PREP_YACHT_BRIBE_MIN, PrepKind::YachtBribe),
+        (HighRiskOp::MilitaryJet, 1) => (st.heist.jet_accepted, st.heist.jet_inside_man, COST_JET_INSIDE_MAN, PREP_JET_INSIDE_MAN_MIN, PrepKind::JetInsideMan),
+        (HighRiskOp::MilitaryJet, 3) => (st.heist.jet_accepted, st.heist.jet_radar_jammed, COST_JET_RADAR_JAM, PREP_JET_RADAR_JAM_MIN, PrepKind::JetRadarJam),
         _ => return Ok(()),
     };
+    let title = prep_kind.label();
     if !accepted {
         drop(st);
-        return g.notify("Meet up with your managers first to green-light this op.");
+        return crate::cs_notify(g, "Meet up with your managers first to green-light this op.");
     }
     if done {
         drop(st);
-        return g.notify(&format!("{title} is already complete."));
+        return crate::cs_notify(g, &format!("{title} is already complete."));
+    }
+    let now_min = st.clock.minutes;
+    if let Some(p) = st.heist.prep_in_progress(prep_kind) {
+        let left = fmt_game_span(p.complete_at_min.saturating_sub(now_min));
+        drop(st);
+        return crate::cs_notify(g, &format!("{title} already underway ({left} left)."));
     }
     if let Err(msg) = empire::spend(g, &mut st, cost) {
         drop(st);
-        return g.notify(&msg);
+        return crate::cs_notify(g, &msg);
     }
-    match (op, step) {
-        (HighRiskOp::Yacht, 3) => st.heist.yacht_patrol_bribed = true,
-        (HighRiskOp::MilitaryJet, 1) => st.heist.jet_inside_man = true,
-        (HighRiskOp::MilitaryJet, 3) => st.heist.jet_radar_jammed = true,
-        _ => {}
-    }
-    st.push_log(format!("[HIGH-RISK] Completed {title} ({})", fmt_money(cost as u64)));
+    st.heist.active_preps.push(ActivePrep {
+        kind: prep_kind,
+        started_min: now_min,
+        complete_at_min: now_min + dur_min,
+        trainee_ids: Vec::new(),
+    });
+    let span = fmt_game_span(dur_min);
+    st.push_log(format!("[HIGH-RISK] Started {title} ({}, ~{span})", fmt_money(cost as u64)));
     save_store(g, &st);
     drop(st);
-    g.notify(&format!("{title} complete!"))
+    crate::cs_notify(g, &format!("{title} underway (~{span}, {}).", fmt_money(cost as u64)))
+}
+
+/// v0.5.9: Debug helper (called by Finish Jobs Now) completing all in-progress multi-day preps!
+pub(crate) fn complete_all_preps_now(st: &mut ModState) -> usize {
+    let now_min = st.clock.minutes;
+    let mut n = 0usize;
+    for p in &mut st.heist.active_preps {
+        p.complete_at_min = now_min;
+        n += 1;
+    }
+    n
 }
 
 pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModState>, op: HighRiskOp) -> Result<()> {
@@ -1582,7 +1858,8 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
         drop(st);
         return g.notify("Finish the Manager Briefing and all 3 prep steps before launching.");
     }
-    // Pick best available soldiers (Elite first, then highest combat).
+    // Pick best available soldiers (specialty-trained Elites for this op FIRST, then Elites, then combat).
+    let op_bit = op.elite_bit();
     let mut avail: Vec<usize> = st
         .soldiers
         .iter()
@@ -1593,12 +1870,13 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
     if avail.len() < need_crew {
         let have = avail.len();
         drop(st);
-        return g.notify(&format!("Need {need_crew} Available soldiers to launch {} (have {have}).", op.label()));
+        return crate::cs_notify(g, &format!("Need {need_crew} Available soldiers to launch {} (have {have}).", op.label()));
     }
     avail.sort_by(|&a, &b| {
-        st.soldiers[b]
-            .elite
-            .cmp(&st.soldiers[a].elite)
+        let sa = (st.soldiers[a].elite_ops & op_bit) != 0;
+        let sb = (st.soldiers[b].elite_ops & op_bit) != 0;
+        sb.cmp(&sa)
+            .then_with(|| st.soldiers[b].elite.cmp(&st.soldiers[a].elite))
             .then_with(|| st.soldiers[b].combat.cmp(&st.soldiers[a].combat))
     });
     let chosen: Vec<usize> = avail.into_iter().take(need_crew).collect();
@@ -1656,8 +1934,76 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
             ));
         }
 
-        // 2. Check active High-Risk Op completion.
+        // 1b. v0.5.9: Complete any finished multi-day heist preps (Elite training, bribes, intel).
         let now_min = st.clock.minutes;
+        let mut done_preps: Vec<ActivePrep> = Vec::new();
+        let mut remain_preps: Vec<ActivePrep> = Vec::new();
+        for p in core::mem::take(&mut st.heist.active_preps) {
+            if now_min >= p.complete_at_min {
+                done_preps.push(p);
+            } else {
+                remain_preps.push(p);
+            }
+        }
+        st.heist.active_preps = remain_preps;
+        for p in done_preps {
+            match p.kind {
+                PrepKind::YachtElite | PrepKind::JetElite => {
+                    let op = if p.kind == PrepKind::YachtElite { HighRiskOp::Yacht } else { HighRiskOp::MilitaryJet };
+                    let bit = op.elite_bit();
+                    let mut graduated = 0usize;
+                    for s in &mut st.soldiers {
+                        if p.trainee_ids.contains(&s.id) {
+                            s.elite = true;
+                            s.elite_ops |= bit;
+                            s.combat = s.combat.saturating_add(2).min(10);
+                            s.stealth = s.stealth.saturating_add(1).min(10);
+                            if matches!(s.status, SoldierStatus::OnMission { .. }) {
+                                s.status = SoldierStatus::Available;
+                            }
+                            graduated += 1;
+                        }
+                    }
+                    let total_spec = count_specialty_elites(&st.soldiers, op);
+                    if total_spec >= HEIST_ELITE_TEAM_SIZE {
+                        match op {
+                            HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
+                            HighRiskOp::MilitaryJet => st.heist.jet_elite_trained = true,
+                        }
+                    }
+                    st.push_log(format!(
+                        "[HIGH-RISK] {} complete: {graduated} soldier(s) graduated ({total_spec}/{} {} Elites ready)",
+                        p.kind.label(),
+                        HEIST_ELITE_TEAM_SIZE,
+                        op.specialty_label()
+                    ));
+                    notify_lines.push(format!(
+                        "{} complete! {graduated} soldier(s) are now permanent {} Elite Soldiers ({total_spec}/{}).",
+                        p.kind.label(),
+                        op.specialty_label(),
+                        HEIST_ELITE_TEAM_SIZE
+                    ));
+                }
+                PrepKind::YachtBribe => {
+                    st.heist.yacht_patrol_bribed = true;
+                    st.push_log(format!("[HIGH-RISK] Completed {}", p.kind.label()));
+                    notify_lines.push(format!("{} complete! Ready for The Yacht Job.", p.kind.label()));
+                }
+                PrepKind::JetInsideMan => {
+                    st.heist.jet_inside_man = true;
+                    st.push_log(format!("[HIGH-RISK] Completed {}", p.kind.label()));
+                    notify_lines.push(format!("{} complete!", p.kind.label()));
+                }
+                PrepKind::JetRadarJam => {
+                    st.heist.jet_radar_jammed = true;
+                    st.push_log(format!("[HIGH-RISK] Completed {}", p.kind.label()));
+                    notify_lines.push(format!("{} complete!", p.kind.label()));
+                }
+            }
+            save_store(g, &st);
+        }
+
+        // 2. Check active High-Risk Op completion.
         let ready = st.heist.active_op.as_ref().is_some_and(|a| now_min >= a.complete_at_min);
         if ready {
             if let Some(act) = st.heist.active_op.take() {
@@ -1732,15 +2078,35 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     ));
                 } else {
                     // Failure: permanent unlock stays, security preps reset for retry.
+                    // Surviving specialty-trained Elites KEEP their training permanently! Only if
+                    // casualties dropped surviving Elites below 12 do replacement slots need training.
+                    let surviving_elites = count_specialty_elites(&st.soldiers, act.op);
                     match act.op {
-                        HighRiskOp::Yacht => st.heist.yacht_patrol_bribed = false,
+                        HighRiskOp::Yacht => {
+                            st.heist.yacht_patrol_bribed = false;
+                            st.heist.yacht_elite_trained = surviving_elites >= HEIST_ELITE_TEAM_SIZE;
+                        }
                         HighRiskOp::MilitaryJet => {
                             st.heist.jet_inside_man = false;
                             st.heist.jet_radar_jammed = false;
+                            st.heist.jet_elite_trained = surviving_elites >= HEIST_ELITE_TEAM_SIZE;
                         }
                     }
+                    let q = elite_training_quote(act.op, surviving_elites);
+                    let elite_note = if q.need_train == 0 {
+                        String::from("All 12 Elite specialists survived (no retraining needed).")
+                    } else if q.mentored {
+                        format!(
+                            "{surviving_elites}/{} Elites survived — they can mentor {} replacement(s) faster & cheaper ({}).",
+                            HEIST_ELITE_TEAM_SIZE,
+                            q.need_train,
+                            fmt_money(q.cost as u64)
+                        )
+                    } else {
+                        String::from("Full Elite retraining required.")
+                    };
                     st.push_log(format!(
-                        "[HIGH-RISK FAIL] {} failed (roll {}/{}): {} KIA, {} jailed. Prep reset for retry.",
+                        "[HIGH-RISK FAIL] {} failed (roll {}/{}): {} KIA, {} jailed. {elite_note}",
                         act.op.label(),
                         res.roll,
                         res.odds,
@@ -1748,7 +2114,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                         res.jailed_ids.len()
                     ));
                     notify_lines.push(format!(
-                        "{} FAILED! Heavy resistance: {} soldier(s) KIA, {} jailed. Rebuild and retry anytime.",
+                        "{} FAILED! {} soldier(s) KIA, {} jailed. {elite_note}",
                         act.op.label(),
                         kia_names.len(),
                         res.jailed_ids.len()
@@ -1757,9 +2123,9 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                 save_store(g, &st);
             }
         }
-    }
-    for msg in notify_lines {
-        let _ = g.notify(&msg);
+        for msg in notify_lines {
+            crate::cs_notify_or_defer(g, &mut st, msg);
+        }
     }
 }
 
@@ -1975,7 +2341,7 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             st.yacht_world.startup_spawn_done = true;
             if me_pos.distance(YACHT_ANCHOR) > 60.0 {
                 begin_ocean_warp_to_yacht(g, &mut st.yacht_world, now);
-                let _ = g.notify("Spawned on your Syndicate Yacht.");
+                let _ = crate::cs_notify(g, "Spawned on your Syndicate Yacht.");
             }
         }
         let ds = me.death_state().unwrap_or(DeathState::Alive);
@@ -1986,7 +2352,7 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             st.yacht_world.was_dead = false;
             st.yacht_world.last_respawn_tp_ms = now;
             begin_ocean_warp_to_yacht(g, &mut st.yacht_world, now);
-            let _ = g.notify("Respawned on your Syndicate Yacht.");
+            let _ = crate::cs_notify(g, "Respawned on your Syndicate Yacht.");
         }
     } else {
         st.yacht_world.startup_spawn_done = true;
@@ -2136,7 +2502,7 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                                 let _ = g.give_weapon(&me, gren, 5);
                             }
                         }
-                        let _ = g.notify(&format!("Yacht Deck Armory: picked up {}.", stn.label));
+                        let _ = crate::cs_notify(g, &format!("Yacht Deck Armory: picked up {}.", stn.label));
                     }
                 }
             }
@@ -2299,6 +2665,7 @@ mod tests {
             look: Vec::new(),
             missions_done: 2,
             status: SoldierStatus::Available,
+            elite_ops: 0,
         }
     }
 
@@ -2422,10 +2789,52 @@ mod tests {
                 started_min: 500,
                 complete_at_min: 1220,
             }),
+            active_preps: vec![ActivePrep {
+                kind: PrepKind::YachtElite,
+                started_min: 100,
+                complete_at_min: 4420,
+                trainee_ids: vec![7, 8, 9],
+            }],
         };
         let enc = orig.encode();
         let dec = HeistState::decode(&enc);
         assert_eq!(dec, orig);
+    }
+
+    #[test]
+    fn elite_training_scales_proportionally_and_mentors_discount_replacements() {
+        // 0 surviving elites -> full 12 soldiers, full base cost & 3 in-game days (Yacht).
+        let q0 = elite_training_quote(HighRiskOp::Yacht, 0);
+        assert_eq!(q0.need_train, 12);
+        assert!(!q0.mentored);
+        assert_eq!(q0.cost, COST_YACHT_ELITE);
+        assert_eq!(q0.duration_min, PREP_YACHT_ELITE_MIN);
+
+        // 11 surviving elites -> only 1 replacement needed, mentored (30% cheaper + 35% faster!).
+        let q11 = elite_training_quote(HighRiskOp::Yacht, 11);
+        assert_eq!(q11.need_train, 1);
+        assert!(q11.mentored);
+        assert!(q11.cost < COST_YACHT_ELITE / 12, "1 mentored replacement ({}) must cost less than 1/12 of base", q11.cost);
+        assert!(q11.duration_min < PREP_YACHT_ELITE_MIN / 12 + 120);
+
+        // 6 surviving elites -> 6 replacements cost less than half of full training and finish faster!
+        let q6 = elite_training_quote(HighRiskOp::MilitaryJet, 6);
+        assert_eq!(q6.need_train, 6);
+        assert!(q6.mentored);
+        assert!(q6.cost < COST_JET_ELITE / 2);
+        assert!(q6.duration_min < PREP_JET_ELITE_MIN / 2);
+
+        // 12 surviving elites -> $0 cost, 0 time (no retraining needed for the same heist type!).
+        let q12 = elite_training_quote(HighRiskOp::Yacht, 12);
+        assert_eq!(q12.need_train, 0);
+        assert_eq!(q12.cost, 0);
+        assert_eq!(q12.duration_min, 0);
+
+        // Specialty bits are distinct: Yacht CQB Elites still need Air-Raid training for the Jet!
+        let mut s = sample_soldier(1, 8, true);
+        s.elite_ops = ELITE_OP_YACHT;
+        assert_eq!(count_specialty_elites(&[s.clone()], HighRiskOp::Yacht), 1);
+        assert_eq!(count_specialty_elites(&[s], HighRiskOp::MilitaryJet), 0);
     }
 
     #[test]

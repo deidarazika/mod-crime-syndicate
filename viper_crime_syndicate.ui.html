@@ -47,7 +47,7 @@
   .field label { font-size: 11.5px; font-weight: 500; color: var(--text-dim); }
   .label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .val { font-size: 11.5px; font-weight: 600; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
-  input[type="text"] {
+  input[type="text"], select {
     width: 100%;
     background: rgba(10, 12, 19, 0.85);
     border: 1px solid var(--border-hi);
@@ -58,7 +58,7 @@
     font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
     outline: none;
   }
-  input[type="text"]:focus { border-color: var(--pink); }
+  input[type="text"]:focus, select:focus { border-color: var(--pink); }
   input[type="range"] { width: 100%; accent-color: var(--pink); cursor: pointer; }
   input[type="checkbox"] { accent-color: var(--pink); width: 16px; height: 16px; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; }
@@ -122,6 +122,15 @@
       <input id="missionTime" type="range" min="25" max="400" step="25" value="100" />
       <span class="hint">Jobs run on the game clock: 100% = 2 to 5 in-game hours on site plus about 20 game minutes per km of trip (managers take 50% longer). One game hour is about 5 real minutes. Crew settings apply the next time the game starts.</span>
     </div>
+    <div class="field" style="margin-top:10px">
+      <label for="hintNotifications">Hint notifications</label>
+      <select id="hintNotifications">
+        <option value="always">Always</option>
+        <option value="occasional" selected>Occasional (Default)</option>
+        <option value="never">Never</option>
+      </select>
+      <span class="hint">Controls how often ride, boarding, and bail-out hints appear (also editable in-game in Settings &amp; SYNDICATE OS). All notifications are automatically suppressed during cutscenes.</span>
+    </div>
   </div>
 
   <div class="card">
@@ -162,6 +171,8 @@
     $("maxBackup").value = String(Math.min(3, Math.max(1, num(cfg.mod.max_backup, DEF.max))));
     $("missionTime").value = String(Math.min(400, Math.max(25, num(cfg.mod.mission_time_pct, DEF.time))));
     $("hangOut").checked = String(cfg.mod.hang_out ?? "false").toLowerCase() === "true";
+    const hm = String(cfg.mod.hint_notifications ?? "occasional").toLowerCase();
+    $("hintNotifications").value = (hm === "always" || hm === "never") ? hm : "occasional";
     readouts();
   }
   async function save() {
@@ -174,6 +185,7 @@
     cfg.mod.max_backup = num($("maxBackup").value, DEF.max);
     cfg.mod.mission_time_pct = num($("missionTime").value, DEF.time);
     cfg.mod.hang_out = $("hangOut").checked;
+    cfg.mod.hint_notifications = $("hintNotifications").value || "occasional";
     if (window.viperMod && window.viperMod.saveParsed) {
       await window.viperMod.saveParsed(cfg);
       const st = $("status");
@@ -186,7 +198,7 @@
     }
   }
   for (const id of ["maxBackup", "missionTime"]) $(id).addEventListener("input", readouts);
-  for (const id of ["menuKey", "scanKey", "backupKey", "dismissKey", "maxBackup", "missionTime", "hangOut"]) {
+  for (const id of ["menuKey", "scanKey", "backupKey", "dismissKey", "maxBackup", "missionTime", "hangOut", "hintNotifications"]) {
     $(id).addEventListener("change", save);
   }
   readouts();

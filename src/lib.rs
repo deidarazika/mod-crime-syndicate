@@ -145,10 +145,173 @@ const STORE_PAD_MENU_CHORD: &str = "syndicate.pad_menu_chord";
 const STORE_HELI_CAM: &str = "syndicate.heli_cam";
 /// v0.5.0: persisted 3D Phone UI default mode (`1=Syndicate OS`, `0=Stock GTA Phone`; `Y/Tri/Tab` switches anytime).
 const STORE_PHONE_UI_DEFAULT: &str = "syndicate.phone_ui_default";
+/// v0.5.9: persisted hint notification frequency (`0=Always, 1=Occasional, 2=Never`) and last-seen
+/// launcher TOML value so edits in either the launcher UI or in-game menu always take effect.
+const STORE_HINT_MODE: &str = "syndicate.hint_mode";
+const STORE_HINT_MODE_TOML: &str = "syndicate.hint_mode_toml";
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
 const MENU_HINT_DELAY_MS: u64 = 6_000;
+
+/// v0.5.9: 6 squads of 16 soldiers (Alpha–Foxtrot = 96 max) + 7th Recruitment manager (`s+1`).
+pub(crate) const SQUAD_SIZE: usize = 16;
+pub(crate) const MAX_SQUADS: usize = 6;
+pub(crate) const SQUAD_NAMES: [&str; MAX_SQUADS] = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"];
+
+/// v0.5.9: Hint notification slots (throttled independently in `HintMode::Occasional`).
+pub(crate) const HINT_SLOT_COUNT: usize = 8;
+pub(crate) const HINT_RIDE: usize = 0;
+pub(crate) const HINT_BOAT: usize = 1;
+pub(crate) const HINT_BAIL: usize = 2;
+pub(crate) const HINT_MEETING: usize = 3;
+pub(crate) const HINT_MENU: usize = 4;
+/// In `Occasional` mode, after showing a hint twice to new players, repeat at most every 15 min.
+pub(crate) const HINT_OCCASIONAL_COOLDOWN_MS: u64 = 900_000;
+
+/// v0.5.9: Player-configurable frequency for instructional hint notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HintMode {
+    Always,
+    Occasional,
+    Never,
+}
+
+impl Default for HintMode {
+    fn default() -> Self {
+        Self::Occasional
+    }
+}
+
+impl HintMode {
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Always,
+            2 => Self::Never,
+            _ => Self::Occasional,
+        }
+    }
+
+    pub(crate) fn to_u8(self) -> u8 {
+        match self {
+            Self::Always => 0,
+            Self::Occasional => 1,
+            Self::Never => 2,
+        }
+    }
+
+    pub(crate) fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "always" | "0" => Some(Self::Always),
+            "occasional" | "sometimes" | "default" | "1" => Some(Self::Occasional),
+            "never" | "off" | "none" | "2" => Some(Self::Never),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Occasional => "occasional",
+            Self::Never => "never",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Always => "Always",
+            Self::Occasional => "Occasional",
+            Self::Never => "Never",
+        }
+    }
+
+    pub(crate) fn cycle(self) -> Self {
+        match self {
+            Self::Always => Self::Occasional,
+            Self::Occasional => Self::Never,
+            Self::Never => Self::Always,
+        }
+    }
+}
+
+/// Pure gate for `HintMode`: `Always` always shows; `Never` never shows; `Occasional` shows the
+/// first 2 times (so new players learn the controls) and then at most once per 15 minutes.
+pub(crate) fn should_show_hint(mode: HintMode, seen_count: u32, last_ms: u64, now_ms: u64) -> bool {
+    match mode {
+        HintMode::Always => true,
+        HintMode::Never => false,
+        HintMode::Occasional => {
+            if seen_count < 2 {
+                true
+            } else {
+                last_ms == 0 || now_ms.saturating_sub(last_ms) >= HINT_OCCASIONAL_COOLDOWN_MS
+            }
+        }
+    }
+}
+
+/// v0.5.9: Cutscene-safe notification — suppresses all mod notifications while a cutscene plays.
+pub(crate) fn cs_notify(g: &Game<'_>, msg: &str) -> Result<()> {
+    if g.cutscene_active() {
+        return Ok(());
+    }
+    g.notify(msg)
+}
+
+/// v0.5.9: Cutscene-safe notification that defers important updates (e.g. heist/prep completions)
+/// until the cutscene finishes instead of dropping them silently.
+pub(crate) fn cs_notify_or_defer(g: &Game<'_>, st: &mut ModState, msg: impl Into<String>) {
+    let text = msg.into();
+    if g.cutscene_active() {
+        if st.deferred_notifies.len() < 8 && !st.deferred_notifies.contains(&text) {
+            st.deferred_notifies.push(text);
+        }
+    } else {
+        let _ = g.notify(&text);
+    }
+}
+
+/// v0.5.9: Cutscene-safe help text.
+pub(crate) fn cs_help_text(g: &Game<'_>, msg: &str, ms: u32) {
+    if !g.cutscene_active() {
+        let _ = g.help_text(msg, ms);
+    }
+}
+
+/// v0.5.9: Cutscene-safe subtitle.
+pub(crate) fn cs_subtitle(g: &Game<'_>, msg: &str, ms: u32) {
+    if !g.cutscene_active() {
+        let _ = g.subtitle(msg, ms);
+    }
+}
+
+/// v0.5.9: Hint notification gated by both `HintMode` (`Always`/`Occasional`/`Never`) and cutscenes.
+pub(crate) fn cs_hint_notify(g: &Game<'_>, st: &mut ModState, slot: usize, msg: &str) {
+    if g.cutscene_active() {
+        return;
+    }
+    let idx = slot.min(HINT_SLOT_COUNT - 1);
+    let now = g.now_ms();
+    if should_show_hint(st.hint_mode, st.hint_seen[idx], st.hint_last_ms[idx], now) {
+        st.hint_seen[idx] = st.hint_seen[idx].saturating_add(1);
+        st.hint_last_ms[idx] = now;
+        let _ = g.notify(msg);
+    }
+}
+
+/// v0.5.9: Hint help-text prompt gated by both `HintMode` and cutscenes.
+pub(crate) fn cs_hint_help(g: &Game<'_>, st: &mut ModState, slot: usize, msg: &str, ms: u32) {
+    if g.cutscene_active() {
+        return;
+    }
+    let idx = slot.min(HINT_SLOT_COUNT - 1);
+    let now = g.now_ms();
+    if should_show_hint(st.hint_mode, st.hint_seen[idx], st.hint_last_ms[idx], now) {
+        st.hint_seen[idx] = st.hint_seen[idx].saturating_add(1);
+        st.hint_last_ms[idx] = now;
+        let _ = g.help_text(msg, ms);
+    }
+}
 
 // Gameplay constants.
 const SCAN_RADIUS_M: f32 = 12.0;
@@ -157,7 +320,8 @@ const TICK_INTERVAL_MS: u64 = 1_000;
 const MENU_REFRESH_MS: u64 = 500;
 /// Up to 10 soldiers on one job: more soldiers, better odds and a bigger haul, smaller share.
 const MAX_SQUAD_DISPATCH: usize = 10;
-/// Soldiers an Operations Manager takes on one job.
+/// Legacy single-op squad size (kept for compatibility test).
+#[cfg(test)]
 const MANAGER_SQUAD_SIZE: usize = 4;
 /// Game minutes a manager rests after their crew is back before the next job.
 const MANAGER_REST_MIN: u64 = 120;
@@ -233,6 +397,7 @@ const PAGE_HIGH_RISK: u32 = 17;
 const PAGE_BRIEFING: u32 = 18;
 const PAGE_YACHT: u32 = 19;
 const PAGE_JET: u32 = 20;
+const PAGE_MANAGER_DETAIL: u32 = 21;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -268,12 +433,13 @@ const ROW_ORDERS_FENCES: usize = 1;
 // Settings page.
 const ROW_SET_COLOURS: usize = 0;
 const ROW_SET_NOTIFY: usize = 1;
-const ROW_SET_SPEECH: usize = 2;
-const ROW_SET_PROMPTS: usize = 3;
-const ROW_SET_PAD_MENU: usize = 4;
-const ROW_SET_HELI_CAM: usize = 5;
-const ROW_SET_PHONE_MODE: usize = 6;
-const ROW_SET_KEYS: usize = 7;
+const ROW_SET_HINTS: usize = 2;
+const ROW_SET_SPEECH: usize = 3;
+const ROW_SET_PROMPTS: usize = 4;
+const ROW_SET_PAD_MENU: usize = 5;
+const ROW_SET_HELI_CAM: usize = 6;
+const ROW_SET_PHONE_MODE: usize = 7;
+const ROW_SET_KEYS: usize = 8;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -471,16 +637,13 @@ fn max_managers_for_rep(rep: u32) -> usize {
     }
 }
 
-/// Recruiter slots: 1 once managers are unlocked, 2 from 1200 Rep.
+/// v0.5.9: Recruiter slot — 1 dedicated Recruiter once managers unlock (`s` squad managers + 1
+/// Recruitment manager = up to 7 total managers for 6 squads of 16).
 fn max_recruiters_for_rep(rep: u32) -> usize {
-    match rep {
-        1200.. => 2,
-        REP_MANAGER_UNLOCK.. => 1,
-        _ => 0,
-    }
+    if rep >= REP_MANAGER_UNLOCK { 1 } else { 0 }
 }
 
-/// All manager slots: the job managers plus the Recruiter slots.
+/// All manager slots: up to 6 squad managers (Alpha–Foxtrot) plus 1 Recruitment manager (`7` max).
 fn total_manager_slots_for_rep(rep: u32) -> usize {
     max_managers_for_rep(rep) + max_recruiters_for_rep(rep)
 }
@@ -1194,6 +1357,9 @@ struct Soldier {
     look: Vec<Look>,
     missions_done: u16,
     status: SoldierStatus,
+    /// v0.5.9: bitmask of High-Risk Op specialties trained (`heist::ELITE_OP_YACHT`, `ELITE_OP_JET`).
+    /// Surviving specialty-trained Elites never need retraining for that heist type and mentor replacements!
+    pub(crate) elite_ops: u8,
 }
 
 /// One worn item: `(hash, variant)` (`viper::appearance::Item`).
@@ -1309,6 +1475,113 @@ struct OperationsManager {
     /// Game minute before which this manager starts no new job (resting) or recruit.
     ready_at_min: u64,
     ops_managed: u16,
+    /// v0.5.9: Assigned squad (`Some(0..=5)` for Alpha..Foxtrot, `None` for Unassigned / Recruitment).
+    /// 1:1 unique per squad; at max capacity (7 managers), managers 1..=6 auto-own Alpha..Foxtrot
+    /// and manager 7 auto-owns Recruitment.
+    pub(crate) squad: Option<u8>,
+}
+
+/// Human-readable squad name (`Alpha`..`Foxtrot` or `Unassigned`).
+pub(crate) fn squad_label(sq: Option<u8>) -> &'static str {
+    match sq {
+        Some(i) if (i as usize) < MAX_SQUADS => SQUAD_NAMES[i as usize],
+        _ => "Unassigned",
+    }
+}
+
+/// Slice of soldiers belonging to squad `sq` (`0..MAX_SQUADS`, 16 soldiers each).
+pub(crate) fn squad_soldiers<'a>(soldiers: &'a [Soldier], sq: u8) -> &'a [Soldier] {
+    let start = (sq as usize) * SQUAD_SIZE;
+    if start >= soldiers.len() {
+        &[]
+    } else {
+        &soldiers[start..(start + SQUAD_SIZE).min(soldiers.len())]
+    }
+}
+
+/// Enforces 1:1 manager-to-squad assignment invariants:
+/// - At max capacity (`7` managers = 6 squads + 1 Recruiter), managers 1..=6 are auto-assigned
+///   `Alpha..Foxtrot` (`Some(0..=5)`) and manager 7 is auto-assigned to `Recruiting` (`None`).
+/// - Below max capacity, guarantees no two managers share a squad, clears squad on Recruiters,
+///   and auto-assigns the lowest free squad to any job-running manager without one.
+pub(crate) fn reconcile_manager_squads(managers: &mut [OperationsManager], now_min: u64) {
+    if managers.len() >= MAX_SQUADS + 1 {
+        for (i, m) in managers.iter_mut().enumerate() {
+            if i < MAX_SQUADS {
+                m.squad = Some(i as u8);
+                if m.order == ManagerOrder::Recruiting {
+                    m.order = ManagerOrder::AutoGangRaids;
+                }
+            } else {
+                m.squad = None;
+                m.order = ManagerOrder::Recruiting;
+                if m.ready_at_min == 0 {
+                    m.ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
+                }
+            }
+        }
+        return;
+    }
+
+    // Below max capacity: deduplicate squads and clear squad on Recruiting managers.
+    let mut taken = [false; MAX_SQUADS];
+    for m in managers.iter_mut() {
+        if m.order == ManagerOrder::Recruiting {
+            m.squad = None;
+            continue;
+        }
+        if let Some(sq) = m.squad {
+            if (sq as usize) < MAX_SQUADS && !taken[sq as usize] {
+                taken[sq as usize] = true;
+            } else {
+                m.squad = None;
+            }
+        }
+    }
+    // Any job-running manager without a squad automatically picks the lowest free squad.
+    for m in managers.iter_mut() {
+        if m.order.mission_kind().is_some() && m.squad.is_none() {
+            if let Some(free) = taken.iter().position(|&t| !t) {
+                taken[free] = true;
+                m.squad = Some(free as u8);
+            }
+        }
+    }
+}
+
+/// Cycles manager `idx`'s assigned squad across free squads (`Alpha..Foxtrot`) and `Unassigned`
+/// (1:1 unique). At max capacity (`7` managers), assignments are auto-locked (`Alpha..Foxtrot` +
+/// Recruiter #7) and this returns the manager's current squad unchanged.
+pub(crate) fn cycle_manager_squad(managers: &mut [OperationsManager], idx: usize) -> Option<u8> {
+    if idx >= managers.len() {
+        return None;
+    }
+    if managers.len() >= MAX_SQUADS + 1 {
+        return managers[idx].squad;
+    }
+    let mut taken = [false; MAX_SQUADS];
+    for (i, m) in managers.iter().enumerate() {
+        if i != idx {
+            if let Some(sq) = m.squad {
+                if (sq as usize) < MAX_SQUADS {
+                    taken[sq as usize] = true;
+                }
+            }
+        }
+    }
+    let mut choices: Vec<Option<u8>> = (0..MAX_SQUADS)
+        .filter(|&sq| !taken[sq])
+        .map(|sq| Some(sq as u8))
+        .collect();
+    choices.push(None);
+    let cur = managers[idx].squad;
+    let pos = choices.iter().position(|&c| c == cur).unwrap_or(choices.len() - 1);
+    let next = choices[(pos + 1) % choices.len()];
+    managers[idx].squad = next;
+    if next.is_some() && managers[idx].order == ManagerOrder::Recruiting {
+        managers[idx].order = ManagerOrder::Idle;
+    }
+    next
 }
 
 /// Computes squad success probability (15..=95%) for a mission given soldiers and directives;
@@ -1471,8 +1744,9 @@ fn resolve_squad_mission(
     }
 }
 
-/// Plans a job for one Operations Manager: only one job of theirs at a time (`has_running_job`),
-/// after their rest (`ready_at_min`), with up to `MANAGER_SQUAD_SIZE` idle soldiers.
+/// Legacy single-op helper (kept for compatibility tests); see `plan_squad_dispatches` for v0.5.9
+/// multi-operation squad command.
+#[cfg(test)]
 fn plan_manager_dispatch(
     mgr: &OperationsManager,
     soldiers: &[Soldier],
@@ -1483,7 +1757,11 @@ fn plan_manager_dispatch(
     if has_running_job || now_min < mgr.ready_at_min {
         return None;
     }
-    let chosen: Vec<u32> = soldiers
+    let pool = match mgr.squad {
+        Some(sq) => squad_soldiers(soldiers, sq),
+        None => soldiers,
+    };
+    let chosen: Vec<u32> = pool
         .iter()
         .filter(|s| matches!(s.status, SoldierStatus::Available))
         .take(MANAGER_SQUAD_SIZE)
@@ -1494,6 +1772,83 @@ fn plan_manager_dispatch(
     } else {
         Some((kind, chosen))
     }
+}
+
+/// v0.5.9: Smartly chooses team size (`1..=6`) for one op from `avail_sorted` (strongest first)
+/// to maximize net expected payout per soldier while strongly penalizing failure/casualty risk.
+/// - Strong veterans on easier jobs can run solo or in duos (up to 16 concurrent solo ops!).
+/// - Rookies or tough jobs (Armored Convoy Hit) automatically group into 3–6 soldier strike teams
+///   (e.g. 4 concurrent ops x 4 soldiers) to hit high success odds and avoid KIA/jail losses.
+pub(crate) fn choose_smart_team_size(
+    kind: MissionKind,
+    avail_sorted: &[&Soldier],
+    lethality: LethalityDirective,
+    fence: FenceDirective,
+    odds_bonus: i32,
+) -> usize {
+    let max_k = avail_sorted.len().min(6);
+    if max_k <= 1 {
+        return max_k;
+    }
+    let mut best_k = 1usize;
+    let mut best_score = i64::MIN;
+    for k in 1..=max_k {
+        let team = &avail_sorted[..k];
+        let odds = compute_success_chance_pct(kind, team, lethality, fence, odds_bonus) as i64;
+        let payout_mult = 100 + (k as i64 - 1) * SQUAD_LOOT_BONUS_PCT as i64;
+        let cut_sum: i64 = team.iter().map(|s| s.cut_pct as i64).sum::<i64>().min(75);
+        let keep_pct = (100 - cut_sum).max(20);
+        // Expected net return per deployed soldier (scaled x100 for integer precision).
+        let ev_per_soldier = (odds * payout_mult * keep_pct) / (k as i64 * 100);
+        // Quadratic casualty/loss aversion: strongly prefers >= 80% odds over risky small teams.
+        let fail_risk = 100 - odds;
+        let loss_penalty = fail_risk * fail_risk * 2;
+        let score = ev_per_soldier - loss_penalty;
+        if score > best_score {
+            best_score = score;
+            best_k = k;
+        }
+    }
+    best_k
+}
+
+/// v0.5.9: Plans multiple simultaneous operations for a squad manager across ALL `Available`
+/// soldiers in their assigned 16-soldier squad (e.g. 4 ops x 4 soldiers, or 16 solo ops, up to
+/// 16 active soldiers from their squad). Never touches soldiers from other squads!
+pub(crate) fn plan_squad_dispatches(
+    mgr: &OperationsManager,
+    soldiers: &[Soldier],
+    now_min: u64,
+    lethality: LethalityDirective,
+    fence: FenceDirective,
+    odds_bonus: i32,
+) -> Vec<(MissionKind, Vec<u32>)> {
+    let Some(kind) = mgr.order.mission_kind() else {
+        return Vec::new();
+    };
+    if now_min < mgr.ready_at_min {
+        return Vec::new();
+    }
+    let Some(sq) = mgr.squad else {
+        return Vec::new();
+    };
+    let mut pool: Vec<&Soldier> = squad_soldiers(soldiers, sq)
+        .iter()
+        .filter(|s| matches!(s.status, SoldierStatus::Available))
+        .collect();
+    if pool.is_empty() {
+        return Vec::new();
+    }
+    // Sort strongest specialists first so each formed team hits high odds efficiently.
+    pool.sort_by(|a, b| kind.soldier_score(b).cmp(&kind.soldier_score(a)).then_with(|| a.id.cmp(&b.id)));
+
+    let mut ops = Vec::new();
+    while !pool.is_empty() && ops.len() < SQUAD_SIZE {
+        let k = choose_smart_team_size(kind, &pool, lethality, fence, odds_bonus).clamp(1, pool.len());
+        let ids: Vec<u32> = pool.drain(..k).map(|s| s.id).collect();
+        ops.push((kind, ids));
+    }
+    ops
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1523,7 +1878,7 @@ fn encode_soldiers(soldiers: &[Soldier]) -> String {
             SoldierStatus::Available | SoldierStatus::StreetBackup => (0u8, 0u64),
         };
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}|{:x}",
             s.id,
             sanitize_field(&s.codename),
             if s.elite { 1 } else { 0 },
@@ -1535,7 +1890,8 @@ fn encode_soldiers(soldiers: &[Soldier]) -> String {
             s.missions_done,
             st_code,
             st_val,
-            encode_look(&s.look)
+            encode_look(&s.look),
+            s.elite_ops
         ));
     }
     out
@@ -1585,6 +1941,8 @@ fn decode_soldiers(raw: &str) -> Vec<Soldier> {
         let st_val = parts[10].parse::<u64>().unwrap_or(2_500);
         // v0.3.15: the look (older saves have none; it is recorded at the next spawn).
         let look = parts.get(11).map_or_else(Vec::new, |l| decode_look(l));
+        // v0.5.9: specialty-trained High-Risk Op elite bitmask (0 for older saves).
+        let elite_ops = parts.get(12).and_then(|v| u8::from_str_radix(v, 16).ok()).unwrap_or(0);
         let status = match st_code {
             1 => SoldierStatus::Imprisoned {
                 bail_cost: st_val.min(u32::MAX as u64) as u32,
@@ -1604,6 +1962,7 @@ fn decode_soldiers(raw: &str) -> Vec<Soldier> {
             look,
             missions_done,
             status,
+            elite_ops,
         });
     }
     out
@@ -1616,13 +1975,14 @@ fn encode_managers(managers: &[OperationsManager]) -> String {
             out.push(';');
         }
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}",
             m.id,
             sanitize_field(&m.codename),
             m.cut_pct,
             m.order.to_u8(),
             m.ops_managed,
-            m.ready_at_min
+            m.ready_at_min,
+            m.squad.map_or(255u8, |sq| sq)
         ));
     }
     out
@@ -1644,6 +2004,10 @@ fn decode_managers(raw: &str) -> Vec<OperationsManager> {
         let order = ManagerOrder::from_u8(parts[3].parse::<u8>().unwrap_or(0));
         let ops_managed = parts[4].parse::<u16>().unwrap_or(0);
         let ready_at_min = parts.get(5).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let squad = parts
+            .get(6)
+            .and_then(|v| v.parse::<u8>().ok())
+            .filter(|&sq| (sq as usize) < MAX_SQUADS);
         out.push(OperationsManager {
             id,
             codename,
@@ -1651,6 +2015,7 @@ fn decode_managers(raw: &str) -> Vec<OperationsManager> {
             order,
             ready_at_min,
             ops_managed,
+            squad,
         });
     }
     out
@@ -2220,6 +2585,19 @@ struct ModState {
     locked_ride: Option<ScriptHandle>,
     /// v0.5.7: counter of ticks `INPUT_ENTER` was blocked beside an occupied ride (headless diag).
     enter_blocked_ticks: u32,
+    /// v0.5.9: selected manager id for `PAGE_MANAGER_DETAIL`.
+    selected_manager: Option<u32>,
+    /// v0.5.9: throttle timestamp for periodic owned-vehicle tracker/trunk reinforcement.
+    pub(crate) last_tracker_strip_ms: u64,
+    /// v0.5.9: persisted hint notification frequency (`Always` / `Occasional` / `Never`).
+    pub(crate) hint_mode: HintMode,
+    /// v0.5.9: value read from `[mod] hint_notifications` in `viper_crime_syndicate.toml` on boot.
+    config_hint_mode: Option<HintMode>,
+    /// v0.5.9: per-slot hint seen counts & last timestamps (for `HintMode::Occasional`).
+    hint_seen: [u32; HINT_SLOT_COUNT],
+    hint_last_ms: [u64; HINT_SLOT_COUNT],
+    /// v0.5.9: important notifications deferred while a cutscene is playing.
+    pub(crate) deferred_notifies: Vec<String>,
 }
 
 impl Default for ModState {
@@ -2327,6 +2705,13 @@ impl Default for ModState {
             meeting_hint_ms: 0,
             locked_ride: None,
             enter_blocked_ticks: 0,
+            selected_manager: None,
+            last_tracker_strip_ms: 0,
+            hint_mode: HintMode::Occasional,
+            config_hint_mode: None,
+            hint_seen: [0; HINT_SLOT_COUNT],
+            hint_last_ms: [0; HINT_SLOT_COUNT],
+            deferred_notifies: Vec::new(),
         }
     }
 }
@@ -2675,6 +3060,18 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_PHONE_UI_DEFAULT) {
         st.phone_ui_default = v != 0;
     }
+    // v0.5.9: reconcile launcher TOML `mod.hint_notifications` with in-game store so edits in
+    // either the launcher HTML UI or in-game Settings/Phone always win cleanly.
+    let stored_hint = store.get_i64(STORE_HINT_MODE).map(|v| HintMode::from_u8(v.clamp(0, 2) as u8));
+    let last_toml_hint = store.get(STORE_HINT_MODE_TOML).and_then(|s| HintMode::from_str_opt(&s));
+    st.hint_mode = match (st.config_hint_mode, last_toml_hint, stored_hint) {
+        (Some(cfg_m), last_t, _) if last_t != Some(cfg_m) => cfg_m,
+        (_, _, Some(saved)) => saved,
+        (Some(cfg_m), _, None) => cfg_m,
+        _ => HintMode::Occasional,
+    };
+    let now_min = st.clock.minutes;
+    reconcile_manager_squads(&mut st.managers, now_min);
     st.successful_ops = match store.get_i64(heist::STORE_SUCCESSFUL_OPS) {
         Some(v) => v.max(0) as u32,
         // Upgrade compatibility: veteran players from v0.3.x keep credit for prior completed ops.
@@ -2730,6 +3127,10 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_PAD_MENU_CHORD, st.pad_menu_chord.to_u8());
     let _ = store.set(STORE_HELI_CAM, st.heli_outside_cam as u8);
     let _ = store.set(STORE_PHONE_UI_DEFAULT, st.phone_ui_default as u8);
+    let _ = store.set(STORE_HINT_MODE, st.hint_mode.to_u8());
+    if let Some(cfg_m) = st.config_hint_mode {
+        let _ = store.set(STORE_HINT_MODE_TOML, cfg_m.as_str());
+    }
     let _ = store.set(heist::STORE_SUCCESSFUL_OPS, st.successful_ops);
     let _ = store.set(heist::STORE_HEIST, st.heist.encode());
     let _ = store.save();
@@ -2911,12 +3312,15 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
                 order: ManagerOrder::Idle,
                 ready_at_min: 0,
                 ops_managed: 0,
+                squad: None,
             };
             let line = format!(
-                "Recruited Operations Manager {} (Cut {}%). Give them a job or make them your Recruiter on the Managers page.",
+                "Recruited Operations Manager {} (Cut {}%). Assign them a squad & order on the Managers page.",
                 mgr.codename, mgr.cut_pct
             );
             st.managers.push(mgr);
+            let now_min = st.clock.minutes;
+            reconcile_manager_squads(&mut st.managers, now_min);
             st.push_log(format!("[RECRUIT] +Manager {}", prospect.profile.codename));
             // The manager is the NPC you just talked to: they speak in person while they're around.
             if let Some(ped) = g.ped_from_handle(prospect.handle).filter(|p| is_ped_living(p)) {
@@ -2943,6 +3347,7 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
                 look,
                 missions_done: 0,
                 status: SoldierStatus::Available,
+                elite_ops: 0,
             };
             let mut line = format!(
                 "Recruited {} (CMB {} STL {} DRV {} | Cut {}%)",
@@ -4082,7 +4487,8 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
                 act.complete_at_min = now_min;
                 n += 1;
             }
-            format!("[Debug] {} running job(s) come back now.", n)
+            let preps = heist::complete_all_preps_now(&mut st);
+            format!("[Debug] {n} running job(s) & {preps} heist prep(s) complete now.")
         }
         ROW_DBG_RELEASE_JAILED => {
             let mut n = 0;
@@ -4123,6 +4529,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
                     look: Vec::new(),
                     missions_done: 0,
                     status: SoldierStatus::Available,
+                    elite_ops: 0,
                 });
                 added += 1;
             }
@@ -4253,9 +4660,24 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
             let _ = g.remove_blip(b);
         }
         if mission.led {
-            let _ = g.notify(&format!("You didn't make it to the {}: your crew went in without you.", mission.kind.label()));
+            let _ = cs_notify(g, &format!("You didn't make it to the {}: your crew went in without you.", mission.kind.label()));
         }
         finish_mission(g, state, mission);
+    }
+
+    // 1a. v0.5.9: flush up to one deferred notification once cutscenes finish.
+    if !g.cutscene_active() {
+        let next_msg = {
+            let mut st = state.borrow_mut();
+            if st.deferred_notifies.is_empty() {
+                None
+            } else {
+                Some(st.deferred_notifies.remove(0))
+            }
+        };
+        if let Some(msg) = next_msg {
+            let _ = g.notify(&msg);
+        }
     }
 
     // 1b. Led jobs (the boss in the fight), vehicle deliveries, and High-Risk Ops / Yacht / Lazer.
@@ -4299,7 +4721,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         }
     };
     if let Some(n) = note {
-        let _ = g.notify(&n);
+        let _ = cs_notify(g, &n);
     }
 
     // 2. Managers (jobs and recruiting).
@@ -4321,12 +4743,12 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         let mut st = state.borrow_mut();
         match st.notify {
             NotifyMode::Digest => {
-                if !st.digest.is_empty() && now.saturating_sub(st.digest_last_ms) >= DIGEST_INTERVAL_MS {
+                if !st.digest.is_empty() && !g.cutscene_active() && now.saturating_sub(st.digest_last_ms) >= DIGEST_INTERVAL_MS {
                     let text = st.digest.text();
                     st.digest = Digest::default();
                     st.digest_last_ms = now;
                     drop(st);
-                    let _ = g.notify(&text);
+                    let _ = cs_notify(g, &text);
                 }
             }
             _ => st.digest = Digest::default(),
@@ -4396,7 +4818,7 @@ fn pay_out(g: &Game<'_>, st: &mut ModState, res: &MissionResolution, cut_note: O
                 let _ = me.remove_item(Item::CURRENCY_CASH, take);
             }
             if let Some(note) = &cut_note {
-                let _ = g.notify(note);
+                let _ = cs_notify(g, note);
             }
             Ok(())
         });
@@ -4407,7 +4829,7 @@ fn pay_out(g: &Game<'_>, st: &mut ModState, res: &MissionResolution, cut_note: O
     let safe = res.net_payout - wallet;
     st.safe += safe as u64;
     if let Some(note) = cut_note {
-        let _ = g.notify(&note);
+        cs_notify_or_defer(g, st, note);
     }
     Payout { gross_to_wallet: false, to_wallet: wallet, to_safe: safe }
 }
@@ -4500,12 +4922,16 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
     sync_criminal_profile_by(g, &st, res.alignment_delta);
     st.total_ops = st.total_ops.saturating_add(1);
 
+    let mgr_still_running = mission
+        .manager_id
+        .is_some_and(|mid| st.active_missions.iter().any(|m| m.manager_id == Some(mid)));
     let mgr_name = mission
         .manager_id
         .and_then(|mid| st.managers.iter_mut().find(|m| m.id == mid))
         .map(|m| {
             m.ops_managed = m.ops_managed.saturating_add(1);
-            m.ready_at_min = now_min + MANAGER_REST_MIN;
+            // If their squad still has concurrent ops out, brief 30m staging pause; full rest when wave completes.
+            m.ready_at_min = now_min + if mgr_still_running { 30 } else { MANAGER_REST_MIN };
             m.codename.clone()
         });
     let mgr_tag = mgr_name.as_ref().map(|n| format!("[{n}] ")).unwrap_or_default();
@@ -4600,12 +5026,18 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                 where_money
             );
             // The crew's line has the bottom of the screen: the details go to the feed.
-            if spoke { let _ = g.notify(&banner); } else { let _ = g.subtitle(&banner, 6000); }
+            if spoke {
+                let mut st = state.borrow_mut();
+                cs_notify_or_defer(g, &mut st, banner.clone());
+            } else {
+                cs_subtitle(g, &banner, 6000);
+            }
             viper::log!("crime-syndicate: {}", banner);
         }
         if let Some(w) = walked {
             viper::log!("crime-syndicate: {w}");
-            let _ = g.notify(&w);
+            let mut st = state.borrow_mut();
+            cs_notify_or_defer(g, &mut st, w);
         }
     } else {
         let mut jailed_names: Vec<String> = Vec::new();
@@ -4690,14 +5122,20 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                 mission.target_label,
                 detail
             );
-            if spoke { let _ = g.notify(&banner); } else { let _ = g.subtitle(&banner, 6000); }
+            if spoke {
+                let mut st = state.borrow_mut();
+                cs_notify_or_defer(g, &mut st, banner.clone());
+            } else {
+                cs_subtitle(g, &banner, 6000);
+            }
             viper::log!("crime-syndicate: {}", banner);
         }
     }
 }
 
-/// Job managers start a job when theirs is back and they rested; the Recruiter brings in a
-/// soldier every `RECRUIT_INTERVAL_MIN` game minutes while the crew has room.
+/// v0.5.9: Squad managers command their full 16-soldier squad and can dispatch multiple
+/// simultaneous ops (smartly sizing teams to minimize losses & maximize gains); the Recruiter
+/// brings in a new soldier every `RECRUIT_INTERVAL_MIN` game minutes while the crew has room.
 fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let now = g.now_ms();
     let mut loud_lines: Vec<String> = Vec::new();
@@ -4706,6 +5144,7 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         let mut st = state.borrow_mut();
         let now_min = st.clock.minutes;
         let everything = st.notify == NotifyMode::Everything;
+        reconcile_manager_squads(&mut st.managers, now_min);
 
         for idx in 0..st.managers.len() {
             let mgr = st.managers[idx].clone();
@@ -4746,6 +5185,7 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     look: Vec::new(),
                     missions_done: 0,
                     status: SoldierStatus::Available,
+                    elite_ops: 0,
                 });
                 st.managers[idx].ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
                 st.managers[idx].ops_managed = st.managers[idx].ops_managed.saturating_add(1);
@@ -4766,44 +5206,60 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 continue;
             }
 
-            let running = st.active_missions.iter().any(|m| m.manager_id == Some(mgr.id));
-            let Some((kind, ids)) = plan_manager_dispatch(&mgr, &st.soldiers, now_min, running) else {
-                continue;
-            };
-            // A district that has this kind of job (v0.3.4: no raids on a jewelry strip).
-            let fits = MissionTarget::districts_for(kind);
-            let target = fits[(mix64(now_min ^ mgr.id as u64) % fits.len() as u64) as usize];
-            let distance_m = st.trip_distance_m(target);
-            let n = ids.len();
-            let minutes = start_mission(
-                &mut st,
-                kind,
-                String::from(target.label()),
-                distance_m,
-                ids,
-                Some((mgr.id, mgr.cut_pct)),
-                None,
+            let Some(kind_preview) = mgr.order.mission_kind() else { continue };
+            let fence = st.fences.get(kind_preview.loot_kind());
+            let odds_bonus = job_mods(&st, false).odds_bonus;
+            let dispatches = plan_squad_dispatches(
+                &mgr,
+                &st.soldiers,
+                now_min,
+                st.lethality,
+                fence,
+                odds_bonus,
             );
-            st.push_log(format!(
-                "[AUTO {}] {} crew -> {} @ {} ({})",
-                mgr.codename,
-                n,
-                kind.label(),
-                target.label(),
-                fmt_game_span(minutes)
-            ));
-            if let Some(mp) = talk::manager_near(g, &st.manager_peds, mgr.id, talk::MANAGER_NEAR_M) {
-                let on = st.speech;
-                talk::manager_news(g, &mut st.talk, on, &mp, &mgr.codename, talk::ManagerNews::Dispatched { n, job: kind.label() });
+            if dispatches.is_empty() {
+                continue;
             }
-            if everything {
-                loud_lines.push(format!(
-                    "Syndicate [{}]: {} soldier(s) off to {} @ {} (~{}).",
+            let fits = MissionTarget::districts_for(kind_preview);
+            let sq_name = squad_label(mgr.squad);
+            let mut total_sent = 0usize;
+            let op_count = dispatches.len();
+            for (op_i, (kind, ids)) in dispatches.into_iter().enumerate() {
+                let target = fits[(mix64(now_min ^ (mgr.id as u64) ^ ((op_i as u64) << 7)) % fits.len() as u64) as usize];
+                let distance_m = st.trip_distance_m(target);
+                let n = ids.len();
+                total_sent += n;
+                let minutes = start_mission(
+                    &mut st,
+                    kind,
+                    String::from(target.label()),
+                    distance_m,
+                    ids,
+                    Some((mgr.id, mgr.cut_pct)),
+                    None,
+                );
+                st.push_log(format!(
+                    "[AUTO {} / {}] {} crew -> {} @ {} ({})",
                     mgr.codename,
+                    sq_name,
                     n,
                     kind.label(),
                     target.label(),
                     fmt_game_span(minutes)
+                ));
+            }
+            if let Some(mp) = talk::manager_near(g, &st.manager_peds, mgr.id, talk::MANAGER_NEAR_M) {
+                let on = st.speech;
+                talk::manager_news(g, &mut st.talk, on, &mp, &mgr.codename, talk::ManagerNews::Dispatched { n: total_sent, job: kind_preview.label() });
+            }
+            if everything {
+                loud_lines.push(format!(
+                    "Syndicate [{} / {}]: dispatched {} op(s) ({} soldier(s)) on {}.",
+                    mgr.codename,
+                    sq_name,
+                    op_count,
+                    total_sent,
+                    kind_preview.label()
                 ));
             }
             changed = true;
@@ -4826,7 +5282,7 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
     }
     for line in loud_lines {
-        let _ = g.notify(&line);
+        let _ = cs_notify(g, &line);
     }
 }
 
@@ -4994,6 +5450,9 @@ impl SyndicateMenu {
             Row::action("Notifications")
                 .detail(st.notify.label())
                 .description("Everything / Digest (manager news bundled every few minutes) / Quiet (own jobs only)."),
+            Row::action("Hint notifications")
+                .detail(st.hint_mode.label())
+                .description("How often control hints show (ride prompts, bail-out, boarding): Always, Occasional (default), or Never. Zero notifications during cutscenes."),
             Row::action("Crew speech")
                 .detail(if st.speech { "On" } else { "Off" })
                 .description("Drivers, pilots, soldiers and managers say short lines over their heads (or as subtitles): greetings, reports, requests, fight callouts."),
@@ -5078,7 +5537,7 @@ impl SyndicateMenu {
             Row::action("Set Rep to 0").detail(rep).description("Reset Rep to 0 (crew you already have stays)."),
             Row::action("Unlock All Tiers")
                 .detail(format!("{} Rep", REP_MAX_TIER))
-                .description("Raise Rep to the top tier: elite soldiers, 96 crew, 6 job managers + 2 Recruiters."),
+                .description("Raise Rep to the top tier: elite soldiers, 96 crew, 6 squad managers + 1 Recruiter (7 max)."),
             Row::action("Finish Running Jobs Now")
                 .detail(format!("{} active", st.active_missions.len()))
                 .description("Bring every running job back now (normal success/fail rolls, one per second)."),
@@ -5534,6 +5993,12 @@ impl SyndicateMenu {
         }
         let job_slots = max_managers_for_rep(st.rep);
         rows.extend(st.managers.iter().map(|m| {
+            let active_cnt = st.active_missions.iter().filter(|j| j.manager_id == Some(m.id)).count();
+            let sq_tag = if m.order == ManagerOrder::Recruiting {
+                "Recruiting"
+            } else {
+                squad_label(m.squad)
+            };
             let state = match m.order {
                 ManagerOrder::Idle => String::from("Idle"),
                 ManagerOrder::Recruiting => {
@@ -5543,25 +6008,72 @@ impl SyndicateMenu {
                         String::from("looking for recruits")
                     }
                 }
-                _ => match st.active_missions.iter().find(|j| j.manager_id == Some(m.id)) {
-                    Some(j) => format!("crew out, back in {}", remaining_label(j.complete_at_min, now_min)),
-                    None if m.ready_at_min > now_min => {
-                        format!("resting {}", remaining_label(m.ready_at_min, now_min))
-                    }
-                    None => String::from("waiting for idle soldiers"),
-                },
+                _ if active_cnt > 0 => format!("{active_cnt} op(s) running"),
+                _ if m.ready_at_min > now_min => format!("resting {}", remaining_label(m.ready_at_min, now_min)),
+                _ => String::from("ready to dispatch"),
             };
-            Row::action(m.codename.clone())
+            Row::submenu(format!("{} [{}]", m.codename, sq_tag))
                 .detail(m.order.label())
                 .description(format!(
-                    "Cut {}% | {} done | {} - select to change order",
-                    m.cut_pct, m.ops_managed, state
+                    "Squad: {} | Cut {}% | {} done | {} - select to set order & squad",
+                    sq_tag, m.cut_pct, m.ops_managed, state
                 ))
         }));
-        rows.push(Row::action(format!("Slots: {} jobs + {} recruit", job_slots, max_recruiters_for_rep(st.rep))).description(
-            "Job managers run one job at a time and rest between jobs; the Recruiter brings in a soldier every few game hours.",
+        rows.push(Row::action(format!("Slots: {} squads + {} recruit", job_slots, max_recruiters_for_rep(st.rep))).description(
+            "Up to 6 squad managers (Alpha-Foxtrot, 16 soldiers each, concurrent ops) + 1 Recruitment manager (7 max).",
         ));
         rows
+    }
+
+    fn build_manager_detail_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let now_min = st.clock.minutes;
+        let Some(m) = st.selected_manager.and_then(|id| st.managers.iter().find(|m| m.id == id)) else {
+            return vec![Row::action("Manager not found")];
+        };
+        let active_cnt = st.active_missions.iter().filter(|j| j.manager_id == Some(m.id)).count();
+        let locked_7 = st.managers.len() >= MAX_SQUADS + 1;
+        let sq_det = if m.order == ManagerOrder::Recruiting {
+            String::from("Recruiting")
+        } else {
+            String::from(squad_label(m.squad))
+        };
+        let sq_info = match m.squad {
+            Some(sq) => {
+                let members = squad_soldiers(&st.soldiers, sq);
+                let avail = members.iter().filter(|s| matches!(s.status, SoldierStatus::Available)).count();
+                let on_op = members.iter().filter(|s| matches!(s.status, SoldierStatus::OnMission { .. })).count();
+                format!("{} Squad: {}/{} ready, {} on ops", squad_label(Some(sq)), avail, members.len(), on_op)
+            }
+            None => String::from("No squad assigned (assign Alpha-Foxtrot or set Recruiter)."),
+        };
+        vec![
+            Row::action(m.codename.clone())
+                .detail(format!("{} active", active_cnt))
+                .description(format!(
+                    "Cut {}% | {} ops managed | {}",
+                    m.cut_pct,
+                    m.ops_managed,
+                    if m.ready_at_min > now_min {
+                        format!("rest {}", remaining_label(m.ready_at_min, now_min))
+                    } else {
+                        String::from("ready")
+                    }
+                )),
+            Row::action("Standing Order")
+                .detail(m.order.label())
+                .description("Select to cycle order (Idle / Gang Raids / Jewelry / Convoys / Ransom / Recruiter)."),
+            Row::action("Assigned Squad")
+                .detail(sq_det)
+                .description(if locked_7 {
+                    String::from("At max capacity (7 managers), Alpha-Foxtrot are auto-assigned to managers 1-6 and manager 7 handles Recruitment.")
+                } else {
+                    String::from("1:1 squad command (16 soldiers per squad). Commands multiple concurrent ops with smart team sizing. Select to cycle.")
+                }),
+            Row::action("Squad Status")
+                .detail(if let Some(sq) = m.squad { format!("{}/16", squad_soldiers(&st.soldiers, sq).len()) } else { String::from("-") })
+                .description(sq_info),
+        ]
     }
 
     fn build_high_risk_rows(&self) -> Vec<Row> {
@@ -5685,22 +6197,47 @@ impl SyndicateMenu {
         } else {
             format!("{odds}% | 12 crew")
         };
+        let y_elite_q = heist::elite_training_quote(
+            heist::HighRiskOp::Yacht,
+            heist::count_specialty_elites(&st.soldiers, heist::HighRiskOp::Yacht),
+        );
+        let y_elite_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::YachtElite) {
+            format!("Training ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.yacht_elite_trained && y_elite_q.need_train == 0 {
+            String::from("12/12 Ready (+16%)")
+        } else if y_elite_q.need_train == 0 {
+            String::from("12/12 Ready")
+        } else {
+            format!("{} ({} to train)", fmt_money(y_elite_q.cost as u64), y_elite_q.need_train)
+        };
+        let y_bribe_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::YachtBribe) {
+            format!("In prog ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.yacht_patrol_bribed {
+            String::from("Done (+14%)")
+        } else {
+            format!("{} (2d, +14%)", fmt_money(heist::COST_YACHT_BRIBE as u64))
+        };
         vec![
             Row::action("Meet up with Managers")
                 .detail(if st.heist.yacht_accepted { "Accepted" } else { "Briefing" })
                 .description("Ride with your managers in the gang SUV to review and green-light The Yacht Job (always repeatable)."),
             Row::action("Prep 1a: Speedboat Approach")
                 .detail(sb_det)
-                .description("Stage fast speedboats for a low-profile night raid (+10% heist odds, cheaper option)."),
+                .description("Stage fast speedboats for a low-profile night raid (+10% heist odds, instant purchase)."),
             Row::action("Prep 1b: Sea Helicopter Approach")
                 .detail(sh_det)
-                .description("Rig a Sea Sparrow air insertion onto the yacht (+20% heist odds, higher cost)."),
+                .description("Rig a Sea Sparrow air insertion onto the yacht (+20% heist odds, instant purchase)."),
             Row::action("Prep 2: Train Elite Squad")
-                .detail(if st.heist.yacht_elite_trained { String::from("Done (+16%)") } else { format!("{} (+16%)", fmt_money(heist::COST_YACHT_ELITE as u64)) })
-                .description("Drills 6 veteran soldiers into an Elite Unit (requires 12+ crew, +16% odds)."),
+                .detail(y_elite_det)
+                .description(format!(
+                    "Trains 12 Yacht-specialty Elites ({}/12 ready, {} needed, ~{}). Surviving Elites mentor replacements faster & cheaper (+16% odds).",
+                    y_elite_q.existing,
+                    y_elite_q.need_train,
+                    fmt_game_span(y_elite_q.duration_min)
+                )),
             Row::action("Prep 3: Harbor Patrol Bribe")
-                .detail(if st.heist.yacht_patrol_bribed { String::from("Done (+14%)") } else { format!("{} (+14%)", fmt_money(heist::COST_YACHT_BRIBE as u64)) })
-                .description("Pays off Harbor Patrol and taps the yacht's transponder (+14% odds)."),
+                .detail(y_bribe_det)
+                .description("Takes ~2 in-game days to bribe Harbor Patrol and tap the yacht's transponder (+14% odds)."),
             Row::action(">> LAUNCH THE YACHT JOB <<")
                 .detail(launch_det)
                 .description(format!(
@@ -5733,19 +6270,51 @@ impl SyndicateMenu {
         } else {
             format!("{odds}% | 20 crew")
         };
+        let j_inside_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::JetInsideMan) {
+            format!("In prog ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.jet_inside_man {
+            String::from("Done (+15%)")
+        } else {
+            format!("{} (2d, +15%)", fmt_money(heist::COST_JET_INSIDE_MAN as u64))
+        };
+        let j_elite_q = heist::elite_training_quote(
+            heist::HighRiskOp::MilitaryJet,
+            heist::count_specialty_elites(&st.soldiers, heist::HighRiskOp::MilitaryJet),
+        );
+        let j_elite_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::JetElite) {
+            format!("Training ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.jet_elite_trained && j_elite_q.need_train == 0 {
+            String::from("12/12 Ready (+18%)")
+        } else if j_elite_q.need_train == 0 {
+            String::from("12/12 Ready")
+        } else {
+            format!("{} ({} to train)", fmt_money(j_elite_q.cost as u64), j_elite_q.need_train)
+        };
+        let j_jam_det = if let Some(ap) = st.heist.active_prep_for(heist::PrepKind::JetRadarJam) {
+            format!("In prog ({})", remaining_label(ap.complete_at_min, st.clock.minutes))
+        } else if st.heist.jet_radar_jammed {
+            String::from("Done (+17%)")
+        } else {
+            format!("{} (3d, +17%)", fmt_money(heist::COST_JET_RADAR_JAM as u64))
+        };
         vec![
             Row::action("Meet up with Managers")
                 .detail(if st.heist.jet_accepted { "Accepted" } else { "Briefing" })
                 .description("Ride with your managers in the gang SUV to review and green-light the Military Jet Heist."),
             Row::action("Prep 1: Airfield Inside Man")
-                .detail(if st.heist.jet_inside_man { String::from("Done (+15%)") } else { format!("{} (+15%)", fmt_money(heist::COST_JET_INSIDE_MAN as u64)) })
-                .description("Buys Mile Zero hangar keycards and patrol schedules (+15% heist odds)."),
+                .detail(j_inside_det)
+                .description("Takes ~2 in-game days to bribe a Mile Zero insider for hangar keycards & patrol schedules (+15% odds)."),
             Row::action("Prep 2: Train Elite Air-Raid Squad")
-                .detail(if st.heist.jet_elite_trained { String::from("Done (+18%)") } else { format!("{} (+18%)", fmt_money(heist::COST_JET_ELITE as u64)) })
-                .description("Promotes 8 veterans to Elite for the base assault (requires 20+ crew, +18% odds)."),
+                .detail(j_elite_det)
+                .description(format!(
+                    "Trains 12 Jet-specialty Elites ({}/12 ready, {} needed, ~{}). Surviving Elites mentor replacements faster & cheaper (+18% odds).",
+                    j_elite_q.existing,
+                    j_elite_q.need_train,
+                    fmt_game_span(j_elite_q.duration_min)
+                )),
             Row::action("Prep 3: Radar Jammer & Chopper")
-                .detail(if st.heist.jet_radar_jammed { String::from("Done (+17%)") } else { format!("{} (+17%)", fmt_money(heist::COST_JET_RADAR_JAM as u64)) })
-                .description("Blinds SAM batteries and stages an extraction chopper for the ground crew (+17% odds)."),
+                .detail(j_jam_det)
+                .description("Takes ~3 in-game days to assemble SAM jammers & stage an extraction chopper (+17% odds)."),
             Row::action(">> LAUNCH MILITARY JET HEIST <<")
                 .detail(launch_det)
                 .description(format!(
@@ -5791,6 +6360,7 @@ impl SyndicateMenu {
             PAGE_ROSTER => self.build_roster_rows(),
             PAGE_SOLDIER => self.build_soldier_rows(),
             PAGE_MANAGERS => self.build_manager_rows(),
+            PAGE_MANAGER_DETAIL => self.build_manager_detail_rows(),
             PAGE_OPS_LOG => self.build_ops_log_rows(),
             PAGE_DEBUG => self.build_debug_rows(),
             PAGE_FENCES => self.build_fence_rows(),
@@ -5949,6 +6519,11 @@ impl MenuHandler for SyndicateMenu {
                 ROW_SET_NOTIFY => {
                     let mut st = self.state.borrow_mut();
                     st.notify = st.notify.cycle();
+                    save_store(g, &st);
+                }
+                ROW_SET_HINTS => {
+                    let mut st = self.state.borrow_mut();
+                    st.hint_mode = st.hint_mode.cycle();
                     save_store(g, &st);
                 }
                 ROW_SET_SPEECH => {
@@ -6173,23 +6748,51 @@ impl MenuHandler for SyndicateMenu {
                 }
                 r => {
                     let idx = r - 2;
-                    let mut st = self.state.borrow_mut();
-                    if idx < st.managers.len() {
-                        let job_slots = max_managers_for_rep(st.rep);
-                        let order = next_manager_order(&st.managers, idx, job_slots, max_recruiters_for_rep(st.rep));
-                        let now_min = st.clock.minutes;
-                        let mgr = &mut st.managers[idx];
-                        mgr.order = order;
-                        // A new Recruiter starts the wait for the first recruit now.
-                        if order == ManagerOrder::Recruiting {
-                            mgr.ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
-                        }
-                        let note = format!("{} -> {}", mgr.codename, order.label());
-                        st.push_log(format!("[MGR] {}", note));
-                        save_store(g, &st);
+                    let mid = self.state.borrow().managers.get(idx).map(|m| m.id);
+                    if let Some(mid) = mid {
+                        self.state.borrow_mut().selected_manager = Some(mid);
+                        m.push(Page::new(PAGE_MANAGER_DETAIL, "Manager", self.build_manager_detail_rows()));
+                        return Ok(());
                     }
                 }
             },
+            PAGE_MANAGER_DETAIL => {
+                let mid = self.state.borrow().selected_manager;
+                if let Some(mid) = mid {
+                    let mut st = self.state.borrow_mut();
+                    if let Some(idx) = st.managers.iter().position(|m| m.id == mid) {
+                        match row {
+                            1 => {
+                                let job_slots = max_managers_for_rep(st.rep);
+                                let order = next_manager_order(&st.managers, idx, job_slots, max_recruiters_for_rep(st.rep));
+                                let now_min = st.clock.minutes;
+                                st.managers[idx].order = order;
+                                if order == ManagerOrder::Recruiting {
+                                    st.managers[idx].ready_at_min = now_min + RECRUIT_INTERVAL_MIN;
+                                }
+                                reconcile_manager_squads(&mut st.managers, now_min);
+                                let note = format!(
+                                    "{} -> {} [{}]",
+                                    st.managers[idx].codename,
+                                    st.managers[idx].order.label(),
+                                    squad_label(st.managers[idx].squad)
+                                );
+                                st.push_log(format!("[MGR] {}", note));
+                                save_store(g, &st);
+                            }
+                            2 => {
+                                let now_min = st.clock.minutes;
+                                let sq = cycle_manager_squad(&mut st.managers, idx);
+                                reconcile_manager_squads(&mut st.managers, now_min);
+                                let note = format!("{} squad -> {}", st.managers[idx].codename, squad_label(sq));
+                                st.push_log(format!("[MGR] {}", note));
+                                save_store(g, &st);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             PAGE_HIGH_RISK => {
                 let has_mt = self.state.borrow().meeting.is_some();
                 let r = if has_mt {
@@ -6499,6 +7102,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         look: Vec::new(),
                         missions_done: 1,
                         status: SoldierStatus::Available,
+                        elite_ops: 0,
                     });
                 }
                 save_store(g, &st);
@@ -6603,6 +7207,91 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         "crime-syndicate: test_v058 take_wheel_gently drv_cleared={drv_none} boss_took_wheel={took}"
                     );
                 }
+                Ok(())
+            }
+            (Some("test_v059"), _, _) => {
+                // v0.5.9 live headless verification:
+                // 1) Owned tracker/trunk strip on Race Car (Itali RSX)
+                // 2) Cutscene check + HintMode check
+                // 3) Multi-day heist prep + complete_all_preps_now promoting 12 Yacht Elites
+                // 4) 7-manager auto-assignment + concurrent multi-op squad dispatch
+                let cut = g.cutscene_active();
+                let cam_states = engine::cutscene_camera_states();
+                let cut_list = g.cutscenes();
+                viper::log!(
+                    "crime-syndicate: test_v059_cutscene active={cut} cam_states={cam_states:?} cutscenes={cut_list:?}"
+                );
+                let mut st = state.borrow_mut();
+                st.heist.force_unlocked = true;
+                st.heist.yacht_accepted = true;
+                st.safe = st.safe.max(2_000_000);
+                st.rep = st.rep.max(REP_MAX_TIER);
+                while st.soldiers.len() < 32 {
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    let seed = mix64(g.now_ms() ^ ((id as u64) << 11));
+                    let p = roll_recruiter_find(seed, st.rep, gang_model_hash(seed));
+                    st.soldiers.push(Soldier {
+                        id,
+                        codename: p.codename,
+                        elite: true,
+                        combat: 9,
+                        stealth: 8,
+                        driving: 8,
+                        cut_pct: 12,
+                        model_hash: p.model_hash,
+                        look: Vec::new(),
+                        missions_done: 2,
+                        status: SoldierStatus::Available,
+                        elite_ops: 0,
+                    });
+                }
+                st.managers.clear();
+                for i in 0..7u32 {
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    st.managers.push(OperationsManager {
+                        id,
+                        codename: format!("Mgr-{}", i + 1),
+                        cut_pct: 12,
+                        order: ManagerOrder::AutoGangRaids,
+                        ready_at_min: 0,
+                        ops_managed: 0,
+                        squad: None,
+                    });
+                }
+                let now_min = st.clock.minutes;
+                reconcile_manager_squads(&mut st.managers, now_min);
+                let sq_ok = (0..6).all(|i| st.managers[i].squad == Some(i as u8))
+                    && st.managers[6].squad.is_none()
+                    && st.managers[6].order == ManagerOrder::Recruiting;
+                let dispatches = plan_squad_dispatches(
+                    &st.managers[0],
+                    &st.soldiers,
+                    now_min,
+                    st.lethality,
+                    st.fences.get(LootKind::Drugs),
+                    job_mods(&st, false).odds_bonus,
+                );
+                let total_dispatched: usize = dispatches.iter().map(|(_, ids)| ids.len()).sum();
+                let hint_mode = st.hint_mode;
+                let car_h = st.deliveries.iter().rev().find(|d| d.item == 10).and_then(|d| d.vehicle);
+                drop(st);
+                let mut car_info = String::from("none");
+                if let Some(v) = car_h.and_then(|h| g.vehicle_from_handle(h)) {
+                    empire::apply_owned_tracker_strip_quiet(g, &v);
+                    car_info = format!("access={:?}", empire::vehicle_access(g, &v));
+                }
+                let _ = heist::train_elite_squad(g, state, heist::HighRiskOp::Yacht);
+                let preps_before = state.borrow().heist.active_preps.len();
+                let preps_done = heist::complete_all_preps_now(&mut state.borrow_mut());
+                heist::tick_high_risk_ops(g, state, g.now_ms());
+                let yacht_elites = heist::count_specialty_elites(&state.borrow().soldiers, heist::HighRiskOp::Yacht);
+                viper::log!(
+                    "crime-syndicate: test_v059 cutscene={cut} hint_mode={:?} car=({car_info}) mgr7_ok={sq_ok} alpha_ops={} alpha_sent={total_dispatched} preps_started={preps_before} preps_completed={preps_done} yacht_elites={yacht_elites}",
+                    hint_mode,
+                    dispatches.len()
+                );
                 Ok(())
             }
             (Some("prep_seasparrow_foot"), which, _) => {
@@ -7336,12 +8025,15 @@ fn sync_criminal_profile_by(g: &Game<'_>, st: &ModState, delta: i32) {
                 let last = ALIGN_NOTE_MS.load(core::sync::atomic::Ordering::Relaxed);
                 if last == 0 || now.saturating_sub(last) >= 60_000 {
                     ALIGN_NOTE_MS.store(now, core::sync::atomic::Ordering::Relaxed);
-                    let _ = g.notify(&format!(
-                        "Syndicate alignment {:+} (now {}): {}.",
-                        delta,
-                        st.alignment,
-                        next_profile_note(st.alignment, delta)
-                    ));
+                    let _ = cs_notify(
+                        g,
+                        &format!(
+                            "Syndicate alignment {:+} (now {}): {}.",
+                            delta,
+                            st.alignment,
+                            next_profile_note(st.alignment, delta)
+                        ),
+                    );
                 }
             }
         }
@@ -7349,7 +8041,7 @@ fn sync_criminal_profile_by(g: &Game<'_>, st: &ModState, delta: i32) {
             Ok(()) => {
                 let back = g.criminal_status();
                 viper::log!("crime-syndicate: criminal status {cur:?} -> {want:?} (alignment {}), reads back {back:?}", st.alignment);
-                let _ = g.notify(&format!("Your criminal profile is now {} (Syndicate alignment {}).", want.label(), st.alignment));
+                let _ = cs_notify(g, &format!("Your criminal profile is now {} (Syndicate alignment {}).", want.label(), st.alignment));
             }
             Err(e) => viper::log!("crime-syndicate: criminal status not writable here: {e:?}"),
         },
@@ -7408,6 +8100,12 @@ fn register(m: &mut Mod) {
         }
         if let Some(h) = m.setting_bool("hang_out") {
             st.hang_out = h;
+        }
+        if let Some(raw) = m.setting("hint_notifications") {
+            if let Some(hm) = HintMode::from_str_opt(raw) {
+                st.config_hint_mode = Some(hm);
+                st.hint_mode = hm;
+            }
         }
     }
     let quick_test = m.setting_bool("quick_test_input").unwrap_or(false);
@@ -7528,7 +8226,10 @@ fn register(m: &mut Mod) {
                 g.after(MENU_HINT_DELAY_MS, move |g| {
                     let chord = hint_st.borrow().pad_menu_chord;
                     let msg = prompt_style(g).menu_open_hint(key.as_deref(), chord);
-                    g.notify(&msg)?;
+                    {
+                        let mut s = hint_st.borrow_mut();
+                        cs_hint_notify(g, &mut s, HINT_MENU, &msg);
+                    }
                     if key.is_some() || chord != prompts::PadMenuChord::Off {
                         let store = g.store();
                         let _ = store.set(STORE_MENU_HINT_SHOWN, 1i64);
@@ -7674,6 +8375,7 @@ mod tests {
             look: Vec::new(),
             missions_done: 0,
             status: SoldierStatus::Available,
+            elite_ops: 0,
         }
     }
 
@@ -7695,13 +8397,14 @@ mod tests {
         assert_eq!(total_manager_slots_for_rep(0), 0);
         assert_eq!(total_manager_slots_for_rep(250), 2);
         assert_eq!(total_manager_slots_for_rep(800), 4);
-        assert_eq!(total_manager_slots_for_rep(1200), 6);
-        assert_eq!(total_manager_slots_for_rep(3000), 8);
+        assert_eq!(total_manager_slots_for_rep(1200), 5);
+        assert_eq!(total_manager_slots_for_rep(3000), 7);
         assert_eq!(max_managers_for_rep(2000), 5);
         assert_eq!(max_managers_for_rep(REP_MAX_TIER), 6);
         assert_eq!(max_recruiters_for_rep(249), 0);
         assert_eq!(max_recruiters_for_rep(250), 1);
-        assert_eq!(max_recruiters_for_rep(1200), 2);
+        assert_eq!(max_recruiters_for_rep(1200), 1);
+        assert_eq!(max_recruiters_for_rep(3000), 1);
 
         assert_eq!(max_managers_for_rep(0), 0);
         assert_eq!(max_managers_for_rep(249), 0);
@@ -7943,6 +8646,7 @@ mod tests {
             order,
             ready_at_min: 0,
             ops_managed: 0,
+            squad: None,
         };
         // One job slot taken: the second manager can only be Idle or the Recruiter.
         let ms = vec![mk(1, ManagerOrder::AutoGangRaids), mk(2, ManagerOrder::Idle)];
@@ -8077,6 +8781,7 @@ mod tests {
             order: ManagerOrder::Idle,
             ready_at_min: 0,
             ops_managed: 0,
+            squad: None,
         };
         let soldiers = vec![
             sample_soldier(1, 6, 6, 6, 15),
@@ -8131,6 +8836,7 @@ mod tests {
             order: ManagerOrder::Recruiting,
             ready_at_min: 1234,
             ops_managed: 5,
+            squad: Some(2),
         }];
         let menc = encode_managers(&managers);
         let mdec = decode_managers(&menc);
@@ -8138,8 +8844,10 @@ mod tests {
         assert_eq!(mdec[0].order, ManagerOrder::Recruiting);
         assert_eq!(mdec[0].ops_managed, 5);
         assert_eq!(mdec[0].ready_at_min, 1234);
+        assert_eq!(mdec[0].squad, Some(2));
         // v0.1 manager rows (5 fields) still load.
         assert_eq!(decode_managers("7|Mgr X|12|2|3")[0].ready_at_min, 0);
+        assert_eq!(decode_managers("7|Mgr X|12|2|3")[0].squad, None);
     }
 
     #[test]
@@ -8290,11 +8998,116 @@ mod tests {
     }
 
     #[test]
-    fn two_recruiters_from_1200_rep() {
-        let mk = |id, order| OperationsManager { id, codename: String::from("M"), cut_pct: 10, order, ready_at_min: 0, ops_managed: 0 };
+    fn seven_managers_auto_assign_six_squads_and_recruiter_plus_concurrent_dispatch() {
+        let mk = |id, order| OperationsManager {
+            id,
+            codename: format!("M{id}"),
+            cut_pct: 10,
+            order,
+            ready_at_min: 0,
+            ops_managed: 0,
+            squad: None,
+        };
+        // Below max capacity: 1:1 unique squad assignment & cycling.
+        let mut pair = vec![mk(1, ManagerOrder::AutoGangRaids), mk(2, ManagerOrder::AutoConvoyHits)];
+        reconcile_manager_squads(&mut pair, 100);
+        assert_eq!(pair[0].squad, Some(0)); // Alpha
+        assert_eq!(pair[1].squad, Some(1)); // Bravo
+        // Cycling manager 0 skips Bravo (owned by manager 1) and lands on Charlie (2).
+        assert_eq!(cycle_manager_squad(&mut pair, 0), Some(2));
+        assert_eq!(pair[0].squad, Some(2));
+        assert_eq!(pair[1].squad, Some(1));
+
+        // At max capacity (7 managers = 6 squads + 1 Recruiter): auto-assigns Alpha..Foxtrot + Recruiter #7.
+        let mut seven: Vec<OperationsManager> = (1..=7)
+            .map(|id| mk(id, ManagerOrder::AutoGangRaids))
+            .collect();
+        reconcile_manager_squads(&mut seven, 500);
+        for i in 0..6 {
+            assert_eq!(seven[i].squad, Some(i as u8), "manager {i} must own squad {i}");
+            assert_ne!(seven[i].order, ManagerOrder::Recruiting);
+        }
+        assert_eq!(seven[6].squad, None);
+        assert_eq!(seven[6].order, ManagerOrder::Recruiting);
+        // Locked at max capacity.
+        assert_eq!(cycle_manager_squad(&mut seven, 0), Some(0));
+
+        // Build 32 soldiers: 16 strong elites in Alpha (ids 1..=16) + 16 rookies in Bravo (ids 17..=32).
+        let mut soldiers = Vec::new();
+        for id in 1..=16u32 {
+            soldiers.push(sample_soldier(id, 9, 9, 9, 12));
+        }
+        for id in 17..=32u32 {
+            soldiers.push(sample_soldier(id, 4, 4, 4, 10));
+        }
+
+        // Alpha manager runs Gang Raids with Armory +15%: strong soldiers dispatch many concurrent small/solo ops!
+        let alpha_ops = plan_squad_dispatches(
+            &seven[0],
+            &soldiers,
+            500,
+            LethalityDirective::Balanced,
+            FenceDirective::BlackMarketBroker,
+            15,
+        );
+        assert!(alpha_ops.len() >= 8, "16 elite soldiers should dispatch >= 8 concurrent ops, got {}", alpha_ops.len());
+        let alpha_ids: Vec<u32> = alpha_ops.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+        assert_eq!(alpha_ids.len(), 16, "all 16 Alpha soldiers should deploy");
+        assert!(alpha_ids.iter().all(|&id| id <= 16), "Alpha manager must NEVER touch Bravo soldiers");
+
+        // Bravo manager runs Armored Convoy Hits with rookies: smart team sizing groups into larger strike teams (e.g. 4x4)!
+        seven[1].order = ManagerOrder::AutoConvoyHits;
+        let bravo_ops = plan_squad_dispatches(
+            &seven[1],
+            &soldiers,
+            500,
+            LethalityDirective::Balanced,
+            FenceDirective::BlackMarketBroker,
+            0,
+        );
+        assert!(bravo_ops.len() >= 2 && bravo_ops.len() <= 6, "16 rookies on Convoy Hit should form multi-soldier teams, got {} ops", bravo_ops.len());
+        let bravo_ids: Vec<u32> = bravo_ops.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+        assert_eq!(bravo_ids.len(), 16, "all 16 Bravo soldiers should deploy");
+        assert!(bravo_ids.iter().all(|&id| id >= 17 && id <= 32), "Bravo manager must NEVER touch Alpha soldiers");
+    }
+
+    #[test]
+    fn hint_mode_throttling_and_parsing() {
+        assert_eq!(HintMode::from_str_opt("always"), Some(HintMode::Always));
+        assert_eq!(HintMode::from_str_opt("Occasional"), Some(HintMode::Occasional));
+        assert_eq!(HintMode::from_str_opt("NEVER"), Some(HintMode::Never));
+        assert_eq!(HintMode::default(), HintMode::Occasional);
+        assert_eq!(HintMode::Always.cycle(), HintMode::Occasional);
+        assert_eq!(HintMode::Occasional.cycle(), HintMode::Never);
+        assert_eq!(HintMode::Never.cycle(), HintMode::Always);
+
+        // Always: always shows.
+        assert!(should_show_hint(HintMode::Always, 99, 1_000, 1_001));
+        // Never: never shows.
+        assert!(!should_show_hint(HintMode::Never, 0, 0, 1_000));
+        // Occasional: first 2 times always show (new players), then 15-min cooldown.
+        assert!(should_show_hint(HintMode::Occasional, 0, 0, 10_000));
+        assert!(should_show_hint(HintMode::Occasional, 1, 10_000, 15_000));
+        assert!(!should_show_hint(HintMode::Occasional, 2, 15_000, 15_000 + 60_000));
+        assert!(should_show_hint(HintMode::Occasional, 2, 15_000, 15_000 + HINT_OCCASIONAL_COOLDOWN_MS));
+    }
+
+    #[test]
+    fn soldier_elite_specialty_roundtrips_backwards_compatibly() {
+        let mut s = sample_soldier(11, 9, 8, 8, 15);
+        s.elite_ops = heist::ELITE_OP_YACHT | heist::ELITE_OP_JET;
+        let enc = encode_soldiers(&[s.clone()]);
+        let dec = decode_soldiers(&enc);
+        assert_eq!(dec[0].elite_ops, heist::ELITE_OP_YACHT | heist::ELITE_OP_JET);
+        // v0.5.8 saves (12 fields, no elite_ops) load cleanly with elite_ops == 0.
+        let old = decode_soldiers("4|Cruz-11|1|8|7|7|15|724abb11bf7f968f|2|0|0|");
+        assert_eq!(old[0].elite_ops, 0);
+    }
+
+    #[test]
+    fn one_recruiter_slot_max_at_high_rep() {
+        let mk = |id, order| OperationsManager { id, codename: String::from("M"), cut_pct: 10, order, ready_at_min: 0, ops_managed: 0, squad: None };
         let ms = vec![mk(1, ManagerOrder::Recruiting), mk(2, ManagerOrder::AutoRansomOps)];
-        // AutoRansomOps -> next in the cycle is Recruiting: allowed with 2 recruiter slots, not 1.
-        assert_eq!(next_manager_order(&ms, 1, 4, 2), ManagerOrder::Recruiting);
-        assert_eq!(next_manager_order(&ms, 1, 4, 1), ManagerOrder::Idle);
+        assert_eq!(next_manager_order(&ms, 1, 6, max_recruiters_for_rep(3000)), ManagerOrder::Idle);
     }
 }

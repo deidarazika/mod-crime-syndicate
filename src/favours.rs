@@ -150,17 +150,22 @@ pub(crate) fn tick_fund(g: &Game<'_>, st: &mut ModState) {
     match empire::spend(g, st, bill) {
         Ok(()) => {
             st.push_log(format!("[FUND] Weekly {}", fmt_money(bill as u64)));
-            let _ = g.notify(&format!("Family fund: this week's {} paid.", fmt_money(bill as u64)));
+            crate::cs_notify_or_defer(g, st, format!("Family fund: this week's {} paid.", fmt_money(bill as u64)));
         }
         Err(_) => {
             st.fund_on = false;
             add_morale(st, -10);
             st.push_log(format!("[FUND] Couldn't pay {}: fund stopped", fmt_money(bill as u64)));
-            let _ = g.notify(&format!(
-                "Couldn't pay the family fund this week ({}): it stopped. Crew morale {} (-10).",
-                fmt_money(bill as u64),
-                st.morale
-            ));
+            let morale_now = st.morale;
+            crate::cs_notify_or_defer(
+                g,
+                st,
+                format!(
+                    "Couldn't pay the family fund this week ({}): it stopped. Crew morale {} (-10).",
+                    fmt_money(bill as u64),
+                    morale_now
+                ),
+            );
         }
     }
 }
@@ -634,7 +639,7 @@ pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let styled_line = parts.join("   ");
     if styled_line != st.last_styled_prompt {
         if !styled_line.is_empty() {
-            let _ = g.help_text(&styled_line, 12_000);
+            crate::cs_help_text(g, &styled_line, 12_000);
         }
         st.last_styled_prompt = styled_line;
     }
@@ -730,7 +735,8 @@ pub(crate) fn tick_open(g: &Game<'_>, st: &mut ModState, now: u64) {
     let delta = f.kind.morale().1 / 2;
     add_morale(st, delta);
     st.push_log(format!("[REQUEST] No answer to {} ({}): morale {} ({delta:+})", f.asker, f.kind.summary(), st.morale));
-    let _ = g.notify(&format!("You never answered {} ({}). Crew morale {} ({delta:+}).", f.asker, f.kind.summary(), st.morale));
+    let morale_now = st.morale;
+    crate::cs_notify_or_defer(g, st, format!("You never answered {} ({}). Crew morale {} ({delta:+}).", f.asker, f.kind.summary(), morale_now));
 }
 
 pub(crate) use crate::boss::BossMoment;
@@ -828,6 +834,7 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
                 look: Vec::new(),
                 missions_done: 0,
                 status: SoldierStatus::Available,
+                elite_ops: 0,
             });
             st.push_log(format!("[RECRUIT {}] +Soldier {} (their cousin, {} via {})", f.asker, p.codename, fmt_money(f.cost as u64), paid_via));
             format!(
@@ -962,6 +969,7 @@ mod tests {
                 look: Vec::new(),
                 missions_done: 0,
                 status: SoldierStatus::Available,
+                elite_ops: 0,
             });
         }
         for s in 0..100 {

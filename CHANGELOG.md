@@ -1,5 +1,49 @@
 # Changelog
 
+## v0.5.9
+
+Ideas & playtesting: deidara zika.
+
+- **All Gang/Syndicate Vehicles Count as Player-Owned (Tracker-Stripped + Usable Trunk)**:
+  - Every spawned/garage syndicate vehicle (including the Race Car, Luxury SUV, Sea Sparrow, and
+    P-996 LAZER) now receives full personal-vehicle ownership flags (`SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER`,
+    `SET_VEHICLE_IS_CONSIDERED_BY_PLAYER`, `SET_VEHICLE_CAN_SAVE_IN_GARAGE`, `SET_VEHICLE_IS_STOLEN(false)`,
+    `SET_VEHICLE_INFLUENCES_WANTED_LEVEL(false)`, alarm & immobilizer cleared) and keeps those flags
+    enforced continuously while driving or standing beside the parked trunk so police trackers never
+    broadcast your position and trunks stay usable.
+- **Zero Crime Syndicate Notifications During Cutscenes**:
+  - Added `g.cutscene_active()` gating across Crime Syndicate notifications, help texts, subtitles,
+    and speech bubbles. Important completions (heist preps, payouts, fund updates) are deferred cleanly
+    and delivered once the cutscene finishes.
+- **Configurable Hint Notifications (`Always` / `Occasional` / `Never`)**:
+  - Added a persisted **Hint Notifications** setting (default **Occasional**: shows control hints twice
+    for new players, then at most once every 15 minutes — no more ride-hint spam on every drive!).
+  - Configurable in the Classic Mod Menu (`Settings -> Hint notifications`), 3D Phone UI (`SYNDICATE OS -> Comms`),
+    and the Launcher HTML UI (`mods/viper_crime_syndicate.toml` -> `mod.hint_notifications`).
+- **Fixed Multi-Chunk Speech Bubble vs Subtitle Sync + Zero Lost Words**:
+  - Rebuilt speech chunking (`BUBBLE_MAX_CHARS = 58`) so `viper::speech` never truncates long bubbles
+    with `"…"` and no punctuation or words are ever dropped.
+  - Both `SayOpts::secs(...)` and `g.subtitle(...)` now receive the exact same per-chunk reading duration
+    with `Mode::Bubble` when subtitles are active, holding the queue for `dur + 550 ms` so bubbles and
+    subtitles advance in strict 1:1 lockstep.
+- **Realistic Multi-Day Heist Prep + Persistent Specialty-Trained Elite Soldiers**:
+  - Training and intel/bribe prep steps now take realistic multi-day durations (2–4 in-game days, with
+    live countdowns in both the menu and SYNDICATE OS; Speedboat/Sea Heli purchase stays instant, and
+    `Debug -> Finish Running Jobs Now` finishes active preps for testing).
+  - High-Risk Op training now tracks the exact 12 specialty-trained **Elite Soldiers** (`YACHT` / `JET`
+    badges in SYNDICATE OS). Surviving Elites never need retraining for the same heist type (though a
+    new heist type requires its own training), carry real KIA risk on high-risk ops, and mentor replacement
+    recruits **35% faster & 30% cheaper** — with training cost scaling proportionally to the exact number
+    of soldiers needing training!
+- **Squad-Assigned Managers (`6` Squads of 16 + `7th` Recruitment Manager = 7 Max)**:
+  - Operations Managers now cap at **7** (`s+1`: 6 squad managers for *Alpha–Foxtrot* + 1 Recruitment manager).
+  - Below max capacity, assign each manager 1:1 to a specific squad via **Managers -> [Manager] -> Assigned Squad**
+    or the **Squad** button in SYNDICATE OS; at 7 managers, *Alpha–Foxtrot* auto-assign to managers 1–6 and
+    manager 7 auto-assigns to Recruitment.
+  - Each squad manager commands their full 16-soldier squad and dispatches **multiple simultaneous operations**
+    (e.g. 4 ops x 4 soldiers on tough convoys, or up to 16 solo ops for elite veterans), smartly sizing
+    each strike team to minimize losses and maximize gains!
+
 ## v0.5.8
 
 Ideas & playtesting: deidara zika.

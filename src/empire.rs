@@ -1076,10 +1076,16 @@ const CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED: u64 = 0xE0EF_4FFB_6A7C_23C7; // (veh
 const CMD_SET_VEHICLE_UNDRIVEABLE: u64 = 0x8EC5_D56B_9177_B454; // (veh, bool)
 const CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL: u64 = 0x02AF_E25D_3E7B_D0BF; // (veh, bool)
 const CMD_IS_VEHICLE_DRIVEABLE: u64 = 0xF09D_8C86_4792_D64E; // (veh, bool, bool) -> bool
+// v0.5.9: full personal-vehicle ownership + anti-theft tracker/alarm/immobilizer strip (verified 1.0.2.1):
+const CMD_SET_VEHICLE_IS_CONSIDERED_BY_PLAYER: u64 = 0x93A7_DA1A_AB7F_F2C7; // (veh, bool)
+const CMD_SET_VEHICLE_CAN_SAVE_IN_GARAGE: u64 = 0x644F_AD83_099B_CA80; // (veh, bool)
+const CMD_SET_VEHICLE_NOT_STEALABLE_AMBIENTLY: u64 = 0xA654_094D_F636_8F51; // (veh, bool)
+const CMD_SET_VEHICLE_ALARM: u64 = 0xAF1B_44AD_E11A_2AB3; // (veh, bool)
+const CMD_STOP_BRINGING_VEHICLE_TO_HALT: u64 = 0x0225_E7D1_83F9_CCF4; // (veh)
 const VEHICLE_UNLOCKED: i32 = 1;
 
 /// The vehicle's lock state, stolen flag and whether it is drivable (for the log).
-fn vehicle_access(g: &Game<'_>, v: &Vehicle<'_>) -> Option<(i32, bool, bool)> {
+pub(crate) fn vehicle_access(g: &Game<'_>, v: &Vehicle<'_>) -> Option<(i32, bool, bool)> {
     let h = v.handle().ok()?;
     let mut a = viper::commands::Args::new();
     a.handle(h);
@@ -1093,8 +1099,37 @@ fn vehicle_access(g: &Game<'_>, v: &Vehicle<'_>) -> Option<(i32, bool, bool)> {
     Some((lock, stolen, drivable))
 }
 
-/// Makes a gang vehicle the boss's to take: doors unlocked for the player, not stolen, owned by
-/// the player, no hotwiring, drivable, and taking it raises no wanted level.
+/// v0.5.9: strips anti-theft police trackers, alarm, immobilizer, hotwire, and stolen flags, and
+/// marks `v` as a player-owned personal vehicle (enabling its trunk and garage ownership) without
+/// changing door-lock state or spamming logs.
+pub(crate) fn apply_owned_tracker_strip_quiet(g: &Game<'_>, v: &Vehicle<'_>) {
+    let Ok(h) = v.handle() else { return };
+    let call_bool = |hash: u64, val: bool| {
+        let mut a = viper::commands::Args::new();
+        a.handle(h).bool(val);
+        // SAFETY: each verified GTA VI 1.0.2.1 command takes (Vehicle, BOOL) -> void.
+        let _ = unsafe { g.call_by_hash(hash, &a, 0) };
+    };
+    call_bool(CMD_SET_VEHICLE_IS_STOLEN, false);
+    call_bool(CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, true);
+    call_bool(CMD_SET_VEHICLE_IS_CONSIDERED_BY_PLAYER, true);
+    call_bool(CMD_SET_VEHICLE_CAN_SAVE_IN_GARAGE, true);
+    call_bool(CMD_SET_VEHICLE_NOT_STEALABLE_AMBIENTLY, true);
+    call_bool(CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL, false);
+    call_bool(CMD_SET_VEHICLE_ALARM, false);
+    call_bool(CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED, false);
+    call_bool(CMD_SET_VEHICLE_UNDRIVEABLE, false);
+    {
+        let mut a = viper::commands::Args::new();
+        a.handle(h);
+        // SAFETY: VEHICLE::STOP_BRINGING_VEHICLE_TO_HALT(Vehicle) -> void.
+        let _ = unsafe { g.call_by_hash(CMD_STOP_BRINGING_VEHICLE_TO_HALT, &a, 0) };
+    }
+}
+
+/// Makes a gang vehicle the boss's personal owned vehicle: doors & trunk unlocked for the player,
+/// anti-theft GPS police tracker / alarm / immobilizer stripped, not stolen, player-owned &
+/// player-considered (usable trunk + garage-saveable), no hotwiring, and raises no wanted level.
 pub(crate) fn secure_vehicle(g: &Game<'_>, v: &Vehicle<'_>, why: &str) {
     let Ok(h) = v.handle() else { return };
     let before = vehicle_access(g, v);
@@ -1114,21 +1149,7 @@ pub(crate) fn secure_vehicle(g: &Game<'_>, v: &Vehicle<'_>, why: &str) {
     call(CMD_SET_DONT_ALLOW_PLAYER_ENTER_IF_LOCKED, &|a| {
         a.bool(false);
     });
-    call(CMD_SET_VEHICLE_IS_STOLEN, &|a| {
-        a.bool(false);
-    });
-    call(CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, &|a| {
-        a.bool(true);
-    });
-    call(CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED, &|a| {
-        a.bool(false);
-    });
-    call(CMD_SET_VEHICLE_UNDRIVEABLE, &|a| {
-        a.bool(false);
-    });
-    call(CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL, &|a| {
-        a.bool(false);
-    });
+    apply_owned_tracker_strip_quiet(g, v);
     let after = vehicle_access(g, v);
     viper::log!("crime-syndicate: secured gang vehicle ({why}): lock/stolen/drivable {before:?} -> {after:?}");
 }
@@ -1756,7 +1777,7 @@ fn heli_bail_step(
     drv: &Ped<'_>,
     vp: Vec3,
     now: u64,
-    notes: &mut Vec<String>,
+    _notes: &mut Vec<String>,
 ) {
     let ground = engine::terrain_height(vp.x, vp.y).unwrap_or(vp.z - 50.0).max(0.0);
     let up = vp.z - ground;
@@ -1789,8 +1810,10 @@ fn heli_bail_step(
                 *talk = core::mem::take(&mut st.talk);
                 // (In the air the exit button jumps only when held.)
                 let style = crate::prompt_style(g);
-                notes.push(style.bail_jump_note());
-                let _ = g.help_text(&style.bail_jump_hint(), 8_000);
+                let bail_note = style.bail_jump_note();
+                let bail_hint = style.bail_jump_hint();
+                crate::cs_hint_notify(g, st, crate::HINT_BAIL, &bail_note);
+                crate::cs_hint_help(g, st, crate::HINT_BAIL, &bail_hint, 8_000);
             } else if now.saturating_sub(d.last_order_ms) >= 8_000 {
                 natives::heli_fly(g, drv, v, Vec3::new(vp.x, vp.y, ground + HELI_BAIL_UP_M), 15.0);
                 d.last_order_ms = now;
@@ -1800,7 +1823,8 @@ fn heli_bail_step(
         Bail::Jump => {
             if now.saturating_sub(d.bail_ms) >= 20_000 {
                 d.bail_ms = now;
-                let _ = g.help_text(&crate::prompt_style(g).bail_jump_hint(), 6_000);
+                let bail_hint = crate::prompt_style(g).bail_jump_hint();
+                crate::cs_hint_help(g, st, crate::HINT_BAIL, &bail_hint, 6_000);
             }
         }
         Bail::None | Bail::Follow | Bail::Regroup => {}
@@ -2470,8 +2494,10 @@ fn is_owned_syndicate_vehicle(g: &Game<'_>, st: &ModState, veh_addr: usize) -> b
         || matches_handle(st.meeting.as_ref().and_then(|m| m.vehicle))
 }
 
-/// v0.5.0: 10 Hz guard called from the fast loop — re-secures any owned syndicate vehicle on
-/// boarding and clears GTA VI's bogus 1–2 star aircraft/vehicle theft wanted spike within 10 s.
+/// v0.5.0 / v0.5.9: 10 Hz guard called from the fast loop — re-secures any owned syndicate vehicle
+/// on boarding, keeps anti-theft police trackers stripped & player-owned/trunk flags active while
+/// driving (especially during wanted chases on racecars/supercars!), and clears GTA VI's bogus
+/// 1–2 star aircraft/vehicle theft wanted spike within 10 s.
 pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
     let Ok(me) = g.player() else { return };
     let wanted = me.wanted_level().unwrap_or(0);
@@ -2483,6 +2509,31 @@ pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
     if just_boarded {
         if let Some(ref v) = owned_veh {
             secure_vehicle(g, v, "owned-board");
+        }
+    } else if let Some(ref v) = owned_veh {
+        // v0.5.9: keep tracker/alarm/immobilizer stripped & personal-owned flags active continuously
+        // (~1 Hz) so police trackers never report the player's location when wanted!
+        if now.saturating_sub(st.last_tracker_strip_ms) >= 1_000 {
+            st.last_tracker_strip_ms = now;
+            apply_owned_tracker_strip_quiet(g, v);
+        }
+    } else if now.saturating_sub(st.last_tracker_strip_ms) >= 2_000 {
+        // v0.5.9: while on foot near a parked syndicate vehicle (e.g. walking up to the trunk!),
+        // ensure personal-owned + considered-by-player flags remain set so the trunk stays usable!
+        st.last_tracker_strip_ms = now;
+        if let Ok(mp) = me.position() {
+            for d in &st.deliveries {
+                if let Some(vh) = d.vehicle {
+                    if st.locked_ride == Some(vh) {
+                        continue;
+                    }
+                    if let Some(v) = g.vehicle_from_handle(vh) {
+                        if v.position().is_ok_and(|vp| vp.distance(mp) <= 12.0) {
+                            apply_owned_tracker_strip_quiet(g, &v);
+                        }
+                    }
+                }
+            }
         }
     }
     if clear_wanted {
@@ -2678,7 +2729,7 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                         m.stage = crate::heist::MeetingStage::WaitingForBoss;
                         m.stage_ms = now;
                         crate::talk::say_pulled_up(g, &mut talk, speech_on, m.driver, m.started_ms);
-                        let _ = g.notify("Your managers pulled up in the Luxury SUV. Climb in the back for the briefing.");
+                        let _ = crate::cs_notify(g, "Your managers pulled up in the Luxury SUV. Climb in the back for the briefing.");
                         viper::log!(
                             "crime-syndicate: manager SUV stopped immediately at <= {:.0} m (10 Hz) -> WaitingForBoss",
                             PICKUP_STOP_M
@@ -3222,7 +3273,16 @@ pub(crate) fn action_ride(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result
     st.push_log(String::from("[GARAGE] Ride to the waypoint"));
     drop(st);
     let km = me_pos.distance(Vec3::new(wx, wy, me_pos.z)) / 1000.0;
-    g.notify(&format!("Riding to your waypoint ({km:.1} km). Garage > Skip the Trip takes you straight there."))
+    {
+        let mut st_m = state.borrow_mut();
+        crate::cs_hint_notify(
+            g,
+            &mut st_m,
+            crate::HINT_RIDE,
+            &format!("Riding to your waypoint ({km:.1} km). Garage > Skip the Trip takes you straight there."),
+        );
+    }
+    Ok(())
 }
 
 /// Garage > Skip the Trip: the gang vehicle the boss sits in goes straight to the waypoint.
@@ -3524,7 +3584,7 @@ fn boss_walks_in(g: &Game<'_>, vh: ScriptHandle, tries: u32) {
         let walking = me.task_of(TaskKind::ENTER_VEHICLE).map(|t| t.status(g).is_active()).unwrap_or(false);
         if !seated && !walking {
             viper::log!("crime-syndicate: the game's entry for the boss did not start: asking for the enter button");
-            let _ = g.help_text(&crate::prompt_style(g).get_in_hint(), 5_000);
+            crate::cs_help_text(g, &crate::prompt_style(g).get_in_hint(), 5_000);
         }
         Ok(())
     });
@@ -4045,7 +4105,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 d.stage_ms = now;
                 d.land_watch.reset();
                 crate::talk::driver_arrived(g, &mut talk, on, d.driver, item.class, d.started_ms);
-                notes.push(crate::prompt_style(g).ride_arrived_note(&item.label.to_ascii_lowercase(), item.class));
+                let arr_note = crate::prompt_style(g).ride_arrived_note(&item.label.to_ascii_lowercase(), item.class);
+                crate::cs_hint_notify(g, st, crate::HINT_RIDE, &arr_note);
                 true
             }
             DeliveryStage::Waiting => {
@@ -4131,7 +4192,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
                 if !d.hinted && boss_car.is_none() && dist <= BOARD_HELI_M + 6.0 {
                     d.hinted = true;
-                    let _ = g.help_text(&board_hint(g, item.class), 6000);
+                    let bh = board_hint(g, item.class);
+                    crate::cs_hint_help(g, st, crate::HINT_RIDE, &bh, 6000);
                 }
                 if boss_car.is_some() || dist > WAIT_AREA_M {
                     if d.gone_since_ms == 0 {
@@ -4404,7 +4466,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     // v0.3.12: the driver stays at the wheel awaiting orders (they used to get out
                     // at once): set a new waypoint and they take you on, or get out and they wait
                     // here, and leave if there's trouble here for too long.
-                    notes.push(String::from("At your waypoint. Set a new one to go on."));
+                    crate::cs_hint_notify(g, st, crate::HINT_RIDE, "At your waypoint. Set a new one to go on.");
                     wait_for_orders(g, d, &v, item.class, Some((tx, ty)), now);
                     let _ = natives::clear_tasks_in_seat(g, &drv);
                     let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
@@ -4800,14 +4862,15 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     }
     let near_boat = near_boat.filter(|h| Some(*h) != near_ride);
     if near_boat.is_some() && st.boat_near.is_none() {
-        let _ = g.help_text(&crate::prompt_style(g).boat_board_hint(), 5000);
+        let bh = crate::prompt_style(g).boat_board_hint();
+        crate::cs_hint_help(g, st, crate::HINT_BOAT, &bh, 5000);
     }
     st.boat_near = near_boat;
     st.ride_near = near_ride;
     st.deliveries = deliveries;
     st.talk = talk;
     for n in notes {
-        let _ = g.notify(&n);
+        let _ = crate::cs_notify(g, &n);
     }
 }
 
@@ -5065,7 +5128,9 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             } else {
                 format!("Press {btn} to board passenger seat ({ride_label}) — hold to take the wheel")
             };
-            let _ = g.help_text(&msg, 4500);
+            let slot = if is_meeting_suv { crate::HINT_MEETING } else { crate::HINT_RIDE };
+            let mut st = state.borrow_mut();
+            crate::cs_hint_help(g, &mut st, slot, &msg, 4500);
         }
 
         // Read physical Triangle/Y (`BTN_Y`) & `F` (`0x46`) across ALL input paths:
@@ -5540,11 +5605,17 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
             _ => String::from("Set a waypoint to go."),
         }
     };
-    let _ = g.notify(&match partner_boarding {
+    let msg_full = match partner_boarding {
         Some(name) => format!("{msg} {name}'s getting in."),
         None => msg,
-    });
+    };
     let mut st = state.borrow_mut();
+    crate::cs_hint_notify(
+        g,
+        &mut st,
+        if is_meeting { crate::HINT_MEETING } else { crate::HINT_RIDE },
+        &msg_full,
+    );
     crate::favours::boss_line(g, &mut st, crate::favours::BossMoment::BoardRide);
 }
 

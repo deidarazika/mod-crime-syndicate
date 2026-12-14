@@ -415,7 +415,7 @@
 const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let state = {
-  version: "0.5.8",
+  version: "0.5.9",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -439,6 +439,7 @@ let state = {
   hangOut: false,
   lethality: "Balanced",
   notify: "Digest",
+  hintMode: "Occasional",
   speech: true,
   heliCam: true,
   phoneUiDefault: true,
@@ -690,12 +691,15 @@ function renderCrew() {
       out += s.managers.map((m, i) => `
         <div class="unit">
           <div class="unit-head">
-            <div class="unit-name">${esc(m.name)}</div>
+            <div class="unit-name">${esc(m.name)} <span class="pill avail">${esc(m.squad || "Unassigned")}</span></div>
             <span class="pill op">${esc(m.order)}</span>
           </div>
           <div class="row">
             <span class="btn-sub">Cut ${m.cut}% &bull; ${m.ops} done &bull; ${esc(m.note)}</span>
-            <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Order</button>
+            <div class="actions-row">
+              <button class="btn sm cyan" data-act="cycle_mgr_squad" data-idx="${i}">${m.locked ? esc(m.squad) : "Squad"}</button>
+              <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Order</button>
+            </div>
           </div>
         </div>
       `).join("");
@@ -739,7 +743,7 @@ function renderCrew() {
           return `
             <div class="unit">
               <div class="unit-head">
-                <div class="unit-name">${esc(u.name)}${u.elite ? ' <span class="pill elite">ELITE</span>' : ""}</div>
+                <div class="unit-name">${esc(u.name)}${u.elite ? ' <span class="pill elite">ELITE</span>' : ""}${(u.spec & 1) ? ' <span class="pill backup">YACHT</span>' : ""}${(u.spec & 2) ? ' <span class="pill op">JET</span>' : ""}</div>
                 <span class="pill ${pCls}">${esc(u.status)}</span>
               </div>
               ${statBars(u.cmb, u.stl, u.drv)}
@@ -892,12 +896,12 @@ function renderHeists() {
           </button>
         </div>
         <button class="btn sm rowbtn ${h.yachtElite ? "green" : ""}" data-act="yacht_elite">
-          <span>2. Train Elite Squad (6 vets)</span>
-          <span class="btn-val ${h.yachtElite ? "green" : "gold"}">${h.yachtElite ? "DONE (+16%)" : "$150K (+16%)"}</span>
+          <span>2. Train Elite Squad (12 Yacht)</span>
+          <span class="btn-val ${h.yachtElite ? "green" : "gold"}">${esc(h.yachtEliteTxt || (h.yachtElite ? "DONE (+16%)" : "$150K (+16%)"))}</span>
         </button>
         <button class="btn sm rowbtn ${h.yachtBribe ? "green" : ""}" data-act="yacht_bribe">
           <span>3. Harbor Patrol Bribe &amp; Intel</span>
-          <span class="btn-val ${h.yachtBribe ? "green" : "gold"}">${h.yachtBribe ? "DONE (+14%)" : "$120K (+14%)"}</span>
+          <span class="btn-val ${h.yachtBribe ? "green" : "gold"}">${esc(h.yachtBribeTxt || (h.yachtBribe ? "DONE (+14%)" : "$120K (+14%)"))}</span>
         </button>
         <button class="btn primary center" data-act="yacht_launch" style="padding:11px">
           LAUNCH YACHT JOB (${h.yachtOdds}% &bull; 12 CREW &bull; ~8H)
@@ -938,15 +942,15 @@ function renderHeists() {
         </button>
         <button class="btn sm rowbtn ${h.jetInside ? "green" : ""}" data-act="jet_inside">
           <span>1. Airfield Inside Man &amp; Keycards</span>
-          <span class="btn-val ${h.jetInside ? "green" : "gold"}">${h.jetInside ? "DONE (+15%)" : "$250K (+15%)"}</span>
+          <span class="btn-val ${h.jetInside ? "green" : "gold"}">${esc(h.jetInsideTxt || (h.jetInside ? "DONE (+15%)" : "$250K (+15%)"))}</span>
         </button>
         <button class="btn sm rowbtn ${h.jetElite ? "green" : ""}" data-act="jet_elite">
-          <span>2. Train Elite Air-Raid Squad (8 vets)</span>
-          <span class="btn-val ${h.jetElite ? "green" : "gold"}">${h.jetElite ? "DONE (+18%)" : "$300K (+18%)"}</span>
+          <span>2. Train Elite Squad (12 Jet)</span>
+          <span class="btn-val ${h.jetElite ? "green" : "gold"}">${esc(h.jetEliteTxt || (h.jetElite ? "DONE (+18%)" : "$300K (+18%)"))}</span>
         </button>
         <button class="btn sm rowbtn ${h.jetJammer ? "green" : ""}" data-act="jet_jammer">
           <span>3. Radar Jammer &amp; Chopper</span>
-          <span class="btn-val ${h.jetJammer ? "green" : "gold"}">${h.jetJammer ? "DONE (+17%)" : "$350K (+17%)"}</span>
+          <span class="btn-val ${h.jetJammer ? "green" : "gold"}">${esc(h.jetJammerTxt || (h.jetJammer ? "DONE (+17%)" : "$350K (+17%)"))}</span>
         </button>
         <button class="btn primary center" data-act="jet_launch" style="padding:11px">
           LAUNCH JET HEIST (${h.jetOdds}% &bull; 20 CREW &bull; ~12H)
@@ -1025,6 +1029,7 @@ function renderComms() {
       <button class="btn sm rowbtn" data-act="toggle_stance"><span>Backup Stance</span><span class="btn-val">${s.hangOut ? "Hang Out" : "Reinforcements"}</span></button>
       <button class="btn sm rowbtn" data-act="cycle_lethality"><span>Lethality Directive</span><span class="btn-val crimson">${esc(s.lethality)}</span></button>
       <button class="btn sm rowbtn" data-act="cycle_notify"><span>Notifications</span><span class="btn-val gold">${esc(s.notify)}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_hint_mode"><span>Hint Notifications</span><span class="btn-val gold">${esc(s.hintMode || "Occasional")}</span></button>
       <button class="btn sm rowbtn" data-act="toggle_speech"><span>Crew Speech Bubbles</span><span class="btn-val ${s.speech ? "green" : ""}">${s.speech ? "On" : "Off"}</span></button>
       <button class="btn sm rowbtn" data-act="cycle_prompts"><span>Button Prompts</span><span class="btn-val gold">${esc(s.promptStyle)}</span></button>
       <button class="btn sm rowbtn" data-act="cycle_pad_chord"><span>Classic Menu Chord</span><span class="btn-val">${esc(s.padChord)}</span></button>
