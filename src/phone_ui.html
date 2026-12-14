@@ -445,7 +445,7 @@ const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let crewInboxOpen = false;
 let state = {
-  version: "0.6.4",
+  version: "0.6.5",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -971,13 +971,13 @@ function renderHeists() {
       <div class="sec-title">Owned Superyacht <span class="sec-sub">${esc(h.yachtModel || "Calder CB69")} &bull; ${esc(h.yachtAnchor || "1950,-850")}</span></div>
       <div class="card cyan">
         <div class="row">
-          <span class="pill avail">${h.yachtTransit ? "CONVOY IN TRANSIT" : "CB69 ANCHORED"}</span>
+          <span class="pill avail">${h.yachtSailing ? "SAILING (CAPT. BRIGGS)" : h.yachtTransit ? "CONVOY IN TRANSIT" : "CB69 ANCHORED"}</span>
           <span class="pill backup">Deck: ${h.deckCrew || 0} crew &bull; ${h.deckDancers || 0} dancers</span>
         </div>
         <div class="grid2">
           <button class="btn sm cyan" data-act="yacht_travel"><span>Travel to Yacht</span><span class="btn-sub">Warp onto CB69</span></button>
           <button class="btn sm" data-act="yacht_ride"><span>Ride to Yacht</span><span class="btn-sub">Boat / Sea Heli</span></button>
-          <button class="btn sm gold" data-act="yacht_relocate"><span>Relocate Yacht</span><span class="btn-sub">Move convoy to GPS</span></button>
+          <button class="btn sm gold" data-act="yacht_relocate"><span>Sail Yacht to GPS</span><span class="btn-sub">Captain sails live</span></button>
           <button class="btn sm ${h.yachtTransit ? "primary" : ""}" data-act="yacht_skip_transit"><span>Skip Transit</span><span class="btn-sub">${h.yachtTransit ? "Jump now!" : "Anchored"}</span></button>
           <button class="btn sm ${h.yachtSpawnPoint ? "green" : ""}" data-act="yacht_spawn_toggle">
             <span>Spawn on Yacht</span>
@@ -993,6 +993,10 @@ function renderHeists() {
           </button>
           <button class="btn sm gold" data-act="yacht_armory"><span>Equip Armory</span><span class="btn-sub">2 Big + 1 Small</span></button>
         </div>
+        <button class="btn sm rowbtn ${h.yachtRadio ? "green" : ""}" data-act="yacht_radio_station">
+          <span>Radio Station</span>
+          <span class="btn-val ${h.yachtRadio ? "green" : "gold"}">${esc(h.yachtRadioStation || "Next Station")}</span>
+        </button>
         <div class="sec-title" style="padding-top:2px">Boat Armory Loadout</div>
         <button class="btn sm rowbtn" data-act="armory_big1"><span>Big Arm #1</span><span class="btn-val gold">${esc(h.armoryBig1 || "Assault Rifle")}</span></button>
         <button class="btn sm rowbtn" data-act="armory_big2"><span>Big Arm #2</span><span class="btn-val gold">${esc(h.armoryBig2 || "Sniper Rifle")}</span></button>

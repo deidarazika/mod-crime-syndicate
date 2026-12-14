@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.6.5
+
+- **Calder CB69 Superyacht Living Overhaul**:
+  - **Lower / Aft / Bow Deck Spawning (ZERO Roof Spawning)**: Replaced the high `+12 m` flybridge-hitting raycast with roof-guarded multi-zone deck probes (`YACHT_MAX_LOWER_DECK_DZ` / `YACHT_MAX_HELM_DZ`). Up to **10 idle named soldiers** now lounge across the aft deck, port/starboard walkways, and bow sun deck, **3 nightclub/bikini dancers** celebrate on the lower aft party deck, **Capt. Briggs** stands visibly at the helm/bridge, and Boat Armory stations & player Travel/Spawn drop cleanly onto the open aft deck!
+  - **Lively Yacht Party Animations**: Added verified GTA VI `DOES_ANIM_DICT_EXIST` / `REQUEST_ANIM_DICT` / `HAS_ANIM_DICT_LOADED` / `PLAY_ENTITY_SCRIPTED_ANIM` playback so dancers dance and soldiers drink, smoke, cheer, clap, and celebrate across the deck instead of standing idle.
+  - **Real Captain-Piloted Yacht Sailing**: Ordering a relocation while the CB69 is spawned unfreezes the superyacht, puts Capt. Briggs at the wheel (`Seat::Driver`), and sails the Calder CB69 across open water via `TASK_BOAT_MISSION` while the Speedboat, Jet Ski, and Sea Sparrow escort alongside and deck crew stay safely aboard! Instant teleporting is now reserved strictly for **Skip Transit** (or remote relocation when far away).
+  - **Real Selectable Yacht Deck Radio**: Wired GTA VI's verified vehicle radio natives (`SET_VEH_RADIO_ENABLED`, `SET_VEH_RADIO_LOUD` exterior speakers, `TURN_VEHICLE_RADIO_ON`/`OFF`, `SET_VEH_RADIO_STATION_HASH`) plus a live **Radio Station Picker** in SYNDICATE OS and the classic Yacht menu.
+  - **Real Wearable GTA VI Scuba Gear**: Added live GTA VI clothing-catalog scuba discovery (`src/scuba.rs`) via `viper::appearance::Outfit`, equipping real scuba wetsuit/tank/goggles/flippers matched to Jason or Lucia (with full underwater air & drowning protection) and cleanly restoring your exact prior outfit when stowed!
+- **Speedboat -> `Speeder 700 GT`**:
+  - Prioritized **`Speeder 700 GT`** first for both the Garage Speedboat and the Yacht Speedboat / Beach Shuttle.
+- **Owned `P-996 LAZER` Jet Always Enterable + Tracker-Stripped**:
+  - Applied GTA VI's IDA-verified tracker strip (`SET_ENTITY_CAN_BE_STOLEN(false)` + `CLEAR_IMMOBILISER_B(false)`) and door unlock at spawn-settle, and wired direct cockpit boarding (`Triangle/Y/F` within `8.5 m`) into `poll_boat_boarding` so even closed-canopy Lazer spawns seat Jason/Lucia cleanly into `Seat::Driver` with `0` wanted stars!
+- **Previous Driver/Pilot Auto-Departs When You Board Another Vehicle**:
+  - Boarding any different vehicle (e.g., hopping off your Sea Sparrow onto a Speedboat) now immediately lets the previous waiting pilot/driver/captain depart cleanly (choppers spool up and climb away via `heli_fly`, cars drive off, boats pull away) so nobody backs into a parked aircraft.
+
 ## v0.6.4
 
 - **High-Profile Op: Leonida Reserve Bank Heist + Specialist #4 (The Accountant)**:

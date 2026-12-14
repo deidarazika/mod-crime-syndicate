@@ -126,9 +126,74 @@ pub(crate) const YACHT_MODELS: &[&str] = &[
     "Marquis",
 ];
 pub(crate) const SEA_HELI_MODELS: &[&str] = &["Sea Sparrow"];
-pub(crate) const YACHT_BOAT_MODELS: &[&str] = &["Squalo", "Longfin", "Jetmax", "Tropic", "Speeder", "Dinghy"];
+pub(crate) const YACHT_BOAT_MODELS: &[&str] = &["Speeder 700 GT", "Speeder", "Squalo", "Longfin", "Jetmax", "Tropic", "Dinghy"];
 pub(crate) const YACHT_JETSKI_MODELS: &[&str] = &["Seashark", "Blazer Aqua", "Jet Ski"];
 pub(crate) const LAZER_MODELS: &[&str] = &["P-996 LAZER"];
+
+/// v0.6.5: Strict ceiling caps above yacht center Z for downward deck raycasts so NPCs, armory
+/// stations, and player warps NEVER land on top of the Calder CB69's flybridge roof!
+pub(crate) const YACHT_MAX_LOWER_DECK_DZ: f32 = 3.25;
+pub(crate) const YACHT_FALLBACK_LOWER_DZ: f32 = 1.95;
+
+/// v0.6.5: Live-measured Calder CB69 walkable lower/aft/bow deck slots (10 soldiers across aft
+/// lounge, stern & bow sun-deck, 3 aft party-deck dancers, 1 Yacht Captain at the main aft bridge
+/// entry — ZERO midship water-drops and ZERO +4.84 m flybridge roof spawns!).
+pub(crate) const YACHT_CAPTAIN_SLOT: (f32, f32) = (0.0, -3.5);
+pub(crate) const YACHT_DANCER_SLOTS: [(f32, f32); 3] = [
+    (-1.2, -5.2),
+    (1.2, -5.2),
+    (0.0, -6.7),
+];
+pub(crate) const YACHT_SOLDIER_SLOTS: [(f32, f32); 10] = [
+    (-1.7, -4.3),
+    (1.7, -4.3),
+    (-1.9, -6.0),
+    (1.9, -6.0),
+    (-1.1, -7.4),
+    (1.1, -7.4),
+    (-1.4, 4.8),
+    (1.4, 4.8),
+    (-1.0, 6.8),
+    (1.0, 6.8),
+];
+
+/// Lively yacht deck party banter spoken by crew soldiers when the boss is aboard the CB69!
+const YACHT_PARTY_LINES: &[&str] = &[
+    "Cheers to the boss! Best crew in Leonida!",
+    "Turn that CB69 radio up — tonight's ours!",
+    "Nothing beats open water on our own superyacht.",
+    "Who needs Vice Beach clubs when we own the ocean?",
+    "Pour another round for the boys on deck!",
+    "Good view from the bow, boss. Living like kings.",
+    "Drinks are cold and the ocean's calm — perfection.",
+];
+
+/// v0.6.5: Curated candidate GTA VI party animation dicts & clips (probed at runtime via
+/// `DOES_ANIM_DICT_EXIST` + `HAS_ANIM_DICT_LOADED` so only live-verified clips play!).
+pub(crate) const YACHT_DANCE_ANIMS: &[(&str, &str)] = &[
+    ("anim@amb@nightclub@dancers@crowddance_facedj@", "hi_dance_facedj_09_v2_female^1"),
+    ("anim@amb@nightclub@dancers@crowddance_facedj@", "hi_dance_facedj_09_v2_male^1"),
+    ("anim@amb@nightclub@dancers@solomun_entourage@", "mi_dance_facedj_17_v1_female^1"),
+    ("amb@world_human_partying@female@partying_beer@base", "base"),
+    ("mini@strip_club@private_dance@part1", "priv_dance_p1"),
+];
+pub(crate) const YACHT_SOLDIER_ANIMS: &[(&str, &str)] = &[
+    ("amb@world_human_drinking@beer@male@idle_a", "idle_a"),
+    ("amb@world_human_smoking@male@male_a@base", "base"),
+    ("amb@world_human_cheering@male_a", "base"),
+    ("anim@mp_player_intcelebrationmale@slow_clap", "slow_clap"),
+    ("anim@mp_player_intcelebrationmale@make_it_rain", "make_it_rain"),
+    ("friends@frj@ig_1", "wave_a"),
+    ("anim@mp_player_intincarsalutestd@ds@", "idle_a"),
+];
+
+/// Pure roof-guard helper clamping a raycast deck hit strictly below the CB69 flybridge roof!
+pub(crate) fn clamp_yacht_deck_z(center_z: f32, hit_z: Option<f32>, max_dz: f32, fallback_dz: f32) -> f32 {
+    match hit_z {
+        Some(hz) if hz >= center_z - 0.3 && hz <= center_z + max_dz => hz + 0.9,
+        _ => center_z + fallback_dz,
+    }
+}
 
 /// Verified GTA VI 1.0.2.1 ped hashes for living yacht deck crew (dancers + yacht captain).
 pub(crate) const YACHT_CAPTAIN_MODEL: u64 = 0x2DC8_B5A4_BD0C_556B;
@@ -246,10 +311,10 @@ pub(crate) struct DeckStation {
 }
 
 pub(crate) const DECK_STATIONS: [DeckStation; 4] = [
-    DeckStation { prop_name: "w_ar_carbinerifle", local_xy: (-1.4, -2.5) },
-    DeckStation { prop_name: "w_sb_smg", local_xy: (1.4, -2.5) },
-    DeckStation { prop_name: "w_sg_pumpshotgun", local_xy: (-1.4, 2.0) },
-    DeckStation { prop_name: "w_sr_sniperrifle", local_xy: (1.4, 2.0) },
+    DeckStation { prop_name: "w_ar_carbinerifle", local_xy: (-1.7, -4.4) },
+    DeckStation { prop_name: "w_sb_smg", local_xy: (1.7, -4.4) },
+    DeckStation { prop_name: "w_sg_pumpshotgun", local_xy: (-1.7, -6.6) },
+    DeckStation { prop_name: "w_sr_sniperrifle", local_xy: (1.7, -6.6) },
 ];
 
 // -------------------------------------------------------------------------------------------------
@@ -536,8 +601,9 @@ pub(crate) struct HeistState {
     pub(crate) active_preps: Vec<ActivePrep>,
     /// v0.6.0: persisted CB69 anchorage (x, y) — defaults to `YACHT_ANCHOR` off Ocean Beach.
     pub(crate) yacht_anchor_xy: Option<(i32, i32)>,
-    /// v0.6.0: Yacht deck radio & Scuba Gear toggles.
+    /// v0.6.0 / v0.6.5: Yacht deck radio, selected station index & Scuba Gear toggles.
     pub(crate) yacht_radio_on: bool,
+    pub(crate) yacht_radio_station: u8,
     pub(crate) yacht_scuba_on: bool,
     /// v0.6.0: Boat Armory custom loadout (2 Big Arms + 1 Small Arm).
     pub(crate) armory_big1: u8,
@@ -641,12 +707,13 @@ impl HeistState {
             })
             .collect();
         format!(
-            "{flags}|{}|{act}|{}|{ax},{ay},{},{},{}|{cap_id}:{cap_name}",
+            "{flags}|{}|{act}|{}|{ax},{ay},{},{},{},{}|{cap_id}:{cap_name}",
             self.yacht_approach.to_u8(),
             preps.join(";"),
             self.armory_big1,
             self.armory_big2,
             self.armory_small,
+            self.yacht_radio_station,
         )
     }
 
@@ -706,6 +773,7 @@ impl HeistState {
         let mut armory_big1 = BigArmCategory::AssaultRifle as u8;
         let mut armory_big2 = BigArmCategory::Sniper as u8;
         let mut armory_small = SmallArmVariant::HeavyPistol as u8;
+        let mut yacht_radio_station = 0u8;
         if let Some(ext) = parts.next() {
             let mut ex = ext.split(',');
             if let (Some(ax), Some(ay)) = (
@@ -724,6 +792,9 @@ impl HeistState {
             }
             if let Some(sm) = ex.next().and_then(|v| v.parse::<u8>().ok()) {
                 armory_small = sm % 3;
+            }
+            if let Some(rs) = ex.next().and_then(|v| v.parse::<u8>().ok()) {
+                yacht_radio_station = rs;
             }
         }
         let mut prison_break_captive_id = None;
@@ -758,6 +829,7 @@ impl HeistState {
             active_preps,
             yacht_anchor_xy,
             yacht_radio_on: flags & (1 << 13) != 0,
+            yacht_radio_station,
             yacht_scuba_on: flags & (1 << 14) != 0,
             armory_big1,
             armory_big2,
@@ -1602,13 +1674,19 @@ pub(crate) fn briefing_choices(op: HighRiskOp, beat: u8) -> &'static [DialogueCh
 // Owned Yacht & Military Jet World Runtimes (transient, never saved)
 // -------------------------------------------------------------------------------------------------
 
-/// v0.6.0: Active Yacht + Fleet Convoy relocation (supports remote relocation & Skip Trip!).
+/// v0.6.0 / v0.6.5: Active Yacht + Fleet Convoy relocation.
+/// When the Calder CB69 is spawned in-world, `sailing == true` and Capt. Briggs actively pilots the
+/// CB69 across open water via `TASK_BOAT_MISSION`! Instant warp happens ONLY on `Skip Transit`!
 #[derive(Clone, Debug)]
 pub(crate) struct YachtTransit {
     pub(crate) target: Vec3,
     pub(crate) arrive_at_ms: u64,
     pub(crate) boss_aboard: bool,
     pub(crate) beach_pickup_xy: Option<(f32, f32)>,
+    pub(crate) sailing: bool,
+    pub(crate) last_sail_order_ms: u64,
+    pub(crate) prev_yacht_pos: Option<Vec3>,
+    pub(crate) stuck_since_ms: u64,
 }
 
 /// v0.6.0: Shore shuttle speedboat (Beach Auto-Pickup for boss OR Soldier Shore Shuttle).
@@ -1628,6 +1706,16 @@ pub(crate) struct YachtShuttle {
 pub(crate) fn yacht_transit_ms(dist_m: f32) -> u64 {
     let secs = (dist_m / 45.0).clamp(10.0, 45.0);
     (secs * 1000.0) as u64
+}
+
+/// Pure helper deciding whether a remote/local map waypoint `(ground_z, water_z)` is open water.
+/// Distant ocean tiles (> ~150 m) return `water_z = None` AND `ground_z = None` because water grids
+/// only stream near the player — treat `ground_z.is_none()` or `ground_z < 0.0` as open ocean!
+pub(crate) fn is_open_water_point(ground_z: Option<f32>, water_z: Option<f32>) -> bool {
+    match water_z {
+        Some(w) => ground_z.is_none_or(|gz| gz < w - 0.8),
+        None => ground_z.is_none_or(|gz| gz < 0.0),
+    }
 }
 
 /// Pure destination solver: if the waypoint is on open water (`is_water`), anchor directly there;
@@ -1687,6 +1775,16 @@ pub(crate) struct YachtWorld {
     pub(crate) shuttle: Option<YachtShuttle>,
     pub(crate) last_beach_pickup_ms: u64,
     pub(crate) scuba_applied: bool,
+    /// v0.6.5: Saved player outfit prior to equipping real GTA VI Scuba Gear (restored on OFF!).
+    pub(crate) saved_pre_scuba: Option<crate::scuba::SavedPreScubaOutfit>,
+    /// v0.6.5: Cached live GTA VI radio stations for the Yacht Deck Radio picker.
+    pub(crate) radio_stations: Vec<viper::audio::RadioStation>,
+    pub(crate) radio_applied: bool,
+    /// v0.6.5: Verified GTA VI party animation clips `(dict_hash, clip_hash)` probed at runtime.
+    pub(crate) anims_probed: bool,
+    pub(crate) verified_dance_anims: Vec<(u32, u32)>,
+    pub(crate) verified_soldier_anims: Vec<(u32, u32)>,
+    pub(crate) last_party_anim_ms: u64,
     pub(crate) deck_props: Vec<(usize, ScriptHandle, Vec3)>, // (station_idx, obj_handle, world_pos)
     pub(crate) last_pickup_ms: [u64; 4],
     pub(crate) pending_teleport_ms: Option<u64>,
@@ -1722,6 +1820,13 @@ impl Default for YachtWorld {
             shuttle: None,
             last_beach_pickup_ms: 0,
             scuba_applied: false,
+            saved_pre_scuba: None,
+            radio_stations: Vec::new(),
+            radio_applied: false,
+            anims_probed: false,
+            verified_dance_anims: Vec::new(),
+            verified_soldier_anims: Vec::new(),
+            last_party_anim_ms: 0,
             deck_props: Vec::new(),
             last_pickup_ms: [0; 4],
             pending_teleport_ms: None,
@@ -2991,6 +3096,11 @@ pub(crate) fn cleanup_yacht_world(g: &Game<'_>, yw: &mut YachtWorld) {
             let _ = natives::freeze_entity(g, h, false);
         }
     }
+    if yw.saved_pre_scuba.is_some() {
+        if let Ok(me) = g.player() {
+            let _ = crate::scuba::remove_scuba_gear(g, &me, &mut yw.saved_pre_scuba);
+        }
+    }
     if let Some(b) = yw.blip.take() {
         let _ = g.remove_blip(b);
     }
@@ -3055,15 +3165,16 @@ fn despawn_yacht_entities(g: &Game<'_>, yw: &mut YachtWorld) {
     yw.moored_boat_settled = false;
     yw.moored_jetski_settled = false;
     yw.deck_populated = false;
+    yw.radio_applied = false;
 }
 
 fn begin_ocean_warp_to_yacht(g: &Game<'_>, yw: &mut YachtWorld, anchor: Vec3, now: u64) {
-    // Use direct `set_position` + temporary freeze (NEVER `Ped::teleport`, whose no-ground
-    // fallback rolls the player back to shore over deep open ocean!).
+    // v0.6.5: Hold player cleanly at sea level (`z = 1.2`) frozen until CB69 spawns & settles
+    // (~1.0 s), preventing GTA VI's 3-second midair fall-through-world rollback!
     yw.pending_teleport_ms = Some(now);
     if let Ok(me) = g.player() {
         let _ = me.clear_tasks();
-        let hold = if yw.yacht_settled { yw.deck_pos } else { Vec3::new(anchor.x, anchor.y, 4.5) };
+        let hold = if yw.yacht_settled { yw.deck_pos } else { Vec3::new(anchor.x, anchor.y, 1.2) };
         let _ = me.set_position(hold);
         let _ = me.set_velocity(Vec3::new(0.0, 0.0, 0.0));
         if !yw.yacht_settled {
@@ -3142,7 +3253,7 @@ pub(crate) fn relocate_yacht_to_waypoint(g: &Game<'_>, state: &core::cell::RefCe
     let cur = st.heist.anchor_vec();
     let ground = viper_rt::engine::terrain_height(wx, wy);
     let water = g.water_height(Vec3::new(wx, wy, 5.0)).ok().flatten();
-    let is_water = water.is_some_and(|w| ground.is_none_or(|gz| gz < w - 0.8));
+    let is_water = is_open_water_point(ground, water);
     let (target, beach_pickup_xy) = compute_yacht_destination(wx, wy, is_water, (cur.x, cur.y));
     let dist = cur.distance(target);
     let eta_ms = yacht_transit_ms(dist);
@@ -3171,14 +3282,44 @@ pub(crate) fn relocate_yacht_to_waypoint(g: &Game<'_>, state: &core::cell::RefCe
         }
     }
 
+    // v0.6.5: When the Calder CB69 is currently spawned in-world, Capt. Briggs ACTUALLY weighs
+    // anchor, takes the helm (`Seat::Driver`), and sails the CB69 across open water via
+    // `TASK_BOAT_MISSION` (no teleporting! Instant warp happens ONLY if the player clicks Skip!).
+    let mut sailing = false;
+    let mut prev_yacht_pos = None;
+    if let Some(yh) = st.yacht_world.yacht {
+        if let Some(yacht) = g.vehicle_from_handle(yh) {
+            let _ = natives::freeze_entity(g, yh, false);
+            let _ = yacht.set_engine_on(true, true, false);
+            prev_yacht_pos = yacht.position().ok();
+            // Unfreeze moored convoy craft so they can sail alongside us!
+            for &ch in [st.yacht_world.sea_heli, st.yacht_world.moored_boat, st.yacht_world.moored_jetski].iter().flatten() {
+                let _ = natives::freeze_entity(g, ch, false);
+            }
+            if let Some(cap) = st.yacht_world.captain.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p)) {
+                let _ = cap.clear_tasks();
+                let _ = cap.put_in_vehicle(&yacht, Seat::Driver);
+                crate::empire::protect_driver_from_jack(&cap, true);
+                let _ = natives::boat_to(g, &cap, &yacht, target, 16.0, 24.0);
+                sailing = true;
+            }
+        }
+    }
+
     st.yacht_world.transit = Some(YachtTransit {
         target,
         arrive_at_ms: now + eta_ms,
         boss_aboard,
         beach_pickup_xy,
+        sailing,
+        last_sail_order_ms: now,
+        prev_yacht_pos,
+        stuck_since_ms: 0,
     });
     let mode_tag = if beach_pickup_xy.is_some() {
-        "offshore + beach speedboat pickup"
+        "sailing offshore + beach pickup"
+    } else if sailing {
+        "Capt. Briggs sailing live"
     } else if boss_aboard {
         "with you aboard"
     } else {
@@ -3194,13 +3335,12 @@ pub(crate) fn relocate_yacht_to_waypoint(g: &Game<'_>, state: &core::cell::RefCe
     crate::cs_notify(
         g,
         &format!(
-            "Yacht Captain weighing anchor! CB69 convoy relocating ({mode_tag}, ~{}s). Skip the Trip jumps straight there!",
-            eta_ms / 1000
+            "Capt. Briggs weighing anchor! CB69 sailing to waypoint ({mode_tag}). Use Skip Transit anytime to jump straight there!"
         ),
     )
 }
 
-/// v0.6.0: Instant Skip Trip for an active Calder CB69 convoy relocation!
+/// v0.6.0 / v0.6.5: Instant Skip Trip — the ONLY path that teleports the CB69 while sailing!
 pub(crate) fn skip_yacht_transit(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<bool> {
     let mut st = state.borrow_mut();
     let Some(tr) = st.yacht_world.transit.take() else {
@@ -3227,37 +3367,130 @@ fn finish_yacht_transit(g: &Game<'_>, st: &mut ModState, tr: YachtTransit, now: 
     st.push_log(format!("[YACHT] Calder CB69 convoy anchored at ({:.0},{:.0})", tr.target.x, tr.target.y));
 }
 
-/// v0.6.0: Toggle ambient Yacht Radio on/off (persisted).
+/// v0.6.5: Refreshes cached live GTA VI radio stations once and returns the currently selected station.
+pub(crate) fn ensure_yacht_radio_stations(g: &Game<'_>, yw: &mut YachtWorld) {
+    if yw.radio_stations.is_empty() {
+        yw.radio_stations = viper::audio::radio_stations(g);
+    }
+}
+
+/// Human-readable label for the selected Yacht Deck Radio station.
+pub(crate) fn current_yacht_station_label(st: &ModState) -> String {
+    if st.yacht_world.radio_stations.is_empty() {
+        format!("Station #{}", st.heist.yacht_radio_station + 1)
+    } else {
+        let total = st.yacht_world.radio_stations.len();
+        let idx = (st.heist.yacht_radio_station as usize) % total;
+        format!("Station {} / {}", idx + 1, total)
+    }
+}
+
+/// v0.6.5: Applies real GTA VI vehicle radio state (`SET_VEH_RADIO_ENABLED`, `SET_VEH_RADIO_LOUD`
+/// exterior speakers, `TURN_VEHICLE_RADIO_ON`/`OFF`, and `SET_VEH_RADIO_STATION_HASH`) directly
+/// onto the spawned Calder CB69 Superyacht!
+pub(crate) fn apply_yacht_radio(g: &Game<'_>, st: &mut ModState) {
+    ensure_yacht_radio_stations(g, &mut st.yacht_world);
+    let Some(yh) = st.yacht_world.yacht else { return };
+    let Some(v) = g.vehicle_from_handle(yh) else { return };
+    if st.heist.yacht_radio_on {
+        let _ = v.set_engine_on(true, true, false);
+        let _ = natives::set_veh_radio_enabled(g, &v, true);
+        let _ = natives::set_veh_radio_loud(g, &v, true);
+        let _ = natives::turn_vehicle_radio_on(g, &v, true);
+        if !st.yacht_world.radio_stations.is_empty() {
+            let idx = (st.heist.yacht_radio_station as usize) % st.yacht_world.radio_stations.len();
+            let stn = st.yacht_world.radio_stations[idx];
+            let ok = natives::set_veh_radio_station_hash(g, &v, stn.hash());
+            viper::log!(
+                "crime-syndicate: yacht radio ON -> station {}/{} ({:#010x}) set={ok} is_on={}",
+                idx + 1,
+                st.yacht_world.radio_stations.len(),
+                stn.hash(),
+                natives::is_vehicle_radio_on(g, &v)
+            );
+        }
+    } else {
+        let _ = natives::turn_vehicle_radio_off(g, &v, true);
+        let _ = natives::set_veh_radio_loud(g, &v, false);
+    }
+    st.yacht_world.radio_applied = true;
+}
+
+/// v0.6.0 / v0.6.5: Toggle real audible Yacht Deck Radio on/off (persisted).
 pub(crate) fn toggle_yacht_radio(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
     let mut st = state.borrow_mut();
     st.heist.yacht_radio_on = !st.heist.yacht_radio_on;
     let on = st.heist.yacht_radio_on;
+    apply_yacht_radio(g, &mut st);
+    let stn_lbl = current_yacht_station_label(&st);
     save_store(g, &st);
     drop(st);
     let _ = viper::audio::play_frontend(g, "NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET");
-    crate::cs_notify(g, if on { "Yacht Deck Radio: ON." } else { "Yacht Deck Radio: OFF." })
+    crate::cs_notify(
+        g,
+        &if on {
+            format!("Yacht Deck Radio: ON ({stn_lbl}).")
+        } else {
+            String::from("Yacht Deck Radio: OFF.")
+        },
+    )
 }
 
-/// v0.6.0: Toggle Scuba Gear on/off (verified `SET_PED_MAX_TIME_UNDERWATER` + `DROWNING` proof).
+/// v0.6.5: Cycle the Yacht Deck Radio to the next real GTA VI radio station (turning radio ON!).
+pub(crate) fn cycle_yacht_radio_station(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    ensure_yacht_radio_stations(g, &mut st.yacht_world);
+    let count = st.yacht_world.radio_stations.len().max(1);
+    st.heist.yacht_radio_station = ((st.heist.yacht_radio_station as usize + 1) % count) as u8;
+    st.heist.yacht_radio_on = true;
+    apply_yacht_radio(g, &mut st);
+    let stn_lbl = current_yacht_station_label(&st);
+    save_store(g, &st);
+    drop(st);
+    let _ = viper::audio::play_frontend(g, "NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+    crate::cs_notify(g, &format!("Yacht Radio tuned to: {stn_lbl}"))
+}
+
+/// v0.6.0 / v0.6.5: Toggle REAL wearable GTA VI Scuba Gear (wetsuit/tank/goggles/flippers from
+/// live clothing catalog + prior-outfit save/restore + underwater breath & drowning protection).
 pub(crate) fn toggle_yacht_scuba(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
     let mut st = state.borrow_mut();
     st.heist.yacht_scuba_on = !st.heist.yacht_scuba_on;
     let on = st.heist.yacht_scuba_on;
     st.yacht_world.scuba_applied = false;
-    apply_scuba_state(g, on);
+    let msg = apply_scuba_state_with_outfit(g, &mut st.yacht_world, on);
     st.yacht_world.scuba_applied = true;
     save_store(g, &st);
     drop(st);
-    crate::cs_notify(
-        g,
-        if on {
-            "Yacht Scuba Gear equipped! Extended underwater air & drowning protection active."
-        } else {
-            "Yacht Scuba Gear stowed (normal underwater breath restored)."
-        },
-    )
+    crate::cs_notify(g, &msg)
 }
 
+pub(crate) fn apply_scuba_state_with_outfit(g: &Game<'_>, yw: &mut YachtWorld, on: bool) -> String {
+    let Ok(me) = g.player() else {
+        return if on {
+            String::from("Yacht Scuba Gear armed.")
+        } else {
+            String::from("Yacht Scuba Gear stowed.")
+        };
+    };
+    if on {
+        let (pieces, desc) = crate::scuba::equip_scuba_gear(g, &me, &mut yw.saved_pre_scuba);
+        if pieces > 0 {
+            format!("Yacht Scuba Gear equipped ({desc}, {pieces} piece(s))! Full diving air active.")
+        } else {
+            String::from("Yacht Scuba Gear equipped! Extended underwater air & drowning protection active.")
+        }
+    } else {
+        let restored = crate::scuba::remove_scuba_gear(g, &me, &mut yw.saved_pre_scuba);
+        if restored {
+            String::from("Yacht Scuba Gear stowed — original outfit & normal breath restored.")
+        } else {
+            String::from("Yacht Scuba Gear stowed (normal underwater breath restored).")
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub(crate) fn apply_scuba_state(g: &Game<'_>, on: bool) {
     if let Ok(me) = g.player() {
         let _ = natives::set_max_time_underwater(g, &me, if on { 1800.0 } else { 30.0 });
@@ -3403,15 +3636,175 @@ pub(crate) fn on_soldier_dispatched_from_yacht(g: &Game<'_>, st: &mut ModState, 
     launch_yacht_shuttle(g, st, shore_dir, false, model, g.now_ms());
 }
 
-/// Populates the living Calder CB69 deck with up to 4 idle named soldiers, 3 nightclub dancers,
-/// and the Yacht Captain (streaming models across ticks until every slot spawns, all kept calm!).
+/// v0.6.5: Probes the exact walkable surface Z at local `(rx, fy)` on the Calder CB69 hull while
+/// starting strictly below `center.z + max_ceil_dz` so the ray NEVER hits the flybridge roof!
+pub(crate) fn probe_yacht_surface(
+    g: &Game<'_>,
+    center: Vec3,
+    heading: f32,
+    rx: f32,
+    fy: f32,
+    max_ceil_dz: f32,
+    fallback_dz: f32,
+) -> Vec3 {
+    let pt = rotate_local(center, heading, rx, fy, 0.0);
+    let from = Vec3::new(pt.x, pt.y, center.z + max_ceil_dz);
+    let to = Vec3::new(pt.x, pt.y, center.z - 1.5);
+    let hit_z = g
+        .raycast(from, to, viper::query::Hits::VEHICLES, None)
+        .ok()
+        .flatten()
+        .map(|h| h.position.z);
+    let z = clamp_yacht_deck_z(center.z, hit_z, max_ceil_dz, fallback_dz);
+    Vec3::new(pt.x, pt.y, z)
+}
+
+/// v0.6.5: Probes candidate GTA VI party animation dicts once and requests every dict that exists
+/// in this GTA VI build so dancers & soldiers play real looping party clips (no guessing!).
+fn probe_yacht_party_anims(g: &Game<'_>, yw: &mut YachtWorld) {
+    if yw.anims_probed {
+        return;
+    }
+    yw.anims_probed = true;
+    for &(dict, clip) in YACHT_DANCE_ANIMS {
+        let dh = viper_rt::hash::joaat(dict);
+        let ch = viper_rt::hash::joaat(clip);
+        if natives::does_anim_dict_exist(g, dh) {
+            natives::request_anim_dict(g, dh);
+            yw.verified_dance_anims.push((dh, ch));
+        }
+    }
+    for &(dict, clip) in YACHT_SOLDIER_ANIMS {
+        let dh = viper_rt::hash::joaat(dict);
+        let ch = viper_rt::hash::joaat(clip);
+        if natives::does_anim_dict_exist(g, dh) {
+            natives::request_anim_dict(g, dh);
+            yw.verified_soldier_anims.push((dh, ch));
+        }
+    }
+    viper::log!(
+        "crime-syndicate: yacht party anim probe -> {} dance clip(s), {} soldier clip(s) verified in GTA VI",
+        yw.verified_dance_anims.len(),
+        yw.verified_soldier_anims.len()
+    );
+}
+
+/// Starts a real looping GTA VI animation on a yacht NPC (or scenario fallback if dict still streaming).
+fn start_yacht_npc_party_anim(
+    g: &Game<'_>,
+    p: &viper::Ped<'_>,
+    anims: &[(u32, u32)],
+    idx: usize,
+    pos: Vec3,
+) -> bool {
+    if !anims.is_empty() {
+        for off in 0..anims.len() {
+            let (dh, ch) = anims[(idx + off) % anims.len()];
+            if natives::has_anim_dict_loaded(g, dh) {
+                return natives::play_scripted_anim(g, p, dh, ch, 1.0, true);
+            } else {
+                natives::request_anim_dict(g, dh);
+            }
+        }
+    }
+    natives::use_nearest_scenario(g, p, pos, 4.5, 0)
+}
+
+/// Keeps dancers moving/grooving on the aft party deck and soldiers mingling, looking around &
+/// dropping celebratory party banter aboard the CB69 (plus looping scripted anims when loaded)!
+fn tick_yacht_party_anims(g: &Game<'_>, st: &mut ModState, now: u64) {
+    if !st.yacht_world.yacht_settled || st.yacht_world.transit.as_ref().is_some_and(|t| t.sailing) {
+        return;
+    }
+    probe_yacht_party_anims(g, &mut st.yacht_world);
+    if now.saturating_sub(st.yacht_world.last_party_anim_ms) < 5_000 {
+        return;
+    }
+    st.yacht_world.last_party_anim_ms = now;
+    let Some(yv) = st.yacht_world.yacht.and_then(|h| g.vehicle_from_handle(h)) else { return };
+    let Ok(yp) = yv.position() else { return };
+    let yhdg = yv.heading().unwrap_or(YACHT_HEADING);
+    let phase = (now / 5_000) as usize;
+
+    for (di, &dh) in st.yacht_world.deck_dancers.iter().enumerate() {
+        if let Some(p) = g.ped_from_handle(dh).filter(|p| is_ped_living(p)) {
+            if let Ok(pos) = p.position() {
+                if !st.yacht_world.verified_dance_anims.is_empty() {
+                    let _ = start_yacht_npc_party_anim(g, &p, &st.yacht_world.verified_dance_anims, di, pos);
+                } else {
+                    // Gently step & rotate around the aft party floor so dancers stay lively!
+                    let (rx, fy) = YACHT_DANCER_SLOTS[(di + phase) % YACHT_DANCER_SLOTS.len()];
+                    let step_pt = probe_yacht_surface(g, yp, yhdg, rx, fy, YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+                    let _ = p.go_to(step_pt, viper::Gait::Walk);
+                }
+            }
+        }
+    }
+    for (si, &(_, sh)) in st.yacht_world.deck_crew.iter().enumerate() {
+        if let Some(p) = g.ped_from_handle(sh).filter(|p| is_ped_living(p)) {
+            if let Ok(pos) = p.position() {
+                if !st.yacht_world.verified_soldier_anims.is_empty() {
+                    let _ = start_yacht_npc_party_anim(g, &p, &st.yacht_world.verified_soldier_anims, si, pos);
+                } else if (si + phase) % 3 == 0 {
+                    // Mingling: rotate a couple of soldiers between adjacent aft/bow lounge spots!
+                    let zone_base = if si < 6 { 0 } else { 6 };
+                    let zone_len = if si < 6 { 6 } else { 4 };
+                    let next_slot = zone_base + ((si - zone_base + (phase % zone_len)) % zone_len);
+                    let (rx, fy) = YACHT_SOLDIER_SLOTS[next_slot];
+                    let mingle_pt = probe_yacht_surface(g, yp, yhdg, rx, fy, YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+                    let _ = p.go_to(mingle_pt, viper::Gait::Walk);
+                }
+            }
+        }
+    }
+
+    // Occasional lively party banter when the boss is right on deck (every ~20 s)!
+    if phase % 4 == 1 && !st.yacht_world.deck_crew.is_empty() {
+        let boss_on_deck = g
+            .player()
+            .ok()
+            .and_then(|m| m.position().ok())
+            .is_some_and(|mp| mp.distance(yp) <= 22.0);
+        if boss_on_deck {
+            let pick = (phase / 4) % st.yacht_world.deck_crew.len();
+            let (sid, sh) = st.yacht_world.deck_crew[pick];
+            if let Some(p) = g.ped_from_handle(sh).filter(|p| is_ped_living(p)) {
+                let cname = st
+                    .soldiers
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .map(|s| s.codename.clone())
+                    .unwrap_or_else(|| String::from("Crew"));
+                let line = YACHT_PARTY_LINES[(phase / 4) % YACHT_PARTY_LINES.len()];
+                let speech_on = st.speech;
+                let mut talk = core::mem::take(&mut st.talk);
+                talk::say_coordinated_role(
+                    g,
+                    &mut talk,
+                    speech_on,
+                    &p,
+                    &cname,
+                    line,
+                    SpeakerRole::Crew,
+                    Priority::Normal,
+                    Mode::Auto,
+                    false,
+                );
+                st.talk = talk;
+            }
+        }
+    }
+}
+
+/// v0.6.5: Populates the living Calder CB69 LOWER/AFT/BOW decks (ZERO roof spawns!) with
+/// 8-10 idle named soldiers, 3 aft-deck dancers, and Capt. Briggs visibly stationed at the helm!
 fn populate_yacht_deck(g: &Game<'_>, st: &mut ModState, center: Vec3, heading: f32, now: u64) {
     if st.yacht_world.deck_populated {
         return;
     }
-    let deck_z = st.yacht_world.deck_pos.z;
+    probe_yacht_party_anims(g, &mut st.yacht_world);
 
-    // 1. Yacht Captain on deck (mingles until relocation).
+    // 1. Yacht Captain visibly stationed on the helm/bridge deck (NEVER flybridge roof!).
     if st.yacht_world.captain.is_none() {
         let cap_m = Model::from_hash(YACHT_CAPTAIN_MODEL);
         let cap_fb = Model::from_hash(YACHT_CAPTAIN_FALLBACK);
@@ -3425,7 +3818,8 @@ fn populate_yacht_deck(g: &Game<'_>, st: &mut ModState, center: Vec3, heading: f
             None
         };
         if let Some(cm) = chosen {
-            let cap_pos = rotate_local(center, heading, 0.0, 2.2, deck_z - center.z);
+            let (rx, fy) = YACHT_CAPTAIN_SLOT;
+            let cap_pos = probe_yacht_surface(g, center, heading, rx, fy, YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
             if let Ok(cp) = g.spawn_ped(cm, cap_pos, heading) {
                 crate::make_crew(g, &cp);
                 natives::keep_calm(g, &cp);
@@ -3435,24 +3829,23 @@ fn populate_yacht_deck(g: &Game<'_>, st: &mut ModState, center: Vec3, heading: f
         }
     }
 
-    // 2. 3 Nightclub dancers celebrating on the party deck (pre-request all 3 in parallel!).
-    let dancer_offsets = [(-1.2f32, -1.5f32), (1.2, -1.5), (0.0, -3.2)];
+    // 2. 3 Nightclub/bikini dancers on the lower aft party deck!
     for &mh in YACHT_DANCER_MODELS {
         let _ = g.request_model(Model::from_hash(mh));
     }
-    while st.yacht_world.deck_dancers.len() < dancer_offsets.len() {
+    while st.yacht_world.deck_dancers.len() < YACHT_DANCER_SLOTS.len() {
         let di = st.yacht_world.deck_dancers.len();
         let dm = Model::from_hash(YACHT_DANCER_MODELS[di % YACHT_DANCER_MODELS.len()]);
         let _ = g.request_model(dm);
         if !g.is_model_loaded(dm).unwrap_or(false) {
             break;
         }
-        let (rx, fy) = dancer_offsets[di];
-        let dp = rotate_local(center, heading, rx, fy, deck_z - center.z);
+        let (rx, fy) = YACHT_DANCER_SLOTS[di];
+        let dp = probe_yacht_surface(g, center, heading, rx, fy, YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
         if let Ok(p) = g.spawn_ped(dm, dp, heading + core::f32::consts::PI) {
             crate::make_crew(g, &p);
             natives::keep_calm(g, &p);
-            let _ = natives::use_nearest_scenario(g, &p, dp, 4.0, 0);
+            let _ = start_yacht_npc_party_anim(g, &p, &st.yacht_world.verified_dance_anims, di, dp);
             if let Ok(h) = p.handle() {
                 st.yacht_world.deck_dancers.push(h);
             } else {
@@ -3463,13 +3856,12 @@ fn populate_yacht_deck(g: &Game<'_>, st: &mut ModState, center: Vec3, heading: f
         }
     }
 
-    // 3. Up to 4 idle Available named soldiers lounging & watching on deck.
-    let crew_offsets = [(-2.0f32, -0.4f32), (2.0, -0.4), (-1.8, -3.4), (1.8, -3.4)];
+    // 3. Up to 10 idle Available named soldiers across aft lounge, side walkways, and bow sun-deck!
     let idle_soldiers: Vec<(u32, u64)> = st
         .soldiers
         .iter()
         .filter(|s| matches!(s.status, SoldierStatus::Available))
-        .take(4)
+        .take(YACHT_SOLDIER_SLOTS.len())
         .map(|s| (s.id, if s.model_hash != 0 { s.model_hash } else { gang_model_hash(s.id as u64) }))
         .collect();
     let want_crew = idle_soldiers.len();
@@ -3482,12 +3874,13 @@ fn populate_yacht_deck(g: &Game<'_>, st: &mut ModState, center: Vec3, heading: f
         if !g.is_model_loaded(sm).unwrap_or(false) {
             continue;
         }
-        let (rx, fy) = crew_offsets[idx % crew_offsets.len()];
-        let sp = rotate_local(center, heading, rx, fy, deck_z - center.z);
-        if let Ok(p) = g.spawn_ped(sm, sp, heading) {
+        let (rx, fy) = YACHT_SOLDIER_SLOTS[idx % YACHT_SOLDIER_SLOTS.len()];
+        let sp = probe_yacht_surface(g, center, heading, rx, fy, YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+        let face = if fy < 0.0 { heading } else { heading + core::f32::consts::PI };
+        if let Ok(p) = g.spawn_ped(sm, sp, face) {
             crate::make_crew(g, &p);
             natives::keep_calm(g, &p);
-            let _ = natives::use_nearest_scenario(g, &p, sp, 4.5, 0);
+            let _ = start_yacht_npc_party_anim(g, &p, &st.yacht_world.verified_soldier_anims, idx, sp);
             if let Ok(h) = p.handle() {
                 st.yacht_world.deck_crew.push((sid, h));
             }
@@ -3495,12 +3888,12 @@ fn populate_yacht_deck(g: &Game<'_>, st: &mut ModState, center: Vec3, heading: f
     }
 
     let all_done = st.yacht_world.captain.is_some()
-        && st.yacht_world.deck_dancers.len() >= dancer_offsets.len()
+        && st.yacht_world.deck_dancers.len() >= YACHT_DANCER_SLOTS.len()
         && st.yacht_world.deck_crew.len() >= want_crew;
     if all_done || now.saturating_sub(st.yacht_world.yacht_spawned_ms) >= 15_000 {
         st.yacht_world.deck_populated = true;
         viper::log!(
-            "crime-syndicate: living CB69 deck populated (captain={}, dancers={}, soldiers={})",
+            "crime-syndicate: living CB69 lower/aft/bow decks populated (captain={}, dancers={}, soldiers={})",
             st.yacht_world.captain.is_some(),
             st.yacht_world.deck_dancers.len(),
             st.yacht_world.deck_crew.len()
@@ -3508,20 +3901,21 @@ fn populate_yacht_deck(g: &Game<'_>, st: &mut ModState, center: Vec3, heading: f
     }
 }
 
-/// Finds the highest walkable deck surface on the yacht via downward vehicle raycasts.
+/// v0.6.5: Finds the walkable LOWER aft party deck surface on the Calder CB69 strictly below the
+/// flybridge roof (`center.z + YACHT_MAX_LOWER_DECK_DZ`), so Travel/Spawn NEVER lands on the roof!
 fn probe_yacht_deck(g: &Game<'_>, center: Vec3, heading: f32) -> Vec3 {
-    // Check stern/mid-deck points (behind cabin where open aft deck sits).
-    for &(rx, fy) in &[(0.0f32, -2.5), (0.0, -4.0), (0.0, 0.0), (0.0, 2.5), (-1.5, -2.0), (1.5, -2.0)] {
+    for &(rx, fy) in &[(0.0f32, -5.8), (0.0, -4.5), (-1.2, -5.5), (1.2, -5.5), (0.0, -7.2)] {
         let pt = rotate_local(center, heading, rx, fy, 0.0);
-        let from = Vec3::new(pt.x, pt.y, center.z + 12.0);
-        let to = Vec3::new(pt.x, pt.y, center.z - 2.0);
+        let from = Vec3::new(pt.x, pt.y, center.z + YACHT_MAX_LOWER_DECK_DZ);
+        let to = Vec3::new(pt.x, pt.y, center.z - 1.5);
         if let Ok(Some(hit)) = g.raycast(from, to, viper::query::Hits::VEHICLES, None) {
-            if hit.position.z >= center.z - 0.5 && hit.position.z <= center.z + 8.0 {
+            if hit.position.z >= center.z - 0.3 && hit.position.z <= center.z + YACHT_MAX_LOWER_DECK_DZ {
                 return Vec3::new(hit.position.x, hit.position.y, hit.position.z + 0.9);
             }
         }
     }
-    Vec3::new(center.x, center.y, center.z + 2.6)
+    let pt = rotate_local(center, heading, 0.0, -5.5, 0.0);
+    Vec3::new(pt.x, pt.y, center.z + YACHT_FALLBACK_LOWER_DZ)
 }
 
 fn spawn_deck_armory_props(g: &Game<'_>, yw: &mut YachtWorld, center: Vec3, heading: f32) {
@@ -3530,21 +3924,18 @@ fn spawn_deck_armory_props(g: &Game<'_>, yw: &mut YachtWorld, center: Vec3, head
             let _ = e.delete();
         }
     }
-    // Try weapon prop model by name first, falling back to a loaded world object if needed.
     let loaded_fallback = g.object_models().into_iter().next();
     for (idx, stn) in DECK_STATIONS.iter().enumerate() {
-        let base_pt = rotate_local(center, heading, stn.local_xy.0, stn.local_xy.1, 0.0);
-        let hit_z = g
-            .raycast(
-                Vec3::new(base_pt.x, base_pt.y, center.z + 12.0),
-                Vec3::new(base_pt.x, base_pt.y, center.z - 2.0),
-                viper::query::Hits::VEHICLES,
-                None,
-            )
-            .ok()
-            .flatten()
-            .map_or(yw.deck_pos.z - 0.75, |h| h.position.z + 0.12);
-        let pos = Vec3::new(base_pt.x, base_pt.y, hit_z);
+        let surf = probe_yacht_surface(
+            g,
+            center,
+            heading,
+            stn.local_xy.0,
+            stn.local_xy.1,
+            YACHT_MAX_LOWER_DECK_DZ,
+            YACHT_FALLBACK_LOWER_DZ,
+        );
+        let pos = Vec3::new(surf.x, surf.y, surf.z - 0.78);
         let m = Model::from_hash(viper_rt::hash::joaat(stn.prop_name) as u64);
         let _ = g.request_model(m);
         let spawned = g
@@ -3560,11 +3951,206 @@ fn spawn_deck_armory_props(g: &Game<'_>, yw: &mut YachtWorld, center: Vec3, head
                 yw.deck_props.push((idx, oh, pos));
             }
         } else {
-            // Even if prop model wasn't loaded yet, record the deck pickup zone so walk-up works!
             yw.deck_props.push((idx, ScriptHandle::NONE, pos));
         }
     }
-    viper::log!("crime-syndicate: yacht deck armory placed {} station(s)", yw.deck_props.len());
+    viper::log!("crime-syndicate: yacht lower-deck armory placed {} station(s)", yw.deck_props.len());
+}
+
+/// v0.6.5: Drives the real Captain-piloted Calder CB69 across open water toward `tr.target`
+/// without teleporting (keeping convoy craft alongside and deck NPCs aboard!). Returns `true`
+/// once the CB69 arrives cleanly and re-anchors at the destination.
+fn tick_yacht_sailing(g: &Game<'_>, st: &mut ModState, now: u64) -> bool {
+    let Some(mut tr) = st.yacht_world.transit.take() else {
+        return false;
+    };
+    if !tr.sailing {
+        // Remote relocation (yacht not streamed in): complete cleanly on timer.
+        if now >= tr.arrive_at_ms {
+            finish_yacht_transit(g, st, tr, now);
+            save_store(g, st);
+            crate::cs_notify_or_defer(g, st, "Your Calder CB69 & fleet convoy have arrived at the new anchorage!");
+            return true;
+        }
+        st.yacht_world.transit = Some(tr);
+        return false;
+    }
+
+    let Some(yh) = st.yacht_world.yacht else {
+        // Yacht streamed out mid-voyage -> fall back cleanly to remote timer.
+        tr.sailing = false;
+        st.yacht_world.transit = Some(tr);
+        return false;
+    };
+    let Some(yacht) = g.vehicle_from_handle(yh) else {
+        tr.sailing = false;
+        st.yacht_world.transit = Some(tr);
+        return false;
+    };
+
+    let Ok(vp) = yacht.position() else {
+        st.yacht_world.transit = Some(tr);
+        return false;
+    };
+    let flat_dx = tr.target.x - vp.x;
+    let flat_dy = tr.target.y - vp.y;
+    let dist_sq = flat_dx * flat_dx + flat_dy * flat_dy;
+
+    // Update live map blip & anchor tracking as the CB69 sails!
+    if let Some(b) = st.yacht_world.blip {
+        let _ = g.remove_blip(b);
+    }
+    if let Ok(b) = g.add_blip(BlipType::LOCATION, vp) {
+        let _ = g.set_blip_style(b, BlipType::GREEN, true);
+        let _ = g.set_blip_name(b, "Syndicate CB69 (Sailing)");
+        st.yacht_world.blip = Some(b);
+    }
+
+    // Arrived at destination anchorage! Re-anchor smoothly, return Captain to helm, re-moor convoy.
+    if dist_sq <= 32.0 * 32.0 {
+        let hdg = yacht.heading().unwrap_or(YACHT_HEADING);
+        if let Some(cap) = st.yacht_world.captain.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p)) {
+            let _ = natives::clear_tasks_in_seat(g, &cap);
+            let _ = cap.leave_vehicle_warp(&yacht);
+            let helm_pos = probe_yacht_surface(g, vp, hdg, YACHT_CAPTAIN_SLOT.0, YACHT_CAPTAIN_SLOT.1, YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+            let _ = cap.set_position(helm_pos);
+            let _ = cap.set_heading(hdg);
+        }
+        let _ = yacht.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+        let _ = natives::freeze_entity(g, yh, true);
+        st.heist.yacht_anchor_xy = Some((vp.x as i32, vp.y as i32));
+        st.yacht_world.deck_pos = probe_yacht_deck(g, vp, hdg);
+        spawn_deck_armory_props(g, &mut st.yacht_world, vp, hdg);
+        // Re-moor convoy craft cleanly alongside the anchored CB69!
+        let wz = g.water_height(Vec3::new(vp.x, vp.y, 1.0)).ok().flatten().unwrap_or(0.0);
+        if let Some(sh) = st.yacht_world.sea_heli {
+            if let Some(hv) = g.vehicle_from_handle(sh) {
+                let moor = rotate_local(Vec3::new(vp.x, vp.y, wz + 0.65), hdg, 16.0, -4.0, 0.0);
+                let _ = hv.set_position(moor);
+                let _ = hv.set_heading(hdg);
+                let _ = hv.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+                let _ = natives::freeze_entity(g, sh, true);
+            }
+        }
+        if let Some(bh) = st.yacht_world.moored_boat {
+            if let Some(bv) = g.vehicle_from_handle(bh) {
+                let moor = rotate_local(Vec3::new(vp.x, vp.y, wz + 0.4), hdg, -14.0, -4.0, 0.0);
+                let _ = bv.set_position(moor);
+                let _ = bv.set_heading(hdg);
+                let _ = bv.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+            }
+        }
+        if let Some(jh) = st.yacht_world.moored_jetski {
+            if let Some(jv) = g.vehicle_from_handle(jh) {
+                let moor = rotate_local(Vec3::new(vp.x, vp.y, wz + 0.4), hdg, -12.0, 5.0, 0.0);
+                let _ = jv.set_position(moor);
+                let _ = jv.set_heading(hdg);
+                let _ = jv.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+            }
+        }
+        if let Some((bx, by)) = tr.beach_pickup_xy {
+            launch_yacht_shuttle(g, st, Vec3::new(bx, by, 1.5), true, None, now);
+        }
+        st.yacht_world.radio_applied = false;
+        apply_yacht_radio(g, st);
+        save_store(g, st);
+        viper::log!("crime-syndicate: Capt. Briggs sailed CB69 cleanly to ({:.0},{:.0}) and dropped anchor!", vp.x, vp.y);
+        crate::cs_notify_or_defer(g, st, "Capt. Briggs dropped anchor! Your Calder CB69 & convoy have arrived.");
+        return true;
+    }
+
+    // Keep Capt. Briggs at the wheel & re-issue `TASK_BOAT_MISSION` every 4.5 s!
+    let _ = natives::freeze_entity(g, yh, false);
+    if let Some(cap) = st.yacht_world.captain.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p)) {
+        let cap_in = cap.vehicle().ok().flatten().is_some_and(|cv| cv.address() == yacht.address());
+        if !cap_in {
+            let _ = cap.put_in_vehicle(&yacht, Seat::Driver);
+            crate::empire::protect_driver_from_jack(&cap, true);
+        }
+        if now.saturating_sub(tr.last_sail_order_ms) >= 4_500 {
+            let _ = natives::boat_to(g, &cap, &yacht, tr.target, 16.0, 24.0);
+            tr.last_sail_order_ms = now;
+        }
+    }
+
+    // Reef/sandbar anti-stall helper: if CB69 moved < 1.2 m over 5 s while sailing, apply smooth
+    // forward water propulsion toward `tr.target` (NO teleport!).
+    let moved = tr.prev_yacht_pos.map_or(99.0, |prev| prev.distance(vp));
+    if moved < 1.2 {
+        if tr.stuck_since_ms == 0 {
+            tr.stuck_since_ms = now;
+        } else if now.saturating_sub(tr.stuck_since_ms) >= 4_000 {
+            let dist = {
+                let mut r = dist_sq * 0.5;
+                if dist_sq > 0.0 {
+                    for _ in 0..8 {
+                        r = 0.5 * (r + dist_sq / r);
+                    }
+                }
+                r.max(1.0)
+            };
+            let ux = flat_dx / dist;
+            let uy = flat_dy / dist;
+            let _ = yacht.set_velocity(Vec3::new(ux * 11.0, uy * 11.0, 0.0));
+        }
+    } else {
+        tr.prev_yacht_pos = Some(vp);
+        tr.stuck_since_ms = 0;
+    }
+
+    // Keep convoy vessels gliding alongside in formation while CB69 sails!
+    let hdg = yacht.heading().unwrap_or(YACHT_HEADING);
+    let yvel = yacht.velocity().unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+    let wz = g.water_height(Vec3::new(vp.x, vp.y, 1.0)).ok().flatten().unwrap_or(0.0);
+    let boss_veh = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
+    for (slot, (rx, fy, dz)) in [
+        (st.yacht_world.moored_boat, (-16.0f32, -5.0f32, 0.4f32)),
+        (st.yacht_world.moored_jetski, (-13.0, 4.0, 0.4)),
+        (st.yacht_world.sea_heli, (17.0, -5.0, 0.7)),
+    ] {
+        if let Some(ch) = slot {
+            if let Some(cv) = g.vehicle_from_handle(ch) {
+                if Some(cv.address()) != boss_veh {
+                    let want = rotate_local(Vec3::new(vp.x, vp.y, wz + dz), hdg, rx, fy, 0.0);
+                    if let Ok(cp) = cv.position() {
+                        let d = cp.distance(want);
+                        if d > 24.0 {
+                            let _ = cv.set_position(want);
+                            let _ = cv.set_heading(hdg);
+                        } else if d > 2.5 {
+                            let to_x = (want.x - cp.x).clamp(-10.0, 10.0);
+                            let to_y = (want.y - cp.y).clamp(-10.0, 10.0);
+                            let _ = cv.set_velocity(Vec3::new(yvel.x + to_x * 0.6, yvel.y + to_y * 0.6, 0.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep deck NPCs safely aboard if a sharp turn nudges anyone overboard!
+    for (di, &dh) in st.yacht_world.deck_dancers.iter().enumerate() {
+        if let Some(p) = g.ped_from_handle(dh).filter(|p| is_ped_living(p)) {
+            if p.position().is_ok_and(|q| q.distance(vp) > 13.5) {
+                let (rx, fy) = YACHT_DANCER_SLOTS[di % YACHT_DANCER_SLOTS.len()];
+                let dp = probe_yacht_surface(g, vp, hdg, rx, fy, YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+                let _ = p.set_position(dp);
+            }
+        }
+    }
+    for (si, &(_, sh)) in st.yacht_world.deck_crew.iter().enumerate() {
+        if let Some(p) = g.ped_from_handle(sh).filter(|p| is_ped_living(p)) {
+            if p.position().is_ok_and(|q| q.distance(vp) > 14.5) {
+                let (rx, fy) = YACHT_SOLDIER_SLOTS[si % YACHT_SOLDIER_SLOTS.len()];
+                let sp = probe_yacht_surface(g, vp, hdg, rx, fy, YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+                let _ = p.set_position(sp);
+            }
+        }
+    }
+
+    st.yacht_world.deck_pos = probe_yacht_deck(g, vp, hdg);
+    st.yacht_world.transit = Some(tr);
+    false
 }
 
 /// 1 Hz tick maintaining the Owned Calder CB69 Superyacht, permanent blip, convoy fleet
@@ -3578,21 +4164,16 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
         return;
     }
 
-    // 0. Keep Scuba Gear active when toggled ON.
+    // 0. Keep Scuba Gear active when toggled ON + cache live GTA VI radio stations.
+    ensure_yacht_radio_stations(g, &mut st.yacht_world);
     if st.heist.yacht_scuba_on && !st.yacht_world.scuba_applied {
-        apply_scuba_state(g, true);
+        let _ = apply_scuba_state_with_outfit(g, &mut st.yacht_world, true);
         st.yacht_world.scuba_applied = true;
     }
 
-    // 0b. Complete any timed remote / aboard Yacht Convoy relocation when ETA arrives!
-    if let Some(ref tr) = st.yacht_world.transit {
-        if now >= tr.arrive_at_ms {
-            if let Some(done_tr) = st.yacht_world.transit.take() {
-                finish_yacht_transit(g, st, done_tr, now);
-                save_store(g, st);
-                crate::cs_notify_or_defer(g, st, "Your Calder CB69 & fleet convoy have arrived at the new anchorage!");
-            }
-        }
+    // 0b. Advance real Captain-piloted CB69 sailing (or remote relocation timer when unstreamed)!
+    if st.yacht_world.transit.is_some() {
+        let _ = tick_yacht_sailing(g, st, now);
     }
 
     let anchor = st.heist.anchor_vec();
@@ -3607,7 +4188,19 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
     }
 
     let Ok(me) = g.player() else { return };
-    let Ok(me_pos) = me.position() else { return };
+    let mut me_pos = me.position().unwrap_or(anchor);
+    // v0.6.5: While waiting for the CB69 to stream & settle during Travel/Spawn-on-Yacht, keep the
+    // player pinned at the anchorage if GTA VI's unstreamed-ocean check nudges them back to shore!
+    if st.yacht_world.pending_teleport_ms.is_some() && !st.yacht_world.yacht_settled && me_pos.distance(anchor) > 80.0 {
+        let hold = Vec3::new(anchor.x, anchor.y, 1.2);
+        let _ = me.set_position(hold);
+        let _ = me.set_velocity(Vec3::new(0.0, 0.0, 0.0));
+        if let Ok(h) = me.handle() {
+            let _ = natives::freeze_entity(g, h, true);
+            st.yacht_world.player_frozen_for_tp = true;
+        }
+        me_pos = hold;
+    }
 
     // 1b. Tick any active Beach Auto-Pickup / Soldier Shore Shuttle!
     if let Some(mut sh) = st.yacht_world.shuttle.take() {
@@ -3697,8 +4290,8 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
     }
 
-    // 3. Despawn cleanly when far away so pools stay light.
-    if dist > YACHT_DESPAWN_M {
+    // 3. Despawn cleanly when far away so pools stay light (never despawn mid-sailing!).
+    if dist > YACHT_DESPAWN_M && st.yacht_world.transit.as_ref().is_none_or(|t| !t.sailing) {
         if st.yacht_world.yacht.is_some() || st.yacht_world.sea_heli.is_some() {
             despawn_yacht_entities(g, &mut st.yacht_world);
         }
@@ -3732,8 +4325,8 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
         }
 
-        // 5. After 1.8s settle, secure & anchor CB69 solidly, measure deck surface, spawn Deck Armory + living deck!
-        if !st.yacht_world.yacht_settled && now.saturating_sub(st.yacht_world.yacht_spawned_ms) >= 1_800 {
+        // 5. After 1.0s settle, secure & anchor CB69 solidly, measure lower deck, enable radio, spawn Deck Armory + living deck!
+        if !st.yacht_world.yacht_settled && now.saturating_sub(st.yacht_world.yacht_spawned_ms) >= 1_000 {
             if let Some(yh) = st.yacht_world.yacht {
                 if let Some(v) = g.vehicle_from_handle(yh) {
                     let vp = v.position().unwrap_or(anchor);
@@ -3744,8 +4337,9 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let deck = probe_yacht_deck(g, vp, YACHT_HEADING);
                     st.yacht_world.deck_pos = deck;
                     st.yacht_world.yacht_settled = true;
+                    apply_yacht_radio(g, st);
                     viper::log!(
-                        "crime-syndicate: superyacht settled & anchored at ({:.1},{:.1},{:.2}), deck=({:.1},{:.1},{:.2})",
+                        "crime-syndicate: superyacht settled & anchored at ({:.1},{:.1},{:.2}), lower_deck=({:.1},{:.1},{:.2})",
                         vp.x, vp.y, vp.z, deck.x, deck.y, deck.z
                     );
                     spawn_deck_armory_props(g, &mut st.yacht_world, vp, YACHT_HEADING);
@@ -3758,6 +4352,13 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             if let Some(vp) = st.yacht_world.yacht.and_then(|h| g.vehicle_from_handle(h)).and_then(|v| v.position().ok()) {
                 populate_yacht_deck(g, st, vp, YACHT_HEADING, now);
             }
+        }
+        // Keep real Yacht Radio & lively party animations active on the settled CB69!
+        if st.yacht_world.yacht_settled {
+            if !st.yacht_world.radio_applied {
+                apply_yacht_radio(g, st);
+            }
+            tick_yacht_party_anims(g, st, now);
         }
 
         // 6. Keep fleet convoy moored alongside the CB69: Sea Sparrow + Speedboat + Jet Ski!
@@ -4011,7 +4612,10 @@ pub(crate) fn tick_lazer_world(g: &Game<'_>, st: &mut ModState, now: u64) {
         if let Some(vh) = st.lazer_world.vehicle {
             if let Some(v) = g.vehicle_from_handle(vh) {
                 let _ = natives::on_ground_properly(g, &v);
+                crate::empire::apply_owned_tracker_strip_quiet(g, &v);
+                let _ = natives::set_vehicle_doors_locked(g, &v, 1);
                 secure_vehicle(g, &v, "owned-lazer");
+                crate::empire::register_owned_vehicle(st, Some(vh));
                 if st.garage_tuned {
                     tune(&v, "P-996 LAZER");
                 }
@@ -4423,6 +5027,7 @@ mod tests {
             }],
             yacht_anchor_xy: Some((2100, -1200)),
             yacht_radio_on: true,
+            yacht_radio_station: 4,
             yacht_scuba_on: true,
             armory_big1: BigArmCategory::Shotgun as u8,
             armory_big2: BigArmCategory::Sniper as u8,
@@ -4512,6 +5117,25 @@ mod tests {
     #[test]
     fn superyacht_cb69_priority_armory_and_beach_relocation() {
         assert_eq!(YACHT_MODELS[0], "CB69", "Calder CB69 superyacht must be preferred first");
+        assert_eq!(YACHT_BOAT_MODELS[0], "Speeder 700 GT", "Yacht shuttle speedboat must prefer Speeder 700 GT");
+        assert!(YACHT_SOLDIER_SLOTS.len() >= 8 && YACHT_SOLDIER_SLOTS.len() <= 10);
+        assert!(YACHT_DANCER_SLOTS.len() >= 3 && YACHT_DANCER_SLOTS.len() <= 4);
+        assert!(YACHT_SOLDIER_SLOTS.len() > YACHT_DANCER_SLOTS.len() * 2, "soldiers must outnumber dancers on CB69");
+
+        // Roof-guard clamp: any hit on the flybridge roof (e.g. +6.5 m) is rejected in favor of
+        // the lower deck fallback (+1.95 m), while real aft/bow hits (+1.4 m) get +0.9 m ped height!
+        let roof_clamped = clamp_yacht_deck_z(0.3, Some(6.8), YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+        assert!((roof_clamped - (0.3 + YACHT_FALLBACK_LOWER_DZ)).abs() < 0.01);
+        let aft_ok = clamp_yacht_deck_z(0.3, Some(1.6), YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+        assert!((aft_ok - 2.5).abs() < 0.01);
+        let bow_ok = clamp_yacht_deck_z(0.3, Some(2.7), YACHT_MAX_LOWER_DECK_DZ, YACHT_FALLBACK_LOWER_DZ);
+        assert!((bow_ok - 3.6).abs() < 0.01);
+        assert!(is_open_water_point(None, Some(0.3)));
+        assert!(is_open_water_point(Some(-12.0), Some(0.3)));
+        assert!(is_open_water_point(None, None), "distant unstreamed ocean must be treated as open water, not beach!");
+        assert!(!is_open_water_point(Some(4.5), None), "above-sea-level land with no water must be beach/land");
+        assert!(!is_open_water_point(Some(2.0), Some(0.3)));
+
         let (water_pt, beach_none) = compute_yacht_destination(2400.0, -900.0, true, (1950.0, -850.0));
         assert!(beach_none.is_none());
         assert!((water_pt.x - 2400.0).abs() < 1.0);

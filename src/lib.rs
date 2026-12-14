@@ -98,6 +98,8 @@ mod heist;
 mod phone;
 /// v0.6.0: SYNDICATE OS Messages Inbox & High-Profile Specialists (Hacker, Soviet, Dirty Cop).
 mod specialists;
+/// v0.6.5: Real wearable GTA VI Scuba Gear (catalog discovery + prior-outfit save/restore).
+mod scuba;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
 use context::*;
@@ -6964,10 +6966,13 @@ impl SyndicateMenu {
                     .description("Pick 2 Big Arms (Sniper / Assault / Shotgun / SMG-LMG) + 1 Small Arm and arm up on deck."),
                 Row::action("Yacht Deck Radio")
                     .detail(if st.heist.yacht_radio_on { "On" } else { "Off" })
-                    .description("Toggle ambient music & deck radio aboard your Calder CB69 Superyacht."),
+                    .description("Toggle loud exterior music & deck radio aboard your Calder CB69 Superyacht."),
+                Row::action("Yacht Radio Station")
+                    .detail(heist::current_yacht_station_label(&st))
+                    .description("Cycle live GTA VI radio stations playing on your Calder CB69 Superyacht speakers."),
                 Row::action("Scuba Gear")
                     .detail(if st.heist.yacht_scuba_on { "Equipped" } else { "Stowed" })
-                    .description("Toggle Yacht Scuba Gear for extended underwater breath & drowning protection."),
+                    .description("Equip real wearable GTA VI Scuba Gear (wetsuit/tank/goggles/flippers) with full underwater air, restoring your outfit when stowed."),
             ];
         }
         let odds = heist::yacht_odds(&st.heist, &st.upgrades, st.morale);
@@ -7774,7 +7779,8 @@ impl MenuHandler for SyndicateMenu {
                             return Ok(());
                         }
                         6 => heist::toggle_yacht_radio(g, &self.state)?,
-                        7 => heist::toggle_yacht_scuba(g, &self.state)?,
+                        7 => heist::cycle_yacht_radio_station(g, &self.state)?,
+                        8 => heist::toggle_yacht_scuba(g, &self.state)?,
                         _ => {}
                     }
                 } else {
@@ -7948,6 +7954,144 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         specialists::visible_specialists_all(&st)
                     );
                 }
+                Ok(())
+            }
+            (Some("test_v065"), _, _) => {
+                // Live headless verification of ALL 8 v0.6.5 items!
+                let all_vehs = g.vehicle_models();
+                let speeders: Vec<String> = all_vehs
+                    .iter()
+                    .filter(|vm| vm.label().to_ascii_lowercase().contains("speeder"))
+                    .map(|vm| format!("{} (name='{}', {:#x})", vm.label(), vm.name, vm.model.hash()))
+                    .collect();
+                let lazers: Vec<String> = all_vehs
+                    .iter()
+                    .filter(|vm| vm.label().to_ascii_lowercase().contains("lazer"))
+                    .map(|vm| format!("{} (name='{}', {:#x})", vm.label(), vm.name, vm.model.hash()))
+                    .collect();
+                let stations = viper::audio::radio_stations(g);
+                viper::log!(
+                    "crime-syndicate: test_v065 step0 catalog speeders={:?} lazers={:?} radio_stations={}",
+                    speeders,
+                    lazers,
+                    stations.len()
+                );
+
+                {
+                    let mut st = state.borrow_mut();
+                    st.heist.yacht_owned = true;
+                    st.heist.jet_owned = true;
+                    st.heist.yacht_radio_on = true;
+                    st.safe = st.safe.max(100_000);
+                    st.debug_free_calls = true;
+                    // Anchor CB69 in streamed open ocean right off Key Lento (~280 m S of spawn)
+                    // so headless tests live hull geometry, 10 soldiers, 3 dancers, sailing & radio!
+                    st.heist.yacht_anchor_xy = Some((-2350, -5820));
+                    while st.available_soldier_count() < 12 {
+                        let id = st.next_id.max(200);
+                        st.next_id = id + 1;
+                        st.soldiers.push(Soldier {
+                            id,
+                            codename: format!("DeckSol-{id}"),
+                            elite: false,
+                            combat: 6,
+                            stealth: 6,
+                            driving: 6,
+                            cut_pct: 10,
+                            model_hash: gang_model_hash(id as u64),
+                            look: Vec::new(),
+                            missions_done: 0,
+                            status: SoldierStatus::Available,
+                            elite_ops: 0,
+                        });
+                    }
+                }
+                let _ = heist::travel_to_yacht(g, state);
+                let st_after = Rc::clone(state);
+                g.after(9_000, move |g| {
+                    let (y_pos, y_hdg, cap_z, dancer_zs, crew_zs, radio_on, radio_h, d_anims, s_anims) = {
+                        let mut st = st_after.borrow_mut();
+                        heist::apply_yacht_radio(g, &mut st);
+                        let yh = st.yacht_world.yacht;
+                        let yv = yh.and_then(|h| g.vehicle_from_handle(h));
+                        let yp = yv.as_ref().and_then(|v| v.position().ok()).unwrap_or(st.heist.anchor_vec());
+                        let yhdg = yv.as_ref().and_then(|v| v.heading().ok()).unwrap_or(heist::YACHT_HEADING);
+                        let r_on = yv.as_ref().is_some_and(|v| natives::is_vehicle_radio_on(g, v));
+                        let r_h = yv.as_ref().map_or(0, |v| natives::get_veh_radio_station_hash(g, v));
+                        let cap_z = st.yacht_world.captain.and_then(|h| g.ped_from_handle(h)).and_then(|p| p.position().ok()).map(|p| p.z - yp.z);
+                        let dzs: Vec<f32> = st.yacht_world.deck_dancers.iter().filter_map(|&h| g.ped_from_handle(h)?.position().ok().map(|p| p.z - yp.z)).collect();
+                        let czs: Vec<f32> = st.yacht_world.deck_crew.iter().filter_map(|&(_, h)| g.ped_from_handle(h)?.position().ok().map(|p| p.z - yp.z)).collect();
+                        (yp, yhdg, cap_z, dzs, czs, r_on, r_h, st.yacht_world.verified_dance_anims.len(), st.yacht_world.verified_soldier_anims.len())
+                    };
+                    let mut grid_lo = Vec::new();
+                    let mut grid_hi = Vec::new();
+                    for &fy in &[-8.0f32, -5.5, -2.5, 0.0, 2.0, 5.0, 7.5] {
+                        let p1 = heist::probe_yacht_surface(g, y_pos, y_hdg, 0.0, fy, heist::YACHT_MAX_LOWER_DECK_DZ, -99.0);
+                        let p2 = heist::probe_yacht_surface(g, y_pos, y_hdg, 0.0, fy, 12.0, -99.0);
+                        grid_lo.push((fy as i32, ((p1.z - y_pos.z) * 10.0) as i32));
+                        grid_hi.push((fy as i32, ((p2.z - y_pos.z) * 10.0) as i32));
+                    }
+                    viper::log!(
+                        "crime-syndicate: test_v065 step1 yacht yz={:.2} grid_lo10={:?} grid_hi10={:?} cap_dz={:?} dancers={}({:?}) soldiers={}({:?}) radio_on={} station={:#010x} anims=({},{})",
+                        y_pos.z, grid_lo, grid_hi, cap_z, dancer_zs.len(), dancer_zs, crew_zs.len(), crew_zs, radio_on, radio_h, d_anims, s_anims
+                    );
+
+                    let _ = heist::toggle_yacht_scuba(g, &st_after);
+                    let scuba_items = st_after.borrow().yacht_world.saved_pre_scuba.as_ref().map_or(0, |s| s.equipped_scuba_items);
+                    viper::log!("crime-syndicate: test_v065 step2 scuba_on items_equipped={scuba_items}");
+
+                    let sail_dest = Vec3::new(y_pos.x, y_pos.y - 220.0, 0.3);
+                    let _ = g.set_waypoint(sail_dest);
+                    let _ = heist::relocate_yacht_to_waypoint(g, &st_after);
+                    let st_sail = Rc::clone(&st_after);
+                    let start_yp = y_pos;
+                    g.after(6_000, move |g| {
+                        let (sailing, now_yp, cap_in_drv) = {
+                            let st = st_sail.borrow();
+                            let s = st.yacht_world.transit.as_ref().is_some_and(|t| t.sailing);
+                            let yv = st.yacht_world.yacht.and_then(|h| g.vehicle_from_handle(h));
+                            let yp = yv.as_ref().and_then(|v| v.position().ok()).unwrap_or(start_yp);
+                            let cid = st.yacht_world.captain
+                                .and_then(|h| g.ped_from_handle(h))
+                                .and_then(|p| p.vehicle().ok().flatten().map(|cv| cv.address()))
+                                .zip(yv.as_ref().map(|y| y.address()))
+                                .is_some_and(|(ca, ya)| ca == ya);
+                            (s, yp, cid)
+                        };
+                        let sailed_m = start_yp.distance(now_yp);
+                        viper::log!(
+                            "crime-syndicate: test_v065 step3 sailing={} cap_in_drv={} sailed_m={:.1}",
+                            sailing, cap_in_drv, sailed_m
+                        );
+                        let _ = heist::toggle_yacht_scuba(g, &st_sail);
+                        let _ = heist::skip_yacht_transit(g, &st_sail);
+                        let _ = heist::travel_to_military_jet(g, &st_sail);
+                        let st_jet = Rc::clone(&st_sail);
+                        g.after(3_000, move |g| {
+                            if let Some(lh) = st_jet.borrow().lazer_world.vehicle {
+                                if let Some(lazer) = g.vehicle_from_handle(lh) {
+                                    apply_owned_tracker_strip_quiet(g, &lazer);
+                                    let _ = natives::set_vehicle_doors_locked(g, &lazer, 1);
+                                    if let Ok(me) = g.player() {
+                                        let _ = me.clear_tasks();
+                                        let br = me.put_in_vehicle(&lazer, Seat::Driver);
+                                        let in_jet = me.vehicle().ok().flatten().is_some_and(|cv| cv.address() == lazer.address());
+                                        let w = me.wanted_level().unwrap_or(99);
+                                        viper::log!(
+                                            "crime-syndicate: test_v065 step4 lazer_board res={:?} in_jet={} wanted={w}",
+                                            br.map(|_| ()), in_jet
+                                        );
+                                    }
+                                }
+                            } else {
+                                viper::log!("crime-syndicate: test_v065 step4 lazer_board not_spawned_yet");
+                            }
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                    Ok(())
+                });
                 Ok(())
             }
             (Some("speech"), _, _) => {

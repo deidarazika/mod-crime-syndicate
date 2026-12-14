@@ -170,7 +170,7 @@ pub(crate) const GARAGE: [GarageItem; 11] = [
     GarageItem { label: "Muscle car", class: VehicleClass::Car, price: 20_000, call_cost: 350, names: &["Gauntlet Hellfire", "Dominator GT", "'69 Gauntlet Custom", "Dominator"] },
     GarageItem { label: "Luxury SUV", class: VehicleClass::Car, price: 35_000, call_cost: 500, names: &["Baller ST-D", "Rebla GTS", "Dubsta", "Baller"] },
     GarageItem { label: "Sports car", class: VehicleClass::Car, price: 90_000, call_cost: 1_000, names: &["'96 Infernus", "Thrax", "Carbonizzare", "Comet S2", "Banshee"] },
-    GarageItem { label: "Speedboat", class: VehicleClass::Boat, price: 60_000, call_cost: 1_500, names: &["S23 CCS", "Tao", "Speeder", "Jetmax"] },
+    GarageItem { label: "Speedboat", class: VehicleClass::Boat, price: 60_000, call_cost: 1_500, names: &["Speeder 700 GT", "Speeder", "S23 CCS", "Tao", "Jetmax"] },
     GarageItem { label: "Helicopter", class: VehicleClass::Heli, price: 250_000, call_cost: 5_000, names: &["SuperVolito", "Volatus", "Swift", "Maverick", "Buzzard"] },
     GarageItem { label: "Plane", class: VehicleClass::Plane, price: 350_000, call_cost: 10_000, names: &["Nimbus", "Mammatus", "Dodo"] },
     GarageItem { label: "Hypercar", class: VehicleClass::Car, price: 300_000, call_cost: 1_500, names: &["Emerus", "Zorrusso", "Thrax", "Tempesta"] },
@@ -3288,6 +3288,22 @@ fn trouble_near(g: &Game<'_>, me: &viper::Player<'_>, me_pos: Vec3, v: &Vehicle<
     (at_us || fighting.len() >= 2).then_some("a fight")
 }
 
+/// v0.6.5: Pure predicate deciding when a waiting chauffeured/piloted syndicate vehicle should
+/// auto-depart because the boss has boarded a DIFFERENT vehicle (e.g. hopped off a Sea Sparrow
+/// onto a Speedboat — the waiting pilot lifts off & flies away so the boat never backs into it!).
+pub(crate) fn should_auto_depart_for_other_vehicle(
+    stage: DeliveryStage,
+    driver_seated: bool,
+    boss_took_wheel: bool,
+    this_veh_addr: usize,
+    boss_car_addr: Option<usize>,
+) -> bool {
+    driver_seated
+        && !boss_took_wheel
+        && matches!(stage, DeliveryStage::Waiting | DeliveryStage::Arrived)
+        && boss_car_addr.is_some_and(|bc| bc != this_veh_addr)
+}
+
 /// The driver gets away from the boss's position with the vehicle.
 fn flee(g: &Game<'_>, drv: &Ped<'_>, v: &Vehicle<'_>, class: VehicleClass, me_pos: Vec3) {
     natives::stop_calm(g, drv);
@@ -3299,8 +3315,12 @@ fn flee(g: &Game<'_>, drv: &Ped<'_>, v: &Vehicle<'_>, class: VehicleClass, me_po
     let _ = natives::clear_tasks_in_seat(g, drv);
     match class {
         VehicleClass::Heli => {
-            let gz = engine::terrain_height(away.x, away.y).unwrap_or(vp.z);
-            let _ = natives::heli_to(g, drv, v, Vec3::new(away.x, away.y, gz + 80.0), 40.0);
+            // v0.6.5: Ensure engine/rotors spool up & climb cleanly away (`heli_fly`, NOT land!)
+            // so a departing chopper lifts smoothly up and out of harm's way.
+            let _ = v.set_engine_on(true, true, false);
+            let gz = engine::terrain_height(away.x, away.y).unwrap_or(vp.z).max(0.0);
+            let climb_z = (gz + 95.0).max(vp.z + 45.0);
+            let _ = natives::heli_fly(g, drv, v, Vec3::new(away.x, away.y, climb_z), 36.0);
         }
         VehicleClass::Boat => {
             let _ = natives::boat_to(g, drv, v, away, 20.0, 10.0);
@@ -4345,6 +4365,27 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if boss_car == Some(v.address()) {
                     d.gone_since_ms = 0;
                     return true;
+                }
+                // v0.6.5: Boss boarded a DIFFERENT vehicle (e.g. hopped off a Sea Sparrow onto a
+                // Speedboat) -> immediately let the waiting pilot/driver/captain depart cleanly so
+                // the new craft never backs into them!
+                if should_auto_depart_for_other_vehicle(d.stage, seated, d.boss_took_wheel, v.address(), boss_car) {
+                    if let Some(p) = &drv {
+                        viper::log!(
+                            "crime-syndicate: boss boarded another vehicle -> previous {} driver/pilot auto-departing",
+                            item.label
+                        );
+                        if let Some(dh) = d.driver {
+                            crate::talk::cancel_speaker(&mut talk, dh);
+                        }
+                        flee(g, p, &v, item.class, me_pos);
+                        if let Some(b) = d.blip.take() {
+                            let _ = g.remove_blip(b);
+                        }
+                        d.stage = DeliveryStage::Fled;
+                        d.stage_ms = now;
+                        return true;
+                    }
                 }
                 if !d.hinted && boss_car.is_none() && dist <= BOARD_HELI_M + 6.0 {
                     d.hinted = true;
@@ -5483,6 +5524,92 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             let _ = natives::set_vehicle_doors_locked(g, &old_v, 1);
         }
     }
+
+    // v0.6.5: Owned P-996 LAZER direct cockpit boarding! Some GTA VI Lazer spawns have closed
+    // canopies that reject native on-foot entry — pressing Triangle/Y/F within 8.5 m of your own
+    // parked Lazer strips its tracker, unlocks doors, and seats you cleanly into Seat::Driver!
+    let near_owned_lazer: Option<ScriptHandle> = if boss_veh.is_none()
+        && now.saturating_sub(state.borrow().boss_in_car_ms) >= 1_500
+    {
+        me.position().ok().and_then(|mp| {
+            let st = state.borrow();
+            let mut candidates: Vec<ScriptHandle> = Vec::new();
+            if let Some(lh) = st.lazer_world.vehicle {
+                candidates.push(lh);
+            }
+            for &oh in &st.owned_vehicles {
+                if !candidates.contains(&oh) {
+                    candidates.push(oh);
+                }
+            }
+            for ch in candidates {
+                let Some(v) = g.vehicle_from_handle(ch) else { continue };
+                let is_lazer = st.lazer_world.vehicle == Some(ch)
+                    || v.model()
+                        .ok()
+                        .and_then(|m| g.vehicle_models().into_iter().find(|vm| vm.model == m))
+                        .is_some_and(|vm| vm.label().to_ascii_lowercase().contains("lazer"));
+                if !is_lazer {
+                    continue;
+                }
+                let empty_driver = v.driver().ok().flatten().is_none();
+                let dist = v.position().map_or(f32::MAX, |p| p.distance(mp));
+                if empty_driver && dist <= 8.5 {
+                    return Some(ch);
+                }
+            }
+            None
+        })
+    } else {
+        None
+    };
+
+    if let Some(lazer_h) = near_owned_lazer {
+        let ctrl_enter_just = viper::controls::just_pressed(g, viper::controls::ENTER);
+        let ctrl_enter_down = viper::controls::pressed(g, viper::controls::ENTER);
+        viper::controls::disable_with_related(g, viper::controls::ENTER);
+        let show_prompt = {
+            let mut st = state.borrow_mut();
+            if now.saturating_sub(st.meeting_hint_ms) >= 4_500 {
+                st.meeting_hint_ms = now;
+                true
+            } else {
+                false
+            }
+        };
+        if show_prompt {
+            let btn = crate::prompt_style(g).enter();
+            let msg = format!("Press {btn} to board your P-996 LAZER");
+            let mut st = state.borrow_mut();
+            crate::cs_hint_help(g, &mut st, crate::HINT_RIDE, &msg, 4500);
+        }
+        let latched = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F).unwrap_or(0) != 0;
+        let held_now = ctrl_enter_down
+            || (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_Y != 0)
+            || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_Y != 0)
+            || viper_rt::keys::read_game_keyboard().vk_down(0x46);
+        let mut st = state.borrow_mut();
+        let was = st.ride_enter_down;
+        st.ride_enter_down = held_now;
+        let just_pressed = (held_now && !was) || latched || ctrl_enter_just;
+        if just_pressed {
+            st.boss_in_car_ms = now;
+            register_owned_vehicle(&mut st, Some(lazer_h));
+            drop(st);
+            if let Some(lazer) = g.vehicle_from_handle(lazer_h) {
+                apply_owned_tracker_strip_quiet(g, &lazer);
+                let _ = natives::set_vehicle_doors_locked(g, &lazer, 1);
+                let _ = me.clear_tasks();
+                let res = me.put_in_vehicle(&lazer, Seat::Driver);
+                viper::log!("crime-syndicate: boarded owned P-996 LAZER directly into cockpit -> {res:?}");
+                if res.is_err() {
+                    let _ = seat_at_wheel(g, lazer_h, 0);
+                }
+            }
+        }
+        return;
+    }
+
     let latched = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F).unwrap_or(0) != 0;
     let held_now = viper::controls::pressed(g, viper::controls::ENTER)
         || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_Y != 0)
@@ -7129,5 +7256,56 @@ mod land_watch_tests {
             assert_eq!(specialist_for_model_hash(s.model_hash), Some(s));
             assert_eq!(specialist_for_model_hash(s.fallback_model_hash), Some(s));
         }
+    }
+
+    #[test]
+    fn speedboat_prefers_speeder_700_gt() {
+        assert_eq!(GARAGE[4].label, "Speedboat");
+        assert_eq!(GARAGE[4].names[0], "Speeder 700 GT");
+        assert!(catalog_matches("Speeder 700 GT", "Pegassi Speeder 700 GT", GARAGE[4].names[0]));
+    }
+
+    #[test]
+    fn waiting_driver_auto_departs_when_boss_boards_other_vehicle() {
+        // Boss boarded a different vehicle (e.g. Speedboat 0x2222) while Sea Heli (0x1111) waits: depart!
+        assert!(should_auto_depart_for_other_vehicle(
+            DeliveryStage::Waiting,
+            true,
+            false,
+            0x1111,
+            Some(0x2222),
+        ));
+        // Boss boarded THIS vehicle -> do NOT depart!
+        assert!(!should_auto_depart_for_other_vehicle(
+            DeliveryStage::Waiting,
+            true,
+            false,
+            0x1111,
+            Some(0x1111),
+        ));
+        // Boss on foot -> stay waiting!
+        assert!(!should_auto_depart_for_other_vehicle(
+            DeliveryStage::Waiting,
+            true,
+            false,
+            0x1111,
+            None,
+        ));
+        // Boss took the wheel (no chauffeured driver) -> never depart!
+        assert!(!should_auto_depart_for_other_vehicle(
+            DeliveryStage::Waiting,
+            true,
+            true,
+            0x1111,
+            Some(0x2222),
+        ));
+        // Still en route (`Driving`) -> keep approaching, don't auto-depart!
+        assert!(!should_auto_depart_for_other_vehicle(
+            DeliveryStage::Driving,
+            true,
+            false,
+            0x1111,
+            Some(0x2222),
+        ));
     }
 }

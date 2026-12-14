@@ -57,6 +57,7 @@ pub(crate) enum PhoneAction {
     YachtRelocate,
     YachtSkipTransit,
     YachtRadioToggle,
+    YachtRadioStation,
     YachtScubaToggle,
     YachtArmoryBig1,
     YachtArmoryBig2,
@@ -151,6 +152,7 @@ impl PhoneAction {
             "yacht_relocate" => Some(Self::YachtRelocate),
             "yacht_skip_transit" => Some(Self::YachtSkipTransit),
             "yacht_radio" => Some(Self::YachtRadioToggle),
+            "yacht_radio_station" => Some(Self::YachtRadioStation),
             "yacht_scuba" => Some(Self::YachtScubaToggle),
             "armory_big1" => Some(Self::YachtArmoryBig1),
             "armory_big2" => Some(Self::YachtArmoryBig2),
@@ -728,7 +730,10 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"yachtModel\":\"{}\"", json_escape(y_model)));
     j.push_str(&format!(",\"yachtAnchor\":\"{:.0},{:.0}\"", anchor.x, anchor.y));
     j.push_str(&format!(",\"yachtTransit\":{}", st.yacht_world.transit.is_some()));
+    j.push_str(&format!(",\"yachtSailing\":{}", st.yacht_world.transit.as_ref().is_some_and(|t| t.sailing)));
     j.push_str(&format!(",\"yachtRadio\":{}", st.heist.yacht_radio_on));
+    let y_stn = heist::current_yacht_station_label(st);
+    j.push_str(&format!(",\"yachtRadioStation\":\"{}\"", json_escape(&y_stn)));
     j.push_str(&format!(",\"yachtScuba\":{}", st.heist.yacht_scuba_on));
     j.push_str(&format!(",\"armoryBig1\":\"{}\"", json_escape(st.heist.big_arm_1().label())));
     j.push_str(&format!(",\"armoryBig2\":\"{}\"", json_escape(st.heist.big_arm_2().label())));
@@ -1096,6 +1101,7 @@ impl PhoneApp for SyndicatePhone {
                 }
             }
             PhoneAction::YachtRadioToggle => heist::toggle_yacht_radio(g, &self.state),
+            PhoneAction::YachtRadioStation => heist::cycle_yacht_radio_station(g, &self.state),
             PhoneAction::YachtScubaToggle => heist::toggle_yacht_scuba(g, &self.state),
             PhoneAction::YachtArmoryBig1 => {
                 let mut st = self.state.borrow_mut();
@@ -1510,6 +1516,7 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"yacht_relocate"}"#), Some(PhoneAction::YachtRelocate));
         assert_eq!(PhoneAction::parse(r#"{"action":"yacht_skip_transit"}"#), Some(PhoneAction::YachtSkipTransit));
         assert_eq!(PhoneAction::parse(r#"{"action":"yacht_radio"}"#), Some(PhoneAction::YachtRadioToggle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"yacht_radio_station"}"#), Some(PhoneAction::YachtRadioStation));
         assert_eq!(PhoneAction::parse(r#"{"action":"yacht_scuba"}"#), Some(PhoneAction::YachtScubaToggle));
         assert_eq!(PhoneAction::parse(r#"{"action":"armory_big1"}"#), Some(PhoneAction::YachtArmoryBig1));
         assert_eq!(PhoneAction::parse(r#"{"action":"mark_gang_base","idx":3}"#), Some(PhoneAction::MarkGangBase(3)));

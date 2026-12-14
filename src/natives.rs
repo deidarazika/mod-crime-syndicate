@@ -57,6 +57,20 @@ const TASK_CLIMB: u64 = 0x677C_E296_6F2D_EA9E;
 /// v0.6.2 (verified 1.0.2.1 `game.rs:2860`): `(ped, u32 weapon, bool, i32 slot, bool instant, bool force, i32 mode)`.
 const SET_CURRENT_PED_WEAPON: u64 = 0xAB68_83F3_5209_6D4D;
 const WEAPON_UNARMED: u32 = 0xA271_9263;
+/// v0.6.5 (IDA 9.5 verified 1.0.2.1): vehicle radio & exterior speaker natives for the Calder CB69.
+const TURN_VEHICLE_RADIO_ON: u64 = 0x31B0_1D2D_A84E_FE7B;
+const TURN_VEHICLE_RADIO_OFF: u64 = 0xE762_788D_9217_7600;
+const IS_VEHICLE_RADIO_ON: u64 = 0x2D6C_7D8A_7350_6B74;
+const SET_VEH_RADIO_STATION_HASH: u64 = 0x49A5_2CDA_1FAD_0F2E;
+const GET_VEH_RADIO_STATION_HASH: u64 = 0x54A9_D57A_BE78_4094;
+const SET_VEH_RADIO_LOUD: u64 = 0xF7A6_B2F1_8929_7C3E;
+const SET_VEH_RADIO_ENABLED: u64 = 0x04D0_F85B_323D_4C0B;
+/// v0.6.5 (IDA 9.5 verified 1.0.2.1): animation dictionary & scripted playback natives.
+const DOES_ANIM_DICT_EXIST: u64 = 0xF280_EAF2_AC80_BB34;
+const REQUEST_ANIM_DICT: u64 = 0xCDE0_6B4B_579D_5D52;
+const HAS_ANIM_DICT_LOADED: u64 = 0xFF64_BF35_D800_9017;
+const PLAY_ENTITY_SCRIPTED_ANIM: u64 = 0xB818_030E_885E_113A;
+const STOP_ANIM_TASK: u64 = 0x295A_1C60_37DA_7504;
 /// (ped, bool, -, bool immediately, bool secondary, bool).
 const CLEAR_PED_TASKS_EX: u64 = 0x73B0_8EDD_443F_0130;
 /// () -> bool.
@@ -415,4 +429,139 @@ pub(crate) fn holster_weapon(g: &Game<'_>, p: &Ped<'_>) -> bool {
         .bool(true)
         .i32(0);
     call(g, SET_CURRENT_PED_WEAPON, &a, 0).is_some()
+}
+
+/// v0.6.5: turns a vehicle's radio on (`0x31B0_1D2D_A84E_FE7B`, IDA 9.5 verified 1.0.2.1).
+pub(crate) fn turn_vehicle_radio_on(g: &Game<'_>, v: &Vehicle<'_>, immediate: bool) -> bool {
+    let Ok(h) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(immediate);
+    call(g, TURN_VEHICLE_RADIO_ON, &a, 1).is_some_and(|r| r.bool())
+}
+
+/// v0.6.5: turns a vehicle's radio off (`0xE762_788D_9217_7600`, IDA 9.5 verified 1.0.2.1).
+pub(crate) fn turn_vehicle_radio_off(g: &Game<'_>, v: &Vehicle<'_>, immediate: bool) -> bool {
+    let Ok(h) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(immediate);
+    call(g, TURN_VEHICLE_RADIO_OFF, &a, 1).is_some_and(|r| r.bool())
+}
+
+/// v0.6.5: queries whether a vehicle's radio is currently active (`0x2D6C_7D8A_7350_6B74`).
+pub(crate) fn is_vehicle_radio_on(g: &Game<'_>, v: &Vehicle<'_>) -> bool {
+    let Ok(h) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(false);
+    call(g, IS_VEHICLE_RADIO_ON, &a, 1).is_some_and(|r| r.bool())
+}
+
+/// v0.6.5: tunes a vehicle's radio directly to `station_hash` (`0x49A5_2CDA_1FAD_0F2E`).
+pub(crate) fn set_veh_radio_station_hash(g: &Game<'_>, v: &Vehicle<'_>, station_hash: u32) -> bool {
+    let Ok(h) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).u32(station_hash);
+    call(g, SET_VEH_RADIO_STATION_HASH, &a, 1).is_some_and(|r| r.bool())
+}
+
+/// v0.6.5: reads back a vehicle's current radio station hash (`0x54A9_D57A_BE78_4094`).
+pub(crate) fn get_veh_radio_station_hash(g: &Game<'_>, v: &Vehicle<'_>) -> u32 {
+    let Ok(h) = v.handle() else { return 0 };
+    let mut a = Args::new();
+    a.handle(h);
+    call(g, GET_VEH_RADIO_STATION_HASH, &a, 1).map_or(0, |r| r.u32())
+}
+
+/// v0.6.5: enables/disables loud exterior speakers on a vehicle (`0xF7A6_B2F1_8929_7C3E`, flag `0x11`).
+pub(crate) fn set_veh_radio_loud(g: &Game<'_>, v: &Vehicle<'_>, loud: bool) -> bool {
+    let Ok(h) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(loud);
+    call(g, SET_VEH_RADIO_LOUD, &a, 0).is_some()
+}
+
+/// v0.6.5: enables/disables a vehicle's radio receiver (`0x04D0_F85B_323D_4C0B`, flag `0x18`).
+pub(crate) fn set_veh_radio_enabled(g: &Game<'_>, v: &Vehicle<'_>, enabled: bool) -> bool {
+    let Ok(h) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(enabled);
+    call(g, SET_VEH_RADIO_ENABLED, &a, 0).is_some()
+}
+
+/// v0.6.5: whether GTA VI has an animation dictionary with JOAAT hash `dict`.
+pub(crate) fn does_anim_dict_exist(g: &Game<'_>, dict: u32) -> bool {
+    if dict == 0 {
+        return false;
+    }
+    let mut a = Args::new();
+    a.u32(dict);
+    call(g, DOES_ANIM_DICT_EXIST, &a, 1).is_some_and(|r| r.bool())
+}
+
+/// v0.6.5: requests streaming of an animation dictionary by JOAAT hash.
+pub(crate) fn request_anim_dict(g: &Game<'_>, dict: u32) -> bool {
+    if dict == 0 {
+        return false;
+    }
+    let mut a = Args::new();
+    a.u32(dict);
+    call(g, REQUEST_ANIM_DICT, &a, 0).is_some()
+}
+
+/// v0.6.5: whether an animation dictionary is streamed in and ready for playback.
+pub(crate) fn has_anim_dict_loaded(g: &Game<'_>, dict: u32) -> bool {
+    if dict == 0 {
+        return false;
+    }
+    let mut a = Args::new();
+    a.u32(dict);
+    call(g, HAS_ANIM_DICT_LOADED, &a, 1).is_some_and(|r| r.bool())
+}
+
+/// Verified 0x90-byte `PLAY_ENTITY_SCRIPTED_ANIM` argument block (`CTaskScriptedAnimation`).
+#[repr(C, align(16))]
+struct RawAnimArgs([u8; 0x90]);
+
+impl RawAnimArgs {
+    fn build(dict: u32, clip: u32, rate: f32, looping: bool) -> Self {
+        let mut buf = [0u8; 0x90];
+        let put_u32 = |b: &mut [u8], off: usize, v: u32| b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        let put_i32 = |b: &mut [u8], off: usize, v: i32| b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        let put_f32 = |b: &mut [u8], off: usize, v: f32| b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        let put_u64 = |b: &mut [u8], off: usize, v: u64| b[off..off + 8].copy_from_slice(&v.to_le_bytes());
+
+        put_u32(&mut buf, 0x08, dict);
+        put_u32(&mut buf, 0x0C, clip);
+        put_f32(&mut buf, 0x10, 0.0);
+        put_f32(&mut buf, 0x14, rate);
+        put_f32(&mut buf, 0x18, 1.0);
+        put_u32(&mut buf, 0x1C, 0);
+        put_f32(&mut buf, 0x20, 4.0);
+        put_f32(&mut buf, 0x24, -4.0);
+        put_i32(&mut buf, 0x28, -1);
+        put_u64(&mut buf, 0x2C, if looping { 1 } else { 0 });
+        put_u32(&mut buf, 0x34, 0);
+        put_f32(&mut buf, 0x50, 0.0);
+        Self(buf)
+    }
+}
+
+/// v0.6.5: plays a looping or one-shot scripted animation clip on a ped via `PLAY_ENTITY_SCRIPTED_ANIM`.
+pub(crate) fn play_scripted_anim(g: &Game<'_>, p: &Ped<'_>, dict: u32, clip: u32, rate: f32, looping: bool) -> bool {
+    if dict == 0 || clip == 0 {
+        return false;
+    }
+    let Ok(h) = p.handle() else { return false };
+    let args_buf = RawAnimArgs::build(dict, clip, rate, looping);
+    let mut a = Args::new();
+    a.handle(h).ptr(&args_buf as *const RawAnimArgs);
+    call(g, PLAY_ENTITY_SCRIPTED_ANIM, &a, 0).is_some()
+}
+
+/// v0.6.5: stops a scripted animation task cleanly on a ped.
+#[allow(dead_code)]
+pub(crate) fn stop_anim_task(g: &Game<'_>, p: &Ped<'_>, dict: u32, clip: u32) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).u32(dict).u32(clip).f32(-4.0);
+    call(g, STOP_ANIM_TASK, &a, 0).is_some()
 }
