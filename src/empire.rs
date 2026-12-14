@@ -2228,13 +2228,45 @@ fn spawn_delivery(g: &Game<'_>, _st: &ModState, d: &mut Delivery, at: Vec3, head
     Ok(())
 }
 
+/// GTA VI 1.0.2.1 IDA-verified PedConfigFlags (`Comp64 + 0x10` bitset via `Ped::set_config_flag`):
+/// - Flag 3   (`CantBeDraggedOut`): simultaneously kills on-foot carjacking AND the in-vehicle
+///   Circle/B "shove pilot/driver off" prompt (`JackCheck_sub_14167D380`, `sub_144AC8870`)!
+/// - Flag 80  (`PreventAutoShuffleToDriversSeat`): stops GTA VI auto-shuffling passenger -> driver.
+/// - Flag 757 (`DisableSeatShuffle`): disables manual seat shuffle in occupied syndicate rides.
+pub(crate) const PED_CFG_NO_JACK: u32 = 3;
+pub(crate) const PED_CFG_PREVENT_AUTO_SHUFFLE: u32 = 80;
+pub(crate) const PED_CFG_DISABLE_SEAT_SHUFFLE: u32 = 757;
+
+/// Protects (`true`) or unprotects (`false`) a syndicate driver/pilot from being dragged or shoved
+/// out of `Seat::Driver` by the player (works on open-cockpit Sea Sparrow & 2-seaters too!).
+pub(crate) fn protect_driver_from_jack(drv: &Ped<'_>, protect: bool) {
+    let _ = drv.set_config_flag(PED_CFG_NO_JACK, protect);
+}
+
+/// Locks (`true`) or unlocks (`false`) player passenger seat-shuffle flags (`80` & `757`) while
+/// riding as a passenger in a piloted/chauffeured syndicate vehicle.
+pub(crate) fn set_passenger_shuffle_lock(g: &Game<'_>, st: &mut ModState, lock: bool) {
+    if !lock && !st.passenger_shuffle_locked {
+        return;
+    }
+    if let Ok(me) = g.player() {
+        let _ = me.set_config_flag(PED_CFG_PREVENT_AUTO_SHUFFLE, lock);
+        let _ = me.set_config_flag(PED_CFG_DISABLE_SEAT_SHUFFLE, lock);
+        if st.passenger_shuffle_locked != lock {
+            st.passenger_shuffle_locked = lock;
+            viper::log!("crime-syndicate: passenger seat-shuffle lock -> {lock} (flags 80 & 757)");
+        }
+    }
+}
+
 /// Makes `p` a calm gang member: the player's side, no fighting the boss, no reacting to what
-/// goes on around them (a driver who sees the boss climb in no longer shouts "get out"), and a
-/// careful driver.
+/// goes on around them (a driver who sees the boss climb in no longer shouts "get out"), a careful
+/// driver, and immune to carjacking/shoving (`PED_CFG_NO_JACK = 3`).
 pub(crate) fn make_friendly(g: &Game<'_>, p: &Ped<'_>) {
     make_crew(g, p);
     natives::keep_calm(g, p);
     natives::good_driver(g, p);
+    protect_driver_from_jack(p, true);
 }
 
 /// The end of the ride's next leg from `from`: the waypoint's road node when close or loaded, else
@@ -2712,7 +2744,8 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                 }
             }
             DeliveryStage::Waiting => {
-                brake_one(&v, d.driver, false);
+                let creeping = v.speed().unwrap_or(0.0) > 0.8;
+                brake_one(&v, d.driver, creeping);
             }
             _ => {}
         }
@@ -2967,6 +3000,7 @@ fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
         if let Ok(p) = g.spawn_ped(m, Vec3::new(at.x + approx_cos(h) * 2.6, at.y + approx_sin(h) * 2.6, at.z), h) {
             make_friendly(g, &p);
             let _ = p.put_in_vehicle(v, Seat::Driver);
+            protect_driver_from_jack(&p, true);
             d.driver = p.handle().ok();
             viper::log!("crime-syndicate: delivery driver model {:#x}", m.hash());
             if airborne {
@@ -3004,6 +3038,8 @@ fn dismiss_driver_permanently(
     let Some(dh) = drv_h else { return };
     crate::talk::cancel_speaker(talk, dh);
     let Some(drv) = g.ped_from_handle(dh) else { return };
+    // Clear NO_JACK ONLY on intentional driver handover/takeover!
+    protect_driver_from_jack(&drv, false);
     let in_veh = drv.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
     if in_veh && say_handover {
         crate::talk::driver_handover(g, talk, speech_on, Some(dh), seed);
@@ -3285,22 +3321,40 @@ pub(crate) fn action_ride(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result
     Ok(())
 }
 
-/// Garage > Skip the Trip: the gang vehicle the boss sits in goes straight to the waypoint.
+/// Garage > Skip the Trip: jumps straight to the waypoint for an active Yacht Convoy relocation
+/// OR while riding in a called gang vehicle (car, boat, or helicopter).
 pub(crate) fn action_skip_trip(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    // v0.6.0: If the Calder CB69 Superyacht convoy is relocating, Skip the Trip jumps it right there!
+    if crate::heist::skip_yacht_transit(g, state)? {
+        return Ok(());
+    }
     let Some((wx, wy)) = g.waypoint() else {
         return g.notify("Set a map waypoint first.");
     };
     let me = g.player()?;
     let Some(mine) = me.vehicle()? else {
-        return g.notify("Skip the Trip works while you sit in a gang car you called (Ride to Waypoint, or at the wheel).");
+        return g.notify("Skip the Trip works while relocating your Yacht or riding in a called gang vehicle.");
     };
     let now = g.now_ms();
     let mut st = state.borrow_mut();
     let found = st.deliveries.iter().position(|d| {
-        GARAGE[d.item].class == VehicleClass::Car
-            && d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == mine.address())
+        d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == mine.address())
     });
-    let i = match found {
+    // If riding a gang boat or helicopter toward the yacht, warp cleanly to the yacht deck!
+    if let Some(idx) = found {
+        let cls = GARAGE[st.deliveries[idx].item].class;
+        if matches!(cls, VehicleClass::Boat | VehicleClass::Heli | VehicleClass::Seaplane) && st.heist.yacht_owned {
+            let anchor = st.heist.anchor_vec();
+            let dx = wx - anchor.x;
+            let dy = wy - anchor.y;
+            if dx * dx + dy * dy <= 250.0 * 250.0 {
+                drop(st);
+                return crate::heist::travel_to_yacht(g, state);
+            }
+        }
+    }
+    let found_car = found.filter(|&i| GARAGE[st.deliveries[i].item].class == VehicleClass::Car);
+    let i = match found_car {
         Some(i) => i,
         None => {
             // A gang car the boss already took over is no longer tracked: track it again.
@@ -3309,7 +3363,7 @@ pub(crate) fn action_skip_trip(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> R
                     && st.garage_models.get(*i).and_then(|m| m.as_ref()).is_some_and(|m| Ok(m.0) == mine.model())
             }) else {
                 drop(st);
-                return g.notify("Skip the Trip works only in a gang car you called from the Garage.");
+                return g.notify("Skip the Trip works in a called gang car, on a ride to your Yacht, or during Yacht relocation.");
             };
             let mut d = Delivery::new(item, mine.model()?, DeliveryStage::Parked, me.position()?, now);
             d.vehicle = mine.handle().ok();
@@ -3548,6 +3602,7 @@ pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh:
     d.ride_ms = None;
     dismiss_driver_permanently(g, &mut talk, drv_h, &v, false, true, on, started_ms);
     st.talk = talk;
+    set_passenger_shuffle_lock(g, &mut st, false);
     crate::favours::boss_line(g, &mut st, crate::favours::BossMoment::TakeWheel);
     drop(st);
     // v0.3.15: the boss walks in by the game's own entry once the seat is free (it was a warp:
@@ -4907,6 +4962,9 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
                 if let (Some(v), Some(drv)) = (g.vehicle_from_handle(vh), g.ped_from_handle(dh)) {
                     let drv_in = is_ped_living(&drv)
                         && drv.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
+                    if drv_in {
+                        protect_driver_from_jack(&drv, true);
+                    }
                     let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
                     let spd = v.speed().unwrap_or(0.0);
                     let free_seat = pick_boss_passenger_seat(rideable_seats(&v), true, false, |s| {
@@ -4920,7 +4978,9 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
             }
         }
     }
-    // 2. Check ALL occupied syndicate Garage deliveries across every active stage (including Taxi!).
+    // 2. Check ALL occupied syndicate Garage deliveries across every active stage (including Taxi!)
+    //    and pick the CLOSEST qualifying vehicle to the player.
+    let mut best: Option<(f32, ScriptHandle, bool, &'static str)> = None;
     for d in &st.deliveries {
         if d.boss_took_wheel {
             continue;
@@ -4939,6 +4999,9 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
         let (Some(v), Some(drv)) = (g.vehicle_from_handle(vh), g.ped_from_handle(dh)) else { continue };
         let drv_in = is_ped_living(&drv)
             && drv.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address());
+        if drv_in {
+            protect_driver_from_jack(&drv, true);
+        }
         let reach = match GARAGE[d.item].class {
             VehicleClass::Heli | VehicleClass::Plane | VehicleClass::Seaplane => 12.5,
             VehicleClass::Boat => BOAT_BOARD_M,
@@ -4955,10 +5018,12 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
         if should_lockout_enter(true, dist, reach, spd, drv_in, free_seat) {
             // Instant press-edge boarding (ZERO release/hold delay!) on all 2-seaters & Sea Sparrow!
             let instant_passenger = is_sea_heli || n_seats <= 1;
-            return Some((vh, false, instant_passenger, GARAGE[d.item].label));
+            if best.map_or(true, |(bd, _, _, _)| dist < bd) {
+                best = Some((dist, vh, instant_passenger, GARAGE[d.item].label));
+            }
         }
     }
-    None
+    best.map(|(_, vh, instant, lbl)| (vh, false, instant, lbl))
 }
 
 /// v0.5.2: runs EVERY FRAME (`g.every(0, ...)`) to disable `INPUT_ENTER` whenever the player is on
@@ -5007,18 +5072,67 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         }
                     }
                     state.borrow_mut().pending_board = None;
-                } else if now.saturating_sub(started_ms) >= 2_200 {
-                    // 2.2 s safety net: warp cleanly into the open passenger seat so the player is
-                    // NEVER stuck outside or failing to start the heist meeting!
-                    state.borrow_mut().pending_board = None;
-                    let _ = me.clear_tasks();
-                    let _ = me.put_in_vehicle(&v, pseat);
-                    viper::log!("crime-syndicate: pending passenger board completed via clean seat-in ({pseat:?})");
+                } else if now.saturating_sub(started_ms) >= 150 {
+                    // v0.6.0: Retry cleanly every 150 ms (up to 1.8 s) if `clear_tasks()` left
+                    // `PED_VEHCOMP_PENDING_SEAT` momentarily busy on the first frame!
+                    let res = me.put_in_vehicle(&v, pseat);
+                    if res.is_ok() || now.saturating_sub(started_ms) >= 1_800 {
+                        state.borrow_mut().pending_board = None;
+                        viper::log!("crime-syndicate: pending passenger board retry ({pseat:?}) -> {res:?}");
+                    }
                 }
             } else {
                 state.borrow_mut().pending_board = None;
             }
         }
+    }
+
+    // 1a. v0.6.0: Maintain IDA-verified passenger seat-shuffle lock (PedConfigFlags 80 & 757)
+    //     AND driver NO_JACK (PedConfigFlag 3) while the boss rides as a passenger in ANY
+    //     occupied syndicate vehicle (especially 2-seaters & Sea Sparrow in Seat::Passenger(0))!
+    //     Clears immediately on vehicle exit or taking the wheel.
+    {
+        let boss_is_syndicate_passenger = if let Some(ref cv) = boss_veh {
+            let cv_addr = cv.address();
+            let me_is_driver = cv
+                .driver()
+                .ok()
+                .flatten()
+                .is_some_and(|p| p.address() == me.address());
+            if me_is_driver {
+                false
+            } else {
+                let st = state.borrow();
+                let mut matched_drv: Option<ScriptHandle> = None;
+                if let Some(ref mt) = st.meeting {
+                    if mt.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == cv_addr) {
+                        matched_drv = mt.driver;
+                    }
+                }
+                if matched_drv.is_none() {
+                    for d in &st.deliveries {
+                        if !d.boss_took_wheel
+                            && d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == cv_addr)
+                        {
+                            matched_drv = d.driver;
+                            break;
+                        }
+                    }
+                }
+                if let Some(dh) = matched_drv {
+                    if let Some(drv) = g.ped_from_handle(dh) {
+                        protect_driver_from_jack(&drv, true);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        let mut st = state.borrow_mut();
+        set_passenger_shuffle_lock(g, &mut st, boss_is_syndicate_passenger);
     }
 
     // 1b. v0.5.7 UNCONDITIONAL PER-TICK DRIVER/PILOT RESCUE SAFETY NET:
@@ -5086,24 +5200,20 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     };
 
     if let Some((vh, is_meeting_suv, instant_passenger, ride_label)) = live_near {
-        // v0.5.6 / v0.5.7: block native INPUT_ENTER every tick + persistent door-lock on closed cars!
-        let prev_locked = {
+        // v0.6.0: Read ENTER control action BEFORE disabling it (so Steam Input / DualSense /
+        // custom bindings never miss presses!), then disable native ENTER cleanly while keeping
+        // the vehicle UNLOCKED (`1`) — driver NO_JACK (`PedConfigFlag(3)`) prevents carjacking
+        // and Circle/B pilot-shove natively at the engine level!
+        let ctrl_enter_just = viper::controls::just_pressed(g, viper::controls::ENTER);
+        let ctrl_enter_down = viper::controls::pressed(g, viper::controls::ENTER);
+        {
             let mut st = state.borrow_mut();
-            let prev = st.locked_ride;
-            st.locked_ride = Some(vh);
             st.ride_near = Some(vh);
             st.enter_blocked_ticks = st.enter_blocked_ticks.saturating_add(1);
-            prev
-        };
-        if let Some(old_vh) = prev_locked.filter(|&o| o != vh) {
-            if let Some(old_v) = g.vehicle_from_handle(old_vh) {
-                let _ = natives::set_vehicle_doors_locked(g, &old_v, 1);
-            }
-        }
-        if prev_locked != Some(vh) {
-            if let Some(v) = g.vehicle_from_handle(vh) {
-                let locked = natives::set_vehicle_doors_locked(g, &v, 2);
-                viper::log!("crime-syndicate: door-locked occupied {ride_label} ({locked}) for peaceful passenger boarding");
+            if let Some(old_vh) = st.locked_ride.take() {
+                if let Some(old_v) = g.vehicle_from_handle(old_vh) {
+                    let _ = natives::set_vehicle_doors_locked(g, &old_v, 1);
+                }
             }
         }
         viper::controls::disable_with_related(g, viper::controls::ENTER);
@@ -5133,10 +5243,10 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             crate::cs_hint_help(g, &mut st, slot, &msg, 4500);
         }
 
-        // Read physical Triangle/Y (`BTN_Y`) & `F` (`0x46`) across ALL input paths:
-        // 8 ms padlatch, raw game devices, XInput/injected game pad, keyboard, and control action!
+        // Read physical Triangle/Y (`BTN_Y`) & `F` (`0x46`) + native ENTER control across ALL paths!
         let latched = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F).unwrap_or(0) != 0;
-        let held_now = (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_Y != 0)
+        let held_now = ctrl_enter_down
+            || (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_Y != 0)
             || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_Y != 0)
             || viper_rt::keys::read_game_keyboard().vk_down(0x46);
 
@@ -5144,7 +5254,7 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         let down = held_now;
         let was = st.ride_enter_down;
         st.ride_enter_down = down;
-        let just_pressed = (down && !was) || latched;
+        let just_pressed = (down && !was) || latched || ctrl_enter_just;
 
         // v0.5.7: On Manager SUV, 2-seat cars, and Sea Sparrow -> board IMMEDIATELY on the very
         // first press edge (ZERO wait for release, ZERO 450 ms hold-to-jack window)!
@@ -5552,22 +5662,32 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
             }
         }
     }
-    // Unlock doors (`1`) before seating so the player rides unlocked and can exit cleanly anytime!
+    // Ensure vehicle stays unlocked (`1`), engine on, and record `pending_board` BEFORE calling
+    // `put_in_vehicle` so a 1-frame `NotReady` refusal right after `clear_tasks()` retries cleanly!
+    let now = g.now_ms();
     {
         let mut st = state.borrow_mut();
         if st.locked_ride == Some(vh) {
             st.locked_ride = None;
         }
+        st.pending_board = Some((vh, seat, now));
     }
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
     let _ = v.set_engine_on(true, true, false);
-    // The game's own entry (walking to the driver's door) is cancelled before it pulls the driver.
+    // Cancel any native enter walk toward the driver's door before seating into the passenger seat.
     let _ = me.clear_tasks();
     secure_vehicle(g, &v, "board");
     let seated = me.put_in_vehicle(&v, seat);
     viper::log!("crime-syndicate: boss boards the waiting vehicle in seat {seat:?}: {seated:?}");
     if seated.is_err() {
+        // Retry cleanly up to 6 times (every 120 ms) while `PED_VEHCOMP_PENDING_SEAT` drains!
+        retry_board_passenger(g, state, vh, seat, 1);
         return;
+    }
+    state.borrow_mut().pending_board = None;
+    {
+        let mut st = state.borrow_mut();
+        set_passenger_shuffle_lock(g, &mut st, true);
     }
     // Re-verify pilot/driver remained undisturbed in Seat::Driver.
     if let Some(drv) = &drv {
@@ -5617,6 +5737,40 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
         &msg_full,
     );
     crate::favours::boss_line(g, &mut st, crate::favours::BossMoment::BoardRide);
+}
+
+/// v0.6.0: Retries `put_in_vehicle` every 120 ms (up to 6 tries) when `clear_tasks()` left
+/// `PED_VEHCOMP_PENDING_SEAT` momentarily returning `NotReady` on the initial press frame!
+fn retry_board_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh: ScriptHandle, seat: Seat, attempt: u8) {
+    if attempt > 6 {
+        return;
+    }
+    let st2 = Rc::clone(state);
+    g.after(120, move |g| {
+        let Ok(me) = g.player() else { return Ok(()) };
+        let Some(v) = g.vehicle_from_handle(vh) else {
+            st2.borrow_mut().pending_board = None;
+            return Ok(());
+        };
+        if me.vehicle().ok().flatten().is_some_and(|cv| cv.address() == v.address()) {
+            let mut st = st2.borrow_mut();
+            st.pending_board = None;
+            st.boss_in_car_ms = g.now_ms();
+            set_passenger_shuffle_lock(g, &mut st, true);
+            return Ok(());
+        }
+        let res = me.put_in_vehicle(&v, seat);
+        viper::log!("crime-syndicate: passenger board retry #{attempt} ({seat:?}) -> {res:?}");
+        if res.is_ok() {
+            let mut st = st2.borrow_mut();
+            st.pending_board = None;
+            st.boss_in_car_ms = g.now_ms();
+            set_passenger_shuffle_lock(g, &mut st, true);
+        } else {
+            retry_board_passenger(g, &st2, vh, seat, attempt + 1);
+        }
+        Ok(())
+    });
 }
 
 pub(crate) fn action_paint_current(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
@@ -5765,12 +5919,20 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
         let grp = hostile_group(g);
         // Guards carry SMGs (the weapon list has no groups: by name, see `LOADOUTS`).
         let guard_gun = backup_weapon(g, 5, 1);
+        let base_models = crate::context::gang_base_near((tx, ty)).map(|b| b.models);
         for i in 0..n_guards {
             let angle = i as f32 * core::f32::consts::TAU / n_guards as f32;
             let r = 6.0 + (i % 3) as f32 * 4.0;
             let (x, y) = ring_point(center, angle, r);
             let z = resolve_ground_z(g, x, y, cz);
-            let model = pick_human_spawn_model(g, center, 0, i + 3);
+            let model = base_models
+                .and_then(|ms| {
+                    let h = ms[i % ms.len()];
+                    let m = Model::from_hash(h);
+                    let _ = g.request_model(m);
+                    g.is_model_loaded(m).unwrap_or(false).then_some(m)
+                })
+                .unwrap_or_else(|| pick_human_spawn_model(g, center, 0, i + 3));
             let p = match g.spawn_ped(model, Vec3::new(x, y, z), heading_toward(Vec3::new(x, y, z), me_pos)) {
                 Ok(p) => p,
                 Err(viper::Error::ModelStreaming) if guards.is_empty() => return Err(viper::Error::ModelStreaming),
@@ -5911,16 +6073,22 @@ pub(crate) fn end_scene(g: &Game<'_>, st: &mut ModState, scene: LeadScene, delet
         }
     }
     let mut dead = Vec::new();
+    let now = g.now_ms();
     for (sid, h) in scene.crew {
         match g.ped_from_handle(h) {
             Some(p) if is_ped_living(&p) => {
                 if delete {
                     let _ = p.entity().delete();
                 } else {
-                    // v0.3.15: the squad that travelled here was kept calm; they react again.
-                    natives::stop_calm(g, &p);
+                    // v0.6.0 P0 FRIENDLY-FIRE FIX: NEVER call `stop_calm` on surviving led-mission
+                    // crew! Re-assert PLAYER companion group + keep_calm, clear combat tasks, and
+                    // keep tracking them in `recent_friendly_peds` for 120 s so they NEVER open
+                    // fire on the boss after the last defender falls!
+                    make_crew(g, &p);
+                    natives::keep_calm(g, &p);
                     let _ = p.clear_tasks();
                     let _ = p.wander();
+                    st.recent_friendly_peds.push((h, now + 120_000));
                 }
             }
             Some(_) => dead.push(sid),
@@ -6005,8 +6173,14 @@ fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_
             if !already {
                 let _ = p.fight(t);
             }
-        } else if !p.task_of(TaskKind::FIGHT).map(|t| t.status(g).is_active()).unwrap_or(false) {
-            let _ = p.fight_nearby(me_pos, 90.0);
+        } else {
+            // v0.6.0 P0 FRIENDLY-FIRE FIX: NEVER call `fight_nearby` when no living enemies remain!
+            // Stand down combat immediately and regroup behind the boss!
+            if natives::in_combat(g, &p, None) {
+                let _ = p.clear_tasks();
+            }
+            let off = Formation::Wedge.offset(i, scene.crew.len(), 2.2);
+            let _ = p.follow(&me.entity(), off, Gait::Run, None);
         }
     }
     // The squad calls things out (contact, enemy down, reloading, man down), with cooldowns.
@@ -6272,13 +6446,17 @@ fn finish_led_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: Acti
     }
 }
 
-/// Odds/score modifiers from the investments and the garage (and leading in person).
+/// Odds/score modifiers from the investments, garage, specialists (Hacker +10% payout,
+/// Soviet Connection +5% regular op odds), and leading in person.
 pub(crate) fn job_mods(st: &ModState, led: bool) -> JobMods {
     JobMods {
-        odds_bonus: st.upgrades.odds_bonus() + crate::favours::morale_odds_bonus(st.morale),
+        odds_bonus: st.upgrades.odds_bonus()
+            + crate::favours::morale_odds_bonus(st.morale)
+            + st.specialists.regular_op_odds_bonus(),
         score_bonus_pct: st.upgrades.score_bonus_pct()
             + garage_score_bonus_pct(st.garage)
-            + if led { LEAD_SCORE_BONUS_PCT } else { 0 },
+            + if led { LEAD_SCORE_BONUS_PCT } else { 0 }
+            + if st.specialists.hacker_hired { 10 } else { 0 },
         force_success: led,
     }
 }

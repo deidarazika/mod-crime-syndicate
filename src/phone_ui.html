@@ -317,30 +317,59 @@
   }
   .hint-bar b { color: var(--gold); }
 
-  /* Bottom navigation tabs (6 tabs — tabindex=-1 keeps D-Pad Up/Down strictly inside #view scrolling!) */
+  /* Bottom navigation tabs (7 tabs — tabindex=-1 keeps D-Pad Up/Down strictly inside #view scrolling!) */
   .tabs {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 3px;
     background: rgba(11, 13, 24, 0.96);
     border: 1.5px solid rgba(255, 255, 255, 0.16);
     border-radius: 15px;
-    padding: 5px;
+    padding: 4px;
   }
   .tab {
     appearance: none;
+    position: relative;
     border: 1.5px solid transparent;
     background: transparent;
     color: var(--muted);
     border-radius: 10px;
-    padding: 9px 2px;
+    padding: 9px 1px;
     font-family: inherit;
-    font-size: 14.5px;
+    font-size: 13px;
     font-weight: 900;
     text-align: center;
     cursor: pointer;
     outline: none;
   }
+  .tab-badge {
+    display: inline-block;
+    min-width: 16px;
+    height: 16px;
+    line-height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--crimson);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 900;
+    margin-left: 2px;
+    vertical-align: top;
+  }
+  .sms-card {
+    background: rgba(16, 19, 34, 0.96);
+    border: 1.5px solid var(--border);
+    border-left: 4px solid var(--green);
+    border-radius: 14px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .sms-card.role-1 { border-left-color: var(--gold); }
+  .sms-card.role-2 { border-left-color: var(--violet); }
+  .sms-card.unread { background: rgba(28, 30, 52, 0.98); border-color: rgba(255, 46, 99, 0.50); }
+  .sms-body { font-size: 15.5px; font-weight: 700; line-height: 1.38; color: #eef2ff; }
   .tab.active {
     background: linear-gradient(135deg, rgba(255, 46, 99, 0.30), rgba(245, 185, 66, 0.22));
     border-color: rgba(255, 46, 99, 0.65);
@@ -353,7 +382,7 @@
   <div class="statusbar">
     <span id="clockText">00:00</span>
     <span class="sig">
-      <span class="enc-pill">SYNDICATE OS v0.5</span>
+      <span class="enc-pill">SYNDICATE OS v0.6</span>
       <span>5G</span>
     </span>
   </div>
@@ -407,15 +436,16 @@
     <button class="tab" tabindex="-1" data-tab="ops">Ops</button>
     <button class="tab" tabindex="-1" data-tab="heists">Heists</button>
     <button class="tab" tabindex="-1" data-tab="garage">Garage</button>
+    <button class="tab" tabindex="-1" data-tab="msgs" id="msgsTabBtn">Msgs</button>
     <button class="tab" tabindex="-1" data-tab="comms">Comms</button>
   </div>
 </div>
 
 <script>
-const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
+const TABS = ["hq", "crew", "ops", "heists", "garage", "msgs", "comms"];
 let activeTab = "hq";
 let state = {
-  version: "0.5.9",
+  version: "0.6.0",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -503,8 +533,22 @@ let state = {
     jetPreps: 0,
     jetOdds: 15,
     jetCallFee: "$10,000",
-    activeOp: null
+    activeOp: null,
+    yachtModel: "Calder CB69",
+    yachtAnchor: "1950,-850",
+    yachtTransit: false,
+    yachtRadio: false,
+    yachtScuba: false,
+    armoryBig1: "Assault Rifle",
+    armoryBig2: "Sniper Rifle",
+    armorySmall: "Heavy Pistol",
+    deckCrew: 0,
+    deckDancers: 0
   },
+  unreadMsgs: 0,
+  specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0 },
+  messages: [],
+  gangBases: [],
   chat: ["[SYNDICATE OS] Encrypted link online. Ready for orders, boss."]
 };
 
@@ -533,6 +577,11 @@ function renderHeader() {
   document.getElementById("safeKpi").textContent = state.safeLabel || "$0";
   document.getElementById("moraleKpi").textContent = state.morale + "/100";
   document.getElementById("winsKpi").textContent = state.wins;
+  const mb = document.getElementById("msgsTabBtn");
+  if (mb) {
+    const n = state.unreadMsgs || 0;
+    mb.innerHTML = n > 0 ? `Msgs<span class="tab-badge">${n}</span>` : "Msgs";
+  }
 }
 
 function renderRidingBar() {
@@ -659,7 +708,10 @@ const crewSectionsOpen = { managers: false };
 function renderCrew() {
   const s = state;
   let out = `<div class="sec-title">Scanned Prospects <span class="sec-sub">${s.prospects.length} nearby</span></div>`;
-  out += `<button class="btn primary rowbtn" data-act="scan"><span>Scan Nearby NPCs (&le; 12m)</span><span class="btn-val" style="color:#fff">SCAN</span></button>`;
+  out += `<div class="grid2">
+    <button class="btn primary center" data-act="scan">Scan NPCs (&le; 12m)</button>
+    <button class="btn cyan center" data-act="stand_down_crew">Stand Down Crew</button>
+  </div>`;
   if (s.prospects.length) {
     out += s.prospects.map((p, i) => `
       <div class="unit">
@@ -832,6 +884,20 @@ function renderOps() {
         </button>
       `).join("")}
     </div>
+
+    <div class="sec-title">Known Leonida Gang Bases <span class="sec-sub">Nearest ${(state.gangBases || []).length}</span></div>
+    <button class="btn rowbtn" data-act="ui_toggle_section" data-sec="gang_bases">
+      <div><div>${crewSectionsOpen.gang_bases ? "\u25BE" : "\u25B8"} Leonida Gang Bases Catalog</div><div class="btn-sub">Tap to mark waypoint &amp; queue Gang Base Raid</div></div>
+      <span class="btn-val gold">${crewSectionsOpen.gang_bases ? "HIDE" : "BROWSE"}</span>
+    </button>
+    ${crewSectionsOpen.gang_bases ? `<div class="card">
+      ${(state.gangBases || []).map(b => `
+        <button class="btn sm rowbtn" data-act="mark_gang_base" data-idx="${b.idx}">
+          <div><div>${esc(b.name)}</div><div class="btn-sub">${esc(b.faction)}</div></div>
+          <span class="btn-val cyan">${esc(b.km)} km</span>
+        </button>
+      `).join("")}
+    </div>` : ""}
   `;
 }
 
@@ -854,21 +920,35 @@ function renderHeists() {
   let yachtBlock = "";
   if (h.yachtOwned) {
     yachtBlock = `
-      <div class="sec-title">Owned Luxury Yacht <span class="sec-sub">Calder Marquis &bull; Ocean Beach</span></div>
+      <div class="sec-title">Owned Superyacht <span class="sec-sub">${esc(h.yachtModel || "Calder CB69")} &bull; ${esc(h.yachtAnchor || "1950,-850")}</span></div>
       <div class="card cyan">
         <div class="row">
-          <span class="pill avail">YACHT OWNED</span>
-          <span class="pill backup">Sea Sparrow: ${h.yachtHeliReady ? "Moored" : "At Yacht"}</span>
+          <span class="pill avail">${h.yachtTransit ? "CONVOY IN TRANSIT" : "CB69 ANCHORED"}</span>
+          <span class="pill backup">Deck: ${h.deckCrew || 0} crew &bull; ${h.deckDancers || 0} dancers</span>
         </div>
         <div class="grid2">
-          <button class="btn cyan" data-act="yacht_travel"><span>Travel to Yacht</span><span class="btn-sub">Warp onto deck</span></button>
-          <button class="btn" data-act="yacht_ride"><span>Ride to Yacht</span><span class="btn-sub">Boat / Sea Heli</span></button>
-          <button class="btn ${h.yachtSpawnPoint ? "green" : ""}" data-act="yacht_spawn_toggle">
+          <button class="btn sm cyan" data-act="yacht_travel"><span>Travel to Yacht</span><span class="btn-sub">Warp onto CB69</span></button>
+          <button class="btn sm" data-act="yacht_ride"><span>Ride to Yacht</span><span class="btn-sub">Boat / Sea Heli</span></button>
+          <button class="btn sm gold" data-act="yacht_relocate"><span>Relocate Yacht</span><span class="btn-sub">Move convoy to GPS</span></button>
+          <button class="btn sm ${h.yachtTransit ? "primary" : ""}" data-act="yacht_skip_transit"><span>Skip Transit</span><span class="btn-sub">${h.yachtTransit ? "Jump now!" : "Anchored"}</span></button>
+          <button class="btn sm ${h.yachtSpawnPoint ? "green" : ""}" data-act="yacht_spawn_toggle">
             <span>Spawn on Yacht</span>
             <span class="btn-val ${h.yachtSpawnPoint ? "green" : ""}">${h.yachtSpawnPoint ? "ON" : "OFF"}</span>
           </button>
-          <button class="btn gold" data-act="yacht_armory"><span>Deck Armory</span><span class="btn-sub">4 guns + nades</span></button>
+          <button class="btn sm ${h.yachtRadio ? "green" : ""}" data-act="yacht_radio">
+            <span>Yacht Radio</span>
+            <span class="btn-val ${h.yachtRadio ? "green" : ""}">${h.yachtRadio ? "ON" : "OFF"}</span>
+          </button>
+          <button class="btn sm ${h.yachtScuba ? "cyan" : ""}" data-act="yacht_scuba">
+            <span>Scuba Gear</span>
+            <span class="btn-val ${h.yachtScuba ? "cyan" : ""}">${h.yachtScuba ? "ON" : "OFF"}</span>
+          </button>
+          <button class="btn sm gold" data-act="yacht_armory"><span>Equip Armory</span><span class="btn-sub">2 Big + 1 Small</span></button>
         </div>
+        <div class="sec-title" style="padding-top:2px">Boat Armory Loadout</div>
+        <button class="btn sm rowbtn" data-act="armory_big1"><span>Big Arm #1</span><span class="btn-val gold">${esc(h.armoryBig1 || "Assault Rifle")}</span></button>
+        <button class="btn sm rowbtn" data-act="armory_big2"><span>Big Arm #2</span><span class="btn-val gold">${esc(h.armoryBig2 || "Sniper Rifle")}</span></button>
+        <button class="btn sm rowbtn" data-act="armory_small"><span>Small Arm</span><span class="btn-val cyan">${esc(h.armorySmall || "Heavy Pistol")}</span></button>
       </div>
     `;
   } else {
@@ -1003,6 +1083,62 @@ function renderGarage() {
   `;
 }
 
+function renderMsgs() {
+  const s = state;
+  const sp = s.specialists || {};
+  const msgs = s.messages || [];
+  let out = `<div class="sec-title">Encrypted Messages <span class="sec-sub">${s.unreadMsgs || 0} unread</span></div>`;
+  if (s.unreadMsgs > 0) {
+    out += `<button class="btn sm cyan rowbtn" data-act="mark_msgs_read"><span>Mark All Messages Read</span><span class="btn-val cyan">CLEAR</span></button>`;
+  }
+  if (!msgs.length) {
+    out += `<div class="empty">No encrypted texts yet. Finish Heists or Convoy Hits to hear from High-Profile Specialists!</div>`;
+  } else {
+    out += msgs.map(m => {
+      const roleTag = m.role === 2 ? "SPECIALIST" : m.role === 1 ? "MANAGER" : "CREW";
+      const pillCls = m.role === 2 ? "elite" : m.role === 1 ? "op" : "avail";
+      const actBtn = m.act
+        ? `<button class="btn sm ${m.act === "clear_wanted" || m.act === "bribe_dirty_cop" ? "primary" : "gold"} center" data-act="${esc(m.act)}">${esc(m.btn || "Open")}</button>`
+        : "";
+      return `
+        <div class="sms-card role-${m.role || 0} ${m.unread ? "unread" : ""}">
+          <div class="unit-head">
+            <div class="unit-name">${esc(m.sender)} <span class="pill ${pillCls}">${roleTag}</span></div>
+            <span class="btn-sub">${esc(m.time || "")}</span>
+          </div>
+          <div class="sms-body">${esc(m.body)}</div>
+          ${actBtn}
+        </div>
+      `;
+    }).join("");
+  }
+
+  out += `<div class="sec-title">High-Profile Specialists <span class="sec-sub">${(sp.hackerHired ? 1 : 0) + (sp.sovietHired ? 1 : 0) + (sp.copHired ? 1 : 0)}/3 hired</span></div>
+    <div class="card violet">
+      <button class="btn sm rowbtn ${sp.hackerHired ? "green" : ""}" data-act="hire_hacker">
+        <div><div>1. The Hacker (Zero)</div><div class="btn-sub">-35% heist prep time &bull; +10% all payouts</div></div>
+        <span class="btn-val ${sp.hackerHired ? "green" : "gold"}">${sp.hackerHired ? "HIRED" : sp.hackerUnlocked ? "$250K" : "Yacht Win"}</span>
+      </button>
+      <button class="btn sm rowbtn ${sp.sovietHired ? "green" : ""}" data-act="hire_soviet">
+        <div><div>2. Soviet Connection (Viktor)</div><div class="btn-sub">Elites -40% time/-35% cost &bull; +8% heist / +5% op</div></div>
+        <span class="btn-val ${sp.sovietHired ? "green" : "gold"}">${sp.sovietHired ? "HIRED" : sp.sovietUnlocked ? "$350K" : "Jet Win"}</span>
+      </button>
+      <button class="btn sm rowbtn ${sp.copHired ? "green" : ""}" data-act="bribe_dirty_cop">
+        <div><div>3. Dirty Cop (Sgt. Kovacs)</div><div class="btn-sub">Clear Wanted + Misinfo + +${sp.prisonBonus || 15}% Prison Break</div></div>
+        <span class="btn-val ${sp.copHired ? "green" : "gold"}">${sp.copHired ? "PAYROLL" : sp.copIncident ? "BRIBE $150K" : "Convoy Hit"}</span>
+      </button>
+      ${sp.copHired ? `<button class="btn primary rowbtn" data-act="clear_wanted">
+        <div><div>Call Sgt. Kovacs: Clear Wanted</div><div class="btn-sub" style="color:rgba(255,255,255,0.88)">Up to 6 stars (requires zero police LOS)</div></div>
+        <span class="btn-val" style="color:#fff">$5,000</span>
+      </button>` : ""}
+      ${sp.copIncident && !sp.copHired ? `<button class="btn gold rowbtn" data-act="track_dirty_cop">
+        <div><div>Set GPS to Sgt. Kovacs's Cruiser</div><div class="btn-sub">Walk up to pay hush money</div></div>
+        <span class="btn-val gold">GPS</span>
+      </button>` : ""}
+    </div>`;
+  return out;
+}
+
 function renderComms() {
   const s = state;
   const lines = s.chat || [];
@@ -1051,6 +1187,7 @@ function renderComms() {
       <button class="btn sm violet" data-act="dbg" data-idx="18">Own Jet Now</button>
       <button class="btn sm" data-act="dbg" data-idx="11">Own All Garage</button>
       <button class="btn sm" data-act="dbg" data-idx="6">Release Jailed</button>
+      <button class="btn sm crimson" data-act="dbg" data-idx="19">Dirty Cop Event</button>
     </div>
   `;
 }
@@ -1130,6 +1267,7 @@ function render(preserveFocus) {
   else if (activeTab === "ops") view.innerHTML = renderOps();
   else if (activeTab === "heists") view.innerHTML = renderHeists();
   else if (activeTab === "garage") view.innerHTML = renderGarage();
+  else if (activeTab === "msgs") view.innerHTML = renderMsgs();
   else view.innerHTML = renderComms();
 
   const btns = viewButtons();
@@ -1137,6 +1275,12 @@ function render(preserveFocus) {
     b.addEventListener("click", () => {
       setFocused(b, false);
       const act = b.dataset.act;
+      if (act === "open_heists") {
+        activeTab = "heists";
+        lastFocusKey = null;
+        render(false);
+        return;
+      }
       if (act === "ui_toggle_section" && b.dataset.sec) {
         crewSectionsOpen[b.dataset.sec] = !crewSectionsOpen[b.dataset.sec];
         render(true);

@@ -96,6 +96,8 @@ mod helicam;
 mod heist;
 /// v0.5.0: Live 3D in-hand Phone UI (`SYNDICATE OS`) via `viper::phone::PhoneApp`.
 mod phone;
+/// v0.6.0: SYNDICATE OS Messages Inbox & High-Profile Specialists (Hacker, Soviet, Dirty Cop).
+mod specialists;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
 use context::*;
@@ -398,6 +400,9 @@ const PAGE_BRIEFING: u32 = 18;
 const PAGE_YACHT: u32 = 19;
 const PAGE_JET: u32 = 20;
 const PAGE_MANAGER_DETAIL: u32 = 21;
+const PAGE_GANG_BASES: u32 = 22;
+const PAGE_YACHT_ARMORY: u32 = 23;
+const PAGE_SPECIALISTS: u32 = 24;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -423,10 +428,12 @@ const ROW_CREW_REQUESTS: usize = 0;
 const ROW_CREW_ROSTER: usize = 1;
 const ROW_CREW_PROSPECTS: usize = 2;
 const ROW_CREW_OPS_LOG: usize = 3;
+const ROW_CREW_SPECIALISTS: usize = 4;
 // Backup page.
 const ROW_BACKUP_CALL: usize = 0;
 const ROW_BACKUP_DISMISS: usize = 1;
 const ROW_BACKUP_STANCE: usize = 2;
+const ROW_BACKUP_STAND_DOWN: usize = 3;
 // Orders page.
 const ROW_ORDERS_LETHALITY: usize = 0;
 const ROW_ORDERS_FENCES: usize = 1;
@@ -461,6 +468,7 @@ const ROW_DBG_UNLOCK_HEISTS: usize = 15;
 const ROW_DBG_FREE_CALLS: usize = 16;
 const ROW_DBG_OWN_YACHT: usize = 17;
 const ROW_DBG_OWN_JET: usize = 18;
+const ROW_DBG_DIRTY_COP: usize = 19;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -477,6 +485,7 @@ const ROW_DISP_LEAD: usize = 3;
 const ROW_DISP_PREVIEW: usize = 4;
 const ROW_DISP_LAUNCH: usize = 5;
 const ROW_DISP_HIGH_RISK: usize = 6;
+const ROW_DISP_BASES: usize = 7;
 
 // Verified GTA VI 1.0.2.1 protagonist model hashes.
 const JASON_MODEL: Model = Model::from_hash(0xFBF1_DAE4_1545_B75D);
@@ -2598,6 +2607,18 @@ struct ModState {
     hint_last_ms: [u64; HINT_SLOT_COUNT],
     /// v0.5.9: important notifications deferred while a cutscene is playing.
     pub(crate) deferred_notifies: Vec<String>,
+    /// v0.6.0: P0 friendly-fire guard for surviving led-mission crew after scene end `(handle, until_ms)`.
+    pub(crate) recent_friendly_peds: Vec<(ScriptHandle, u64)>,
+    /// v0.6.0: tracks whether player `PedConfigFlag(80)` & `PedConfigFlag(757)` are currently locked
+    /// while riding as passenger in an occupied syndicate vehicle (cleared on exit/takeover/unload).
+    pub(crate) passenger_shuffle_locked: bool,
+    /// v0.6.0: persisted High-Profile Specialists (The Hacker, The Soviet Connection, The Dirty Cop).
+    pub(crate) specialists: specialists::SpecialistsState,
+    /// v0.6.0: persisted SYNDICATE OS `Messages` inbox.
+    pub(crate) inbox: Vec<specialists::InboxMessage>,
+    pub(crate) next_msg_id: u32,
+    /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
+    pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
 }
 
 impl Default for ModState {
@@ -2712,6 +2733,12 @@ impl Default for ModState {
             hint_seen: [0; HINT_SLOT_COUNT],
             hint_last_ms: [0; HINT_SLOT_COUNT],
             deferred_notifies: Vec::new(),
+            recent_friendly_peds: Vec::new(),
+            passenger_shuffle_locked: false,
+            specialists: specialists::SpecialistsState::default(),
+            inbox: Vec::new(),
+            next_msg_id: 1,
+            dirty_cop_encounter: None,
         }
     }
 }
@@ -3080,6 +3107,13 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(heist::STORE_HEIST) {
         st.heist = heist::HeistState::decode(&s);
     }
+    if let Some(s) = store.get(specialists::STORE_SPECIALISTS) {
+        st.specialists = specialists::SpecialistsState::decode(&s);
+    }
+    if let Some(s) = store.get(specialists::STORE_MESSAGES) {
+        st.inbox = specialists::decode_messages(&s);
+        st.next_msg_id = st.inbox.iter().map(|m| m.id).max().unwrap_or(0).saturating_add(1);
+    }
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -3133,6 +3167,8 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     }
     let _ = store.set(heist::STORE_SUCCESSFUL_OPS, st.successful_ops);
     let _ = store.set(heist::STORE_HEIST, st.heist.encode());
+    let _ = store.set(specialists::STORE_SPECIALISTS, st.specialists.encode());
+    let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
     let _ = store.save();
 }
 
@@ -3474,7 +3510,11 @@ fn action_dispatch_selected_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>)
         let _ = g.subtitle(&why, 6000);
         return g.notify(&format!("{} not sent. {}", kind.label(), why));
     }
-    let minutes = start_mission(&mut st, kind, target_label.clone(), distance_m, chosen_ids, None, lead_at);
+    let minutes = start_mission(&mut st, kind, target_label.clone(), distance_m, chosen_ids.clone(), None, lead_at);
+    // v0.6.0: If any dispatched soldier was lounging on the CB69 deck, ferry them smoothly to shore!
+    for sid in &chosen_ids {
+        heist::on_soldier_dispatched_from_yacht(g, &mut st, *sid);
+    }
     let fence = st.fences.get(kind.loot_kind());
     if let Some((x, y)) = lead_at {
         let pz = g.player().ok().and_then(|p| p.position().ok()).map_or(0.0, |p| p.z);
@@ -3667,12 +3707,13 @@ fn enlist_backup(g: &Game<'_>, st: &mut ModState, ped: &Ped<'_>, sid: u32) -> bo
     true
 }
 
-/// One of the boss's people (backup, a led job's crew, a gang driver): in the player's group, and
-/// back to it whatever the game does (a gang model's own gang is its default otherwise, which is
-/// how a soldier could turn on the boss). v0.3.4.
+/// One of the boss's people (backup, a led job's crew, a gang driver, yacht crew, specialists):
+/// placed in `RelationshipGroup::PLAYER`, locked as default group, AND given bidirectional
+/// `Companion` relationship with `PLAYER` so gang models NEVER turn hostile on the boss!
 pub(crate) fn make_crew(g: &Game<'_>, p: &Ped<'_>) {
     let _ = p.set_relationship_group(RelationshipGroup::PLAYER);
     natives::set_default_group(g, p, RelationshipGroup::PLAYER.hash());
+    let _ = g.set_relationship(RelationshipGroup::PLAYER, RelationshipGroup::PLAYER, Relationship::Companion);
 }
 
 /// The blip style for crew markers in the gang colour (the map's own colours).
@@ -3719,29 +3760,123 @@ fn refresh_crew_markers(g: &Game<'_>, st: &mut ModState) {
     }
 }
 
-/// Every second: the boss's people stay in the player's group (logged when the game had moved one).
-fn keep_crew_loyal(g: &Game<'_>, st: &ModState) {
-    let mut handles: Vec<ScriptHandle> = st.backup_members.iter().map(|b| b.handle).collect();
-    if let Some(sc) = &st.lead_scene {
-        handles.extend(sc.crew.iter().map(|c| c.1));
+/// v0.6.0: Pure predicate deciding when a syndicate-aligned ped must be immediately stood down
+/// from combat so friendly fire (post-raid, grenade splash, aiming L2 with grenades) NEVER occurs!
+pub(crate) fn should_stand_down_friendly_ped(
+    in_combat_vs_boss: bool,
+    in_combat_anyone: bool,
+    has_live_enemies: bool,
+    non_combatant: bool,
+) -> bool {
+    in_combat_vs_boss || (in_combat_anyone && (non_combatant || !has_live_enemies))
+}
+
+/// v0.6.0: Immediate "Defuse / Stand Down Crew" action (works even while player holds grenades or
+/// weapons — no empty-handed L2 needed!).
+pub(crate) fn action_stand_down_crew(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    st.fighting_until_ms = 0;
+    let handles = collect_all_friendly_handles(&st);
+    drop(st);
+    let mut calmed = 0usize;
+    for (h, non_combatant) in handles {
+        if let Some(p) = g.ped_from_handle(h).filter(|p| is_ped_living(p)) {
+            make_crew(g, &p);
+            if non_combatant {
+                natives::keep_calm(g, &p);
+            }
+            let _ = p.clear_tasks();
+            calmed += 1;
+        }
     }
-    handles.extend(st.deliveries.iter().filter_map(|d| d.driver));
+    cs_notify(g, &format!("All crew stood down and calmed ({calmed} ped(s) cleared)."))
+}
+
+fn collect_all_friendly_handles(st: &ModState) -> Vec<(ScriptHandle, bool)> {
+    let mut out: Vec<(ScriptHandle, bool)> = Vec::new();
+    for b in &st.backup_members {
+        out.push((b.handle, st.hang_out));
+    }
+    if let Some(sc) = &st.lead_scene {
+        for &(_, h) in &sc.crew {
+            out.push((h, false));
+        }
+    }
+    for &(h, _) in &st.recent_friendly_peds {
+        out.push((h, true));
+    }
+    for d in &st.deliveries {
+        if let Some(dh) = d.driver {
+            out.push((dh, true));
+        }
+    }
+    for &(_, mh) in &st.manager_peds {
+        out.push((mh, true));
+    }
+    if let Some(ref mt) = st.meeting {
+        if let Some(dh) = mt.driver {
+            out.push((dh, true));
+        }
+        for (_, mh) in &mt.managers {
+            out.push((*mh, true));
+        }
+    }
+    for &(_, ch) in &st.yacht_world.deck_crew {
+        out.push((ch, true));
+    }
+    for &dh in &st.yacht_world.deck_dancers {
+        out.push((dh, true));
+    }
+    if let Some(ch) = st.yacht_world.captain {
+        out.push((ch, true));
+    }
+    if let Some(ref enc) = st.dirty_cop_encounter {
+        if let Some(oh) = enc.officer {
+            out.push((oh, true));
+        }
+    }
+    out
+}
+
+/// v0.6.0: Runs at 100 ms (10 Hz!) across ALL syndicate-aligned peds (backup, active & recently
+/// released led-mission crew, drivers, pilots, managers, yacht crew/dancers/captain, specialists).
+/// Guarantees ZERO friendly fire after led raids, grenade splash, or aiming while holding weapons!
+fn keep_crew_loyal(g: &Game<'_>, st: &mut ModState) {
+    let now = g.now_ms();
+    st.recent_friendly_peds.retain(|&(_, until)| now < until);
+    let has_live_enemies = st.fighting_until_ms > now
+        || st.lead_scene.as_ref().is_some_and(|sc| {
+            sc.engaged
+                && sc
+                    .guards
+                    .iter()
+                    .filter_map(|h| g.ped_from_handle(*h))
+                    .any(|p| is_ped_living(&p))
+        });
+    let handles = collect_all_friendly_handles(st);
     let me = g.player().ok();
-    for h in handles {
+    for (h, non_combatant) in handles {
         let Some(p) = g.ped_from_handle(h) else { continue };
+        if !is_ped_living(&p) {
+            continue;
+        }
         if let Some(grp) = natives::group_of(g, &p) {
             if grp != RelationshipGroup::PLAYER.hash() {
-                viper::log!("crime-syndicate: crew ped was in group {grp:#x}: back to the player's");
+                viper::log!("crime-syndicate: crew ped was in group {grp:#x}: back to PLAYER");
                 make_crew(g, &p);
             }
         }
-        // v0.3.12: never a fight with the boss. The boss firing near them (or a stray round)
-        // started one even in the player's group (tester, 2026-12-12): it is dropped at once.
-        if let Some(m) = &me {
-            if natives::in_combat(g, &p, Some(m)) {
-                viper::log!("crime-syndicate: crew ped {:#x} turned on the boss: stood down", p.address());
-                let _ = p.clear_tasks();
-                make_crew(g, &p);
+        let vs_boss = me.as_ref().is_some_and(|m| natives::in_combat(g, &p, Some(m)));
+        let vs_any = natives::in_combat(g, &p, None);
+        if should_stand_down_friendly_ped(vs_boss, vs_any, has_live_enemies, non_combatant) {
+            viper::log!(
+                "crime-syndicate: stood down friendly ped {:#x} (vs_boss={vs_boss}, vs_any={vs_any}, non_combatant={non_combatant}, live_enemies={has_live_enemies})",
+                p.address()
+            );
+            let _ = p.clear_tasks();
+            make_crew(g, &p);
+            if non_combatant {
+                natives::keep_calm(g, &p);
             }
         }
     }
@@ -4592,6 +4727,17 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             st.heist.jet_owned = true;
             String::from("[Debug] Owned Military Jet (P-996 LAZER) unlocked! Call it from High-Risk Ops or Garage.")
         }
+        ROW_DBG_DIRTY_COP => {
+            let soldier_name = st
+                .soldiers
+                .first()
+                .map_or(String::from("Diego-04"), |s| s.codename.clone());
+            if specialists::trigger_dirty_cop_incident(g, &mut st, &soldier_name) {
+                String::from("[Debug] Triggered Dirty Cop roadside cruiser incident! Check SYNDICATE OS > Msgs & follow the yellow blip.")
+            } else {
+                String::from("[Debug] Dirty Cop is already on your permanent payroll.")
+            }
+        }
         _ => return Ok(()),
     };
     st.push_log(msg.clone());
@@ -4702,6 +4848,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         heist::tick_meeting(g, &mut st, now);
         heist::tick_yacht_world(g, &mut st, now);
         heist::tick_lazer_world(g, &mut st, now);
+        specialists::tick_specialists(g, &mut st, now);
     }
 
     // 1b2. v0.3.12: crew morale's daily drift and unanswered requests.
@@ -4733,7 +4880,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         prune_backup(g, &mut st);
         release_lead_escort(g, &mut st, None);
         drive_followers(g, &mut st, now);
-        keep_crew_loyal(g, &st);
+        keep_crew_loyal(g, &mut st);
         keep_crew_looks(g, &mut st, now);
         befriend_partner(g, &mut st);
     }
@@ -4994,6 +5141,23 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             d.to_safe += paid.to_safe as u64;
         }
         st.talk.last_job = Some((true, 0));
+        // v0.6.0: 18% chance on Armored Convoy Hit resolution to trigger the Dirty Cop roadside incident!
+        if mission.kind == MissionKind::ArmoredConvoyHit
+            && specialists::should_trigger_dirty_cop_on_convoy(
+                &st.specialists,
+                st.dirty_cop_encounter.is_some(),
+                seed,
+            )
+        {
+            let reporter = if leader.is_empty() { "Convoy Lead" } else { leader.as_str() };
+            if specialists::trigger_dirty_cop_incident(g, &mut st, reporter) {
+                cs_notify_or_defer(
+                    g,
+                    &mut st,
+                    "URGENT SMS in SYNDICATE OS > Msgs! Cops pulled over your convoy truck — meet Sgt. Kovacs to pay hush money!",
+                );
+            }
+        }
         let job = mission.kind.label();
         let spoke = match (&mgr_ped, &mgr_name) {
             (Some(p), Some(n)) => talk::manager_news(g, &mut st.talk, on, p, n, talk::ManagerNews::Done { job }),
@@ -5412,6 +5576,9 @@ impl SyndicateMenu {
             Row::submenu("Crew Group Chat (Ops Log)")
                 .detail(format!("{} msgs", st.ops_log.len()))
                 .description("Recent dispatches, payouts, bailouts, requests and manager reports."),
+            Row::submenu("Specialists & Contacts")
+                .detail(format!("{}/3 hired", st.specialists.hired_count()))
+                .description("Hire & use High-Profile Specialists: The Hacker, Viktor (Soviet), and Sgt. Kovacs (Dirty Cop on payroll)."),
         ]
     }
 
@@ -5425,6 +5592,9 @@ impl SyndicateMenu {
             Row::action("Backup Stance")
                 .detail(if st.hang_out { "Hang Out" } else { "Reinforcements" })
                 .description("Reinforcements fight back when you get hurt; Hang Out only follows you."),
+            Row::action("Defuse / Stand Down Crew")
+                .detail("Calm all")
+                .description("Immediately stands down all nearby syndicate soldiers & clears any accidental friendly aggro (works even holding grenades)."),
         ]
     }
 
@@ -5574,6 +5744,9 @@ impl SyndicateMenu {
             Row::action("Debug: Own Military Jet Now")
                 .detail(if st.heist.jet_owned { "Owned" } else { "Grant" })
                 .description("Grants Military Jet (P-996 LAZER) ownership immediately to test Wild Hog Airfield rollout."),
+            Row::action("Debug: Trigger Dirty Cop Incident")
+                .detail(if st.specialists.dirty_cop_hired { "Hired" } else { "Trigger" })
+                .description("Immediately triggers the Convoy Hit Dirty Cop roadside cruiser encounter & panicked soldier SMS in Messages."),
         ]
     }
 
@@ -5868,6 +6041,86 @@ impl SyndicateMenu {
                     format!("{}/25 crew", st.soldiers.len())
                 })
                 .description("Major multi-step heists with real casualty risk: Steal a Luxury Yacht (25 crew, 10 wins) and Steal a Military Jet (50 crew, 30 wins)."),
+            Row::submenu("Known Gang Bases (Leonida)")
+                .detail(format!("{} bases", context::KNOWN_GANG_BASES.len()))
+                .description("Browse all known Leonida gang bases across every faction: one-tap Mark on Map for instant Gang Base Raid dispatch."),
+        ]
+    }
+
+    fn build_gang_bases_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let sorted = context::sorted_gang_bases(st.last_player_pos);
+        sorted
+            .into_iter()
+            .map(|(_, b, dist_m)| {
+                Row::action(format!("{} ({})", b.name, b.faction))
+                    .detail(format!("{:.1} km", dist_m as f32 / 1000.0))
+                    .description(format!(
+                        "{} | ({:.0}, {:.0}). Select to mark map waypoint & switch Dispatch to Gang Base Raid.",
+                        b.region, b.xy.0, b.xy.1
+                    ))
+            })
+            .collect()
+    }
+
+    fn build_yacht_armory_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        vec![
+            Row::action("Big Arm #1")
+                .detail(st.heist.big_arm_1().label())
+                .description("Cycle primary heavy weapon category (Sniper Rifle, Assault Rifle, Shotgun, SMG / LMG)."),
+            Row::action("Big Arm #2")
+                .detail(st.heist.big_arm_2().label())
+                .description("Cycle secondary heavy weapon category (automatically kept distinct from Big Arm #1)."),
+            Row::action("Small Arm")
+                .detail(st.heist.small_arm().label())
+                .description("Cycle sidearm category (Heavy Pistol, Tactical Sidearm, Magnum Revolver)."),
+            Row::action(">> EQUIP LOADOUT NOW <<")
+                .detail("2 Big + 1 Small")
+                .description("Arms you immediately with your chosen Boat Armory loadout + 8 Frag Grenades."),
+        ]
+    }
+
+    fn build_specialists_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let sp = &st.specialists;
+        let hacker_det = if sp.hacker_hired {
+            String::from("HIRED")
+        } else if sp.hacker_unlocked || st.heist.force_unlocked {
+            format!("Hire {}", fmt_money(specialists::COST_HIRE_HACKER as u64))
+        } else {
+            String::from("Win Yacht Heist")
+        };
+        let soviet_det = if sp.soviet_hired {
+            String::from("HIRED")
+        } else if sp.soviet_unlocked || st.heist.force_unlocked {
+            format!("Hire {}", fmt_money(specialists::COST_HIRE_SOVIET as u64))
+        } else {
+            String::from("Win Jet Heist")
+        };
+        let cop_det = if sp.dirty_cop_hired {
+            String::from("ON PAYROLL")
+        } else if st.dirty_cop_encounter.is_some() {
+            format!("Bribe {}", fmt_money(specialists::COST_BRIBE_DIRTY_COP as u64))
+        } else {
+            String::from("Convoy Incident")
+        };
+        vec![
+            Row::action("1. The Hacker (Zero)")
+                .detail(hacker_det)
+                .description("Cuts heist prep times by 35% and boosts all mission & heist payouts by +10%."),
+            Row::action("2. The Soviet Connection (Viktor)")
+                .detail(soviet_det)
+                .description("Drills Elite squads 40% faster & 35% cheaper; grants +8% heist odds & +5% regular op odds."),
+            Row::action("3. Dirty Cop (Sgt. Kovacs)")
+                .detail(cop_det)
+                .description("Pay hush money at the Convoy cruiser incident for Clear Wanted Call, Police Misinformation & +15% Prison Break."),
+            Row::action("Call Clear Wanted (Sgt. Kovacs)")
+                .detail(if sp.dirty_cop_hired { format!("{} (no LOS)", fmt_money(specialists::COST_CLEAR_WANTED as u64)) } else { String::from("Locked") })
+                .description("Wipes up to 6 stars immediately — requires ZERO cops having direct line of sight to you!"),
+            Row::action("Track Dirty Cop Cruiser")
+                .detail(if st.dirty_cop_encounter.is_some() { "Set GPS" } else { "None active" })
+                .description("Sets GPS waypoint to Sgt. Kovacs's parked cruiser when a Convoy incident is active."),
         ]
     }
 
@@ -6158,23 +6411,36 @@ impl SyndicateMenu {
     fn build_yacht_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         if st.heist.yacht_owned {
-            let heli_det = if st.yacht_world.sea_heli.is_some() { "Moored ready" } else { "Spawns at yacht" };
+            let anchor = st.heist.anchor_vec();
+            let transit_det = match &st.yacht_world.transit {
+                Some(_) => String::from("In transit!"),
+                None => format!("{:.0},{:.0}", anchor.x, anchor.y),
+            };
             return vec![
-                Row::action("Travel to Yacht")
-                    .detail("Ocean Beach")
-                    .description("Head straight onto your anchored Luxury Yacht deck off Ocean Beach (brings your partner along)."),
+                Row::action("Travel to Yacht (CB69)")
+                    .detail(transit_det)
+                    .description("Head straight onto your Calder CB69 Superyacht deck (living crew, dancers, Captain & moored fleet)."),
                 Row::action("Ride to Yacht (Boat / Sea Heli)")
                     .detail("Pilot/Captain")
-                    .description("Sets Yacht waypoint and sends your gang Speedboat or Sea Helicopter straight to your yacht."),
+                    .description("Sets Yacht waypoint and sends your gang Speedboat or Sea Helicopter straight to your CB69."),
+                Row::action("Relocate Yacht to Waypoint")
+                    .detail("Fleet Convoy")
+                    .description("Moves CB69 + Sea Sparrow + Speedboat + Jet Ski together (works remotely; beaches auto-offset offshore + beach pickup!)."),
+                Row::action("Skip Yacht Transit")
+                    .detail(if st.yacht_world.transit.is_some() { "Skip now" } else { "Anchored" })
+                    .description("Instantly finishes an active Calder CB69 fleet relocation."),
                 Row::action("Spawn on Yacht")
                     .detail(if st.heist.yacht_spawn_point { "On" } else { "Off" })
-                    .description("When On, you spawn directly on your Luxury Yacht deck on game start and after respawning."),
-                Row::action("Arm Up (Deck Armory)")
-                    .detail("4 guns + nades")
-                    .description("Grab Duke 556, AdB PD-90, Goodwin Comshot 12, Fairview FF-SR & Frag Grenades (also scattered on deck to walk over)."),
-                Row::action("Parked Sea Sparrow")
-                    .detail(heli_det)
-                    .description("Your amphibious Sea Sparrow stays moored beside the yacht's stern whenever the yacht is loaded."),
+                    .description("When On, you spawn directly on your Calder CB69 deck on game start and after respawning."),
+                Row::submenu("Boat Armory (2 Big + 1 Small)")
+                    .detail("Customize")
+                    .description("Pick 2 Big Arms (Sniper / Assault / Shotgun / SMG-LMG) + 1 Small Arm and arm up on deck."),
+                Row::action("Yacht Deck Radio")
+                    .detail(if st.heist.yacht_radio_on { "On" } else { "Off" })
+                    .description("Toggle ambient music & deck radio aboard your Calder CB69 Superyacht."),
+                Row::action("Scuba Gear")
+                    .detail(if st.heist.yacht_scuba_on { "Equipped" } else { "Stowed" })
+                    .description("Toggle Yacht Scuba Gear for extended underwater breath & drowning protection."),
             ];
         }
         let odds = heist::yacht_odds(&st.heist, &st.upgrades, st.morale);
@@ -6372,6 +6638,9 @@ impl SyndicateMenu {
             PAGE_BRIEFING => self.build_briefing_rows(),
             PAGE_YACHT => self.build_yacht_rows(),
             PAGE_JET => self.build_jet_rows(),
+            PAGE_GANG_BASES => self.build_gang_bases_rows(),
+            PAGE_YACHT_ARMORY => self.build_yacht_armory_rows(),
+            PAGE_SPECIALISTS => self.build_specialists_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -6484,6 +6753,10 @@ impl MenuHandler for SyndicateMenu {
                     m.push(Page::new(PAGE_OPS_LOG, "Ops Log", self.build_ops_log_rows()));
                     return Ok(());
                 }
+                ROW_CREW_SPECIALISTS => {
+                    m.push(Page::new(PAGE_SPECIALISTS, "Specialists", self.build_specialists_rows()));
+                    return Ok(());
+                }
                 _ => {}
             },
             PAGE_BACKUP => match row {
@@ -6497,6 +6770,7 @@ impl MenuHandler for SyndicateMenu {
                     st.hang_out = !st.hang_out;
                     st.fighting_until_ms = 0;
                 }
+                ROW_BACKUP_STAND_DOWN => action_stand_down_crew(g, &self.state)?,
                 _ => {}
             },
             PAGE_ORDERS => match row {
@@ -6694,6 +6968,59 @@ impl MenuHandler for SyndicateMenu {
                     m.push(Page::new(PAGE_HIGH_RISK, "High-Risk Ops", self.build_high_risk_rows()));
                     return Ok(());
                 }
+                ROW_DISP_BASES => {
+                    m.push(Page::new(PAGE_GANG_BASES, "Leonida Gang Bases", self.build_gang_bases_rows()));
+                    return Ok(());
+                }
+                _ => {}
+            },
+            PAGE_GANG_BASES => {
+                let sorted = context::sorted_gang_bases(self.state.borrow().last_player_pos);
+                if let Some(&(_, base, _)) = sorted.get(row) {
+                    let _ = g.set_waypoint(Vec3::new(base.xy.0, base.xy.1, 20.0));
+                    let mut st = self.state.borrow_mut();
+                    st.selected_mission = MissionKind::GangBaseRaid;
+                    st.selected_target = MissionTarget::MapWaypoint;
+                    st.last_waypoint = Some(base.xy);
+                    drop(st);
+                    cs_notify(g, &format!("Waypoint set: {} ({}). Ready to dispatch Gang Base Raid!", base.name, base.faction))?;
+                }
+            }
+            PAGE_YACHT_ARMORY => match row {
+                0 => {
+                    let mut st = self.state.borrow_mut();
+                    st.heist.armory_big1 = st.heist.big_arm_1().next() as u8;
+                    if st.heist.armory_big1 == st.heist.armory_big2 {
+                        st.heist.armory_big2 = (st.heist.armory_big1 + 1) % 4;
+                    }
+                    save_store(g, &st);
+                }
+                1 => {
+                    let mut st = self.state.borrow_mut();
+                    let mut next = (st.heist.armory_big2 + 1) % 4;
+                    if next == st.heist.armory_big1 {
+                        next = (next + 1) % 4;
+                    }
+                    st.heist.armory_big2 = next;
+                    save_store(g, &st);
+                }
+                2 => {
+                    let mut st = self.state.borrow_mut();
+                    st.heist.armory_small = st.heist.small_arm().next() as u8;
+                    save_store(g, &st);
+                }
+                3 => {
+                    let h = self.state.borrow().heist.clone();
+                    heist::arm_up_from_yacht_deck_custom(g, &h)?;
+                }
+                _ => {}
+            },
+            PAGE_SPECIALISTS => match row {
+                0 => specialists::hire_hacker(g, &self.state)?,
+                1 => specialists::hire_soviet(g, &self.state)?,
+                2 => specialists::bribe_dirty_cop(g, &self.state)?,
+                3 => specialists::call_clear_wanted(g, &self.state)?,
+                4 => specialists::track_dirty_cop(g, &self.state)?,
                 _ => {}
             },
             PAGE_ROSTER => {
@@ -6841,19 +7168,30 @@ impl MenuHandler for SyndicateMenu {
                     match row {
                         0 => heist::travel_to_yacht(g, &self.state)?,
                         1 => heist::route_to_yacht(g, &self.state)?,
-                        2 => {
+                        2 => heist::relocate_yacht_to_waypoint(g, &self.state)?,
+                        3 => {
+                            if !heist::skip_yacht_transit(g, &self.state)? {
+                                let _ = cs_notify(g, "Your Calder CB69 is currently anchored (set a waypoint & Relocate first).");
+                            }
+                        }
+                        4 => {
                             let mut st = self.state.borrow_mut();
                             st.heist.yacht_spawn_point = !st.heist.yacht_spawn_point;
                             let on = st.heist.yacht_spawn_point;
                             save_store(g, &st);
                             drop(st);
-                            g.notify(if on {
-                                "Spawn on Yacht: On. You will spawn on your Luxury Yacht deck on start & respawn."
+                            cs_notify(g, if on {
+                                "Spawn on Yacht: On. You will spawn on your Calder CB69 deck on start & respawn."
                             } else {
                                 "Spawn on Yacht: Off."
                             })?;
                         }
-                        3 => heist::arm_up_from_yacht_deck(g)?,
+                        5 => {
+                            m.push(Page::new(PAGE_YACHT_ARMORY, "Boat Armory", self.build_yacht_armory_rows()));
+                            return Ok(());
+                        }
+                        6 => heist::toggle_yacht_radio(g, &self.state)?,
+                        7 => heist::toggle_yacht_scuba(g, &self.state)?,
                         _ => {}
                     }
                 } else {
@@ -7294,6 +7632,118 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 );
                 Ok(())
             }
+            (Some("test_v060_world"), _, _) => {
+                // v0.6.0 live headless verification of Calder CB69, living deck, Scuba, Gang Bases,
+                // Specialists & Messages inbox, and Friendly-Fire guard!
+                let mut st = state.borrow_mut();
+                st.heist.force_unlocked = true;
+                st.heist.yacht_owned = true;
+                st.safe = st.safe.max(2_000_000);
+                while st.soldiers.len() < 12 {
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    let seed = mix64(g.now_ms() ^ ((id as u64) << 11));
+                    let p = roll_recruiter_find(seed, REP_MAX_TIER, gang_model_hash(seed));
+                    st.soldiers.push(Soldier {
+                        id,
+                        codename: p.codename,
+                        elite: false,
+                        combat: p.combat,
+                        stealth: p.stealth,
+                        driving: p.driving,
+                        cut_pct: p.cut_pct,
+                        model_hash: p.model_hash,
+                        look: Vec::new(),
+                        missions_done: 1,
+                        status: SoldierStatus::Available,
+                        elite_ops: 0,
+                    });
+                }
+                specialists::on_yacht_heist_won(&mut st);
+                specialists::on_jet_heist_won(&mut st);
+                let dc_ok = specialists::trigger_dirty_cop_incident(g, &mut st, "Diego-04");
+                let unread = specialists::unread_count(&st);
+                let base_match = context::gang_base_near((90.0, -3040.0)).map_or("none", |b| b.name);
+                let colour = st.colour;
+                drop(st);
+                talk::define(g, colour);
+                let _ = heist::toggle_yacht_scuba(g, state);
+                let _ = heist::travel_to_yacht(g, state);
+                viper::log!(
+                    "crime-syndicate: test_v060_world dirty_cop_triggered={dc_ok} inbox_unread={unread} base_match={base_match:?} scuba={}",
+                    state.borrow().heist.yacht_scuba_on
+                );
+                Ok(())
+            }
+            (Some("test_v060_yacht_check"), _, _) => {
+                let st = state.borrow();
+                let yw = &st.yacht_world;
+                viper::log!(
+                    "crime-syndicate: test_v060_yacht model={:?} settled={} heli={} boat={} jetski={} captain={} dancers={} deck_crew={} scuba_applied={}",
+                    yw.yacht_model_label,
+                    yw.yacht_settled,
+                    yw.sea_heli.is_some(),
+                    yw.moored_boat.is_some(),
+                    yw.moored_jetski.is_some(),
+                    yw.captain.is_some(),
+                    yw.deck_dancers.len(),
+                    yw.deck_crew.len(),
+                    yw.scuba_applied
+                );
+                Ok(())
+            }
+            (Some("test_v060_flags"), which, _) => {
+                // v0.6.0 IDA-verified 2-seater & Sea Sparrow PedConfigFlag(3/80/757) diagnostic:
+                // Logs pilot flag 3, player flags 80 & 757, and exact occupant seats!
+                let want_car = which == Some("car");
+                let info = state.borrow().deliveries.iter().rev().find_map(|d| {
+                    let ok = if want_car {
+                        GARAGE[d.item].class == empire::VehicleClass::Car
+                    } else {
+                        empire::is_sea_heli_item(d.item)
+                    };
+                    if ok {
+                        Some((d.vehicle?, d.driver?, GARAGE[d.item].label, d.stage, d.boss_took_wheel))
+                    } else {
+                        None
+                    }
+                });
+                if let (Some((vh, dh, lbl, stage, took)), Ok(me)) = (info, g.player()) {
+                    let p_flag3 = g.ped_from_handle(dh).and_then(|p| p.config_flag(empire::PED_CFG_NO_JACK).ok());
+                    let m_flag80 = me.config_flag(empire::PED_CFG_PREVENT_AUTO_SHUFFLE).ok();
+                    let m_flag757 = me.config_flag(empire::PED_CFG_DISABLE_SEAT_SHUFFLE).ok();
+                    let v_opt = g.vehicle_from_handle(vh);
+                    let dist = v_opt.as_ref().and_then(|v| v.position().ok()).zip(me.position().ok()).map(|(a, b)| a.distance(b));
+                    let spd = v_opt.as_ref().and_then(|v| v.speed().ok());
+                    let me_in_veh = me.vehicle().ok().flatten().is_some();
+                    let occ: Vec<(Seat, bool, bool)> = v_opt
+                        .and_then(|v| v.occupants().ok())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(s, p)| {
+                            let is_me = p.address() == me.address();
+                            let is_drv = g.ped_from_handle(dh).is_some_and(|d| d.address() == p.address());
+                            (s, is_me, is_drv)
+                        })
+                        .collect();
+                    let blocked = state.borrow().enter_blocked_ticks;
+                    let near = state.borrow().ride_near.is_some();
+                    viper::log!(
+                        "crime-syndicate: test_v060_flags kind={lbl:?} stage={stage:?} took={took} dist={dist:?} spd={spd:?} me_in_veh={me_in_veh} pilot_flag3={p_flag3:?} me_flag80={m_flag80:?} me_flag757={m_flag757:?} blocked={blocked} near={near} occ={occ:?}"
+                    );
+                } else {
+                    viper::log!("crime-syndicate: test_v060_flags no_match want_car={want_car}");
+                }
+                Ok(())
+            }
+            (Some("test_v060_exit_veh"), _, _) => {
+                if let Ok(me) = g.player() {
+                    if let Ok(Some(v)) = me.vehicle() {
+                        let _ = me.leave_vehicle_warp(&v);
+                    }
+                }
+                Ok(())
+            }
             (Some("prep_seasparrow_foot"), which, _) => {
                 // v0.5.7 real-gamepad headless test setup: puts piloted Sea Sparrow (or 2-seat car)
                 // cleanly on flat ground 3.5 m beside player, re-seating pilot/driver after settle
@@ -7313,31 +7763,49 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 });
                 if let (Some((vh, dh, spot, lbl)), Ok(me)) = (info, g.player()) {
                     if let (Some(v), Some(drv)) = (g.vehicle_from_handle(vh), g.ped_from_handle(dh)) {
-                        let mp = me.position().unwrap_or(spot);
+                        let _ = spot;
+                        let mp = me.position().unwrap_or(Vec3::new(-2340.0, -5990.0, 6.0));
                         let _ = natives::clear_tasks_in_seat(g, &drv);
                         let _ = me.clear_tasks();
                         let _ = v.repair();
                         let _ = v.set_invincible(true);
-                        let at = if want_car {
-                            v.position().unwrap_or(mp + Vec3::new(3.5, 0.0, 0.0))
-                        } else {
-                            Vec3::new(spot.x, spot.y, spot.z + 0.8)
-                        };
-                        if !want_car {
-                            let _ = v.set_position(at);
-                        }
+                        // Place the vehicle 3.5 m beside where the player is ALREADY standing
+                        // (never teleporting `me` to an unstreamed chunk!), grounded & stopped.
+                        let tx = mp.x + 3.5;
+                        let ty = mp.y;
+                        let gz = resolve_ground_z(g, tx, ty, mp.z);
+                        let at = Vec3::new(tx, ty, gz + 0.2);
+                        let _ = v.set_position(at);
                         let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
-                        let _ = v.set_engine_on(true, true, false);
+                        let _ = v.set_engine_on(want_car, true, false);
                         if drv.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
                             let _ = drv.put_in_vehicle(&v, Seat::Driver);
                         }
-                        let _ = me.set_position(Vec3::new(at.x - 3.5, at.y, at.z + 0.2));
                         {
                             let mut st = state.borrow_mut();
                             st.enter_blocked_ticks = 0;
                             st.boss_in_car_ms = 0;
+                            // Clear any other deliveries so the test vehicle is unambiguously isolated.
+                            for other in &st.deliveries {
+                                if other.vehicle != Some(vh) {
+                                    if let Some(oh) = other.vehicle {
+                                        if let Some(ov) = g.vehicle_from_handle(oh) {
+                                            let _ = ov.delete();
+                                        }
+                                    }
+                                    if let Some(odh) = other.driver {
+                                        if let Some(od) = g.ped_from_handle(odh) {
+                                            let _ = od.delete();
+                                        }
+                                    }
+                                }
+                            }
+                            st.deliveries.retain(|d| d.vehicle == Some(vh));
                             if let Some(d) = st.deliveries.iter_mut().find(|d| d.vehicle == Some(vh)) {
                                 d.stage = empire::DeliveryStage::Waiting;
+                                d.stage_ms = g.now_ms();
+                                d.dest = at;
+                                d.land_watch.reset();
                             }
                         }
                         let occ: Vec<(Seat, usize)> = v
@@ -8180,6 +8648,7 @@ fn register(m: &mut Mod) {
             g.every(100, move |g| {
                 guard_partner(g, &board_st);
                 let mut st_ref = board_st.borrow_mut();
+                keep_crew_loyal(g, &mut st_ref);
                 update_heli_passenger_cam(g, &st_ref);
                 empire::tick_heli_landing_stabilizer(g, &st_ref);
                 empire::tick_pickup_braking(g, &mut st_ref);
@@ -8198,8 +8667,6 @@ fn register(m: &mut Mod) {
                     talk::tick_speech_queue(g, &mut talk, on, now);
                     st_mut.talk = talk;
                 }
-                // v0.3.12: crew who turned on the boss stand down within a quarter second.
-                keep_crew_loyal(g, &prompt_st.borrow());
                 Ok(viper::Flow::Continue)
             });
             padlatch::start();
@@ -8265,6 +8732,8 @@ fn register(m: &mut Mod) {
                 if let Some(mt) = s.meeting.take() {
                     heist::cleanup_meeting(g, &mt);
                 }
+                empire::set_passenger_shuffle_lock(g, &mut s, false);
+                specialists::cleanup_dirty_cop(g, &mut s.dirty_cop_encounter);
                 heist::cleanup_yacht_world(g, &mut s.yacht_world);
                 heist::cleanup_lazer_world(g, &mut s.lazer_world);
                 for m in s.active_missions.iter_mut() {
@@ -8305,6 +8774,8 @@ mod tests {
             menu.build_briefing_rows(),
             menu.build_yacht_rows(),
             menu.build_jet_rows(),
+            menu.build_yacht_armory_rows(),
+            menu.build_specialists_rows(),
         ] {
             assert!(page.len() <= viper::menu::VISIBLE_ROWS);
             for r in &page {
@@ -9109,5 +9580,19 @@ mod tests {
         let mk = |id, order| OperationsManager { id, codename: String::from("M"), cut_pct: 10, order, ready_at_min: 0, ops_managed: 0, squad: None };
         let ms = vec![mk(1, ManagerOrder::Recruiting), mk(2, ManagerOrder::AutoRansomOps)];
         assert_eq!(next_manager_order(&ms, 1, 6, max_recruiters_for_rep(3000)), ManagerOrder::Idle);
+    }
+
+    #[test]
+    fn friendly_fire_stand_down_predicate_blocks_all_hostile_triggers() {
+        // Fighting the boss ALWAYS stands down, even when live enemies exist!
+        assert!(should_stand_down_friendly_ped(true, true, true, false));
+        assert!(should_stand_down_friendly_ped(true, false, true, false));
+        // Post-raid (no live enemies): any lingering combat stands down immediately!
+        assert!(should_stand_down_friendly_ped(false, true, false, false));
+        // Non-combatant (released led crew, driver, yacht crew, Hang Out backup): never fights!
+        assert!(should_stand_down_friendly_ped(false, true, true, true));
+        // Active combatant fighting real live enemies (not boss) stays in the fight!
+        assert!(!should_stand_down_friendly_ped(false, true, true, false));
+        assert!(!should_stand_down_friendly_ped(false, false, false, false));
     }
 }

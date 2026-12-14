@@ -46,6 +46,10 @@ const FREEZE_ENTITY_POSITION: u64 = 0x294E_68AB_8261_0485;
 const SET_ENTITY_COLLISION: u64 = 0xF6BA_C473_0990_7DF6;
 /// (vehicle, int lock_state): 1 = unlocked, 2 = locked (prevents native driver/pilot carjacking!).
 const SET_VEHICLE_DOORS_LOCKED: u64 = 0xF8A2_AA26_6908_7595;
+/// (ped, f32 seconds): sets max underwater breath time (used for Yacht Scuba Gear).
+const SET_PED_MAX_TIME_UNDERWATER: u64 = 0xD726_1ADD_945B_D73A;
+/// (ped, vec3, f32 radius, i32 ms, bool, bool, bool): plays nearest ambient scenario (leisure/deck).
+const TASK_USE_NEAREST_SCENARIO_TO_COORD: u64 = 0x818F_D74C_6025_E4C2;
 /// (ped, bool, -, bool immediately, bool secondary, bool).
 const CLEAR_PED_TASKS_EX: u64 = 0x73B0_8EDD_443F_0130;
 /// () -> bool.
@@ -355,4 +359,20 @@ pub(crate) fn set_vehicle_doors_locked(g: &Game<'_>, v: &Vehicle<'_>, lock_state
     let mut a = Args::new();
     a.handle(h).i32(lock_state);
     call(g, SET_VEHICLE_DOORS_LOCKED, &a, 0).is_some()
+}
+
+/// v0.6.0: sets a ped's maximum underwater breath duration (`1800.0` for Yacht Scuba Gear, `30.0` normal).
+pub(crate) fn set_max_time_underwater(g: &Game<'_>, p: &Ped<'_>, secs: f32) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).f32(secs);
+    call(g, SET_PED_MAX_TIME_UNDERWATER, &a, 0).is_some()
+}
+
+/// v0.6.0: starts the nearest ambient world scenario around `pos` (safe leisure/deck animation).
+pub(crate) fn use_nearest_scenario(g: &Game<'_>, p: &Ped<'_>, pos: Vec3, radius: f32, ms: i32) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).vec3(pos).f32(radius).i32(ms).bool(true).bool(true).bool(false);
+    call(g, TASK_USE_NEAREST_SCENARIO_TO_COORD, &a, 0).is_some()
 }

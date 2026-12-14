@@ -16,8 +16,68 @@ use crate::mix64;
 
 /// The style key every crew line uses (name tag in the gang colour).
 pub(crate) const STYLE: &str = "crew";
-/// The name tag colour with no gang colour picked (gold).
+/// v0.6.0: Distinct speech-bubble style keys per speaker role so Jason, Lucia, Crew, Managers,
+/// and Specialists are immediately recognizable at a glance!
+pub(crate) const STYLE_JASON: &str = "boss_jason";
+pub(crate) const STYLE_LUCIA: &str = "boss_lucia";
+pub(crate) const STYLE_MANAGER: &str = "manager";
+pub(crate) const STYLE_SPECIALIST: &str = "specialist";
+
+/// Distinct 24-bit RGB name-tag & accent colors per speaker role.
+pub(crate) const COLOR_JASON: u32 = 0x38BDF8;      // Sky blue
+pub(crate) const COLOR_LUCIA: u32 = 0xF43F5E;      // Rose crimson
+pub(crate) const COLOR_CREW_DEFAULT: u32 = 0x34D399; // Emerald
+pub(crate) const COLOR_MANAGER: u32 = 0xF59E0B;    // Amber gold
+pub(crate) const COLOR_SPECIALIST: u32 = 0xC084FC; // Electric violet
+
+/// The name tag colour with no gang colour picked (gold — preserved for `tag_colour(0)` compat).
 const DEFAULT_TAG: u32 = 0xE8A33D;
+
+/// v0.6.0: Distinct speaker role driving bubble color & icon in `viper::speech`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpeakerRole {
+    Jason,
+    Lucia,
+    Crew,
+    Manager,
+    Specialist,
+}
+
+impl SpeakerRole {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 5] = [Self::Jason, Self::Lucia, Self::Crew, Self::Manager, Self::Specialist];
+
+    pub(crate) fn style_key(self) -> &'static str {
+        match self {
+            Self::Jason => STYLE_JASON,
+            Self::Lucia => STYLE_LUCIA,
+            Self::Crew => STYLE,
+            Self::Manager => STYLE_MANAGER,
+            Self::Specialist => STYLE_SPECIALIST,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn default_color(self) -> u32 {
+        match self {
+            Self::Jason => COLOR_JASON,
+            Self::Lucia => COLOR_LUCIA,
+            Self::Crew => COLOR_CREW_DEFAULT,
+            Self::Manager => COLOR_MANAGER,
+            Self::Specialist => COLOR_SPECIALIST,
+        }
+    }
+
+    pub(crate) fn icon(self) -> char {
+        match self {
+            Self::Jason => '★',
+            Self::Lucia => '♥',
+            Self::Crew => '●',
+            Self::Manager => '♦',
+            Self::Specialist => '♠',
+        }
+    }
+}
 
 /// A driver greets the boss walking up within this distance (they hand over at 15 m).
 pub(crate) const GREET_M: f32 = 28.0;
@@ -59,6 +119,7 @@ struct SpeechChunk {
     ped: ScriptHandle,
     name: String,
     text: String,
+    role: SpeakerRole,
     prio: Priority,
     mode: Mode,
     also_subtitle: bool,
@@ -387,15 +448,33 @@ pub(crate) fn tag_colour(colour: u8) -> u32 {
     }
 }
 
-/// Defines (again) the "crew" style in the gang colour.
+/// Defines (again) all 5 distinct speaker styles in `viper::speech`:
+/// Jason (sky blue ★), Lucia (rose crimson ♥), Crew (gang colour / emerald ●),
+/// Managers (amber gold ♦), and Specialists (violet ♠).
 pub(crate) fn define(g: &Game<'_>, colour: u8) {
-    speech::define_style(g, STYLE, Style::new(tag_colour(colour)).icon('★'));
+    let crew_col = if colour == 0 { COLOR_CREW_DEFAULT } else { tag_colour(colour) };
+    speech::define_style(g, STYLE_JASON, Style::new(COLOR_JASON).icon(SpeakerRole::Jason.icon()));
+    speech::define_style(g, STYLE_LUCIA, Style::new(COLOR_LUCIA).icon(SpeakerRole::Lucia.icon()));
+    speech::define_style(g, STYLE, Style::new(crew_col).icon(SpeakerRole::Crew.icon()));
+    speech::define_style(g, STYLE_MANAGER, Style::new(COLOR_MANAGER).icon(SpeakerRole::Manager.icon()));
+    speech::define_style(g, STYLE_SPECIALIST, Style::new(COLOR_SPECIALIST).icon(SpeakerRole::Specialist.icon()));
 }
 
 /// Emits one already-sized speech chunk immediately to `viper::speech` and (optionally) to the
 /// game subtitle bar with the **exact same `dur_ms`** (`SayOpts::secs`) so bubble and subtitle
 /// appear, hold, and clear in strict 1:1 lockstep! Suppressed cleanly during cutscenes.
-fn say_raw(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, text: &str, prio: Priority, mode: Mode, also_subtitle: bool) -> bool {
+fn say_raw(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    ped: &Ped<'_>,
+    name: &str,
+    text: &str,
+    role: SpeakerRole,
+    prio: Priority,
+    mode: Mode,
+    also_subtitle: bool,
+) -> bool {
     if g.cutscene_active() {
         return false;
     }
@@ -415,7 +494,7 @@ fn say_raw(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, t
         mode
     };
     let opts = SayOpts::new()
-        .style(STYLE)
+        .style(role.style_key())
         .name(name)
         .priority(prio)
         .mode(eff_mode)
@@ -423,21 +502,36 @@ fn say_raw(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, t
     match speech::say(g, ped, text, opts) {
         Ok(()) => {
             talk.sent += 1;
-            viper::log!("crime-syndicate: speech [{name}] ({dur_secs:.1}s) {text:?}");
+            viper::log!("crime-syndicate: speech [{name}/{:?}] ({dur_secs:.1}s) {text:?}", role);
             true
         }
         Err(e) => {
             talk.refused += 1;
-            viper::log!("crime-syndicate: speech [{name}] {text:?} refused: {e:?}");
+            viper::log!("crime-syndicate: speech [{name}/{:?}] {text:?} refused: {e:?}", role);
             false
         }
     }
 }
 
-/// v0.5.7: queues a line through the coordinated multi-chunk speech sequencer.
-/// Long lines (`> BUBBLE_MAX_CHARS`) are split cleanly into sequential readable bubbles, and if
-/// another NPC is still delivering a multi-chunk line, this speaker waits cleanly behind them so
-/// NPCs never talk over or get ahead of each other!
+/// v0.5.7 / v0.6.0: queues a line through the coordinated multi-chunk speech sequencer with an
+/// explicit `SpeakerRole` so every character speaks in their own distinct bubble color!
+pub(crate) fn say_coordinated_role(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    ped: &Ped<'_>,
+    name: &str,
+    text: &str,
+    role: SpeakerRole,
+    prio: Priority,
+    mode: Mode,
+    also_subtitle: bool,
+) -> bool {
+    say_coordinated_scoped_role(g, talk, on, ped, name, text, role, prio, mode, also_subtitle, None, None)
+}
+
+/// Backwards-compatible wrapper defaulting to `SpeakerRole::Crew`.
+#[allow(dead_code)]
 pub(crate) fn say_coordinated(
     g: &Game<'_>,
     talk: &mut Talk,
@@ -449,19 +543,20 @@ pub(crate) fn say_coordinated(
     mode: Mode,
     also_subtitle: bool,
 ) -> bool {
-    say_coordinated_scoped(g, talk, on, ped, name, text, prio, mode, also_subtitle, None, None)
+    say_coordinated_role(g, talk, on, ped, name, text, SpeakerRole::Crew, prio, mode, also_subtitle)
 }
 
-/// v0.5.8: coordinated multi-chunk speech with optional vehicle-occupancy + distance guard
-/// (used for drivers/pilots so if they are removed/shoved out or fall > 30 m away, every
-/// remaining chunk is cancelled immediately!).
-pub(crate) fn say_coordinated_scoped(
+/// v0.5.8 / v0.6.0: coordinated multi-chunk speech with explicit speaker role + optional
+/// vehicle-occupancy & distance guard.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn say_coordinated_scoped_role(
     g: &Game<'_>,
     talk: &mut Talk,
     on: bool,
     ped: &Ped<'_>,
     name: &str,
     text: &str,
+    role: SpeakerRole,
     prio: Priority,
     mode: Mode,
     also_subtitle: bool,
@@ -482,7 +577,7 @@ pub(crate) fn say_coordinated_scoped(
 
     if !busy {
         let first = &chunks[0];
-        let ok = say_raw(g, talk, on, ped, name, first, prio, mode, also_subtitle);
+        let ok = say_raw(g, talk, on, ped, name, first, role, prio, mode, also_subtitle);
         let dur = chunk_read_ms(first) + SPEECH_BOARD_GAP_MS;
         talk.seq_busy_until_ms = now + dur;
         talk.seq_active_ped = Some(handle);
@@ -491,6 +586,7 @@ pub(crate) fn say_coordinated_scoped(
                 ped: handle,
                 name: String::from(name),
                 text: chunk,
+                role,
                 prio,
                 mode,
                 also_subtitle,
@@ -508,6 +604,7 @@ pub(crate) fn say_coordinated_scoped(
                 ped: handle,
                 name: String::from(name),
                 text: chunk,
+                role,
                 prio,
                 mode,
                 also_subtitle,
@@ -519,10 +616,25 @@ pub(crate) fn say_coordinated_scoped(
     true
 }
 
-/// v0.5.7 / v0.5.9: advances the coordinated multi-chunk speech-bubble queue (called at 4 Hz from
-/// `lib.rs`), keeping bubbles and subtitles in strict 1:1 lockstep, pausing cleanly during
-/// cutscenes, and automatically dropping queued lines from any driver/pilot who died, left their
-/// vehicle, or fell > 30 m away!
+/// Backwards-compatible wrapper defaulting to `SpeakerRole::Crew`.
+#[allow(dead_code)]
+pub(crate) fn say_coordinated_scoped(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    ped: &Ped<'_>,
+    name: &str,
+    text: &str,
+    prio: Priority,
+    mode: Mode,
+    also_subtitle: bool,
+    veh: Option<ScriptHandle>,
+    max_dist: Option<f32>,
+) -> bool {
+    say_coordinated_scoped_role(g, talk, on, ped, name, text, SpeakerRole::Crew, prio, mode, also_subtitle, veh, max_dist)
+}
+
+/// v0.5.7 / v0.5.9 / v0.6.0: advances the coordinated multi-chunk speech-bubble queue.
 pub(crate) fn tick_speech_queue(g: &Game<'_>, talk: &mut Talk, on: bool, now: u64) {
     if g.cutscene_active() || talk.seq_queue.is_empty() || now < talk.seq_busy_until_ms {
         return;
@@ -544,7 +656,7 @@ pub(crate) fn tick_speech_queue(g: &Game<'_>, talk: &mut Talk, on: bool, now: u6
         talk.seq_busy_until_ms = now + dur_ms + SPEECH_BOARD_GAP_MS;
         talk.seq_active_ped = Some(next.ped);
         if let Some(p) = g.ped_from_handle(next.ped) {
-            let _ = say_raw(g, talk, on, &p, &next.name, &next.text, next.prio, next.mode, next.also_subtitle);
+            let _ = say_raw(g, talk, on, &p, &next.name, &next.text, next.role, next.prio, next.mode, next.also_subtitle);
         } else if next.also_subtitle {
             let _ = g.subtitle(&format!("{}: {}", next.name, next.text), dur_ms as u32);
         }
@@ -552,21 +664,45 @@ pub(crate) fn tick_speech_queue(g: &Game<'_>, talk: &mut Talk, on: bool, now: u6
     }
 }
 
-/// Says `text` as crew member `name` (splitting long lines cleanly into coordinated sequential
-/// bubbles whenever `text` exceeds `BUBBLE_MAX_CHARS`).
-pub(crate) fn say(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, text: &str, prio: Priority, mode: Mode) -> bool {
+/// v0.6.0: Says `text` with an explicit `SpeakerRole` (distinct bubble color & icon).
+pub(crate) fn say_role(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    ped: &Ped<'_>,
+    name: &str,
+    text: &str,
+    role: SpeakerRole,
+    prio: Priority,
+    mode: Mode,
+) -> bool {
     if !on {
         return false;
     }
     if text.chars().count() > BUBBLE_MAX_CHARS || is_speaking(talk, g.now_ms()) {
-        return say_coordinated(g, talk, on, ped, name, text, prio, mode, false);
+        return say_coordinated_role(g, talk, on, ped, name, text, role, prio, mode, false);
     }
-    say_raw(g, talk, on, ped, name, text, prio, mode, false)
+    say_raw(g, talk, on, ped, name, text, role, prio, mode, false)
+}
+
+/// Says `text` as crew member `name` (splitting long lines cleanly into coordinated sequential
+/// bubbles whenever `text` exceeds `BUBBLE_MAX_CHARS`).
+pub(crate) fn say(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str, text: &str, prio: Priority, mode: Mode) -> bool {
+    say_role(g, talk, on, ped, name, text, SpeakerRole::Crew, prio, mode)
+}
+
+fn driver_role(g: &Game<'_>, h: Option<ScriptHandle>) -> SpeakerRole {
+    if crate::empire::specialist_for_ped(g, h).is_some() {
+        SpeakerRole::Specialist
+    } else {
+        SpeakerRole::Crew
+    }
 }
 
 fn say_handle(g: &Game<'_>, talk: &mut Talk, on: bool, h: Option<ScriptHandle>, name: &str, text: &str, prio: Priority) -> bool {
+    let role = driver_role(g, h);
     match h.and_then(|h| g.ped_from_handle(h)) {
-        Some(p) => say(g, talk, on, &p, name, text, prio, Mode::Auto),
+        Some(p) => say_role(g, talk, on, &p, name, text, role, prio, Mode::Auto),
         None => false,
     }
 }
@@ -595,8 +731,9 @@ pub(crate) fn driver_arrived(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Optio
 /// driver — emitted in 1:1 lockstep with subtitle and suppressed during cutscenes.
 pub(crate) fn say_pulled_up(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, seed: u64) {
     let name = driver_name_of(g, drv, seed);
+    let role = driver_role(g, drv);
     if let Some(p) = drv.and_then(|h| g.ped_from_handle(h)) {
-        say_coordinated(g, talk, on, &p, name, "Pulled up for you, boss.", Priority::High, Mode::Auto, true);
+        say_coordinated_role(g, talk, on, &p, name, "Pulled up for you, boss.", role, Priority::High, Mode::Auto, true);
     } else {
         let _ = crate::cs_subtitle(g, &format!("{name}: Pulled up for you, boss."), 3_400);
     }
@@ -941,12 +1078,13 @@ pub(crate) fn ride_chat(
         talk.ride_told.remove(0);
     }
     let name = driver_name_of(g, drv, seed);
+    let role = driver_role(g, drv);
     let lines = RIDE_CHAT[i].1;
     if asked {
         // Asked for: said at low priority (an ambient line is dropped when the driver spoke a
         // moment ago), and counted only once it is out.
         let said = g.ped_from_handle(drv_h).is_some_and(|p| {
-            say_coordinated_scoped(g, talk, true, &p, name, lines[0], Priority::Low, Mode::Auto, false, veh, Some(DRIVER_TALK_MAX_M))
+            say_coordinated_scoped_role(g, talk, true, &p, name, lines[0], role, Priority::Low, Mode::Auto, false, veh, Some(DRIVER_TALK_MAX_M))
         });
         if !said {
             viper::log!("crime-syndicate: ask the driver: no line went out (not counted)");
@@ -955,7 +1093,7 @@ pub(crate) fn ride_chat(
         }
         talk.asked_said = true;
     } else {
-        say_ambient(g, talk, drv, name, lines[0]);
+        say_ambient(g, talk, drv, name, lines[0], role);
     }
     for (k, l) in lines.iter().enumerate().skip(1) {
         // v0.3.12: the rest of a story at low priority: as ambient lines they were dropped ("the
@@ -983,10 +1121,11 @@ fn ride_queue_step(g: &Game<'_>, talk: &mut Talk, drv: Option<ScriptHandle>, veh
     if now >= *due && !is_speaking(talk, now) {
         let (_, line, prio) = talk.ride_queue.remove(0);
         let name = driver_name_of(g, active_drv, seed);
+        let role = driver_role(g, active_drv);
         if prio == Priority::Ambient {
-            say_ambient(g, talk, active_drv, name, &line);
+            say_ambient(g, talk, active_drv, name, &line, role);
         } else if let Some(p) = active_drv.and_then(|h| g.ped_from_handle(h)) {
-            say_coordinated_scoped(g, talk, true, &p, name, &line, prio, Mode::Auto, false, expected_veh, Some(DRIVER_TALK_MAX_M));
+            say_coordinated_scoped_role(g, talk, true, &p, name, &line, role, prio, Mode::Auto, false, expected_veh, Some(DRIVER_TALK_MAX_M));
         }
     }
     true
@@ -1034,7 +1173,8 @@ pub(crate) fn ride_ask(
     let mut it = lines.into_iter();
     if let (Some(first), Some(p)) = (it.next(), g.ped_from_handle(drv_h)) {
         let name = driver_name_of(g, drv, seed);
-        let said = say_coordinated_scoped(g, talk, on, &p, name, &first, Priority::Normal, Mode::Auto, false, veh, Some(DRIVER_TALK_MAX_M));
+        let role = driver_role(g, drv);
+        let said = say_coordinated_scoped_role(g, talk, on, &p, name, &first, role, Priority::Normal, Mode::Auto, false, veh, Some(DRIVER_TALK_MAX_M));
         talk.asked_said |= asked && said;
     }
     for (k, l) in it.enumerate() {
@@ -1061,20 +1201,20 @@ pub(crate) fn ride_over(talk: &mut Talk) {
     talk.ride_queue.retain(|(_, _, p)| *p >= Priority::Normal);
 }
 
-fn say_ambient(g: &Game<'_>, talk: &mut Talk, h: Option<ScriptHandle>, name: &str, text: &str) {
+fn say_ambient(g: &Game<'_>, talk: &mut Talk, h: Option<ScriptHandle>, name: &str, text: &str, role: SpeakerRole) {
     if g.cutscene_active() {
         return;
     }
     let Some(p) = h.and_then(|h| g.ped_from_handle(h)) else { return };
     let dur_ms = chunk_read_ms(text);
     let opts = SayOpts::new()
-        .style(STYLE)
+        .style(role.style_key())
         .name(name)
         .priority(Priority::Ambient)
         .secs(dur_ms as f32 / 1000.0);
     if speech::say(g, &p, text, opts).is_ok() {
         talk.sent += 1;
-        viper::log!("crime-syndicate: speech [{name}] {text:?} (ride chat)");
+        viper::log!("crime-syndicate: speech [{name}/{:?}] {text:?} (ride chat)", role);
     }
 }
 
@@ -1221,7 +1361,7 @@ pub(crate) fn manager_near<'g>(g: &'g Game<'_>, peds: &[(u32, ScriptHandle)], id
 
 /// The NPC just recruited as a manager says hello.
 pub(crate) fn manager_hello(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_>, name: &str) {
-    say(g, talk, on, ped, name, pick(MANAGER_HELLO, g.now_ms()), Priority::Normal, Mode::Auto);
+    say_role(g, talk, on, ped, name, pick(MANAGER_HELLO, g.now_ms()), SpeakerRole::Manager, Priority::Normal, Mode::Auto);
 }
 
 /// What a manager has to tell the boss in person.
@@ -1255,7 +1395,7 @@ pub(crate) fn manager_news(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_
         ),
         ManagerNews::Recruited { who } => (format!("Brought in someone new: {who}."), Priority::Low),
     };
-    say(g, talk, on, ped, name, &text, prio, Mode::Auto)
+    say_role(g, talk, on, ped, name, &text, SpeakerRole::Manager, prio, Mode::Auto)
 }
 
 /// Small talk from a manager standing right by the boss (ambient: the player can turn it off,
@@ -1277,7 +1417,7 @@ pub(crate) fn manager_chat(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_
         (None, true) => String::from(pick(MANAGER_RECRUITER, now)),
         (None, false) => String::from(pick(MANAGER_IDLE, now)),
     };
-    let opts = SayOpts::new().style(STYLE).name(name).priority(Priority::Ambient);
+    let opts = SayOpts::new().style(STYLE_MANAGER).name(name).priority(Priority::Ambient);
     let ok = speech::say(g, ped, &text, opts).is_ok();
     talk.manager_chat.retain(|(m, _)| *m != id);
     talk.manager_chat.push((id, now));
@@ -1454,6 +1594,7 @@ mod tests {
             ped: drv,
             name: String::from("Rico"),
             text: String::from("Second chunk"),
+            role: SpeakerRole::Specialist,
             prio: Priority::Low,
             mode: Mode::Auto,
             also_subtitle: false,
@@ -1464,6 +1605,7 @@ mod tests {
             ped: other,
             name: String::from("Vance"),
             text: String::from("Manager line stays"),
+            role: SpeakerRole::Manager,
             prio: Priority::Normal,
             mode: Mode::Auto,
             also_subtitle: false,
@@ -1487,6 +1629,22 @@ mod tests {
                 .filter(|(f, _)| *f == Fit::Role(spec.role))
                 .count();
             assert!(count >= 3, "specialist {:?} ({}) needs >= 3 signature stories, got {count}", spec.role, spec.name);
+        }
+    }
+
+    #[test]
+    fn speaker_roles_have_distinct_colors_styles_and_valid_icons() {
+        let mut keys = Vec::new();
+        let mut colors = Vec::new();
+        let mut icons = Vec::new();
+        for role in SpeakerRole::ALL {
+            assert!(!keys.contains(&role.style_key()), "duplicate style key for {role:?}");
+            assert!(!colors.contains(&role.default_color()), "duplicate color for {role:?}");
+            assert!(!icons.contains(&role.icon()), "duplicate icon for {role:?}");
+            assert!(viper::speech::ICONS.contains(&role.icon()), "icon {:?} not in speech::ICONS", role.icon());
+            keys.push(role.style_key());
+            colors.push(role.default_color());
+            icons.push(role.icon());
         }
     }
 }

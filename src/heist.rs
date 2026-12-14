@@ -16,7 +16,8 @@ use crate::boss::{self, Who};
 use crate::empire::{self, paint, partner_ped, secure_vehicle, tune, VehicleClass, AIRSTRIP, AIRSTRIP_HEADING, GARAGE, PARTNER_BOARD_M};
 use crate::favours;
 use crate::natives;
-use crate::talk;
+use crate::specialists::{self, SpecialistsState};
+use crate::talk::{self, SpeakerRole};
 use crate::{fmt_game_span, fmt_money, gang_model_hash, is_ped_living, mix64, save_store, ModState, Soldier, SoldierStatus, Upgrades};
 
 // -------------------------------------------------------------------------------------------------
@@ -79,20 +80,120 @@ const YACHT_STREAM_M: f32 = 360.0;
 const YACHT_DESPAWN_M: f32 = 520.0;
 
 /// Verified GTA VI vehicle models (preferred first, checked against live catalog).
-/// Calder Marquis is a verified 4-seat luxury yacht (`0xbacefd457e065833`); larger cruisers
-/// (CB69, Dibnah, Torlan, Cretacean, Sea Enchantress, Shasa) also checked.
+/// v0.6.0: Calder CB69 superyacht (and Ocean Pearl variant) prioritized first!
 pub(crate) const YACHT_MODELS: &[&str] = &[
-    "Marquis",
     "CB69",
+    "Ocean Pearl",
     "Dibnah",
     "Torlan",
     "Cretacean",
     "Sea Enchantress",
     "Shasa",
     "Yakuruna",
+    "Marquis",
 ];
 pub(crate) const SEA_HELI_MODELS: &[&str] = &["Sea Sparrow"];
+pub(crate) const YACHT_BOAT_MODELS: &[&str] = &["Squalo", "Longfin", "Jetmax", "Tropic", "Speeder", "Dinghy"];
+pub(crate) const YACHT_JETSKI_MODELS: &[&str] = &["Seashark", "Blazer Aqua", "Jet Ski"];
 pub(crate) const LAZER_MODELS: &[&str] = &["P-996 LAZER"];
+
+/// Verified GTA VI 1.0.2.1 ped hashes for living yacht deck crew (dancers + yacht captain).
+pub(crate) const YACHT_CAPTAIN_MODEL: u64 = 0x2DC8_B5A4_BD0C_556B;
+pub(crate) const YACHT_CAPTAIN_FALLBACK: u64 = 0x5206_B59D_2760_907A; // s_m_x_aa_marinastaff_00
+pub(crate) const YACHT_DANCER_MODELS: &[u64] = &[
+    0x56B0_67BC_55B5_3E42, // Strip Club Dancers PG
+    0xE40E_6405_A4E8_DE3C, // Dancer Nine1Nine Cuban
+    0xFCEB_0D55_B80D_CC92, // Dancer Nine1Nine
+    0x7591_E369_2BC9_A4F6, // cs_bar_dancer
+];
+
+/// v0.6.0: Boat Armory categories — pick 2 Big Arms + 1 Small Arm!
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BigArmCategory {
+    Sniper = 0,
+    AssaultRifle = 1,
+    Shotgun = 2,
+    SmgLmg = 3,
+}
+
+impl BigArmCategory {
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v % 4 {
+            0 => Self::Sniper,
+            1 => Self::AssaultRifle,
+            2 => Self::Shotgun,
+            _ => Self::SmgLmg,
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        Self::from_u8((self as u8 + 1) % 4)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Sniper => "Sniper Rifle",
+            Self::AssaultRifle => "Assault Rifle",
+            Self::Shotgun => "Shotgun",
+            Self::SmgLmg => "SMG / LMG",
+        }
+    }
+
+    pub(crate) fn weapon_candidates(self) -> &'static [&'static str] {
+        match self {
+            Self::Sniper => &["Fairview FF-SR", "Fairview FF-50", "Sniper", "Marksman"],
+            Self::AssaultRifle => &["Duke 556", "Kozlov KZ-59", "Carbine", "Assault"],
+            Self::Shotgun => &["Goodwin Comshot 12", "Assault Shotgun", "Pump", "Shotgun"],
+            Self::SmgLmg => &["AdB PD-90", "Goodwin LMG 6", "Vom Feuer VF5", "SMG"],
+        }
+    }
+
+    pub(crate) fn ammo(self) -> u32 {
+        match self {
+            Self::Sniper => 120,
+            Self::AssaultRifle => 400,
+            Self::Shotgun => 160,
+            Self::SmgLmg => 450,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SmallArmVariant {
+    HeavyPistol = 0,
+    TacticalPistol = 1,
+    Revolver = 2,
+}
+
+impl SmallArmVariant {
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v % 3 {
+            0 => Self::HeavyPistol,
+            1 => Self::TacticalPistol,
+            _ => Self::Revolver,
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        Self::from_u8((self as u8 + 1) % 3)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::HeavyPistol => "Heavy Pistol",
+            Self::TacticalPistol => "Tactical Sidearm",
+            Self::Revolver => "Magnum Revolver",
+        }
+    }
+
+    pub(crate) fn weapon_candidates(self) -> &'static [&'static str] {
+        match self {
+            Self::HeavyPistol => &["Heavy Pistol", "Combat Pistol", "AP Pistol", "Pistol"],
+            Self::TacticalPistol => &["Tactical Pistol", "SNS Pistol", "Ceramic Pistol", "Pistol"],
+            Self::Revolver => &["Revolver", "Marksman Pistol", "Double-Action", "Pistol"],
+        }
+    }
+}
 /// Garage index of the gang's Luxury SUV (`Baller ST-D`, `Rebla GTS`, `Dubsta`, `Baller`) —
 /// reused directly for Manager SUV briefings so the exact same 4-seat cabin Luxury SUV spawns
 /// (never a Coast Guard / emergency Granger with exterior running-board seats!).
@@ -107,47 +208,15 @@ pub(crate) const MEETING_SUV_MODELS: &[&str] = &[
 /// Deck armory stations scattered across the owned yacht deck (local offset in yacht frame:
 /// right, forward, extra z; weapon name in GTA VI catalog; ammo; visual prop fallback).
 pub(crate) struct DeckStation {
-    pub(crate) label: &'static str,
-    pub(crate) weapon_name: &'static str,
-    pub(crate) fallback_weapon: &'static str,
-    pub(crate) ammo: u32,
     pub(crate) prop_name: &'static str,
     pub(crate) local_xy: (f32, f32),
 }
 
 pub(crate) const DECK_STATIONS: [DeckStation; 4] = [
-    DeckStation {
-        label: "Assault Rifle (Duke 556)",
-        weapon_name: "Duke 556",
-        fallback_weapon: "Kozlov KZ-59",
-        ammo: 300,
-        prop_name: "w_ar_carbinerifle",
-        local_xy: (-1.4, -2.5),
-    },
-    DeckStation {
-        label: "SMG (AdB PD-90)",
-        weapon_name: "AdB PD-90",
-        fallback_weapon: "Vom Feuer VF5",
-        ammo: 300,
-        prop_name: "w_sb_smg",
-        local_xy: (1.4, -2.5),
-    },
-    DeckStation {
-        label: "Shotgun (Goodwin Comshot 12)",
-        weapon_name: "Goodwin Comshot 12",
-        fallback_weapon: "Goodwin LMG 6",
-        ammo: 100,
-        prop_name: "w_sg_pumpshotgun",
-        local_xy: (-1.4, 2.0),
-    },
-    DeckStation {
-        label: "Sniper & Grenades (Fairview FF-SR)",
-        weapon_name: "Fairview FF-SR",
-        fallback_weapon: "Fairview FF-50",
-        ammo: 80,
-        prop_name: "w_sr_sniperrifle",
-        local_xy: (1.4, 2.0),
-    },
+    DeckStation { prop_name: "w_ar_carbinerifle", local_xy: (-1.4, -2.5) },
+    DeckStation { prop_name: "w_sb_smg", local_xy: (1.4, -2.5) },
+    DeckStation { prop_name: "w_sg_pumpshotgun", local_xy: (-1.4, 2.0) },
+    DeckStation { prop_name: "w_sr_sniperrifle", local_xy: (1.4, 2.0) },
 ];
 
 // -------------------------------------------------------------------------------------------------
@@ -386,9 +455,42 @@ pub(crate) struct HeistState {
     pub(crate) active_op: Option<ActiveHighRiskOp>,
     /// v0.5.9: multi-day timed heist preps (training & bribes/intel).
     pub(crate) active_preps: Vec<ActivePrep>,
+    /// v0.6.0: persisted CB69 anchorage (x, y) — defaults to `YACHT_ANCHOR` off Ocean Beach.
+    pub(crate) yacht_anchor_xy: Option<(i32, i32)>,
+    /// v0.6.0: Yacht deck radio & Scuba Gear toggles.
+    pub(crate) yacht_radio_on: bool,
+    pub(crate) yacht_scuba_on: bool,
+    /// v0.6.0: Boat Armory custom loadout (2 Big Arms + 1 Small Arm).
+    pub(crate) armory_big1: u8,
+    pub(crate) armory_big2: u8,
+    pub(crate) armory_small: u8,
 }
 
 impl HeistState {
+    pub(crate) fn anchor_vec(&self) -> Vec3 {
+        match self.yacht_anchor_xy {
+            Some((x, y)) => Vec3::new(x as f32, y as f32, YACHT_ANCHOR.z),
+            None => YACHT_ANCHOR,
+        }
+    }
+
+    pub(crate) fn big_arm_1(&self) -> BigArmCategory {
+        // Default 0 encodes as AssaultRifle(1) when unset? Wait: keep explicit defaults via helper!
+        BigArmCategory::from_u8(self.armory_big1)
+    }
+
+    pub(crate) fn big_arm_2(&self) -> BigArmCategory {
+        BigArmCategory::from_u8(if self.armory_big1 == self.armory_big2 {
+            (self.armory_big1 + 1) % 4
+        } else {
+            self.armory_big2
+        })
+    }
+
+    pub(crate) fn small_arm(&self) -> SmallArmVariant {
+        SmallArmVariant::from_u8(self.armory_small)
+    }
+
     pub(crate) fn active_prep_for(&self, kind: PrepKind) -> Option<&ActivePrep> {
         self.active_preps.iter().find(|p| p.kind == kind)
     }
@@ -408,6 +510,8 @@ impl HeistState {
         if self.jet_elite_trained { flags |= 1 << 10; }
         if self.jet_radar_jammed { flags |= 1 << 11; }
         if self.jet_owned { flags |= 1 << 12; }
+        if self.yacht_radio_on { flags |= 1 << 13; }
+        if self.yacht_scuba_on { flags |= 1 << 14; }
         let act = match &self.active_op {
             Some(a) => {
                 let ids: Vec<String> = a.soldier_ids.iter().map(|id| format!("{id}")).collect();
@@ -423,11 +527,19 @@ impl HeistState {
                 format!("{}:{}:{}:{}", p.kind.to_u8(), p.started_min, p.complete_at_min, ids.join(","))
             })
             .collect();
-        format!("{flags}|{}|{act}|{}", self.yacht_approach.to_u8(), preps.join(";"))
+        let (ax, ay) = self.yacht_anchor_xy.unwrap_or((YACHT_ANCHOR.x as i32, YACHT_ANCHOR.y as i32));
+        format!(
+            "{flags}|{}|{act}|{}|{ax},{ay},{},{},{}",
+            self.yacht_approach.to_u8(),
+            preps.join(";"),
+            self.armory_big1,
+            self.armory_big2,
+            self.armory_small,
+        )
     }
 
     pub(crate) fn decode(s: &str) -> Self {
-        let mut parts = s.splitn(4, '|');
+        let mut parts = s.splitn(5, '|');
         let flags = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
         let approach = parts.next().and_then(|v| v.parse::<u8>().ok()).map(YachtApproach::from_u8).unwrap_or_default();
         let active_op = parts.next().and_then(|raw| {
@@ -478,6 +590,30 @@ impl HeistState {
                 })
             })
             .collect();
+        let mut yacht_anchor_xy = None;
+        let mut armory_big1 = BigArmCategory::AssaultRifle as u8;
+        let mut armory_big2 = BigArmCategory::Sniper as u8;
+        let mut armory_small = SmallArmVariant::HeavyPistol as u8;
+        if let Some(ext) = parts.next() {
+            let mut ex = ext.split(',');
+            if let (Some(ax), Some(ay)) = (
+                ex.next().and_then(|v| v.parse::<i32>().ok()),
+                ex.next().and_then(|v| v.parse::<i32>().ok()),
+            ) {
+                if ax != YACHT_ANCHOR.x as i32 || ay != YACHT_ANCHOR.y as i32 {
+                    yacht_anchor_xy = Some((ax, ay));
+                }
+            }
+            if let Some(b1) = ex.next().and_then(|v| v.parse::<u8>().ok()) {
+                armory_big1 = b1 % 4;
+            }
+            if let Some(b2) = ex.next().and_then(|v| v.parse::<u8>().ok()) {
+                armory_big2 = b2 % 4;
+            }
+            if let Some(sm) = ex.next().and_then(|v| v.parse::<u8>().ok()) {
+                armory_small = sm % 3;
+            }
+        }
         Self {
             force_unlocked: flags & (1 << 0) != 0,
             yacht_unlock_notified: flags & (1 << 1) != 0,
@@ -495,6 +631,12 @@ impl HeistState {
             jet_owned: flags & (1 << 12) != 0,
             active_op,
             active_preps,
+            yacht_anchor_xy,
+            yacht_radio_on: flags & (1 << 13) != 0,
+            yacht_scuba_on: flags & (1 << 14) != 0,
+            armory_big1,
+            armory_big2,
+            armory_small,
         }
     }
 
@@ -554,8 +696,12 @@ pub(crate) fn meeting_manager_count(partner_active: bool) -> usize {
     meeting_manager_seats(partner_active).len()
 }
 
-/// Success odds for The Yacht Job (genuinely high-risk: base 22%, max 80% — never guaranteed!).
+/// Success odds for The Yacht Job (genuinely high-risk: base 22%, max 80%, or 86% with Soviet).
 pub(crate) fn yacht_odds(heist: &HeistState, upgrades: &Upgrades, morale: u8) -> u32 {
+    yacht_odds_with(heist, upgrades, morale, &SpecialistsState::default())
+}
+
+pub(crate) fn yacht_odds_with(heist: &HeistState, upgrades: &Upgrades, morale: u8, specs: &SpecialistsState) -> u32 {
     let mut odds = 22i32;
     odds += heist.yacht_approach.odds_bonus();
     if heist.yacht_elite_trained {
@@ -566,11 +712,17 @@ pub(crate) fn yacht_odds(heist: &HeistState, upgrades: &Upgrades, morale: u8) ->
     }
     odds += (upgrades.armory as i32) * 2 + (upgrades.intel as i32) * 2;
     odds += favours::morale_odds_bonus(morale);
-    odds.clamp(15, 80) as u32
+    odds += specs.heist_odds_bonus();
+    let cap = if specs.soviet_hired { 86 } else { 80 };
+    odds.clamp(15, cap) as u32
 }
 
-/// Success odds for the Military Jet Heist (even higher risk: base 15%, max 78%).
+/// Success odds for the Military Jet Heist (even higher risk: base 15%, max 78%, or 84% with Soviet).
 pub(crate) fn jet_odds(heist: &HeistState, upgrades: &Upgrades, morale: u8) -> u32 {
+    jet_odds_with(heist, upgrades, morale, &SpecialistsState::default())
+}
+
+pub(crate) fn jet_odds_with(heist: &HeistState, upgrades: &Upgrades, morale: u8, specs: &SpecialistsState) -> u32 {
     let mut odds = 15i32;
     if heist.jet_inside_man {
         odds += 15;
@@ -583,7 +735,29 @@ pub(crate) fn jet_odds(heist: &HeistState, upgrades: &Upgrades, morale: u8) -> u
     }
     odds += (upgrades.armory as i32) * 2 + (upgrades.intel as i32) * 2;
     odds += favours::morale_odds_bonus(morale);
-    odds.clamp(12, 78) as u32
+    odds += specs.heist_odds_bonus();
+    let cap = if specs.soviet_hired { 84 } else { 78 };
+    odds.clamp(12, cap) as u32
+}
+
+/// v0.6.0: Applies Soviet Connection (-40% time / -35% cost) & Hacker (-35% prep duration)
+/// cleanly on top of the base / surviving-Elite-mentored training quote!
+pub(crate) fn elite_training_quote_with(
+    op: HighRiskOp,
+    existing_elites: usize,
+    specs: &SpecialistsState,
+) -> EliteTrainingQuote {
+    let mut q = elite_training_quote(op, existing_elites);
+    if q.need_train == 0 {
+        return q;
+    }
+    let (c, d) = specs.apply_soviet_elite_training(q.cost, q.duration_min);
+    q.cost = c;
+    q.duration_min = specs.apply_prep_duration(d);
+    if specs.soviet_hired {
+        q.mentored = true;
+    }
+    q
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -952,6 +1126,64 @@ pub(crate) fn briefing_choices(op: HighRiskOp, beat: u8) -> &'static [DialogueCh
 // Owned Yacht & Military Jet World Runtimes (transient, never saved)
 // -------------------------------------------------------------------------------------------------
 
+/// v0.6.0: Active Yacht + Fleet Convoy relocation (supports remote relocation & Skip Trip!).
+#[derive(Clone, Debug)]
+pub(crate) struct YachtTransit {
+    pub(crate) target: Vec3,
+    pub(crate) arrive_at_ms: u64,
+    pub(crate) boss_aboard: bool,
+    pub(crate) beach_pickup_xy: Option<(f32, f32)>,
+}
+
+/// v0.6.0: Shore shuttle speedboat (Beach Auto-Pickup for boss OR Soldier Shore Shuttle).
+pub(crate) struct YachtShuttle {
+    pub(crate) boat: Option<ScriptHandle>,
+    pub(crate) driver: Option<ScriptHandle>,
+    pub(crate) passenger: Option<ScriptHandle>,
+    pub(crate) blip: Option<Blip>,
+    pub(crate) dest: Vec3,
+    pub(crate) for_boss: bool,
+    pub(crate) started_ms: u64,
+    pub(crate) last_order_ms: u64,
+    pub(crate) settled: bool,
+}
+
+/// Pure transit ETA for relocating the CB69 convoy (ms): 10 s minimum, ~40 m/s sea cruise, max 45 s.
+pub(crate) fn yacht_transit_ms(dist_m: f32) -> u64 {
+    let secs = (dist_m / 45.0).clamp(10.0, 45.0);
+    (secs * 1000.0) as u64
+}
+
+/// Pure destination solver: if the waypoint is on open water (`is_water`), anchor directly there;
+/// if on land/beach (`!is_water`), push the CB69 anchor `115 m` offshore toward the current ocean
+/// anchorage and return `Some((wx, wy))` for the automatic Beach Auto-Pickup speedboat!
+pub(crate) fn compute_yacht_destination(
+    wx: f32,
+    wy: f32,
+    is_water: bool,
+    cur_anchor: (f32, f32),
+) -> (Vec3, Option<(f32, f32)>) {
+    if is_water {
+        return (Vec3::new(wx, wy, YACHT_ANCHOR.z), None);
+    }
+    let dx = cur_anchor.0 - wx;
+    let dy = cur_anchor.1 - wy;
+    let d2 = dx * dx + dy * dy;
+    let mut len = if d2 > 0.0 { d2 * 0.5 } else { 1.0 };
+    if d2 > 0.0 {
+        for _ in 0..10 {
+            len = 0.5 * (len + d2 / len);
+        }
+    }
+    let len = len.max(1.0);
+    let ux = dx / len;
+    let uy = dy / len;
+    (
+        Vec3::new(wx + ux * 115.0, wy + uy * 115.0, YACHT_ANCHOR.z),
+        Some((wx, wy)),
+    )
+}
+
 pub(crate) struct YachtWorld {
     pub(crate) blip: Option<Blip>,
     pub(crate) yacht: Option<ScriptHandle>,
@@ -962,6 +1194,23 @@ pub(crate) struct YachtWorld {
     pub(crate) sea_heli: Option<ScriptHandle>,
     pub(crate) sea_heli_spawned_ms: u64,
     pub(crate) sea_heli_settled: bool,
+    /// v0.6.0: Fleet convoy vessels moored alongside the CB69 superyacht.
+    pub(crate) moored_boat: Option<ScriptHandle>,
+    pub(crate) moored_boat_spawned_ms: u64,
+    pub(crate) moored_boat_settled: bool,
+    pub(crate) moored_jetski: Option<ScriptHandle>,
+    pub(crate) moored_jetski_spawned_ms: u64,
+    pub(crate) moored_jetski_settled: bool,
+    /// v0.6.0: Living yacht deck NPCs — up to 4 idle named soldiers, 2-3 nightclub dancers, & Captain!
+    pub(crate) deck_crew: Vec<(u32, ScriptHandle)>,
+    pub(crate) deck_dancers: Vec<ScriptHandle>,
+    pub(crate) captain: Option<ScriptHandle>,
+    pub(crate) deck_populated: bool,
+    /// v0.6.0: Active convoy relocation & shore shuttle (Beach Auto-Pickup / Soldier Shore Shuttle).
+    pub(crate) transit: Option<YachtTransit>,
+    pub(crate) shuttle: Option<YachtShuttle>,
+    pub(crate) last_beach_pickup_ms: u64,
+    pub(crate) scuba_applied: bool,
     pub(crate) deck_props: Vec<(usize, ScriptHandle, Vec3)>, // (station_idx, obj_handle, world_pos)
     pub(crate) last_pickup_ms: [u64; 4],
     pub(crate) pending_teleport_ms: Option<u64>,
@@ -983,6 +1232,20 @@ impl Default for YachtWorld {
             sea_heli: None,
             sea_heli_spawned_ms: 0,
             sea_heli_settled: false,
+            moored_boat: None,
+            moored_boat_spawned_ms: 0,
+            moored_boat_settled: false,
+            moored_jetski: None,
+            moored_jetski_spawned_ms: 0,
+            moored_jetski_settled: false,
+            deck_crew: Vec::new(),
+            deck_dancers: Vec::new(),
+            captain: None,
+            deck_populated: false,
+            transit: None,
+            shuttle: None,
+            last_beach_pickup_ms: 0,
+            scuba_applied: false,
             deck_props: Vec::new(),
             last_pickup_ms: [0; 4],
             pending_teleport_ms: None,
@@ -1052,13 +1315,14 @@ fn rotate_local(center: Vec3, heading: f32, right: f32, forward: f32, dz: f32) -
     )
 }
 
-fn sin_cos(rad: f32) -> (f32, f32) {
-    // Pure no_std Taylor approximation (accurate to < 1e-4 on [-pi, pi]).
+pub(crate) fn sin_cos(rad: f32) -> (f32, f32) {
+    // Pure no_std Taylor approximation (zero `fmodf` dependency, accurate to < 1e-4 on [-pi, pi]).
     let tau = core::f32::consts::TAU;
     let pi = core::f32::consts::PI;
-    let mut x = rad % tau;
-    if x > pi { x -= tau; }
-    if x < -pi { x += tau; }
+    let k = (rad / tau) as i32 as f32;
+    let mut x = rad - k * tau;
+    while x > pi { x -= tau; }
+    while x < -pi { x += tau; }
     let sin = if x.abs() > pi * 0.5 {
         let u = if x > 0.0 { pi - x } else { -pi - x };
         let u2 = u * u;
@@ -1219,20 +1483,19 @@ pub(crate) fn choose_briefing_option(g: &Game<'_>, state: &core::cell::RefCell<M
     let speech_on = st.speech;
     let mut talk = core::mem::take(&mut st.talk);
 
-    // 1. Jason or Lucia speaks their chosen line!
-    let boss_line = match boss::who(g) {
-        Some(Who::Lucia) => ch.boss_lucia,
-        _ => ch.boss_jason,
+    // 1. Jason or Lucia speaks their chosen line in their distinct colour!
+    let (boss_line, boss_role, speaker) = match boss::who(g) {
+        Some(Who::Lucia) => (ch.boss_lucia, SpeakerRole::Lucia, "Lucia"),
+        _ => (ch.boss_jason, SpeakerRole::Jason, "Jason"),
     };
     if let Ok(me) = g.player() {
-        let speaker = boss::who(g).map_or("Boss", Who::name);
-        talk::say(g, &mut talk, speech_on, &me, speaker, boss_line, Priority::High, Mode::Auto);
+        talk::say_role(g, &mut talk, speech_on, &me, speaker, boss_line, boss_role, Priority::High, Mode::Auto);
     }
 
-    // 2. Manager replies!
+    // 2. Manager replies in amber gold!
     if let Some((name, h)) = speaker_mgr {
         if let Some(mp) = g.ped_from_handle(h) {
-            talk::say(g, &mut talk, speech_on, &mp, &name, ch.mgr_reply, Priority::High, Mode::Auto);
+            talk::say_role(g, &mut talk, speech_on, &mp, &name, ch.mgr_reply, SpeakerRole::Manager, Priority::High, Mode::Auto);
         } else {
             let _ = g.subtitle(&format!("{name}: {}", ch.mgr_reply), 6000);
         }
@@ -1573,7 +1836,7 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let speaker = m.managers.get(m.brief_line_idx % m.managers.len().max(1)).cloned();
                     if let Some((name, h)) = speaker {
                         if let Some(mp) = g.ped_from_handle(h) {
-                            talk::say_coordinated(g, &mut talk, speech_on, &mp, &name, line, Priority::High, Mode::Auto, true);
+                            talk::say_coordinated_role(g, &mut talk, speech_on, &mp, &name, line, SpeakerRole::Manager, Priority::High, Mode::Auto, true);
                         } else {
                             let _ = g.subtitle(&format!("{name}: {line}"), 5800);
                         }
@@ -1607,7 +1870,7 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let speaker = m.managers.get(m.beat as usize % m.managers.len().max(1)).cloned();
                     if let Some((name, h)) = speaker {
                         if let Some(mp) = g.ped_from_handle(h) {
-                            talk::say_coordinated(g, &mut talk, speech_on, &mp, &name, line, Priority::High, Mode::Auto, true);
+                            talk::say_coordinated_role(g, &mut talk, speech_on, &mp, &name, line, SpeakerRole::Manager, Priority::High, Mode::Auto, true);
                         } else {
                             let _ = g.subtitle(&format!("{name}: {line}"), 6000);
                         }
@@ -1702,7 +1965,7 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
         return crate::cs_notify(g, &format!("{} already in progress ({left} left).", prep_kind.label()));
     }
     let existing = count_specialty_elites(&st.soldiers, op);
-    let quote = elite_training_quote(op, existing);
+    let quote = elite_training_quote_with(op, existing, &st.specialists);
     if quote.need_train == 0 {
         match op {
             HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
@@ -1820,6 +2083,7 @@ pub(crate) fn buy_prep_step(g: &Game<'_>, state: &core::cell::RefCell<ModState>,
         drop(st);
         return crate::cs_notify(g, &msg);
     }
+    let dur_min = st.specialists.apply_prep_duration(dur_min);
     st.heist.active_preps.push(ActivePrep {
         kind: prep_kind,
         started_min: now_min,
@@ -1888,8 +2152,8 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
         ids.push(st.soldiers[i].id);
     }
     let odds = match op {
-        HighRiskOp::Yacht => yacht_odds(&st.heist, &st.upgrades, st.morale),
-        HighRiskOp::MilitaryJet => jet_odds(&st.heist, &st.upgrades, st.morale),
+        HighRiskOp::Yacht => yacht_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
+        HighRiskOp::MilitaryJet => jet_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
     };
     st.heist.active_op = Some(ActiveHighRiskOp {
         op,
@@ -2015,11 +2279,14 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     .collect();
                 let squad_refs: Vec<&Soldier> = squad.iter().collect();
                 let odds = match act.op {
-                    HighRiskOp::Yacht => yacht_odds(&st.heist, &st.upgrades, st.morale),
-                    HighRiskOp::MilitaryJet => jet_odds(&st.heist, &st.upgrades, st.morale),
+                    HighRiskOp::Yacht => yacht_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
+                    HighRiskOp::MilitaryJet => jet_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
                 };
                 let seed = now ^ (st.total_ops as u64).wrapping_mul(0x517C_C1B7) ^ act.started_min;
-                let res = resolve_high_risk(act.op, odds, &squad_refs, st.upgrades.armory, st.fund_on, seed);
+                let mut res = resolve_high_risk(act.op, odds, &squad_refs, st.upgrades.armory, st.fund_on, seed);
+                if res.succeeded {
+                    res.cash_reward = st.specialists.apply_payout_bonus(res.cash_reward);
+                }
                 st.total_ops = st.total_ops.saturating_add(1);
                 favours::add_morale(&mut st, res.morale_delta);
 
@@ -2052,8 +2319,14 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     st.total_earned = st.total_earned.saturating_add(res.cash_reward as u64);
                     st.rep = st.rep.saturating_add(res.rep_reward);
                     match act.op {
-                        HighRiskOp::Yacht => st.heist.yacht_owned = true,
-                        HighRiskOp::MilitaryJet => st.heist.jet_owned = true,
+                        HighRiskOp::Yacht => {
+                            st.heist.yacht_owned = true;
+                            specialists::on_yacht_heist_won(&mut st);
+                        }
+                        HighRiskOp::MilitaryJet => {
+                            st.heist.jet_owned = true;
+                            specialists::on_jet_heist_won(&mut st);
+                        }
                     }
                     let cas = if kia_names.is_empty() && res.jailed_ids.is_empty() {
                         String::from("Zero losses!")
@@ -2147,6 +2420,27 @@ pub(crate) fn cleanup_yacht_world(g: &Game<'_>, yw: &mut YachtWorld) {
     despawn_yacht_entities(g, yw);
 }
 
+fn cleanup_shuttle(g: &Game<'_>, shuttle: &mut Option<YachtShuttle>) {
+    if let Some(sh) = shuttle.take() {
+        if let Some(b) = sh.blip {
+            let _ = g.remove_blip(b);
+        }
+        let boss_veh = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
+        for ph in [sh.driver, sh.passenger].into_iter().flatten() {
+            if let Some(p) = g.ped_from_handle(ph) {
+                let _ = p.delete();
+            }
+        }
+        if let Some(bh) = sh.boat {
+            if let Some(v) = g.vehicle_from_handle(bh) {
+                if Some(v.address()) != boss_veh {
+                    let _ = v.delete();
+                }
+            }
+        }
+    }
+}
+
 fn despawn_yacht_entities(g: &Game<'_>, yw: &mut YachtWorld) {
     let boss_veh = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
     for (_, oh, _) in yw.deck_props.drain(..) {
@@ -2154,30 +2448,45 @@ fn despawn_yacht_entities(g: &Game<'_>, yw: &mut YachtWorld) {
             let _ = e.delete();
         }
     }
-    if let Some(sh) = yw.sea_heli.take() {
-        if let Some(v) = g.vehicle_from_handle(sh) {
-            if Some(v.address()) != boss_veh {
-                let _ = v.delete();
+    for (_, ph) in yw.deck_crew.drain(..) {
+        if let Some(p) = g.ped_from_handle(ph) {
+            let _ = p.delete();
+        }
+    }
+    for ph in yw.deck_dancers.drain(..) {
+        if let Some(p) = g.ped_from_handle(ph) {
+            let _ = p.delete();
+        }
+    }
+    if let Some(ch) = yw.captain.take() {
+        if let Some(p) = g.ped_from_handle(ch) {
+            let _ = p.delete();
+        }
+    }
+    for slot in [&mut yw.sea_heli, &mut yw.moored_boat, &mut yw.moored_jetski, &mut yw.yacht] {
+        if let Some(vh) = slot.take() {
+            if let Some(v) = g.vehicle_from_handle(vh) {
+                if Some(v.address()) != boss_veh {
+                    let _ = v.delete();
+                }
             }
         }
     }
-    if let Some(yh) = yw.yacht.take() {
-        if let Some(v) = g.vehicle_from_handle(yh) {
-            if Some(v.address()) != boss_veh {
-                let _ = v.delete();
-            }
-        }
-    }
+    cleanup_shuttle(g, &mut yw.shuttle);
     yw.yacht_settled = false;
+    yw.sea_heli_settled = false;
+    yw.moored_boat_settled = false;
+    yw.moored_jetski_settled = false;
+    yw.deck_populated = false;
 }
 
-fn begin_ocean_warp_to_yacht(g: &Game<'_>, yw: &mut YachtWorld, now: u64) {
+fn begin_ocean_warp_to_yacht(g: &Game<'_>, yw: &mut YachtWorld, anchor: Vec3, now: u64) {
     // Use direct `set_position` + temporary freeze (NEVER `Ped::teleport`, whose no-ground
     // fallback rolls the player back to shore over deep open ocean!).
     yw.pending_teleport_ms = Some(now);
     if let Ok(me) = g.player() {
         let _ = me.clear_tasks();
-        let hold = if yw.yacht_settled { yw.deck_pos } else { Vec3::new(YACHT_ANCHOR.x, YACHT_ANCHOR.y, 4.5) };
+        let hold = if yw.yacht_settled { yw.deck_pos } else { Vec3::new(anchor.x, anchor.y, 4.5) };
         let _ = me.set_position(hold);
         let _ = me.set_velocity(Vec3::new(0.0, 0.0, 0.0));
         if !yw.yacht_settled {
@@ -2189,29 +2498,33 @@ fn begin_ocean_warp_to_yacht(g: &Game<'_>, yw: &mut YachtWorld, now: u64) {
     }
 }
 
-/// Requests travel straight onto the owned Luxury Yacht deck.
+/// Requests travel straight onto the owned Calder CB69 Superyacht deck.
 pub(crate) fn travel_to_yacht(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
     let mut st = state.borrow_mut();
     if !st.heist.yacht_owned {
         drop(st);
-        return g.notify("Complete The Yacht Job in High-Risk Ops to unlock your Luxury Yacht.");
+        return crate::cs_notify(g, "Complete The Yacht Job in High-Risk Ops to unlock your Calder CB69 Superyacht.");
     }
     if let Some(old) = st.meeting.take() {
         cleanup_meeting(g, &old);
     }
+    let anchor = st.heist.anchor_vec();
     let now = g.now_ms();
-    begin_ocean_warp_to_yacht(g, &mut st.yacht_world, now);
+    begin_ocean_warp_to_yacht(g, &mut st.yacht_world, anchor, now);
     drop(st);
-    g.notify("Heading to your Syndicate Yacht off Ocean Beach...")
+    crate::cs_notify(g, "Heading to your Calder CB69 Superyacht...")
 }
 
 /// Sends a called Speedboat / Sea Helicopter straight to the owned Yacht (or sets Yacht waypoint & guides).
 pub(crate) fn route_to_yacht(g: &Game<'_>, state: &alloc::rc::Rc<core::cell::RefCell<ModState>>) -> Result<()> {
-    let owned = state.borrow().heist.yacht_owned;
+    let (owned, anchor) = {
+        let st = state.borrow();
+        (st.heist.yacht_owned, st.heist.anchor_vec())
+    };
     if !owned {
-        return g.notify("Complete The Yacht Job first to own the Luxury Yacht.");
+        return crate::cs_notify(g, "Complete The Yacht Job first to own the Calder CB69 Superyacht.");
     }
-    let _ = g.set_waypoint(YACHT_ANCHOR);
+    let _ = g.set_waypoint(anchor);
     let has_water_or_heli = {
         let st = state.borrow();
         st.deliveries.iter().any(|d| matches!(GARAGE[d.item].class, VehicleClass::Boat | VehicleClass::Heli))
@@ -2221,7 +2534,7 @@ pub(crate) fn route_to_yacht(g: &Game<'_>, state: &alloc::rc::Rc<core::cell::Ref
         if !me_in {
             let _ = empire::action_ride(g, state);
         }
-        return g.notify("Yacht waypoint set! Your gang pilot/captain is taking you straight to the Syndicate Yacht.");
+        return crate::cs_notify(g, "Yacht waypoint set! Your gang pilot/captain is taking you straight to the CB69.");
     }
     // If they own a Sea Helicopter or Speedboat, call it automatically with the Yacht waypoint already set!
     let auto_idx = {
@@ -2232,26 +2545,389 @@ pub(crate) fn route_to_yacht(g: &Game<'_>, state: &alloc::rc::Rc<core::cell::Ref
     };
     if let Some(idx) = auto_idx {
         let _ = empire::action_garage_row(g, state, idx);
-        return g.notify("Yacht waypoint set and your gang craft is on the way! Climb aboard to head straight to the yacht.");
+        return crate::cs_notify(g, "Yacht waypoint set and your gang craft is on the way! Climb aboard to head straight to the yacht.");
     }
-    g.notify("Yacht waypoint set! Buy or call a Speedboat / Sea Helicopter, or use Travel to Yacht.")
+    crate::cs_notify(g, "Yacht waypoint set! Buy or call a Speedboat / Sea Helicopter, or use Travel to Yacht.")
 }
 
-/// Gives the full Yacht Deck Armory loadout immediately (used by menu button & deck armory stations).
-pub(crate) fn arm_up_from_yacht_deck(g: &Game<'_>) -> Result<()> {
+/// v0.6.0: Relocates the Calder CB69 + full convoy (Sea Sparrow, Speedboat, Jet Ski) to the map
+/// waypoint (works remotely while far away, auto-offsets offshore + triggers Beach Auto-Pickup when
+/// marking a beach, and supports Skip Trip!).
+pub(crate) fn relocate_yacht_to_waypoint(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
+    let Some((wx, wy)) = g.waypoint() else {
+        return crate::cs_notify(g, "Set a map waypoint on water or a beach first, then order Yacht Relocation.");
+    };
+    let mut st = state.borrow_mut();
+    if !st.heist.yacht_owned {
+        drop(st);
+        return crate::cs_notify(g, "Complete The Yacht Job first to own the Calder CB69 Superyacht.");
+    }
+    let cur = st.heist.anchor_vec();
+    let ground = viper_rt::engine::terrain_height(wx, wy);
+    let water = g.water_height(Vec3::new(wx, wy, 5.0)).ok().flatten();
+    let is_water = water.is_some_and(|w| ground.is_none_or(|gz| gz < w - 0.8));
+    let (target, beach_pickup_xy) = compute_yacht_destination(wx, wy, is_water, (cur.x, cur.y));
+    let dist = cur.distance(target);
+    let eta_ms = yacht_transit_ms(dist);
+    let now = g.now_ms();
+    let me_pos = g.player().ok().and_then(|p| p.position().ok()).unwrap_or(cur);
+    let boss_aboard = me_pos.distance(cur) <= 35.0;
+
+    // Captain acknowledges relocation in Specialist violet when aboard!
+    if boss_aboard {
+        if let Some(cp) = st.yacht_world.captain.and_then(|h| g.ped_from_handle(h)) {
+            let speech_on = st.speech;
+            let mut talk = core::mem::take(&mut st.talk);
+            talk::say_coordinated_role(
+                g,
+                &mut talk,
+                speech_on,
+                &cp,
+                "Capt. Briggs",
+                "Weighing anchor, boss! Fleet convoy's moving with us — use Skip the Trip if you want to jump straight there.",
+                SpeakerRole::Specialist,
+                Priority::High,
+                Mode::Auto,
+                true,
+            );
+            st.talk = talk;
+        }
+    }
+
+    st.yacht_world.transit = Some(YachtTransit {
+        target,
+        arrive_at_ms: now + eta_ms,
+        boss_aboard,
+        beach_pickup_xy,
+    });
+    let mode_tag = if beach_pickup_xy.is_some() {
+        "offshore + beach speedboat pickup"
+    } else if boss_aboard {
+        "with you aboard"
+    } else {
+        "remotely"
+    };
+    st.push_log(format!(
+        "[YACHT] Relocating Calder CB69 convoy to ({:.0},{:.0}) ({mode_tag}, ETA {}s)",
+        target.x,
+        target.y,
+        eta_ms / 1000
+    ));
+    drop(st);
+    crate::cs_notify(
+        g,
+        &format!(
+            "Yacht Captain weighing anchor! CB69 convoy relocating ({mode_tag}, ~{}s). Skip the Trip jumps straight there!",
+            eta_ms / 1000
+        ),
+    )
+}
+
+/// v0.6.0: Instant Skip Trip for an active Calder CB69 convoy relocation!
+pub(crate) fn skip_yacht_transit(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<bool> {
+    let mut st = state.borrow_mut();
+    let Some(tr) = st.yacht_world.transit.take() else {
+        return Ok(false);
+    };
+    finish_yacht_transit(g, &mut st, tr, g.now_ms());
+    save_store(g, &st);
+    drop(st);
+    let _ = crate::cs_notify(g, "Skipped yacht transit! Your Calder CB69 & fleet convoy are anchored at the new spot.");
+    Ok(true)
+}
+
+fn finish_yacht_transit(g: &Game<'_>, st: &mut ModState, tr: YachtTransit, now: u64) {
+    st.heist.yacht_anchor_xy = Some((tr.target.x as i32, tr.target.y as i32));
+    despawn_yacht_entities(g, &mut st.yacht_world);
+    if let Some(b) = st.yacht_world.blip.take() {
+        let _ = g.remove_blip(b);
+    }
+    if tr.boss_aboard {
+        begin_ocean_warp_to_yacht(g, &mut st.yacht_world, tr.target, now);
+    } else if let Some((bx, by)) = tr.beach_pickup_xy {
+        launch_yacht_shuttle(g, st, Vec3::new(bx, by, 1.5), true, None, now);
+    }
+    st.push_log(format!("[YACHT] Calder CB69 convoy anchored at ({:.0},{:.0})", tr.target.x, tr.target.y));
+}
+
+/// v0.6.0: Toggle ambient Yacht Radio on/off (persisted).
+pub(crate) fn toggle_yacht_radio(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    st.heist.yacht_radio_on = !st.heist.yacht_radio_on;
+    let on = st.heist.yacht_radio_on;
+    save_store(g, &st);
+    drop(st);
+    let _ = viper::audio::play_frontend(g, "NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+    crate::cs_notify(g, if on { "Yacht Deck Radio: ON." } else { "Yacht Deck Radio: OFF." })
+}
+
+/// v0.6.0: Toggle Scuba Gear on/off (verified `SET_PED_MAX_TIME_UNDERWATER` + `DROWNING` proof).
+pub(crate) fn toggle_yacht_scuba(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    st.heist.yacht_scuba_on = !st.heist.yacht_scuba_on;
+    let on = st.heist.yacht_scuba_on;
+    st.yacht_world.scuba_applied = false;
+    apply_scuba_state(g, on);
+    st.yacht_world.scuba_applied = true;
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(
+        g,
+        if on {
+            "Yacht Scuba Gear equipped! Extended underwater air & drowning protection active."
+        } else {
+            "Yacht Scuba Gear stowed (normal underwater breath restored)."
+        },
+    )
+}
+
+pub(crate) fn apply_scuba_state(g: &Game<'_>, on: bool) {
+    if let Ok(me) = g.player() {
+        let _ = natives::set_max_time_underwater(g, &me, if on { 1800.0 } else { 30.0 });
+        let _ = me.set_proof(viper::DamageType::DROWNING, on);
+    }
+}
+
+/// Resolves the first matching weapon from `g.weapons()` by case-insensitive substring candidates.
+fn find_weapon_by_candidates(g: &Game<'_>, candidates: &[&str]) -> Option<(viper::Weapon, String)> {
+    let list = g.weapons();
+    for want in candidates {
+        if let Some(w) = list.iter().find(|w| w.name.eq_ignore_ascii_case(want)) {
+            return Some((w.weapon, w.name.clone()));
+        }
+    }
+    for want in candidates {
+        let wl = want.to_ascii_lowercase();
+        if let Some(w) = list.iter().find(|w| w.name.to_ascii_lowercase().contains(&wl)) {
+            return Some((w.weapon, w.name.clone()));
+        }
+    }
+    None
+}
+
+/// v0.6.0: Equips the customized Boat Armory loadout (2 Big Arms + 1 Small Arm + grenades)!
+pub(crate) fn arm_up_from_yacht_deck_custom(g: &Game<'_>, heist: &HeistState) -> Result<()> {
     let me = g.player()?;
-    let mut given = 0usize;
-    for stn in &DECK_STATIONS {
-        if let Some(w) = find_weapon_by_name(g, stn.weapon_name, stn.fallback_weapon) {
-            if g.give_weapon(&me, w, stn.ammo).is_ok() {
-                given += 1;
+    let b1 = heist.big_arm_1();
+    let b2 = heist.big_arm_2();
+    let sm = heist.small_arm();
+    let mut picked: Vec<String> = Vec::new();
+    for big in [b1, b2] {
+        if let Some((w, nm)) = find_weapon_by_candidates(g, big.weapon_candidates()) {
+            if g.give_weapon(&me, w, big.ammo()).is_ok() {
+                picked.push(nm);
             }
         }
     }
-    if let Some(gren) = find_weapon_by_name(g, "Frag Grenade", "Flash Grenade") {
-        let _ = g.give_weapon(&me, gren, 5);
+    if let Some((w, nm)) = find_weapon_by_candidates(g, sm.weapon_candidates()) {
+        if g.give_weapon(&me, w, 240).is_ok() {
+            picked.push(nm);
+        }
     }
-    g.notify(&format!("Yacht Deck Armory: armed with {given} weapons + grenades & full ammo."))
+    if let Some(gren) = find_weapon_by_name(g, "Frag Grenade", "Flash Grenade") {
+        let _ = g.give_weapon(&me, gren, 8);
+    }
+    crate::cs_notify(
+        g,
+        &format!(
+            "Boat Armory equipped ({} + {} + {}): {}",
+            b1.label(),
+            b2.label(),
+            sm.label(),
+            if picked.is_empty() { String::from("full ammo") } else { picked.join(", ") }
+        ),
+    )
+}
+
+/// v0.6.0: Launches a crew Speedboat shuttle (either Beach Auto-Pickup for boss or Soldier Shore Shuttle).
+fn launch_yacht_shuttle(
+    g: &Game<'_>,
+    st: &mut ModState,
+    dest: Vec3,
+    for_boss: bool,
+    passenger_model: Option<Model>,
+    now: u64,
+) {
+    if st.yacht_world.shuttle.is_some() {
+        return;
+    }
+    let anchor = st.heist.anchor_vec();
+    let Some((bm, _)) = find_model_by_names(g, YACHT_BOAT_MODELS) else { return };
+    let _ = g.request_model(bm);
+    if !g.is_model_loaded(bm).unwrap_or(false) {
+        return;
+    }
+    let start = if for_boss {
+        rotate_local(anchor, YACHT_HEADING, -16.0, -8.0, 0.2)
+    } else {
+        rotate_local(anchor, YACHT_HEADING, -14.0, -6.0, 0.2)
+    };
+    let Ok(boat) = g.spawn_vehicle(bm, start, YACHT_HEADING) else { return };
+    let Ok(bh) = boat.handle() else { return };
+    // Never touch vehicle properties (`paint` / `secure_vehicle`) on the spawn frame — wait for settle!
+    let drv_m = Model::from_hash(empire::SPECIALIST_CAPTAIN.model_hash);
+    let _ = g.request_model(drv_m);
+    let drv = g
+        .spawn_ped(drv_m, start + Vec3::new(0.0, 0.0, 1.0), YACHT_HEADING)
+        .or_else(|_| g.spawn_ped(Model::from_hash(gang_model_hash(now)), start + Vec3::new(0.0, 0.0, 1.0), YACHT_HEADING))
+        .ok();
+    let drv_h = drv.as_ref().and_then(|d| {
+        crate::make_crew(g, d);
+        natives::keep_calm(g, d);
+        let _ = d.put_in_vehicle(&boat, Seat::Driver);
+        d.handle().ok()
+    });
+    let pass_h = passenger_model.and_then(|pm| {
+        let p = g.spawn_ped(pm, start + Vec3::new(0.0, 0.0, 1.2), YACHT_HEADING).ok()?;
+        crate::make_crew(g, &p);
+        natives::keep_calm(g, &p);
+        let _ = p.put_in_vehicle(&boat, Seat::Passenger(0));
+        p.handle().ok()
+    });
+    let blip = if for_boss {
+        g.add_blip_on_vehicle(BlipType::FRIENDLY, &boat).ok().map(|b| {
+            let _ = g.set_blip_style(b, BlipType::GREEN, true);
+            let _ = g.set_blip_name(b, "Yacht Beach Shuttle");
+            b
+        })
+    } else {
+        None
+    };
+    st.yacht_world.shuttle = Some(YachtShuttle {
+        boat: Some(bh),
+        driver: drv_h,
+        passenger: pass_h,
+        blip,
+        dest,
+        for_boss,
+        started_ms: now,
+        last_order_ms: now,
+        settled: false,
+    });
+    if for_boss {
+        crate::cs_notify_or_defer(g, st, "Yacht Beach Auto-Pickup launched! Your crew speedboat is pulling up to shore.");
+    }
+}
+
+/// v0.6.0: When a soldier currently lounging on the yacht deck is dispatched on a mission,
+/// ferry them smoothly toward shore by Soldier Shore Shuttle instead of popping them out!
+pub(crate) fn on_soldier_dispatched_from_yacht(g: &Game<'_>, st: &mut ModState, soldier_id: u32) {
+    let Some(idx) = st.yacht_world.deck_crew.iter().position(|(id, _)| *id == soldier_id) else {
+        return;
+    };
+    let (_, ph) = st.yacht_world.deck_crew.remove(idx);
+    let model = g.ped_from_handle(ph).and_then(|p| p.model().ok());
+    if let Some(p) = g.ped_from_handle(ph) {
+        let _ = p.delete();
+    }
+    let anchor = st.heist.anchor_vec();
+    let shore_dir = Vec3::new(anchor.x - 180.0, anchor.y, 0.5);
+    launch_yacht_shuttle(g, st, shore_dir, false, model, g.now_ms());
+}
+
+/// Populates the living Calder CB69 deck with up to 4 idle named soldiers, 3 nightclub dancers,
+/// and the Yacht Captain (streaming models across ticks until every slot spawns, all kept calm!).
+fn populate_yacht_deck(g: &Game<'_>, st: &mut ModState, center: Vec3, heading: f32, now: u64) {
+    if st.yacht_world.deck_populated {
+        return;
+    }
+    let deck_z = st.yacht_world.deck_pos.z;
+
+    // 1. Yacht Captain on deck (mingles until relocation).
+    if st.yacht_world.captain.is_none() {
+        let cap_m = Model::from_hash(YACHT_CAPTAIN_MODEL);
+        let cap_fb = Model::from_hash(YACHT_CAPTAIN_FALLBACK);
+        let _ = g.request_model(cap_m);
+        let _ = g.request_model(cap_fb);
+        let chosen = if g.is_model_loaded(cap_m).unwrap_or(false) {
+            Some(cap_m)
+        } else if g.is_model_loaded(cap_fb).unwrap_or(false) {
+            Some(cap_fb)
+        } else {
+            None
+        };
+        if let Some(cm) = chosen {
+            let cap_pos = rotate_local(center, heading, 0.0, 2.2, deck_z - center.z);
+            if let Ok(cp) = g.spawn_ped(cm, cap_pos, heading) {
+                crate::make_crew(g, &cp);
+                natives::keep_calm(g, &cp);
+                let _ = natives::use_nearest_scenario(g, &cp, cap_pos, 4.0, 0);
+                st.yacht_world.captain = cp.handle().ok();
+            }
+        }
+    }
+
+    // 2. 3 Nightclub dancers celebrating on the party deck (pre-request all 3 in parallel!).
+    let dancer_offsets = [(-1.2f32, -1.5f32), (1.2, -1.5), (0.0, -3.2)];
+    for &mh in YACHT_DANCER_MODELS {
+        let _ = g.request_model(Model::from_hash(mh));
+    }
+    while st.yacht_world.deck_dancers.len() < dancer_offsets.len() {
+        let di = st.yacht_world.deck_dancers.len();
+        let dm = Model::from_hash(YACHT_DANCER_MODELS[di % YACHT_DANCER_MODELS.len()]);
+        let _ = g.request_model(dm);
+        if !g.is_model_loaded(dm).unwrap_or(false) {
+            break;
+        }
+        let (rx, fy) = dancer_offsets[di];
+        let dp = rotate_local(center, heading, rx, fy, deck_z - center.z);
+        if let Ok(p) = g.spawn_ped(dm, dp, heading + core::f32::consts::PI) {
+            crate::make_crew(g, &p);
+            natives::keep_calm(g, &p);
+            let _ = natives::use_nearest_scenario(g, &p, dp, 4.0, 0);
+            if let Ok(h) = p.handle() {
+                st.yacht_world.deck_dancers.push(h);
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    // 3. Up to 4 idle Available named soldiers lounging & watching on deck.
+    let crew_offsets = [(-2.0f32, -0.4f32), (2.0, -0.4), (-1.8, -3.4), (1.8, -3.4)];
+    let idle_soldiers: Vec<(u32, u64)> = st
+        .soldiers
+        .iter()
+        .filter(|s| matches!(s.status, SoldierStatus::Available))
+        .take(4)
+        .map(|s| (s.id, if s.model_hash != 0 { s.model_hash } else { gang_model_hash(s.id as u64) }))
+        .collect();
+    let want_crew = idle_soldiers.len();
+    for (idx, (sid, mh)) in idle_soldiers.into_iter().enumerate() {
+        if st.yacht_world.deck_crew.iter().any(|(id, _)| *id == sid) {
+            continue;
+        }
+        let sm = Model::from_hash(mh);
+        let _ = g.request_model(sm);
+        if !g.is_model_loaded(sm).unwrap_or(false) {
+            continue;
+        }
+        let (rx, fy) = crew_offsets[idx % crew_offsets.len()];
+        let sp = rotate_local(center, heading, rx, fy, deck_z - center.z);
+        if let Ok(p) = g.spawn_ped(sm, sp, heading) {
+            crate::make_crew(g, &p);
+            natives::keep_calm(g, &p);
+            let _ = natives::use_nearest_scenario(g, &p, sp, 4.5, 0);
+            if let Ok(h) = p.handle() {
+                st.yacht_world.deck_crew.push((sid, h));
+            }
+        }
+    }
+
+    let all_done = st.yacht_world.captain.is_some()
+        && st.yacht_world.deck_dancers.len() >= dancer_offsets.len()
+        && st.yacht_world.deck_crew.len() >= want_crew;
+    if all_done || now.saturating_sub(st.yacht_world.yacht_spawned_ms) >= 15_000 {
+        st.yacht_world.deck_populated = true;
+        viper::log!(
+            "crime-syndicate: living CB69 deck populated (captain={}, dancers={}, soldiers={})",
+            st.yacht_world.captain.is_some(),
+            st.yacht_world.deck_dancers.len(),
+            st.yacht_world.deck_crew.len()
+        );
+    }
 }
 
 /// Finds the highest walkable deck surface on the yacht via downward vehicle raycasts.
@@ -2313,8 +2989,9 @@ fn spawn_deck_armory_props(g: &Game<'_>, yw: &mut YachtWorld, center: Vec3, head
     viper::log!("crime-syndicate: yacht deck armory placed {} station(s)", yw.deck_props.len());
 }
 
-/// 1 Hz tick maintaining the Owned Luxury Yacht, permanent blip, parked Sea Sparrow, deck armory
-/// walk-up pickups, pending Travel to Yacht, and Spawn on Yacht (startup + respawn).
+/// 1 Hz tick maintaining the Owned Calder CB69 Superyacht, permanent blip, convoy fleet
+/// (Sea Sparrow + Speedboat + Jet Ski), living deck (soldiers, dancers, Captain), Scuba Gear,
+/// remote relocation / Beach Auto-Pickup / Soldier Shore Shuttle, and Spawn on Yacht!
 pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
     if !st.heist.yacht_owned {
         if st.yacht_world.blip.is_some() || st.yacht_world.yacht.is_some() {
@@ -2323,11 +3000,30 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
         return;
     }
 
-    // 1. Ensure permanent map blip exists.
+    // 0. Keep Scuba Gear active when toggled ON.
+    if st.heist.yacht_scuba_on && !st.yacht_world.scuba_applied {
+        apply_scuba_state(g, true);
+        st.yacht_world.scuba_applied = true;
+    }
+
+    // 0b. Complete any timed remote / aboard Yacht Convoy relocation when ETA arrives!
+    if let Some(ref tr) = st.yacht_world.transit {
+        if now >= tr.arrive_at_ms {
+            if let Some(done_tr) = st.yacht_world.transit.take() {
+                finish_yacht_transit(g, st, done_tr, now);
+                save_store(g, st);
+                crate::cs_notify_or_defer(g, st, "Your Calder CB69 & fleet convoy have arrived at the new anchorage!");
+            }
+        }
+    }
+
+    let anchor = st.heist.anchor_vec();
+
+    // 1. Ensure permanent map blip exists at the current persisted anchorage.
     if st.yacht_world.blip.is_none_or(|b| !g.blip_exists(b)) {
-        if let Ok(b) = g.add_blip(BlipType::LOCATION, YACHT_ANCHOR) {
+        if let Ok(b) = g.add_blip(BlipType::LOCATION, anchor) {
             let _ = g.set_blip_style(b, BlipType::GREEN, true);
-            let _ = g.set_blip_name(b, "Syndicate Yacht");
+            let _ = g.set_blip_name(b, "Syndicate CB69 Yacht");
             st.yacht_world.blip = Some(b);
         }
     }
@@ -2335,13 +3031,58 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
 
+    // 1b. Tick any active Beach Auto-Pickup / Soldier Shore Shuttle!
+    if let Some(mut sh) = st.yacht_world.shuttle.take() {
+        let mut keep = true;
+        if let Some(bh) = sh.boat {
+            if let Some(boat) = g.vehicle_from_handle(bh) {
+                if !sh.settled && now.saturating_sub(sh.started_ms) >= 1_200 {
+                    sh.settled = true;
+                    secure_vehicle(g, &boat, "yacht-shuttle");
+                    let _ = paint(st, &boat);
+                    if let Some(drv) = sh.driver.and_then(|h| g.ped_from_handle(h)) {
+                        let _ = natives::boat_to(g, &drv, &boat, sh.dest, 22.0, 10.0);
+                        sh.last_order_ms = now;
+                    }
+                }
+                let bp = boat.position().unwrap_or(sh.dest);
+                let boss_in = me.vehicle().ok().flatten().is_some_and(|cv| cv.address() == boat.address());
+                if sh.for_boss {
+                    if boss_in && now.saturating_sub(sh.last_order_ms) >= 2_500 {
+                        // Ferry boss right back out to the CB69!
+                        if let Some(drv) = sh.driver.and_then(|h| g.ped_from_handle(h)) {
+                            let _ = natives::boat_to(g, &drv, &boat, anchor, 24.0, 14.0);
+                            sh.last_order_ms = now;
+                        }
+                    } else if bp.distance(anchor) <= 22.0 && boss_in {
+                        keep = false;
+                    } else if now.saturating_sub(sh.started_ms) > 120_000 && !boss_in {
+                        keep = false;
+                    }
+                } else if bp.distance(sh.dest) <= 18.0 || now.saturating_sub(sh.started_ms) > 45_000 {
+                    keep = false;
+                }
+            } else {
+                keep = false;
+            }
+        } else {
+            keep = false;
+        }
+        if keep {
+            st.yacht_world.shuttle = Some(sh);
+        } else {
+            let mut tmp = Some(sh);
+            cleanup_shuttle(g, &mut tmp);
+        }
+    }
+
     // 2. Spawn on Yacht (startup after world loads ~5s, and on respawn after death!).
     if st.heist.yacht_spawn_point {
         if !st.yacht_world.startup_spawn_done && now >= 5_000 {
             st.yacht_world.startup_spawn_done = true;
-            if me_pos.distance(YACHT_ANCHOR) > 60.0 {
-                begin_ocean_warp_to_yacht(g, &mut st.yacht_world, now);
-                let _ = crate::cs_notify(g, "Spawned on your Syndicate Yacht.");
+            if me_pos.distance(anchor) > 60.0 {
+                begin_ocean_warp_to_yacht(g, &mut st.yacht_world, anchor, now);
+                let _ = crate::cs_notify(g, "Spawned on your Calder CB69 Superyacht.");
             }
         }
         let ds = me.death_state().unwrap_or(DeathState::Alive);
@@ -2351,14 +3092,32 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
         } else if st.yacht_world.was_dead && now.saturating_sub(st.yacht_world.last_respawn_tp_ms) > 10_000 {
             st.yacht_world.was_dead = false;
             st.yacht_world.last_respawn_tp_ms = now;
-            begin_ocean_warp_to_yacht(g, &mut st.yacht_world, now);
-            let _ = crate::cs_notify(g, "Respawned on your Syndicate Yacht.");
+            begin_ocean_warp_to_yacht(g, &mut st.yacht_world, anchor, now);
+            let _ = crate::cs_notify(g, "Respawned on your Calder CB69 Superyacht.");
         }
     } else {
         st.yacht_world.startup_spawn_done = true;
     }
 
-    let dist = me_pos.distance(YACHT_ANCHOR);
+    let dist = me_pos.distance(anchor);
+
+    // 2b. Beach Auto-Pickup: walking on foot along a beach/shore within 65..350 m of anchored CB69
+    //     launches a crew speedboat shuttle automatically (60 s cooldown)!
+    if (65.0..=350.0).contains(&dist)
+        && me.vehicle().ok().flatten().is_none()
+        && st.yacht_world.shuttle.is_none()
+        && now.saturating_sub(st.yacht_world.last_beach_pickup_ms) >= 60_000
+    {
+        let on_shore = me_pos.z <= 4.5
+            && g.water_height(Vec3::new(me_pos.x, me_pos.y, 4.0))
+                .ok()
+                .flatten()
+                .is_some();
+        if on_shore {
+            st.yacht_world.last_beach_pickup_ms = now;
+            launch_yacht_shuttle(g, st, me_pos, true, None, now);
+        }
+    }
 
     // 3. Despawn cleanly when far away so pools stay light.
     if dist > YACHT_DESPAWN_M {
@@ -2368,24 +3127,24 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
         return;
     }
 
-    // 4. Spawn yacht when player approaches within YACHT_STREAM_M.
+    // 4. Spawn Calder CB69 Superyacht when player approaches within YACHT_STREAM_M.
     if dist <= YACHT_STREAM_M {
         let yacht_alive = st.yacht_world.yacht.and_then(|h| g.vehicle_from_handle(h)).is_some();
         if !yacht_alive {
             if let Some((ym, ylabel)) = find_model_by_names(g, YACHT_MODELS) {
                 let _ = g.request_model(ym);
                 if g.is_model_loaded(ym).unwrap_or(false) {
-                    let wz = g.water_height(Vec3::new(YACHT_ANCHOR.x, YACHT_ANCHOR.y, 1.0)).ok().flatten().unwrap_or(0.0);
-                    let spawn_pos = Vec3::new(YACHT_ANCHOR.x, YACHT_ANCHOR.y, wz + 0.3);
+                    let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
+                    let spawn_pos = Vec3::new(anchor.x, anchor.y, wz + 0.3);
                     if let Ok(v) = g.spawn_vehicle(ym, spawn_pos, YACHT_HEADING) {
-                        // Never touch engine/invincible/freeze on the spawn frame — wait for settle!
                         if let Ok(yh) = v.handle() {
                             st.yacht_world.yacht = Some(yh);
                             st.yacht_world.yacht_model_label = ylabel.clone();
                             st.yacht_world.yacht_spawned_ms = now;
                             st.yacht_world.yacht_settled = false;
+                            st.yacht_world.deck_populated = false;
                             viper::log!(
-                                "crime-syndicate: owned yacht spawned: {} ({:#x}) at ({:.1},{:.1},{:.2})",
+                                "crime-syndicate: owned superyacht spawned: {} ({:#x}) at ({:.1},{:.1},{:.2})",
                                 ylabel, ym.hash(), spawn_pos.x, spawn_pos.y, spawn_pos.z
                             );
                         }
@@ -2394,46 +3153,51 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
         }
 
-        // 5. After 1.8s settle, secure & freeze yacht solidly, measure deck surface, spawn Deck Armory!
+        // 5. After 1.8s settle, secure & anchor CB69 solidly, measure deck surface, spawn Deck Armory + living deck!
         if !st.yacht_world.yacht_settled && now.saturating_sub(st.yacht_world.yacht_spawned_ms) >= 1_800 {
             if let Some(yh) = st.yacht_world.yacht {
                 if let Some(v) = g.vehicle_from_handle(yh) {
-                    let vp = v.position().unwrap_or(YACHT_ANCHOR);
+                    let vp = v.position().unwrap_or(anchor);
                     secure_vehicle(g, &v, "owned-yacht");
-                    let _ = v.set_engine_on(false, true, false);
+                    let _ = v.set_engine_on(st.heist.yacht_radio_on, true, false);
                     let _ = natives::freeze_entity(g, yh, true);
                     let _ = v.set_invincible(true);
                     let deck = probe_yacht_deck(g, vp, YACHT_HEADING);
                     st.yacht_world.deck_pos = deck;
                     st.yacht_world.yacht_settled = true;
                     viper::log!(
-                        "crime-syndicate: yacht settled & anchored at ({:.1},{:.1},{:.2}), deck=({:.1},{:.1},{:.2})",
+                        "crime-syndicate: superyacht settled & anchored at ({:.1},{:.1},{:.2}), deck=({:.1},{:.1},{:.2})",
                         vp.x, vp.y, vp.z, deck.x, deck.y, deck.z
                     );
                     spawn_deck_armory_props(g, &mut st.yacht_world, vp, YACHT_HEADING);
+                    populate_yacht_deck(g, st, vp, YACHT_HEADING, now);
                 }
             }
         }
+        // Keep streaming & populating living CB69 deck NPCs across ticks until all slots spawn!
+        if st.yacht_world.yacht_settled && !st.yacht_world.deck_populated {
+            if let Some(vp) = st.yacht_world.yacht.and_then(|h| g.vehicle_from_handle(h)).and_then(|v| v.position().ok()) {
+                populate_yacht_deck(g, st, vp, YACHT_HEADING, now);
+            }
+        }
 
-        // 6. Keep parked Sea Helicopter (`Nagasaki Sea Sparrow`) moored right beside the yacht!
+        // 6. Keep fleet convoy moored alongside the CB69: Sea Sparrow + Speedboat + Jet Ski!
         let boss_veh = me.vehicle().ok().flatten().map(|v| v.address());
         let heli_ok = st.yacht_world.sea_heli.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|hv| {
-            // If the player climbed in and flew away, detach it from yacht tracking cleanly!
             if Some(hv.address()) == boss_veh {
                 if let Some(sh) = st.yacht_world.sea_heli.take() {
                     let _ = natives::freeze_entity(g, sh, false);
                 }
                 return true;
             }
-            hv.position().is_ok_and(|p| p.distance(YACHT_ANCHOR) < 90.0 && p.z > -3.0)
+            hv.position().is_ok_and(|p| p.distance(anchor) < 90.0 && p.z > -3.0)
         });
         if st.yacht_world.yacht_settled && !heli_ok && st.yacht_world.sea_heli.is_none() {
             if let Some((hm, hlabel)) = find_model_by_names(g, SEA_HELI_MODELS) {
                 let _ = g.request_model(hm);
                 if g.is_model_loaded(hm).unwrap_or(false) {
-                    let wz = g.water_height(Vec3::new(YACHT_ANCHOR.x, YACHT_ANCHOR.y, 1.0)).ok().flatten().unwrap_or(0.0);
-                    // Park the amphibious Sea Sparrow cleanly alongside the starboard stern on the water!
-                    let heli_pos = rotate_local(Vec3::new(YACHT_ANCHOR.x, YACHT_ANCHOR.y, wz + 0.8), YACHT_HEADING, 12.0, -5.0, 0.0);
+                    let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
+                    let heli_pos = rotate_local(Vec3::new(anchor.x, anchor.y, wz + 0.8), YACHT_HEADING, 14.0, -5.0, 0.0);
                     if let Ok(hv) = g.spawn_vehicle(hm, heli_pos, YACHT_HEADING) {
                         if let Ok(hh) = hv.handle() {
                             st.yacht_world.sea_heli = Some(hh);
@@ -2451,8 +3215,8 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
         if !st.yacht_world.sea_heli_settled && now.saturating_sub(st.yacht_world.sea_heli_spawned_ms) >= 1_800 {
             if let Some(sh) = st.yacht_world.sea_heli {
                 if let Some(hv) = g.vehicle_from_handle(sh) {
-                    let wz = g.water_height(Vec3::new(YACHT_ANCHOR.x, YACHT_ANCHOR.y, 1.0)).ok().flatten().unwrap_or(0.0);
-                    let moor = rotate_local(Vec3::new(YACHT_ANCHOR.x, YACHT_ANCHOR.y, wz + 0.65), YACHT_HEADING, 14.0, -4.0, 0.0);
+                    let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
+                    let moor = rotate_local(Vec3::new(anchor.x, anchor.y, wz + 0.65), YACHT_HEADING, 16.0, -4.0, 0.0);
                     let _ = hv.set_position(moor);
                     let _ = hv.set_heading(YACHT_HEADING);
                     let _ = hv.set_velocity(Vec3::new(0.0, 0.0, 0.0));
@@ -2462,6 +3226,51 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let _ = paint(st, &hv);
                     st.yacht_world.sea_heli_settled = true;
                 }
+            }
+        }
+        // Moored Speedboat & Jet Ski alongside port side of CB69 (defer paint/secure until settled!).
+        if st.yacht_world.yacht_settled && st.yacht_world.moored_boat.is_none() {
+            if let Some((bm, _)) = find_model_by_names(g, YACHT_BOAT_MODELS) {
+                let _ = g.request_model(bm);
+                if g.is_model_loaded(bm).unwrap_or(false) {
+                    let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
+                    let bp = rotate_local(Vec3::new(anchor.x, anchor.y, wz + 0.4), YACHT_HEADING, -14.0, -4.0, 0.0);
+                    if let Ok(bv) = g.spawn_vehicle(bm, bp, YACHT_HEADING) {
+                        st.yacht_world.moored_boat = bv.handle().ok();
+                        st.yacht_world.moored_boat_spawned_ms = now;
+                        st.yacht_world.moored_boat_settled = false;
+                    }
+                }
+            }
+        } else if !st.yacht_world.moored_boat_settled
+            && now.saturating_sub(st.yacht_world.moored_boat_spawned_ms) >= 1_500
+        {
+            if let Some(bv) = st.yacht_world.moored_boat.and_then(|h| g.vehicle_from_handle(h)) {
+                secure_vehicle(g, &bv, "yacht-speedboat");
+                let _ = paint(st, &bv);
+                st.yacht_world.moored_boat_settled = true;
+            }
+        }
+        if st.yacht_world.yacht_settled && st.yacht_world.moored_jetski.is_none() {
+            if let Some((jm, _)) = find_model_by_names(g, YACHT_JETSKI_MODELS) {
+                let _ = g.request_model(jm);
+                if g.is_model_loaded(jm).unwrap_or(false) {
+                    let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
+                    let jp = rotate_local(Vec3::new(anchor.x, anchor.y, wz + 0.4), YACHT_HEADING, -12.0, 5.0, 0.0);
+                    if let Ok(jv) = g.spawn_vehicle(jm, jp, YACHT_HEADING) {
+                        st.yacht_world.moored_jetski = jv.handle().ok();
+                        st.yacht_world.moored_jetski_spawned_ms = now;
+                        st.yacht_world.moored_jetski_settled = false;
+                    }
+                }
+            }
+        } else if !st.yacht_world.moored_jetski_settled
+            && now.saturating_sub(st.yacht_world.moored_jetski_spawned_ms) >= 1_500
+        {
+            if let Some(jv) = st.yacht_world.moored_jetski.and_then(|h| g.vehicle_from_handle(h)) {
+                secure_vehicle(g, &jv, "yacht-jetski");
+                let _ = paint(st, &jv);
+                st.yacht_world.moored_jetski_settled = true;
             }
         }
 
@@ -2479,7 +3288,6 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                         let _ = natives::freeze_entity(g, h, false);
                     }
                 }
-                // Bring nearby partner onto the deck too!
                 if let Some(partner) = partner_ped(g, st.partner_test) {
                     if is_ped_living(&partner) {
                         let _ = partner.set_position(deck + Vec3::new(1.5, 0.0, 0.2));
@@ -2494,16 +3302,7 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             for &(idx, _, pos) in &st.yacht_world.deck_props {
                 if me_pos.distance(pos) <= 2.3 && now.saturating_sub(st.yacht_world.last_pickup_ms[idx]) >= 15_000 {
                     st.yacht_world.last_pickup_ms[idx] = now;
-                    let stn = &DECK_STATIONS[idx];
-                    if let Some(w) = find_weapon_by_name(g, stn.weapon_name, stn.fallback_weapon) {
-                        let _ = g.give_weapon(&me, w, stn.ammo);
-                        if idx == 3 {
-                            if let Some(gren) = find_weapon_by_name(g, "Frag Grenade", "Flash Grenade") {
-                                let _ = g.give_weapon(&me, gren, 5);
-                            }
-                        }
-                        let _ = crate::cs_notify(g, &format!("Yacht Deck Armory: picked up {}.", stn.label));
-                    }
+                    let _ = arm_up_from_yacht_deck_custom(g, &st.heist);
                 }
             }
         }
@@ -2795,10 +3594,37 @@ mod tests {
                 complete_at_min: 4420,
                 trainee_ids: vec![7, 8, 9],
             }],
+            yacht_anchor_xy: Some((2100, -1200)),
+            yacht_radio_on: true,
+            yacht_scuba_on: true,
+            armory_big1: BigArmCategory::Shotgun as u8,
+            armory_big2: BigArmCategory::Sniper as u8,
+            armory_small: SmallArmVariant::Revolver as u8,
         };
         let enc = orig.encode();
         let dec = HeistState::decode(&enc);
         assert_eq!(dec, orig);
+    }
+
+    #[test]
+    fn superyacht_cb69_priority_armory_and_beach_relocation() {
+        assert_eq!(YACHT_MODELS[0], "CB69", "Calder CB69 superyacht must be preferred first");
+        let (water_pt, beach_none) = compute_yacht_destination(2400.0, -900.0, true, (1950.0, -850.0));
+        assert!(beach_none.is_none());
+        assert!((water_pt.x - 2400.0).abs() < 1.0);
+
+        // Marking a beach pushes CB69 ~115 m offshore and triggers Beach Auto-Pickup!
+        let (offshore, pickup) = compute_yacht_destination(1500.0, -850.0, false, (1950.0, -850.0));
+        assert_eq!(pickup, Some((1500.0, -850.0)));
+        assert!((offshore.x - 1615.0).abs() < 2.0, "expected 115 m offshore, got {}", offshore.x);
+        assert!(yacht_transit_ms(500.0) >= 10_000 && yacht_transit_ms(5000.0) <= 45_000);
+
+        // Boat Armory: 2 distinct Big Arms + 1 Small Arm.
+        let mut h = HeistState::default();
+        h.armory_big1 = BigArmCategory::Shotgun as u8;
+        h.armory_big2 = BigArmCategory::Shotgun as u8;
+        assert_ne!(h.big_arm_1(), h.big_arm_2());
+        assert_eq!(h.small_arm(), SmallArmVariant::HeavyPistol);
     }
 
     #[test]

@@ -16,6 +16,8 @@ pub(crate) const STORE_HANGOUTS: &str = "syndicate.hangouts";
 pub(crate) const MAX_HANGOUTS: usize = 48;
 /// A raid target this close to a known hangout counts as that hangout.
 pub(crate) const HANGOUT_MATCH_M: f32 = 160.0;
+/// v0.6.0: A raid target this close to any curated Leonida gang base matches that base!
+pub(crate) const GANG_BASE_MATCH_M: f32 = 280.0;
 /// Two sightings closer than this are the same hangout.
 const HANGOUT_SAME_M: f32 = 120.0;
 /// Gang members around the boss are looked for this far out, every `SCOUT_EVERY_MS`.
@@ -34,16 +36,145 @@ const CONVOY_ROAD_M: f32 = 45.0;
 /// A ransom target lives near a street.
 const RANSOM_ROAD_M: f32 = 120.0;
 
-/// Gang (not street-criminal) models: the members of the game's gangs.
+/// Gang (not street-criminal) models: all verified GTA VI Leonida gang, guard, boss & compound models.
 pub(crate) const GANG_MEMBER_MODELS: &[u64] = &[
-    0x724A_BB11_BF7F_968F, // g_m_m_cashcity_00
+    // Polilla Negra
     0xB71C_A950_F8EA_DFE5, // g_m_m_polillanegra_00
-    0xC678_1EFA_67D2_DAE7, // g_m_m_kingfishers_00
     0x99AA_B817_C549_B47E, // g_m_m_polillanegra_01
-    0xDB2B_16EA_614D_F668, // g_m_m_fap_00
     0xA761_2A34_7C55_134D, // g_m_m_polillanegra_02
+    0x9739_BBF7_7830_0C33, // g_f_m_polillanegra_00
+    0x7905_F33C_CFC2_E4E3, // polillanegra boss
+    // Cash City
+    0x724A_BB11_BF7F_968F, // g_m_m_cashcity_00
     0xBD77_0653_8568_67A6, // g_f_m_cashcity_00
+    // Kingfishers
+    0xC678_1EFA_67D2_DAE7, // g_m_m_kingfishers_00
+    0xE042_58F0_C237_7648, // g_f_m_kingfishers_00
+    0x9BF5_4474_92AE_EFE2, // kingfishers guard
+    0x259B_29E8_7849_AFEE, // kingfishers boss
+    // Final Chapter MC
+    0xF409_F72C_EE49_EDE6, // g_m_m_finalchapter_00
+    0x1FBF_3726_A9B8_6031, // g_f_m_finalchapter_00
+    0x760B_4753_9CCB_62EF, // finalchapter guard
+    0x82CE_64ED_B982_F29B, // finalchapter boss
+    // Guardia
+    0x3A97_8560_BD62_CDE3, // g_m_m_guardia_00
+    0xD507_B1E6_ED90_A635, // g_f_m_guardia_00
+    0x47A4_0FB3_1D87_1395, // guardia guard
+    0xAD1E_45F8_4BBC_B6C0, // guardia boss
+    // Kolt & Associates
+    0xBC9F_F63E_CE77_DB3C, // g_m_m_koltandassoc_00
+    0x3140_9CE6_2C25_0BDE, // g_f_m_koltandassoc_00
+    0x575A_B5E9_B004_66E4, // kolt guard
+    0x28A7_37E2_064E_D4DC, // kolt boss
+    // San4San
+    0xB878_414F_80DF_5B42, // san4san guard
+    0xAC15_C475_079D_B8C2, // san4san boss
+    // M7 Mara
+    0x6EE1_5340_10E2_4B98, // m7 mara guard
+    0x3A90_6826_4B21_7056, // m7 mara boss
+    // FAP
+    0xDB2B_16EA_614D_F668, // g_m_m_fap_00
+    0x206A_F37D_527C_B3E0, // g_m_m_fap_01
+    0x344F_A2B9_A6AE_A164, // g_m_m_fap_02
+    0x2565_FF1B_35C1_66F7, // g_f_m_fap_02
+    // Compound gangs
+    0x24EB_DE8C_8D81_E063, // g_m_m_cmp_chop_00
+    0x604B_DCAD_2724_22B4, // g_m_m_cmp_grlab_00
+    0x68DB_25F7_5050_B20C, // g_m_m_cmp_wpnex_00
+    0x8B26_CEBE_69D2_2564, // g_m_m_cmp_indwg_00
+    0xE530_E201_D561_E896, // g_m_m_cmp_ccart_00
 ];
+
+/// v0.6.0: Curated Leonida gang base / compound entry for map waypoint recognition,
+/// SYNDICATE OS / Classic Menu browsing, and faction-accurate raid defenders.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GangBase {
+    #[allow(dead_code)]
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) faction: &'static str,
+    pub(crate) region: &'static str,
+    pub(crate) xy: (f32, f32),
+    pub(crate) models: &'static [u64],
+}
+
+const MOD_POLILLA: &[u64] = &[0xB71C_A950_F8EA_DFE5, 0x99AA_B817_C549_B47E, 0xA761_2A34_7C55_134D, 0x9739_BBF7_7830_0C33];
+const MOD_CASHCITY: &[u64] = &[0x724A_BB11_BF7F_968F, 0xBD77_0653_8568_67A6];
+const MOD_KINGFISHERS: &[u64] = &[0xC678_1EFA_67D2_DAE7, 0xE042_58F0_C237_7648, 0x9BF5_4474_92AE_EFE2];
+const MOD_FINALCHAPTER: &[u64] = &[0xF409_F72C_EE49_EDE6, 0x1FBF_3726_A9B8_6031, 0x760B_4753_9CCB_62EF];
+const MOD_GUARDIA: &[u64] = &[0x3A97_8560_BD62_CDE3, 0xD507_B1E6_ED90_A635, 0x47A4_0FB3_1D87_1395];
+const MOD_KOLT: &[u64] = &[0xBC9F_F63E_CE77_DB3C, 0x3140_9CE6_2C25_0BDE, 0x575A_B5E9_B004_66E4];
+const MOD_SAN4SAN: &[u64] = &[0xB878_414F_80DF_5B42, 0xAC15_C475_079D_B8C2, 0x604B_DCAD_2724_22B4];
+const MOD_M7MARA: &[u64] = &[0x6EE1_5340_10E2_4B98, 0x3A90_6826_4B21_7056, 0x24EB_DE8C_8D81_E063];
+const MOD_FAP: &[u64] = &[0xDB2B_16EA_614D_F668, 0x206A_F37D_527C_B3E0, 0x344F_A2B9_A6AE_A164, 0x2565_FF1B_35C1_66F7];
+
+/// Complete verified Leonida gang base catalog across Vice City, Port Gellhorn, Leonida Keys,
+/// and Northern Leonida (26 land-verified POIs covering every GTA VI gang faction).
+pub(crate) const KNOWN_GANG_BASES: &[GangBase] = &[
+    // Vice City & Bay
+    GangBase { id: "kingfishers_stilt", name: "Kingfishers Stilt House", faction: "Kingfishers", region: "Vice Bay", xy: (79.0, -3049.0), models: MOD_KINGFISHERS },
+    GangBase { id: "little_cuba_wh", name: "Little Cuba Warehouse", faction: "Polilla Negra", region: "Vice City", xy: (-1197.4, 93.7), models: MOD_POLILLA },
+    GangBase { id: "southside_block", name: "Southside Cash Block", faction: "Cash City", region: "Vice City", xy: (-1356.5, -726.7), models: MOD_CASHCITY },
+    GangBase { id: "velvet_palm_strip", name: "Velvet Palm Strip", faction: "Polilla Negra", region: "Vice City", xy: (-1139.6, -971.8), models: MOD_POLILLA },
+    GangBase { id: "sunrise_motel_lot", name: "Sunrise Motel Lot", faction: "Cash City", region: "Vice City", xy: (-947.4, -930.3), models: MOD_CASHCITY },
+    GangBase { id: "vice_harbor_docks", name: "Vice Harbor Docks", faction: "Kingfishers", region: "Vice Bay", xy: (-785.5, -1984.7), models: MOD_KINGFISHERS },
+    GangBase { id: "starfish_marina", name: "Starfish Island Marina", faction: "Kolt & Assoc.", region: "Vice Bay", xy: (772.6, 511.7), models: MOD_KOLT },
+    GangBase { id: "calder_compound", name: "Calder Beachfront Compound", faction: "Kolt & Assoc.", region: "Vice Beach", xy: (1840.2, 347.1), models: MOD_KOLT },
+    GangBase { id: "vice_beach_lot", name: "Vice Beach Strip Back-Lot", faction: "Cash City", region: "Vice Beach", xy: (1353.6, 888.8), models: MOD_CASHCITY },
+    GangBase { id: "ardler_estate_yard", name: "Ardler Estate Yard", faction: "Guardia", region: "NE Vice City", xy: (1438.6, 2111.1), models: MOD_GUARDIA },
+    GangBase { id: "north_vice_ind", name: "North Vice Industrial Yard", faction: "San4San", region: "North Vice", xy: (-773.9, 1138.6), models: MOD_SAN4SAN },
+    GangBase { id: "north_vice_chop", name: "North Vice Chop Shop", faction: "M7 Mara", region: "North Vice", xy: (-1419.2, 2989.1), models: MOD_M7MARA },
+    // Port Gellhorn & West Coast
+    GangBase { id: "gellhorn_docks", name: "Port Gellhorn Docks", faction: "Final Chapter MC", region: "Port Gellhorn", xy: (-6500.6, 3967.7), models: MOD_FINALCHAPTER },
+    GangBase { id: "wild_hog_yard", name: "Wild Hog Airfield Yard", faction: "Final Chapter MC", region: "Port Gellhorn", xy: (-7151.3, 3476.8), models: MOD_FINALCHAPTER },
+    GangBase { id: "starlet_motel", name: "Starlet Motel Strip", faction: "FAP", region: "Port Gellhorn", xy: (-5338.9, 3504.7), models: MOD_FAP },
+    GangBase { id: "plaza_island_cmp", name: "Plaza Island Compound", faction: "Kingfishers", region: "West Coast", xy: (-5151.7, -3125.2), models: MOD_KINGFISHERS },
+    GangBase { id: "west_coast_cabin", name: "West Coast Smuggler Cabin", faction: "M7 Mara", region: "West Coast", xy: (-4536.2, -2379.9), models: MOD_M7MARA },
+    GangBase { id: "watson_west_cove", name: "Watson Bay West Cove", faction: "Kingfishers", region: "West Coast", xy: (-4582.7, -2945.8), models: MOD_KINGFISHERS },
+    // Leonida Keys
+    GangBase { id: "keys_highway_yard", name: "Leonida Keys Highway Yard", faction: "Kingfishers", region: "Leonida Keys", xy: (-2609.0, -6326.3), models: MOD_KINGFISHERS },
+    GangBase { id: "watson_bay_docks", name: "Watson Bay Docks", faction: "Guardia", region: "Leonida Keys", xy: (-2202.1, -5238.6), models: MOD_GUARDIA },
+    GangBase { id: "key_lento_strip", name: "Key Lento Strip", faction: "Cash City", region: "Leonida Keys", xy: (-2214.5, -5454.2), models: MOD_CASHCITY },
+    GangBase { id: "manatee_motel_lot", name: "Manatee Motel Lot", faction: "FAP", region: "Leonida Keys", xy: (-3018.1, -4118.7), models: MOD_FAP },
+    GangBase { id: "west_keys_cove", name: "West Keys Cove", faction: "San4San", region: "Leonida Keys", xy: (-2799.8, -3328.7), models: MOD_SAN4SAN },
+    // North Leonida / Ambrosia / Mount Kalaga
+    GangBase { id: "big_day_compound", name: "Big Day Motel Compound", faction: "Final Chapter MC", region: "North Leonida", xy: (-2787.2, 4520.0), models: MOD_FINALCHAPTER },
+    GangBase { id: "hillside_winery", name: "Hillside Winery Compound", faction: "Guardia", region: "North Leonida", xy: (-3867.0, 5318.9), models: MOD_GUARDIA },
+    GangBase { id: "lake_view_outpost", name: "Lake View Outpost", faction: "Final Chapter MC", region: "Lake Leonida", xy: (-2019.2, 7045.9), models: MOD_FINALCHAPTER },
+    GangBase { id: "grayson_motel_yd", name: "Grayson Motel Yard", faction: "FAP", region: "North Leonida", xy: (-4238.5, 7337.8), models: MOD_FAP },
+];
+
+/// Returns the nearest curated Leonida gang base within `GANG_BASE_MATCH_M` (280 m) of `xy`.
+pub(crate) fn gang_base_near(xy: (f32, f32)) -> Option<&'static GangBase> {
+    let max_d2 = GANG_BASE_MATCH_M * GANG_BASE_MATCH_M;
+    KNOWN_GANG_BASES
+        .iter()
+        .filter(|b| dist2(b.xy, xy) <= max_d2)
+        .min_by(|a, b| dist2(a.xy, xy).total_cmp(&dist2(b.xy, xy)))
+}
+
+/// Returns all curated Leonida gang bases sorted nearest-first to `player_xy` with rounded distance (m).
+pub(crate) fn sorted_gang_bases(player_xy: Option<(f32, f32)>) -> Vec<(usize, &'static GangBase, u32)> {
+    let origin = player_xy.unwrap_or((0.0, 0.0));
+    let mut rows: Vec<(usize, &'static GangBase, u32)> = KNOWN_GANG_BASES
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let d = dist2(b.xy, origin);
+            // Pure no_std sqrt via f32 Newton steps.
+            let mut x = if d > 0.0 { d * 0.5 } else { 0.0 };
+            if x > 0.0 {
+                for _ in 0..10 {
+                    x = 0.5 * (x + d / x);
+                }
+            }
+            (i, b, x as u32)
+        })
+        .collect();
+    rows.sort_by_key(|&(_, _, d)| d);
+    rows
+}
 
 /// Relationship groups that are never a gang, whoever sits in them.
 const NOT_GANG_GROUPS: &[&str] = &[
@@ -234,7 +365,7 @@ pub(crate) fn site_check(
     };
     match kind {
         MissionKind::GangBaseRaid => {
-            if in_district || hangout_near(st, (x, y)).is_some() {
+            if in_district || gang_base_near((x, y)).is_some() || hangout_near(st, (x, y)).is_some() {
                 return Ok(());
             }
             if near_boss {
@@ -246,7 +377,8 @@ pub(crate) fn site_check(
                 }
             }
             Err(format!(
-                "Your crew knows no gang hangout there. Get close to a real gang hangout first (your crew remembers it), mark it, then send them, or pick {}.",
+                "No known gang base within {:.0} m. Open Dispatch > Known Gang Bases (or SYNDICATE OS > Ops) to mark one, scout a gang hangout, or pick {}.",
+                GANG_BASE_MATCH_M,
                 district_list(kind)
             ))
         }
@@ -306,5 +438,27 @@ mod tests {
         assert_eq!(decode_hangouts(&raw), st.hangouts);
         assert_eq!(hangout_near(&st, (120.0, 260.0)), Some((100.0, 200.0)));
         assert_eq!(hangout_near(&st, (500.0, 500.0)), None);
+    }
+
+    #[test]
+    fn leonida_gang_base_catalog_matches_within_280m() {
+        assert!(KNOWN_GANG_BASES.len() >= 25, "expected complete Leonida base catalog");
+        let mut ids = Vec::new();
+        for b in KNOWN_GANG_BASES {
+            assert!(!ids.contains(&b.id), "duplicate base id {}", b.id);
+            ids.push(b.id);
+            assert!(b.name.is_ascii() && b.faction.is_ascii() && b.region.is_ascii());
+            assert!(!b.models.is_empty());
+            // Exact coord and offset 220 m away both match cleanly!
+            let exact = gang_base_near(b.xy).expect("exact match");
+            assert_eq!(exact.id, b.id);
+            let nearby = gang_base_near((b.xy.0 + 180.0, b.xy.1 - 120.0)).expect("nearby match within 280m");
+            assert!(!nearby.name.is_empty());
+        }
+        // Far open ocean does not falsely match a gang base.
+        assert!(gang_base_near((9500.0, 9500.0)).is_none());
+        let sorted = sorted_gang_bases(Some((79.0, -3049.0)));
+        assert_eq!(sorted[0].1.id, "kingfishers_stilt");
+        assert!(sorted[0].2 < 5);
     }
 }

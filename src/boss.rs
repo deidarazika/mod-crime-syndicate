@@ -90,13 +90,17 @@ pub(crate) fn lines(who: Who, m: BossMoment) -> &'static [&'static str] {
     }
 }
 
-/// The player says a line for `m` (a bubble over their head). True when it went out.
+/// The player says a line for `m` (a bubble over their head in Jason's or Lucia's distinct colour).
 pub(crate) fn say(g: &Game<'_>, talk: &mut Talk, on: bool, m: BossMoment, seed: u64) -> bool {
     let Some(w) = who(g) else { return false };
     let Ok(me) = g.player() else { return false };
     let pool = lines(w, m);
     let line = pool[(mix64(seed ^ 0xB055) % pool.len() as u64) as usize];
-    talk::say(g, talk, on, &me, w.name(), line, Priority::High, Mode::Auto)
+    let role = match w {
+        Who::Jason => talk::SpeakerRole::Jason,
+        Who::Lucia => talk::SpeakerRole::Lucia,
+    };
+    talk::say_role(g, talk, on, &me, w.name(), line, role, Priority::High, Mode::Auto)
 }
 
 #[cfg(test)]

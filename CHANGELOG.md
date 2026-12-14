@@ -1,5 +1,59 @@
 # Changelog
 
+## v0.6.0
+
+Ideas & playtesting: deidara zika.
+
+- **P0 Fix — Two-Seater Cars & Sea Sparrow Peaceful Passenger Boarding (IDA-Verified Engine Fix)**:
+  - Sets GTA VI's native `PedConfigFlag(3)` (`CantBeDraggedOut`) on every syndicate driver and pilot
+    (Sea Sparrow, two-seat sports cars, SuperVolito, Manager SUV, boats, planes), killing both
+    on-foot carjacking AND the in-vehicle **Circle / B** "shove pilot off" prompt at the engine level
+    (cleared only when intentionally taking the wheel).
+  - Locks `PedConfigFlag(80)` (`PreventAutoShuffleToDriversSeat`) and `PedConfigFlag(757)`
+    (`DisableSeatShuffle`) on the player while riding as a passenger in any occupied syndicate vehicle
+    and resets both flags cleanly on exit, takeover, or mod unload.
+  - Removed the counterproductive door-lock hack on open-cockpit helicopters, added automatic 120 ms
+    retry on `NotReady` passenger seating, and checked `INPUT_ENTER` prior to disabling so Steam Input
+    and DualSense bindings never miss a press.
+- **P0 Fix — Friendly-Fire & Crew Turning Hostile**:
+  - Surviving led-mission crew keep `keep_calm` active after a raid ends and stay tracked by the
+    upgraded **100 ms** loyalty guard (`recent_friendly_peds` for 120 s) with bidirectional `Companion`
+    relationship, and `run_scene` never falls back to `fight_nearby` once the last defender falls.
+  - Added **Defuse / Stand Down Crew** in Backup menu and SYNDICATE OS Crew tab (works immediately
+    even while holding grenades or weapons — no empty-handed L2 needed).
+- **Distinct Speaker Speech-Bubble Colors**:
+  - Registered 5 distinct `viper::speech` styles with unique colors and icons: **Jason** (sky blue ★),
+    **Lucia** (rose crimson ♥), **Crew / Soldiers** (gang color / emerald ●), **Managers** (amber
+    gold ♦), and **Specialists** (electric violet ♠).
+- **Complete Leonida Gang Base Locations Catalog**:
+  - Expanded gang recognition to all 36 verified GTA VI gang, guard, boss, and compound ped models
+    and added 27 curated Leonida gang base locations across all 9 factions (Kingfishers, Polilla
+    Negra, Cash City, Final Chapter MC, Guardia, Kolt & Associates, San4San, M7 Mara, FAP) with a
+    generous **280 m** waypoint match radius plus one-tap **Known Gang Bases** browsing in both
+    Dispatch menu and SYNDICATE OS (`Ops` tab).
+- **Superyacht Overhaul — Calder CB69 Living Yacht, Boat Armory & Fleet Convoy**:
+  - Upgraded the owned yacht to prioritize the **Calder CB69** superyacht (with persisted custom
+    anchorage and **Spawn on Yacht**).
+  - Populated the deck with up to 4 idle named soldiers, 3 nightclub dancers, and the **Yacht Captain**
+    plus a moored **Fleet Convoy** (Sea Sparrow + Speedboat + Jet Ski).
+  - Added toggleable **Yacht Deck Radio**, **Scuba Gear** (`SET_PED_MAX_TIME_UNDERWATER` + drowning
+    protection), customizable **Boat Armory** (**2 Big Arms + 1 Small Arm** by category), **Remote
+    Yacht Relocation** (beach waypoints auto-offset offshore + launch **Beach Auto-Pickup**),
+    **Soldier Shore Shuttle** for dispatched deck crew, and **Skip Trip** for yacht transit & yacht
+    rides.
+- **SYNDICATE OS `Msgs` Inbox Tab & First 3 High-Profile Specialists**:
+  - Added a real-time encrypted **`Msgs` tab** with live unread badge, color-coded senders, and inline
+    action buttons.
+  - Added 3 persistent High-Profile Specialists:
+    1. **The Hacker (Zero)** — unlocked on Yacht Heist win (`$250K` retainer): **-35% heist prep times**
+       and **+10% payouts** on all regular & high-risk ops.
+    2. **The Soviet Connection (Viktor)** — unlocked on Jet Heist win (`$350K` retainer): drills Elite
+       squads **40% faster & 35% cheaper** and grants **+8% heist odds / +5% regular op odds**.
+    3. **The Dirty Cop on Payroll (Sgt. Kovacs)** — 18% chance on Armored Convoy Hits (+ Debug trigger
+       `Trigger Dirty Cop Incident`): panicked soldier SMS -> roadside police cruiser encounter ->
+       pay `$150K` hush money for **Clear Wanted Call** (`$5K`, up to 6 stars, requires zero police
+       direct line-of-sight), passive **Police Misinformation**, and **+15% Prison Break bonus**!
+
 ## v0.5.9
 
 Ideas & playtesting: deidara zika.
