@@ -1874,7 +1874,6 @@ fn riders_aboard(v: &Vehicle<'_>) -> usize {
 
 /// v0.3.17: how long riders wearing a pack get to follow the boss out, and to deploy their canopy.
 const FOLLOW_OUT_MS: u64 = 12_000;
-const FOLLOW_OPEN_DELAY_MS: u64 = 1_500;
 const FOLLOW_DEPLOY_MS: u64 = 18_000;
 /// `TASK_LEAVE_VEHICLE` flag `0x10`: don't wait for the vehicle to stop/land (skips
 /// `TaskExitVehicle` state 6 so riders actually step out of a hovering helicopter).
@@ -1937,22 +1936,24 @@ fn follow_boss_out(g: &Game<'_>, d: &mut Delivery, v: &Vehicle<'_>, now: u64) ->
         let ground = pos.and_then(|q| engine::terrain_height(q.x, q.y)).unwrap_or(0.0).max(0.0);
         let agl = pos.map_or(0.0, |q| q.z - ground);
         if aboard {
+            if since < FOLLOW_DEPLOY_MS {
+                need_deploy += 1;
+            }
+        } else if !under_canopy && agl > crate::chute::AIRBORNE_MIN_AGL_M && is_ped_living(&p) {
+            // v0.6.2: keep supervising every living airborne jumper until canopy opens (`st >= 1`)
+            // or they drop <= 12 m — no 18 s timeout cutting off deployment mid-fall!
             need_deploy += 1;
-        } else if !under_canopy && agl > 20.0 && is_ped_living(&p) {
-            need_deploy += 1;
-            let last_open = d.opened.iter().find(|(x, _)| x == h).map(|(_, t)| *t);
-            let due = match last_open {
-                None => since >= FOLLOW_OPEN_DELAY_MS,
-                Some(t) => now.saturating_sub(t) >= 4_000,
-            };
-            if due {
-                let r = natives::open_parachute(g, &p);
-                if let Some(slot) = d.opened.iter_mut().find(|(x, _)| x == h) {
-                    slot.1 = now;
-                } else {
-                    d.opened.push((*h, now));
+            let mut last_cmd = d.opened.iter().find(|(x, _)| x == h).map(|(_, t)| *t);
+            let prev = last_cmd;
+            let _ = crate::chute::step_airborne_parachute(g, &p, agl, d.bail_ms, &mut last_cmd, now);
+            if last_cmd != prev {
+                if let Some(t) = last_cmd {
+                    if let Some(slot) = d.opened.iter_mut().find(|(x, _)| x == h) {
+                        slot.1 = t;
+                    } else {
+                        d.opened.push((*h, t));
+                    }
                 }
-                viper::log!("crime-syndicate: bail-out: {:#x} open chute (agl {agl:.0} m, was {st:?}): {r:?}", p.address());
             }
         }
         let pos_s = pos.map(|q| format!("({:.0}, {:.0}, {:.0})", q.x, q.y, q.z)).unwrap_or_default();
@@ -1973,7 +1974,7 @@ fn follow_boss_out(g: &Game<'_>, d: &mut Delivery, v: &Vehicle<'_>, now: u64) ->
     if since < FOLLOW_OUT_MS && !packed.is_empty() {
         return true;
     }
-    if need_deploy > 0 && since < FOLLOW_DEPLOY_MS {
+    if need_deploy > 0 {
         return true;
     }
     viper::log!("crime-syndicate: bail-out: {} jumped after the boss, {} still aboard", d.jumpers.len(), riders_aboard(v));
@@ -2696,12 +2697,13 @@ pub(crate) fn heli_damped_landing_velocity(vp: Vec3, spot: Vec3, cur_vel: Vec3, 
     ))
 }
 
-/// v0.5.1: vertical helicopter takeoff climb target (pure, unit-tested).
-/// Before applying any forward cruise velocity from the ground/roof, the pilot climbs straight
-/// vertically to `ground_z + 45 m` so trees/palms/buildings around the pad are cleared cleanly.
+/// v0.5.1 / v0.6.2: vertical helicopter takeoff climb target (pure, unit-tested).
+/// Only enters vertical climb when lifting off from ground/pad (`vp.z - ground_z < 10.0 m`) or
+/// continuing an already-active climb (`active_climb_z.is_some()`), so mid-flight waypoint changes
+/// at `>= 10 m AGL` bank straight onto the new course without stalling in a vertical climb!
 pub(crate) fn heli_takeoff_climb_target(vp: Vec3, ground_z: f32, active_climb_z: Option<f32>) -> Option<f32> {
     const TAKEOFF_CLEAR_AGL: f32 = 45.0;
-    const TAKEOFF_TRIGGER_AGL: f32 = 28.0;
+    const TAKEOFF_TRIGGER_AGL: f32 = 10.0;
     match active_climb_z {
         Some(cz) => {
             if vp.z >= cz - 4.0 {
@@ -2718,6 +2720,14 @@ pub(crate) fn heli_takeoff_climb_target(vp: Vec3, ground_z: f32, active_climb_z:
             }
         }
     }
+}
+
+/// v0.6.2: pure predicate deciding whether a moved map waypoint should immediately retarget an
+/// active taxi/heli ride (allowed in `Bail::None | Bail::Climbing | Bail::Jump`, never after the
+/// boss has already bailed out in `Follow | Regroup`).
+pub(crate) fn should_retarget_waypoint(wp: (f32, f32), cur: (f32, f32), bail: Bail) -> bool {
+    matches!(bail, Bail::None | Bail::Climbing | Bail::Jump)
+        && (wp.0 - cur.0).abs() + (wp.1 - cur.1).abs() > 20.0
 }
 
 /// v0.5.1 / v0.5.6: vertical-aware live player tracking & immediate stop threshold.
@@ -4418,13 +4428,17 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     return true;
                 };
                 let Ok(vp) = v.position() else { return true };
-                // v0.3.11: a waypoint moved during the ride re-targets it (the pilot of a sea heli
-                // kept flying to the first one).
+                // v0.3.11 / v0.6.2: a waypoint moved during the ride re-targets immediately (even
+                // during `Bail::Climbing | Bail::Jump`!), clears any stale landing/mission task in
+                // seat so `HELI_LAND_ON_ARRIVAL` never fights the new course, and notifies the boss.
                 if let (Some(wp), Some(cur)) = (g.waypoint(), d.taxi_to) {
-                    if (wp.0 - cur.0).abs() + (wp.1 - cur.1).abs() > 20.0 && d.bail == Bail::None {
+                    if should_retarget_waypoint(wp, cur, d.bail) {
                         viper::log!("crime-syndicate: ride: the waypoint moved to ({:.0}, {:.0}): new course", wp.0, wp.1);
+                        d.bail = Bail::None;
+                        d.bail_ms = 0;
                         d.goal = None;
                         d.goal_for = None;
+                        d.goal_checked_ms = 0;
                         d.taxi_to = Some(wp);
                         d.last_leg = None;
                         d.last_order_ms = 0;
@@ -4433,6 +4447,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         d.detour_queue.clear();
                         d.takeoff_climb_z = None;
                         d.takeoff_climb_ms = 0;
+                        let _ = natives::clear_tasks_in_seat(g, &drv);
+                        notes.push(String::from("Course updated to your new waypoint."));
                     }
                 }
                 let Some((tx, ty)) = d.taxi_to else { return true };
@@ -4722,13 +4738,13 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     }
                     if heli {
                         let _ = v.set_engine_on(true, true, false);
-                        // v0.5.1: vertical takeoff climb phase — always climb straight up (+45 m
-                        // AGL) above the takeoff pad before applying any horizontal cruise so the
-                        // pilot never flies horizontally into trees/buildings!
+                        // v0.5.1 / v0.6.2: vertical takeoff climb ONLY when lifting off from the
+                        // ground/pad (`vp.z - ground < 10.0 m`) or finishing an already-started
+                        // climb — never when already airborne mid-flight (`>= 10 m AGL`)!
                         if d.goal.is_none() {
                             let ground = engine::terrain_height(vp.x, vp.y).unwrap_or(vp.z).max(0.0);
                             let timed_out = d.takeoff_climb_ms != 0 && now.saturating_sub(d.takeoff_climb_ms) >= 12_000;
-                            let climb = if timed_out {
+                            let climb = if timed_out || (d.takeoff_climb_z.is_none() && vp.z - ground >= 10.0) {
                                 None
                             } else {
                                 heli_takeoff_climb_target(vp, ground, d.takeoff_climb_z)
@@ -6721,8 +6737,23 @@ mod land_watch_tests {
         assert_eq!(heli_takeoff_climb_target(Vec3::new(0.0, 0.0, 30.0), 5.0, cz), Some(50.0));
         // Reached z=46.5 m (>= 50 - 4): vertical climb complete, transition to horizontal cruise!
         assert_eq!(heli_takeoff_climb_target(Vec3::new(0.0, 0.0, 46.5), 5.0, cz), None);
+        // Already airborne at 15 m AGL (>= 10 m): mid-flight retarget skips vertical takeoff climb!
+        assert_eq!(heli_takeoff_climb_target(Vec3::new(0.0, 0.0, 20.0), 5.0, None), None);
         // Already airborne at 40 m AGL: no extra vertical climb needed.
         assert_eq!(heli_takeoff_climb_target(Vec3::new(0.0, 0.0, 45.0), 5.0, None), None);
+    }
+
+    #[test]
+    fn heli_midflight_waypoint_retarget_allows_climb_and_jump_bail_but_not_follow() {
+        let old = (100.0, 200.0);
+        let near = (105.0, 205.0);
+        let far = (600.0, -400.0);
+        assert!(!should_retarget_waypoint(near, old, Bail::None));
+        assert!(should_retarget_waypoint(far, old, Bail::None));
+        assert!(should_retarget_waypoint(far, old, Bail::Climbing));
+        assert!(should_retarget_waypoint(far, old, Bail::Jump));
+        assert!(!should_retarget_waypoint(far, old, Bail::Follow));
+        assert!(!should_retarget_waypoint(far, old, Bail::Regroup));
     }
 
     #[test]

@@ -346,20 +346,46 @@ pub(crate) fn cleanup_dirty_cop(g: &Game<'_>, enc: &mut Option<DirtyCopEncounter
 // Unlock Hooks & Hiring / Bribe Actions
 // -------------------------------------------------------------------------------------------------
 
-/// Called on Yacht Heist victory: unlocks The Hacker and sends an encrypted SMS in `Messages`.
+/// v0.6.2: Pure spoiler-free visibility flags `(hacker, soviet, dirty_cop)`.
+/// Locked/unmet specialists stay 100% hidden until their unlock condition or emergent crisis fires.
+/// Note: Dirty Cop stays hidden even when `force_unlocked` is set for heist testing — only a real
+/// Convoy Hit incident or explicit Debug Dirty Cop trigger reveals Sgt. Kovacs!
+pub(crate) fn visible_specialists(st: &ModState) -> (bool, bool, bool) {
+    let sp = &st.specialists;
+    let hacker = sp.hacker_unlocked || sp.hacker_hired || st.heist.yacht_owned || st.heist.force_unlocked;
+    let soviet = sp.soviet_unlocked || sp.soviet_hired || st.heist.jet_owned || st.heist.force_unlocked;
+    let cop = sp.dirty_cop_unlocked || sp.dirty_cop_hired || st.dirty_cop_encounter.is_some();
+    (hacker, soviet, cop)
+}
+
+/// v0.6.2: Existing-save backfill called on `load_store`: if the player already beat the Yacht
+/// Heist (`yacht_owned`) or Military Jet Heist (`jet_owned`) on an older save, immediately unlock
+/// The Hacker / The Soviet Connection and deliver their intro message (idempotent, never touches
+/// the emergent Dirty Cop).
+pub(crate) fn reconcile_unlocked_specialists(st: &mut ModState) {
+    if st.heist.yacht_owned && !st.specialists.hacker_unlocked {
+        on_yacht_heist_won(st);
+    }
+    if st.heist.jet_owned && !st.specialists.soviet_unlocked {
+        on_jet_heist_won(st);
+    }
+}
+
+/// Called on Yacht Heist victory: unlocks The Hacker (C. Leek) and sends an encrypted SMS.
 pub(crate) fn on_yacht_heist_won(st: &mut ModState) {
     if st.specialists.hacker_unlocked {
         return;
     }
     st.specialists.hacker_unlocked = true;
+    st.auto_open_inbox = true;
     push_inbox(
         st,
-        "Zero (The Hacker)",
+        "C. Leek (Hacker)",
         2,
-        "Nice hit on that CB69. I cracked the billionaire's satellite uplink while your crew swept the deck. Put me on retainer ($250K): -35% heist prep times and +10% cut on every job.",
+        "Nice hit on that CB69. Yeah, I'm the guy who leaked the billionaire's whole manifest while your crew swept the deck. Put me on retainer ($250K): -35% heist prep times and +10% cut on every job.",
         MsgAction::HireHacker,
     );
-    st.push_log(String::from("[SPECIALIST] Unlocked The Hacker — check SYNDICATE OS > Msgs to hire ($250K)"));
+    st.push_log(String::from("[SPECIALIST] Unlocked Leek (C. Leek — Hacker) — check SYNDICATE OS > Crew > Messages ($250K)"));
 }
 
 /// Called on Military Jet Heist victory: unlocks The Soviet Connection and posts an SMS.
@@ -368,6 +394,7 @@ pub(crate) fn on_jet_heist_won(st: &mut ModState) {
         return;
     }
     st.specialists.soviet_unlocked = true;
+    st.auto_open_inbox = true;
     push_inbox(
         st,
         "Viktor (Soviet)",
@@ -375,7 +402,7 @@ pub(crate) fn on_jet_heist_won(st: &mut ModState) {
         "A P-996 stolen straight off Mile Zero tarmac — reminds me of MiG-29 days. Hire me ($350K): I drill Elite squads 40% faster & 35% cheaper, +8% heist odds and +5% op odds.",
         MsgAction::HireSoviet,
     );
-    st.push_log(String::from("[SPECIALIST] Unlocked The Soviet Connection — check SYNDICATE OS > Msgs ($350K)"));
+    st.push_log(String::from("[SPECIALIST] Unlocked The Soviet Connection — check SYNDICATE OS > Crew > Messages ($350K)"));
 }
 
 /// Pure roll checking whether an Armored Convoy Hit triggers the Dirty Cop incident.
@@ -426,6 +453,7 @@ pub(crate) fn trigger_dirty_cop_incident(
         b
     });
     st.specialists.dirty_cop_unlocked = true;
+    st.auto_open_inbox = true;
     st.dirty_cop_encounter = Some(DirtyCopEncounter {
         at: spot,
         heading,
@@ -459,11 +487,11 @@ pub(crate) fn hire_hacker(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()>
     let mut st = state.borrow_mut();
     if st.specialists.hacker_hired {
         drop(st);
-        return crate::cs_notify(g, "The Hacker is already on permanent retainer.");
+        return crate::cs_notify(g, "Leek (C. Leek — Hacker) is already on permanent retainer.");
     }
     if !st.specialists.hacker_unlocked && !st.heist.force_unlocked {
         drop(st);
-        return crate::cs_notify(g, "Complete The Yacht Job first to unlock The Hacker.");
+        return crate::cs_notify(g, "No contact available yet.");
     }
     if let Err(msg) = empire::spend(g, &mut st, COST_HIRE_HACKER) {
         drop(st);
@@ -473,15 +501,15 @@ pub(crate) fn hire_hacker(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()>
     st.specialists.hacker_hired = true;
     push_inbox(
         &mut st,
-        "Zero (The Hacker)",
+        "C. Leek (Hacker)",
         2,
         "Retainer cleared. Your prep timers are cut 35% and I'm skimming +10% extra out of every operation's wires.",
         MsgAction::None,
     );
-    st.push_log(format!("[SPECIALIST] Hired The Hacker ({})", fmt_money(COST_HIRE_HACKER as u64)));
+    st.push_log(format!("[SPECIALIST] Hired Leek (C. Leek — Hacker) ({})", fmt_money(COST_HIRE_HACKER as u64)));
     save_store(g, &st);
     drop(st);
-    crate::cs_notify(g, "Hired The Hacker! Heist preps -35% time, all ops & heists +10% payout.")
+    crate::cs_notify(g, "Hired Leek (C. Leek — Hacker)! Heist preps -35% time, all ops & heists +10% payout.")
 }
 
 pub(crate) fn hire_soviet(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
@@ -893,5 +921,38 @@ mod tests {
         assert!(!should_trigger_dirty_cop_on_convoy(&s, true, 7));
         s.dirty_cop_hired = true;
         assert!(!should_trigger_dirty_cop_on_convoy(&s, false, 7));
+    }
+
+    #[test]
+    fn specialists_stay_hidden_until_unlocked_and_backfill_existing_heist_saves() {
+        // Fresh save: ZERO specialists visible (no spoilers!).
+        let mut st = ModState::default();
+        assert_eq!(visible_specialists(&st), (false, false, false));
+
+        // Even with heist debug unlock on, emergent Dirty Cop remains hidden until incident fires!
+        st.heist.force_unlocked = true;
+        assert_eq!(visible_specialists(&st), (true, true, false));
+        st.heist.force_unlocked = false;
+
+        // Existing save that already won Yacht + Jet heists on v0.5.x: backfill unlocks Hacker &
+        // Soviet Connection with intro inbox texts, while Dirty Cop stays hidden!
+        st.heist.yacht_owned = true;
+        st.heist.jet_owned = true;
+        reconcile_unlocked_specialists(&mut st);
+        assert_eq!(visible_specialists(&st), (true, true, false));
+        assert!(st.specialists.hacker_unlocked);
+        assert!(st.specialists.soviet_unlocked);
+        assert!(!st.specialists.dirty_cop_unlocked);
+        assert!(st.auto_open_inbox, "urgent specialist intro should arm auto_open_inbox");
+        assert_eq!(st.inbox.len(), 2);
+        assert!(st.inbox.iter().any(|m| m.sender.contains("C. Leek") && m.body.contains("leaked the billionaire's whole manifest")));
+
+        // Calling reconcile a second time is 100% idempotent (no duplicate inbox messages).
+        reconcile_unlocked_specialists(&mut st);
+        assert_eq!(st.inbox.len(), 2);
+
+        // Once emergent Dirty Cop unlocks, all 3 become visible.
+        st.specialists.dirty_cop_unlocked = true;
+        assert_eq!(visible_specialists(&st), (true, true, true));
     }
 }

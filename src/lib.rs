@@ -2261,6 +2261,14 @@ struct ActiveBackupMember {
     /// v0.3.11: the led job (start minute, first soldier) this soldier travels to with the boss;
     /// `None` for street backup. Escorts don't count against the backup limit and stay on the job.
     job: Option<(u64, u32)>,
+    /// v0.6.2: timestamp when follower became airborne (> 12 m AGL) for 600 ms rotor clearance.
+    airborne_since_ms: Option<u64>,
+    /// v0.6.2: throttle timestamp for `open_parachute` / `task_parachute` commands (2.5 s).
+    last_chute_cmd_ms: Option<u64>,
+    /// v0.6.2: stuck-fence detector anchor `(pos, started_ms)` while trying to follow boss.
+    stuck_anchor: Option<(Vec3, u64)>,
+    /// v0.6.2: throttle timestamp for `natives::task_climb` fence vaulting (4 s).
+    last_climb_ms: u64,
 }
 
 impl ActiveBackupMember {
@@ -2274,7 +2282,69 @@ impl ActiveBackupMember {
             enter_tries: 0,
             slot,
             job: None,
+            airborne_since_ms: None,
+            last_chute_cmd_ms: None,
+            stuck_anchor: None,
+            last_climb_ms: 0,
         }
+    }
+}
+
+/// v0.6.2: pure decision for a following backup soldier stuck behind a fence or tall wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StuckFollowAction {
+    None,
+    /// Stalled `< 1.2 m` over `>= 2.0 s` (4 s cooldown): face boss and call `TASK_CLIMB`.
+    Climb,
+    /// Still stalled `< 1.5 m` over `>= 6.5 s` (tall wall / locked gate): safe warp behind boss.
+    WarpBehindBoss,
+}
+
+fn decide_stuck_follow_action(
+    anchor: &mut Option<(Vec3, u64)>,
+    pos: Vec3,
+    dist_to_boss: f32,
+    last_climb_ms: u64,
+    now: u64,
+) -> StuckFollowAction {
+    if dist_to_boss <= FOLLOW_RESUME_RADIUS_M {
+        *anchor = None;
+        return StuckFollowAction::None;
+    }
+    match *anchor {
+        None => {
+            *anchor = Some((pos, now));
+            StuckFollowAction::None
+        }
+        Some((orig, since)) => {
+            let moved = pos.distance(orig);
+            let elapsed = now.saturating_sub(since);
+            if elapsed >= 6_500 && moved < 1.5 {
+                *anchor = None;
+                return StuckFollowAction::WarpBehindBoss;
+            }
+            if moved >= 1.5 {
+                *anchor = Some((pos, now));
+                return StuckFollowAction::None;
+            }
+            if elapsed >= 2_000 && moved < 1.2 && now.saturating_sub(last_climb_ms) >= 4_000 {
+                return StuckFollowAction::Climb;
+            }
+            StuckFollowAction::None
+        }
+    }
+}
+
+/// v0.6.2: records a dismissed/released syndicate soldier in `recent_friendly_peds` for 180 s
+/// so 10 Hz `keep_crew_loyal` keeps them locked to `RelationshipGroup::PLAYER` and non-hostile.
+const DISMISSED_FRIENDLY_MS: u64 = 180_000;
+
+fn record_dismissed_friendly(recent: &mut Vec<(ScriptHandle, u64)>, handle: ScriptHandle, now: u64) {
+    let until = now.saturating_add(DISMISSED_FRIENDLY_MS);
+    if let Some(slot) = recent.iter_mut().find(|(h, _)| *h == handle) {
+        slot.1 = slot.1.max(until);
+    } else {
+        recent.push((handle, until));
     }
 }
 
@@ -2621,6 +2691,8 @@ struct ModState {
     /// v0.6.0: persisted SYNDICATE OS `Messages` inbox.
     pub(crate) inbox: Vec<specialists::InboxMessage>,
     pub(crate) next_msg_id: u32,
+    /// v0.6.2: when true, opening SYNDICATE OS jumps straight to `Crew > Messages` for urgent texts.
+    pub(crate) auto_open_inbox: bool,
     /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
     pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
 }
@@ -2743,6 +2815,7 @@ impl Default for ModState {
             specialists: specialists::SpecialistsState::default(),
             inbox: Vec::new(),
             next_msg_id: 1,
+            auto_open_inbox: false,
             dirty_cop_encounter: None,
         }
     }
@@ -3119,6 +3192,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         st.inbox = specialists::decode_messages(&s);
         st.next_msg_id = st.inbox.iter().map(|m| m.id).max().unwrap_or(0).saturating_add(1);
     }
+    // v0.6.2: auto-unlock The Hacker / Soviet Connection for veteran saves that already own the
+    // Yacht or Lazer, while keeping the emergent Dirty Cop 100% hidden until triggered!
+    specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
     // comes back Available / is dropped from the job.
     let running: Vec<u32> = st.active_missions.iter().flat_map(|m| m.soldier_ids.iter().copied()).collect();
@@ -3670,7 +3746,13 @@ fn release_lead_escort(g: &Game<'_>, st: &mut ModState, take: Option<(u64, u32)>
                 let _ = g.remove_blip(bl);
             }
             if let Some(p) = g.ped_from_handle(b.handle) {
-                natives::stop_calm(g, &p);
+                // v0.6.2: NEVER call `stop_calm` on released/dismissed soldiers! Keep them in
+                // PLAYER companion group + calm + weapon holstered + tracked 180 s in
+                // `recent_friendly_peds` so they walk off peacefully and never shoot the boss.
+                make_crew(g, &p);
+                natives::keep_calm(g, &p);
+                let _ = natives::holster_weapon(g, &p);
+                record_dismissed_friendly(&mut st.recent_friendly_peds, b.handle, g.now_ms());
                 if p.vehicle().ok().flatten().is_none() && is_ped_living(&p) {
                     let _ = p.clear_tasks();
                     let _ = p.wander();
@@ -4234,6 +4316,20 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         .filter(|d| d.bail != empire::Bail::None)
         .filter_map(|d| d.vehicle.and_then(|h| g.vehicle_from_handle(h)).map(|v| v.address()))
         .collect();
+    // v0.6.2: proactively give partner a parachute while riding airborne (> 12 m AGL) so their
+    // parachute component & pack are already equipped before any jump.
+    if let Some(ref car) = boss_car {
+        if let Ok(cp) = car.position() {
+            let cag = cp.z - engine::terrain_height(cp.x, cp.y).unwrap_or(cp.z).max(0.0);
+            if cag > chute::AIRBORNE_MIN_AGL_M {
+                if let Some(partner) = secondary_player_ped_handle(g).and_then(|h| g.ped_from_handle(h)) {
+                    if is_ped_living(&partner) && !chute::has_pack(&partner) {
+                        let _ = chute::give(&partner);
+                    }
+                }
+            }
+        }
+    }
     for b in st.backup_members.iter_mut() {
         let Some(p) = g.ped_from_handle(b.handle) else { continue };
         if !is_ped_living(&p) {
@@ -4241,18 +4337,36 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
         let may_order = now.saturating_sub(b.last_order_ms) >= FOLLOW_REORDER_MS;
         let own_car = p.vehicle().ok().flatten();
+        // v0.6.2: proactively attach parachute pack while riding in any airborne vehicle (> 12 m AGL)
+        // so the chute component & pack are ready BEFORE jumping!
+        if let Some(ref c) = own_car {
+            if let Ok(cp) = c.position() {
+                let veh_agl = cp.z - engine::terrain_height(cp.x, cp.y).unwrap_or(cp.z).max(0.0);
+                if veh_agl > chute::AIRBORNE_MIN_AGL_M && !chute::has_pack(&p) {
+                    let _ = chute::give(&p);
+                }
+            }
+        }
         if own_car.as_ref().is_some_and(|c| bail_vehs.contains(&c.address())) {
+            b.stuck_anchor = None;
             continue;
         }
         let airborne_chute = chute::state(&p).is_some_and(|(sky, s)| sky || s >= 0);
         let pos_now = p.position().ok();
         let fell_under_map = pos_now.is_some_and(|q| q.z < -2.0 && g.water_height(q).ok().flatten().is_none());
-        let high_in_air = own_car.is_none()
-            && pos_now.is_some_and(|q| q.z - engine::terrain_height(q.x, q.y).unwrap_or(q.z).max(0.0) > 15.0);
-        if (airborne_chute && !fell_under_map) || high_in_air {
+        let agl = pos_now.map_or(0.0, |q| q.z - engine::terrain_height(q.x, q.y).unwrap_or(q.z).max(0.0));
+        let high_in_air = own_car.is_none() && agl > chute::AIRBORNE_MIN_AGL_M;
+        if own_car.is_none() && !fell_under_map && (airborne_chute || high_in_air) {
+            // v0.6.2: unified airborne parachute deploy step (replaces the old bare `continue;`
+            // that let escort followers plummet without calling `TASK_PARACHUTE` / `open_parachute`!).
+            let since = *b.airborne_since_ms.get_or_insert(now);
+            let _ = chute::step_airborne_parachute(g, &p, agl, since, &mut b.last_chute_cmd_ms, now);
             b.mode = FollowMode::Following;
+            b.stuck_anchor = None;
             continue;
         }
+        b.airborne_since_ms = None;
+        b.last_chute_cmd_ms = None;
         if fell_under_map {
             let _ = p.clear_tasks();
             let h = me.heading().unwrap_or(0.0);
@@ -4331,10 +4445,24 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
                 .task_of(TaskKind::LEAVE_VEHICLE)
                 .map(|t| t.status(g).is_active())
                 .unwrap_or(false);
-            if !leaving && may_order && p.leave_vehicle(&c).is_ok() {
-                b.last_order_ms = now;
+            if !leaving && may_order {
+                let veh_agl = c
+                    .position()
+                    .ok()
+                    .map_or(0.0, |q| q.z - engine::terrain_height(q.x, q.y).unwrap_or(q.z).max(0.0));
+                let ok = if veh_agl > chute::AIRBORNE_MIN_AGL_M {
+                    let _ = chute::give(&p);
+                    b.airborne_since_ms = Some(now);
+                    p.leave_vehicle_with(&c, 0x10).is_ok()
+                } else {
+                    p.leave_vehicle(&c).is_ok()
+                };
+                if ok {
+                    b.last_order_ms = now;
+                }
             }
             b.mode = FollowMode::Following;
+            b.stuck_anchor = None;
             continue;
         }
         b.enter_tries = 0;
@@ -4410,6 +4538,7 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
         };
         match want {
             FollowMode::Waiting => {
+                b.stuck_anchor = None;
                 if b.mode != FollowMode::Waiting && may_order {
                     // Stop where they are and face the boss.
                     let _ = p.clear_tasks();
@@ -4419,6 +4548,47 @@ fn drive_followers(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
             }
             _ => {
+                // v0.6.2: detect soldiers stalled behind fences/walls and trigger `TASK_CLIMB`
+                // vaulting (`0x677C_E296_6F2D_EA9E`) at 2 s, or safe behind-boss warp at 6.5 s!
+                match decide_stuck_follow_action(&mut b.stuck_anchor, pos, dist, b.last_climb_ms, now) {
+                    StuckFollowAction::Climb => {
+                        let _ = p.face(&me.entity(), None);
+                        let h_to_boss = empire::heading_toward(pos, boss_pos);
+                        let _ = p.set_heading(h_to_boss);
+                        let r = natives::task_climb(g, &p);
+                        b.last_climb_ms = now;
+                        b.last_order_ms = now;
+                        b.mode = FollowMode::Following;
+                        viper::log!(
+                            "crime-syndicate: follower {} vaulting obstacle toward boss (dist {:.1} m): {r:?}",
+                            b.soldier_id,
+                            dist
+                        );
+                        continue;
+                    }
+                    StuckFollowAction::WarpBehindBoss => {
+                        let h = me.heading().unwrap_or(0.0);
+                        let (ox, oy) = follow_offset(b.slot);
+                        let back = Vec3::new(
+                            boss_pos.x + approx_cos(h) * (ox * 0.5) + approx_sin(h) * 2.5,
+                            boss_pos.y + approx_sin(h) * (ox * 0.5) - approx_cos(h) * 2.5,
+                            boss_pos.z,
+                        );
+                        let gz = resolve_ground_z(g, back.x, back.y, boss_pos.z);
+                        let _ = p.clear_tasks();
+                        let _ = p.teleport(Vec3::new(back.x, back.y, gz));
+                        let _ = p.follow(&me.entity(), Vec3::new(ox, oy, 0.0), Gait::Run, None);
+                        b.mode = FollowMode::Following;
+                        b.last_order_ms = now;
+                        viper::log!(
+                            "crime-syndicate: follower {} tall-wall fallback warp behind boss (was {:.1} m off)",
+                            b.soldier_id,
+                            dist
+                        );
+                        continue;
+                    }
+                    StuckFollowAction::None => {}
+                }
                 let needs_order = b.mode != FollowMode::Following
                     || !follow_active
                     || (dist > FOLLOW_FAR_M && may_order);
@@ -4530,7 +4700,12 @@ fn dismiss_street_backup(g: &Game<'_>, state: &Rc<RefCell<ModState>>, only: Opti
             if delete_peds {
                 let _ = ped.entity().delete();
             } else if is_ped_living(&ped) {
-                natives::stop_calm(g, &ped);
+                // v0.6.2: NEVER call `stop_calm` on dismissed soldiers! Keep companion loyalty,
+                // calm flags, holster their weapon, and guard them for 180 s in `recent_friendly_peds`.
+                make_crew(g, &ped);
+                natives::keep_calm(g, &ped);
+                let _ = natives::holster_weapon(g, &ped);
+                record_dismissed_friendly(&mut st.recent_friendly_peds, b.handle, g.now_ms());
                 let _ = ped.clear_tasks();
                 let _ = ped.wander();
             }
@@ -6086,47 +6261,92 @@ impl SyndicateMenu {
         ]
     }
 
+    fn visible_specialist_actions(&self) -> Vec<u8> {
+        let st = self.state.borrow();
+        let sp = &st.specialists;
+        let (hacker_vis, soviet_vis, cop_vis) = specialists::visible_specialists(&st);
+        let mut acts = Vec::new();
+        if hacker_vis {
+            acts.push(0);
+        }
+        if soviet_vis {
+            acts.push(1);
+        }
+        if cop_vis {
+            acts.push(2);
+            if sp.dirty_cop_hired {
+                acts.push(3);
+            }
+            if st.dirty_cop_encounter.is_some() && !sp.dirty_cop_hired {
+                acts.push(4);
+            }
+        }
+        acts
+    }
+
     fn build_specialists_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
         let sp = &st.specialists;
-        let hacker_det = if sp.hacker_hired {
-            String::from("HIRED")
-        } else if sp.hacker_unlocked || st.heist.force_unlocked {
-            format!("Hire {}", fmt_money(specialists::COST_HIRE_HACKER as u64))
-        } else {
-            String::from("Win Yacht Heist")
-        };
-        let soviet_det = if sp.soviet_hired {
-            String::from("HIRED")
-        } else if sp.soviet_unlocked || st.heist.force_unlocked {
-            format!("Hire {}", fmt_money(specialists::COST_HIRE_SOVIET as u64))
-        } else {
-            String::from("Win Jet Heist")
-        };
-        let cop_det = if sp.dirty_cop_hired {
-            String::from("ON PAYROLL")
-        } else if st.dirty_cop_encounter.is_some() {
-            format!("Bribe {}", fmt_money(specialists::COST_BRIBE_DIRTY_COP as u64))
-        } else {
-            String::from("Convoy Incident")
-        };
-        vec![
-            Row::action("1. The Hacker (Zero)")
-                .detail(hacker_det)
-                .description("Cuts heist prep times by 35% and boosts all mission & heist payouts by +10%."),
-            Row::action("2. The Soviet Connection (Viktor)")
-                .detail(soviet_det)
-                .description("Drills Elite squads 40% faster & 35% cheaper; grants +8% heist odds & +5% regular op odds."),
-            Row::action("3. Dirty Cop (Sgt. Kovacs)")
-                .detail(cop_det)
-                .description("Pay hush money at the Convoy cruiser incident for Clear Wanted Call, Police Misinformation & +15% Prison Break."),
-            Row::action("Call Clear Wanted (Sgt. Kovacs)")
-                .detail(if sp.dirty_cop_hired { format!("{} (no LOS)", fmt_money(specialists::COST_CLEAR_WANTED as u64)) } else { String::from("Locked") })
-                .description("Wipes up to 6 stars immediately — requires ZERO cops having direct line of sight to you!"),
-            Row::action("Track Dirty Cop Cruiser")
-                .detail(if st.dirty_cop_encounter.is_some() { "Set GPS" } else { "None active" })
-                .description("Sets GPS waypoint to Sgt. Kovacs's parked cruiser when a Convoy incident is active."),
-        ]
+        let (hacker_vis, soviet_vis, cop_vis) = specialists::visible_specialists(&st);
+        let mut rows = Vec::new();
+        if hacker_vis {
+            let det = if sp.hacker_hired {
+                String::from("HIRED")
+            } else {
+                format!("Hire {}", fmt_money(specialists::COST_HIRE_HACKER as u64))
+            };
+            rows.push(
+                Row::action("Leek (C. Leek — Hacker)")
+                    .detail(det)
+                    .description("The guy who leaked the billionaire's manifest — cuts heist prep times by 35% and boosts all payouts by +10%."),
+            );
+        }
+        if soviet_vis {
+            let det = if sp.soviet_hired {
+                String::from("HIRED")
+            } else {
+                format!("Hire {}", fmt_money(specialists::COST_HIRE_SOVIET as u64))
+            };
+            rows.push(
+                Row::action("The Soviet Connection (Viktor)")
+                    .detail(det)
+                    .description("Drills Elite squads 40% faster & 35% cheaper; grants +8% heist odds & +5% regular op odds."),
+            );
+        }
+        if cop_vis {
+            let det = if sp.dirty_cop_hired {
+                String::from("ON PAYROLL")
+            } else {
+                format!("Bribe {}", fmt_money(specialists::COST_BRIBE_DIRTY_COP as u64))
+            };
+            rows.push(
+                Row::action("Dirty Cop (Sgt. Kovacs)")
+                    .detail(det)
+                    .description("Pay hush money at the cruiser for Clear Wanted Call, Police Misinformation & +15% Prison Break."),
+            );
+            if sp.dirty_cop_hired {
+                rows.push(
+                    Row::action("Call Clear Wanted (Sgt. Kovacs)")
+                        .detail(format!("{} (no LOS)", fmt_money(specialists::COST_CLEAR_WANTED as u64)))
+                        .description("Wipes up to 6 stars immediately — requires ZERO cops having direct line of sight to you!"),
+                );
+            }
+            if st.dirty_cop_encounter.is_some() && !sp.dirty_cop_hired {
+                rows.push(
+                    Row::action("Track Dirty Cop Cruiser")
+                        .detail("Set GPS")
+                        .description("Sets GPS waypoint to Sgt. Kovacs's parked cruiser."),
+                );
+            }
+        }
+        if rows.is_empty() {
+            rows.push(
+                Row::action("No high-profile contacts yet")
+                    .detail("—")
+                    .description("Grow your syndicate and watch SYNDICATE OS Messages for incoming contacts."),
+            );
+        }
+        rows
     }
 
     fn build_roster_rows(&self) -> Vec<Row> {
@@ -7020,14 +7240,17 @@ impl MenuHandler for SyndicateMenu {
                 }
                 _ => {}
             },
-            PAGE_SPECIALISTS => match row {
-                0 => specialists::hire_hacker(g, &self.state)?,
-                1 => specialists::hire_soviet(g, &self.state)?,
-                2 => specialists::bribe_dirty_cop(g, &self.state)?,
-                3 => specialists::call_clear_wanted(g, &self.state)?,
-                4 => specialists::track_dirty_cop(g, &self.state)?,
-                _ => {}
-            },
+            PAGE_SPECIALISTS => {
+                let acts = self.visible_specialist_actions();
+                match acts.get(row).copied() {
+                    Some(0) => specialists::hire_hacker(g, &self.state)?,
+                    Some(1) => specialists::hire_soviet(g, &self.state)?,
+                    Some(2) => specialists::bribe_dirty_cop(g, &self.state)?,
+                    Some(3) => specialists::call_clear_wanted(g, &self.state)?,
+                    Some(4) => specialists::track_dirty_cop(g, &self.state)?,
+                    _ => {}
+                }
+            }
             PAGE_ROSTER => {
                 let sid = self.state.borrow().soldiers.get(row).map(|s| s.id);
                 if let Some(sid) = sid {
@@ -7822,6 +8045,63 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                             "crime-syndicate: test_v061_tracker_check in_veh=false deliveries={in_deliveries} owned_list={owned_count} wanted={wanted}"
                         );
                     }
+                }
+                Ok(())
+            }
+            (Some("test_v062_backup_natives"), _, _) => {
+                // v0.6.2 headless proof: tests `chute::give`, `task_parachute`, `task_climb`,
+                // `holster_weapon` + `dismiss_street_backup` (`recent_friendly_peds` 180 s guard,
+                // zero combat against boss)!
+                let first_h = state.borrow().backup_members.first().map(|b| b.handle);
+                if let Some(bh) = first_h {
+                    if let Some(p) = g.ped_from_handle(bh) {
+                        let gave = chute::give(&p);
+                        let climb_ok = natives::task_climb(g, &p).is_some();
+                        let para_ok = natives::task_parachute(g, &p).is_some();
+                        let holster_ok = natives::holster_weapon(g, &p);
+                        let dismissed = dismiss_street_backup(g, state, None, false);
+                        let tracked_recent = state.borrow().recent_friendly_peds.iter().any(|(h, _)| *h == bh);
+                        let combat_boss = g.player().ok().is_some_and(|me| natives::in_combat(g, &p, Some(&me)));
+                        viper::log!(
+                            "crime-syndicate: test_v062_backup_natives gave_chute={gave} climb_cmd={climb_ok} para_cmd={para_ok} holster_cmd={holster_ok} dismissed={dismissed} tracked_recent={tracked_recent} combat_boss={combat_boss}"
+                        );
+                    }
+                } else {
+                    viper::log!("crime-syndicate: test_v062_backup_natives no_backup_ped");
+                }
+                Ok(())
+            }
+            (Some("test_v062_heli_retarget"), _, _) => {
+                // v0.6.2 headless proof: tests mid-flight helicopter waypoint retargeting (`Bail::None`
+                // and `Bail::Climbing`), `clear_tasks_in_seat`, and `< 10 m` takeoff guard!
+                let mut st = state.borrow_mut();
+                if let Some(d) = st.deliveries.iter_mut().rev().find(|d| GARAGE[d.item].class == empire::VehicleClass::Heli) {
+                    if let (Some(vh), Some(dh), Ok(me)) = (d.vehicle, d.driver, g.player()) {
+                        if let (Some(v), Some(drv)) = (g.vehicle_from_handle(vh), g.ped_from_handle(dh)) {
+                            let vp = v.position().unwrap_or(Vec3::new(-2340.0, -5990.0, 50.0));
+                            let air = Vec3::new(vp.x, vp.y, vp.z.max(60.0));
+                            let _ = v.set_position(air);
+                            let _ = me.put_in_vehicle(&v, Seat::Passenger(0));
+                            d.stage = empire::DeliveryStage::Taxi;
+                            d.bail = empire::Bail::Climbing;
+                            d.taxi_to = Some((-2000.0, -5000.0));
+                            d.takeoff_climb_z = None;
+                            let new_wp = (-1200.0f32, -4100.0f32);
+                            let will_retarget = empire::should_retarget_waypoint(new_wp, (-2000.0, -5000.0), d.bail);
+                            let cleared = natives::clear_tasks_in_seat(g, &drv).is_some();
+                            let ground = engine::terrain_height(air.x, air.y).unwrap_or(5.0).max(0.0);
+                            let climb = empire::heli_takeoff_climb_target(air, ground, None);
+                            let fly_ok = natives::heli_fly(g, &drv, &v, Vec3::new(new_wp.0, new_wp.1, air.z), 30.0).is_some();
+                            d.bail = empire::Bail::None;
+                            d.taxi_to = Some(new_wp);
+                            viper::log!(
+                                "crime-syndicate: test_v062_heli_retarget will_retarget={will_retarget} climb_skipped={climb_none} climb={climb:?} clear_seat_cmd={cleared} fly_cmd={fly_ok}",
+                                climb_none = climb.is_none()
+                            );
+                        }
+                    }
+                } else {
+                    viper::log!("crime-syndicate: test_v062_heli_retarget no_heli");
                 }
                 Ok(())
             }
@@ -9675,5 +9955,33 @@ mod tests {
         // Active combatant fighting real live enemies (not boss) stays in the fight!
         assert!(!should_stand_down_friendly_ped(false, true, true, false));
         assert!(!should_stand_down_friendly_ped(false, false, false, false));
+    }
+
+    #[test]
+    fn stuck_follow_climbs_at_2s_and_warps_behind_boss_at_6_5s() {
+        let mut anchor: Option<(Vec3, u64)> = None;
+        let p0 = Vec3::new(10.0, 20.0, 5.0);
+        // First sample sets anchor.
+        assert_eq!(decide_stuck_follow_action(&mut anchor, p0, 15.0, 0, 10_000), StuckFollowAction::None);
+        // 1.5 s later, barely moved: still waiting.
+        assert_eq!(decide_stuck_follow_action(&mut anchor, Vec3::new(10.3, 20.0, 5.0), 15.0, 0, 11_500), StuckFollowAction::None);
+        // 2.1 s later, < 1.2 m moved: triggers TASK_CLIMB!
+        assert_eq!(decide_stuck_follow_action(&mut anchor, Vec3::new(10.4, 20.0, 5.0), 15.0, 0, 12_100), StuckFollowAction::Climb);
+        // Throttled for 4 s after climbing.
+        assert_eq!(decide_stuck_follow_action(&mut anchor, Vec3::new(10.5, 20.0, 5.0), 15.0, 12_100, 14_500), StuckFollowAction::None);
+        // Still < 1.5 m progress after 6.5 s (tall wall / locked gate): safe behind-boss warp!
+        assert_eq!(decide_stuck_follow_action(&mut anchor, Vec3::new(10.8, 20.0, 5.0), 15.0, 12_100, 16_600), StuckFollowAction::WarpBehindBoss);
+        assert!(anchor.is_none());
+    }
+
+    #[test]
+    fn dismissed_soldier_stays_tracked_in_recent_friendly_peds_for_180s() {
+        let mut recent: Vec<(ScriptHandle, u64)> = Vec::new();
+        let h = ScriptHandle([0x55AA, 1]);
+        record_dismissed_friendly(&mut recent, h, 50_000);
+        assert_eq!(recent, vec![(h, 230_000)]);
+        // Refreshing extends deadline without duplicating.
+        record_dismissed_friendly(&mut recent, h, 70_000);
+        assert_eq!(recent, vec![(h, 250_000)]);
     }
 }

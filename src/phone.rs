@@ -690,16 +690,18 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str("null");
     }
 
-    // v0.6.0: High-Profile Specialists & SYNDICATE OS Messages Inbox + Unread Badge.
+    // v0.6.0 / v0.6.2: High-Profile Specialists (spoiler-free visibility) & SYNDICATE OS Inbox.
     let sp = &st.specialists;
+    let (hacker_vis, soviet_vis, cop_vis) = specialists::visible_specialists(st);
     j.push_str(&format!(",\"unreadMsgs\":{}", specialists::unread_count(st)));
+    j.push_str(&format!(",\"autoOpenInbox\":{}", st.auto_open_inbox));
     j.push_str(&format!(
         ",\"specialists\":{{\"hackerUnlocked\":{},\"hackerHired\":{},\"sovietUnlocked\":{},\"sovietHired\":{},\"copUnlocked\":{},\"copHired\":{},\"copIncident\":{},\"prisonBonus\":{}}}",
-        sp.hacker_unlocked || st.heist.force_unlocked,
+        hacker_vis,
         sp.hacker_hired,
-        sp.soviet_unlocked || st.heist.force_unlocked,
+        soviet_vis,
         sp.soviet_hired,
-        sp.dirty_cop_unlocked || st.dirty_cop_encounter.is_some() || st.heist.force_unlocked,
+        cop_vis,
         sp.dirty_cop_hired,
         st.dirty_cop_encounter.is_some(),
         sp.prison_break_bonus_pct,
@@ -809,6 +811,8 @@ impl PhoneApp for SyndicatePhone {
         }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
         self.push_state(g, phone, true);
+        // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
+        self.state.borrow_mut().auto_open_inbox = false;
         Ok(())
     }
 
@@ -1398,8 +1402,17 @@ mod tests {
         assert!(PHONE_UI_HTML.contains("data-tab=\"ops\""));
         assert!(PHONE_UI_HTML.contains("data-tab=\"heists\""));
         assert!(PHONE_UI_HTML.contains("data-tab=\"garage\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"msgs\""));
         assert!(PHONE_UI_HTML.contains("data-tab=\"comms\""));
+        // v0.6.2: Messages & unlocked Specialists folded cleanly into Crew tab (no separate Msgs tab,
+        // zero locked-hint spoilers, Cyberleek easter egg, and urgent autoOpenInbox support!).
+        assert!(!PHONE_UI_HTML.contains("data-tab=\"msgs\""));
+        assert!(PHONE_UI_HTML.contains("ui_open_inbox"));
+        assert!(PHONE_UI_HTML.contains("ui_close_inbox"));
+        assert!(PHONE_UI_HTML.contains("autoOpenInbox"));
+        assert!(PHONE_UI_HTML.contains("C. Leek"));
+        assert!(!PHONE_UI_HTML.contains("Yacht Win"));
+        assert!(!PHONE_UI_HTML.contains("Jet Win"));
+        assert!(!PHONE_UI_HTML.contains("Convoy Hit"));
         assert!(PHONE_UI_HTML.contains("Stock Phone"));
         assert!(PHONE_UI_HTML.contains("window.viper.oninput"));
         assert!(PHONE_UI_HTML.contains("window.viper.onmessage"));

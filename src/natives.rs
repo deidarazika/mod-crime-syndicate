@@ -50,6 +50,13 @@ const SET_VEHICLE_DOORS_LOCKED: u64 = 0xF8A2_AA26_6908_7595;
 const SET_PED_MAX_TIME_UNDERWATER: u64 = 0xD726_1ADD_945B_D73A;
 /// (ped, vec3, f32 radius, i32 ms, bool, bool, bool): plays nearest ambient scenario (leisure/deck).
 const TASK_USE_NEAREST_SCENARIO_TO_COORD: u64 = 0x818F_D74C_6025_E4C2;
+/// v0.6.2 (IDA 9.5 verified 1.0.2.1): `(ped) -> void`, starts `TaskParachute` when airborne.
+const TASK_PARACHUTE: u64 = 0x6811_7E54_2D0E_3AC3;
+/// v0.6.2 (IDA 9.5 verified 1.0.2.1): `(ped, bool) -> void`, starts `TaskT55` climb / fence vault.
+const TASK_CLIMB: u64 = 0x677C_E296_6F2D_EA9E;
+/// v0.6.2 (verified 1.0.2.1 `game.rs:2860`): `(ped, u32 weapon, bool, i32 slot, bool instant, bool force, i32 mode)`.
+const SET_CURRENT_PED_WEAPON: u64 = 0xAB68_83F3_5209_6D4D;
+const WEAPON_UNARMED: u32 = 0xA271_9263;
 /// (ped, bool, -, bool immediately, bool secondary, bool).
 const CLEAR_PED_TASKS_EX: u64 = 0x73B0_8EDD_443F_0130;
 /// () -> bool.
@@ -375,4 +382,37 @@ pub(crate) fn use_nearest_scenario(g: &Game<'_>, p: &Ped<'_>, pos: Vec3, radius:
     let mut a = Args::new();
     a.handle(h).vec3(pos).f32(radius).i32(ms).bool(true).bool(true).bool(false);
     call(g, TASK_USE_NEAREST_SCENARIO_TO_COORD, &a, 0).is_some()
+}
+
+/// v0.6.2: queues `TASK_PARACHUTE` (`0x6811_7E54_2D0E_3AC3`) on an airborne ped so followers who
+/// jumped from a helicopter enter the game's parachute/canopy state machine cleanly.
+pub(crate) fn task_parachute(g: &Game<'_>, p: &Ped<'_>) -> Option<()> {
+    let h = p.handle().ok()?;
+    let mut a = Args::new();
+    a.handle(h);
+    call(g, TASK_PARACHUTE, &a, 0).map(|_| ())
+}
+
+/// v0.6.2: queues `TASK_CLIMB` (`0x677C_E296_6F2D_EA9E`, `use_ladder = true`) so escort soldiers
+/// climb/vault over fences and low walls to reach the player.
+pub(crate) fn task_climb(g: &Game<'_>, p: &Ped<'_>) -> Option<()> {
+    let h = p.handle().ok()?;
+    let mut a = Args::new();
+    a.handle(h).bool(true);
+    call(g, TASK_CLIMB, &a, 0).map(|_| ())
+}
+
+/// v0.6.2: holsters a ped's held weapon by switching their right hand slot to `WEAPON_UNARMED`
+/// (`0xA271_9263`, exact 7-arg GTA VI 1.0.2.1 `SET_CURRENT_PED_WEAPON` signature).
+pub(crate) fn holster_weapon(g: &Game<'_>, p: &Ped<'_>) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h)
+        .u32(WEAPON_UNARMED)
+        .bool(false)
+        .i32(0)
+        .bool(true)
+        .bool(true)
+        .i32(0);
+    call(g, SET_CURRENT_PED_WEAPON, &a, 0).is_some()
 }

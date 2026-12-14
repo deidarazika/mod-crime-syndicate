@@ -110,3 +110,130 @@ pub(crate) fn state(p: &Ped<'_>) -> Option<(bool, i32)> {
         Some((sky(p.address()) != 0, st(p.address()) as i32))
     }
 }
+
+/// Minimum height above terrain/water (m) to run airborne parachute deployment.
+pub(crate) const AIRBORNE_MIN_AGL_M: f32 = 12.0;
+/// Delay (ms) after becoming airborne before calling `TASK_PARACHUTE` (clears heli rotors).
+pub(crate) const TASK_PARACHUTE_ROTOR_DELAY_MS: u64 = 600;
+/// Throttle interval (ms) between `FORCE_PED_TO_OPEN_PARACHUTE` / `TASK_PARACHUTE` retries.
+pub(crate) const CHUTE_RETRY_MS: u64 = 2_500;
+
+/// Pure decision returned by [`decide_airborne_chute`] for an airborne follower/partner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AirborneChuteAction {
+    /// No action needed (already under canopy `st >= 1`, too low, or throttled).
+    None,
+    /// Equip parachute component + pack via `Ped_GiveParachute`.
+    GivePack,
+    /// Ped is skydiving / free-falling (`st == 0`): deploy canopy via `FORCE_PED_TO_OPEN_PARACHUTE`.
+    OpenParachute,
+    /// Ped fell out without entering skydive (`!sky && st < 0`, `>= 600 ms` airborne): call `TASK_PARACHUTE`.
+    TaskParachute,
+}
+
+/// Pure, unit-tested airborne parachute state machine shared by `tick_backup` and `follow_boss_out`.
+pub(crate) fn decide_airborne_chute(
+    agl: f32,
+    has_pack: bool,
+    chute_state: Option<(bool, i32)>,
+    airborne_ms: u64,
+    since_last_cmd_ms: Option<u64>,
+) -> AirborneChuteAction {
+    if agl <= AIRBORNE_MIN_AGL_M {
+        return AirborneChuteAction::None;
+    }
+    let (sky, st) = chute_state.unwrap_or((false, -1));
+    // Never interrupt an active deploying / open / landing TaskT68 canopy!
+    if st >= 1 {
+        return AirborneChuteAction::None;
+    }
+    if !has_pack {
+        return AirborneChuteAction::GivePack;
+    }
+    if since_last_cmd_ms.is_some_and(|dt| dt < CHUTE_RETRY_MS) {
+        return AirborneChuteAction::None;
+    }
+    if sky && st == 0 {
+        return AirborneChuteAction::OpenParachute;
+    }
+    if !sky && st < 0 {
+        if airborne_ms >= TASK_PARACHUTE_ROTOR_DELAY_MS {
+            return AirborneChuteAction::TaskParachute;
+        }
+        return AirborneChuteAction::None;
+    }
+    if st == 0 {
+        return AirborneChuteAction::OpenParachute;
+    }
+    AirborneChuteAction::None
+}
+
+/// Runs one unified airborne parachute deploy step on `p` (`own_car.is_none() && agl > 12 m`).
+/// Updates `*last_cmd_ms` whenever a deploy/task command is issued; returns the action taken.
+pub(crate) fn step_airborne_parachute(
+    g: &viper::Game<'_>,
+    p: &Ped<'_>,
+    agl: f32,
+    airborne_since_ms: u64,
+    last_cmd_ms: &mut Option<u64>,
+    now: u64,
+) -> AirborneChuteAction {
+    let pack = has_pack(p);
+    let st = state(p);
+    let airborne_ms = now.saturating_sub(airborne_since_ms);
+    let since_cmd = last_cmd_ms.map(|t| now.saturating_sub(t));
+    let act = decide_airborne_chute(agl, pack, st, airborne_ms, since_cmd);
+    match act {
+        AirborneChuteAction::None => {}
+        AirborneChuteAction::GivePack => {
+            let ok = give(p);
+            viper::log!(
+                "crime-syndicate: chute: {:#x} airborne (agl {agl:.0} m) equipped pack -> {ok}",
+                p.address()
+            );
+        }
+        AirborneChuteAction::OpenParachute => {
+            let r = crate::natives::open_parachute(g, p);
+            *last_cmd_ms = Some(now);
+            viper::log!(
+                "crime-syndicate: chute: {:#x} open_parachute (agl {agl:.0} m, state {st:?}) -> {r:?}",
+                p.address()
+            );
+        }
+        AirborneChuteAction::TaskParachute => {
+            let r = crate::natives::task_parachute(g, p);
+            *last_cmd_ms = Some(now);
+            viper::log!(
+                "crime-syndicate: chute: {:#x} task_parachute (agl {agl:.0} m, airborne {airborne_ms} ms, state {st:?}) -> {r:?}",
+                p.address()
+            );
+        }
+    }
+    act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn airborne_chute_state_machine_never_interrupts_canopy_and_throttles_retries() {
+        // Below 12 m AGL: never deploy.
+        assert_eq!(decide_airborne_chute(10.0, false, Some((false, -1)), 2_000, None), AirborneChuteAction::None);
+        // Active canopy (st >= 1): NEVER interrupt!
+        assert_eq!(decide_airborne_chute(80.0, true, Some((true, 1)), 5_000, None), AirborneChuteAction::None);
+        assert_eq!(decide_airborne_chute(40.0, true, Some((true, 2)), 5_000, None), AirborneChuteAction::None);
+        // Missing pack while airborne: equip pack first.
+        assert_eq!(decide_airborne_chute(50.0, false, Some((false, -1)), 200, None), AirborneChuteAction::GivePack);
+        // Free-falling without skydive (!sky, st < 0): wait 600 ms rotor clearance, then TaskParachute.
+        assert_eq!(decide_airborne_chute(50.0, true, Some((false, -1)), 400, None), AirborneChuteAction::None);
+        assert_eq!(decide_airborne_chute(50.0, true, Some((false, -1)), 600, None), AirborneChuteAction::TaskParachute);
+        // Throttled for 2.5 s after TaskParachute.
+        assert_eq!(decide_airborne_chute(45.0, true, Some((false, -1)), 1_200, Some(1_000)), AirborneChuteAction::None);
+        assert_eq!(decide_airborne_chute(45.0, true, Some((false, -1)), 3_200, Some(2_500)), AirborneChuteAction::TaskParachute);
+        // Skydiving (sky, st == 0): OpenParachute immediately (if not throttled).
+        assert_eq!(decide_airborne_chute(60.0, true, Some((true, 0)), 500, None), AirborneChuteAction::OpenParachute);
+        assert_eq!(decide_airborne_chute(55.0, true, Some((true, 0)), 1_500, Some(1_000)), AirborneChuteAction::None);
+        assert_eq!(decide_airborne_chute(55.0, true, Some((true, 0)), 3_000, Some(2_500)), AirborneChuteAction::OpenParachute);
+    }
+}

@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.6.2
+
+- **Escort Soldiers Parachute Safely from Helicopters**:
+  - Added IDA-verified `TASK_PARACHUTE` (`0x6811_7E54_2D0E_3AC3`), proactive `chute::give` pack equipping while riding airborne (`> 12 m AGL`), airborne `leave_vehicle_with(0x10)`, and a unified airborne parachute deploy step shared by `tick_backup` and `follow_boss_out` (zero interrupted canopies, 600 ms rotor clearance, 2.5 s retries, no 18 s timeout cutting off mid-fall deployments).
+- **Soldiers Climb / Vault Fences & Never Get Stranded**:
+  - Added IDA-verified `TASK_CLIMB` (`0x677C_E296_6F2D_EA9E`) when a following soldier stalls `< 1.2 m` over `2.0 s`, plus a `6.5 s` tall-wall / locked-gate fallback warp cleanly behind the boss.
+- **Helicopter Mid-Flight Waypoint Retargeting**:
+  - Moving your pause-map waypoint mid-flight (including during bail-out climb/jump) clears stale landing/mission tasks in seat, announces *"Course updated to your new waypoint."*, skips vertical takeoff climb when already `>= 10 m AGL`, and immediately banks onto the new course.
+- **Dismissed Soldiers (`U` / Send Home) Stay Loyal**:
+  - Removed `stop_calm` on dismissed street backup and released led-job escorts; soldiers now keep companion loyalty + calm flags, holster their weapon via GTA VI's 7-arg `SET_CURRENT_PED_WEAPON(WEAPON_UNARMED)`, and remain guarded for 180 s in `recent_friendly_peds` so they never shoot the boss.
+- **Zero-Spoiler High-Profile Specialists & Crew Inbox**:
+  - Folded **Messages** and unlocked **Specialists** cleanly into the **Crew** tab (clean 6-tab bar with unread badge on `Crew`, prominent **Inbox / Messages** button at the top of `Crew`, and automatic jump straight into Messages when an urgent text arrives).
+  - Unmet/locked specialists stay completely hidden until actually unlocked or triggered (zero spoilers!). Existing saves that already own the Yacht or Military Jet automatically unlock **Leek (C. Leek — Hacker)** and **Viktor (The Soviet Connection)** on load while keeping the emergent Dirty Cop hidden until the incident fires.
+
 ## v0.6.1
 
 - **Plane & Vehicle Anti-Theft Tracker Fix (IDA-Verified)**:
