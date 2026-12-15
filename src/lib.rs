@@ -157,6 +157,12 @@ const STORE_PHONE_UI_DEFAULT: &str = "syndicate.phone_ui_default";
 /// launcher TOML value so edits in either the launcher UI or in-game menu always take effect.
 const STORE_HINT_MODE: &str = "syndicate.hint_mode";
 const STORE_HINT_MODE_TOML: &str = "syndicate.hint_mode_toml";
+/// v0.7.0: minimum idle soldiers managers must leave available (default 3 for Crew Diversion).
+const STORE_MANAGER_RESERVE: &str = "syndicate.mgr_reserve";
+/// v0.7.0: last in-game day "Bail All Arrested Soldiers" was used (once per in-game day).
+const STORE_BAIL_ALL: &str = "syndicate.bail_all";
+pub(crate) const DEFAULT_MANAGER_RESERVE: u8 = 3;
+pub(crate) const MAX_MANAGER_RESERVE: u8 = 6;
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
 const STORE_MENU_HINT_SHOWN: &str = "syndicate.menu_hint_shown";
 /// Delay after the world is up before the one-time menu-key hint, so it is not lost in the load.
@@ -414,6 +420,11 @@ const PAGE_PROPERTY_BUY_HERE: u32 = 28;
 const PAGE_WARDROBE: u32 = 29;
 const PAGE_VAULT: u32 = 30;
 const PAGE_DIVERSION: u32 = 31;
+const PAGE_PIN_LOCATIONS: u32 = 32;
+const PAGE_GARAGE_CARS: u32 = 33;
+const PAGE_GARAGE_BIKES: u32 = 34;
+const PAGE_GARAGE_BOATS: u32 = 35;
+const PAGE_GARAGE_AIR: u32 = 36;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -484,6 +495,9 @@ const ROW_DBG_DIRTY_COP: usize = 19;
 const ROW_DBG_PRISON_BREAK: usize = 20;
 const ROW_DBG_WIN_BANK: usize = 21;
 const ROW_DBG_DIRTY_CASH: usize = 22;
+const ROW_DBG_RESET_DIVERSION: usize = 23;
+const ROW_DBG_RESET_DAILY_CAPS: usize = 24;
+const ROW_DBG_EXPORT_LOCATIONS: usize = 25;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -1861,17 +1875,27 @@ pub(crate) fn choose_smart_team_size(
     best_k
 }
 
-/// v0.5.9: Plans multiple simultaneous operations for a squad manager across ALL `Available`
-/// soldiers in their assigned 16-soldier squad (e.g. 4 ops x 4 soldiers, or 16 solo ops, up to
-/// 16 active soldiers from their squad). Never touches soldiers from other squads!
-pub(crate) fn plan_squad_dispatches(
+/// v0.7.0: how many soldiers managers may auto-dispatch right now while keeping at least
+/// `reserve` soldiers idle globally (e.g. default 3 ready for Crew Diversion / street backup!).
+pub(crate) fn dispatchable_soldier_cap(total_available: usize, reserve: u8) -> usize {
+    total_available.saturating_sub(reserve as usize)
+}
+
+/// v0.5.9 / v0.7.0: Plans multiple simultaneous operations for a squad manager across `Available`
+/// soldiers in their assigned 16-soldier squad, strictly capped to `max_to_deploy` so managers
+/// ALWAYS preserve the boss's configured Idle Soldier Reserve (`ModState::manager_reserve`)!
+pub(crate) fn plan_squad_dispatches_capped(
     mgr: &OperationsManager,
     soldiers: &[Soldier],
     now_min: u64,
     lethality: LethalityDirective,
     fence: FenceDirective,
     odds_bonus: i32,
+    max_to_deploy: usize,
 ) -> Vec<(MissionKind, Vec<u32>)> {
+    if max_to_deploy == 0 {
+        return Vec::new();
+    }
     let Some(kind) = mgr.order.mission_kind() else {
         return Vec::new();
     };
@@ -1890,6 +1914,9 @@ pub(crate) fn plan_squad_dispatches(
     }
     // Sort strongest specialists first so each formed team hits high odds efficiently.
     pool.sort_by(|a, b| kind.soldier_score(b).cmp(&kind.soldier_score(a)).then_with(|| a.id.cmp(&b.id)));
+    if pool.len() > max_to_deploy {
+        pool.truncate(max_to_deploy);
+    }
 
     let mut ops = Vec::new();
     while !pool.is_empty() && ops.len() < SQUAD_SIZE {
@@ -1898,6 +1925,18 @@ pub(crate) fn plan_squad_dispatches(
         ops.push((kind, ids));
     }
     ops
+}
+
+/// Compatibility wrapper (reserve = 0 / uncapped) for existing tests.
+pub(crate) fn plan_squad_dispatches(
+    mgr: &OperationsManager,
+    soldiers: &[Soldier],
+    now_min: u64,
+    lethality: LethalityDirective,
+    fence: FenceDirective,
+    odds_bonus: i32,
+) -> Vec<(MissionKind, Vec<u32>)> {
+    plan_squad_dispatches_capped(mgr, soldiers, now_min, lethality, fence, odds_bonus, usize::MAX)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -2781,6 +2820,13 @@ struct ModState {
     pub(crate) diversion_last_day: Option<u64>,
     /// v0.6.9: Active visible Crew Diversion scene (Aircraft / Car / Boat).
     pub(crate) diversion: Option<diversion::DiversionRuntime>,
+    /// v0.7.0: Minimum idle soldiers managers must always keep available (`0..=6`, default `3`).
+    pub(crate) manager_reserve: u8,
+    /// v0.7.0: Last in-game day "Bail All Arrested Soldiers" was used (once per in-game day).
+    pub(crate) bail_all_last_day: Option<u64>,
+    /// v0.7.0: Persisted Emergency Instant Launder daily cap tracker (`$50,000` clean / day).
+    pub(crate) emergency_launder_day: u64,
+    pub(crate) emergency_launder_used: u64,
 }
 
 impl Default for ModState {
@@ -2925,6 +2971,10 @@ impl Default for ModState {
             skilled_associates: Vec::new(),
             diversion_last_day: None,
             diversion: None,
+            manager_reserve: DEFAULT_MANAGER_RESERVE,
+            bail_all_last_day: None,
+            emergency_launder_day: 0,
+            emergency_launder_used: 0,
         }
     }
 }
@@ -3326,6 +3376,20 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(diversion::STORE_DIVERSION) {
         st.diversion_last_day = diversion::decode_diversion_day(&s);
     }
+    if let Some(v) = store.get_i64(STORE_MANAGER_RESERVE) {
+        st.manager_reserve = v.clamp(0, MAX_MANAGER_RESERVE as i64) as u8;
+    }
+    if let Some(s) = store.get(STORE_BAIL_ALL) {
+        st.bail_all_last_day = diversion::decode_diversion_day(&s);
+    }
+    if let Some(s) = store.get(specialists::STORE_EMERGENCY_LAUNDER) {
+        let (d, u) = specialists::decode_emergency_launder(&s);
+        st.emergency_launder_day = d;
+        st.emergency_launder_used = u;
+    }
+    if let Some(s) = store.get(properties::STORE_PROP_PINS) {
+        st.properties.load_pins_from(&s);
+    }
     // v0.6.2 / v0.6.4: auto-unlock earned heist specialists for veteran saves (zero spoilers!).
     specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
@@ -3398,6 +3462,13 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(properties::STORE_PROPERTIES, st.properties.encode());
     let _ = store.set(specialists::STORE_PAYROLL, specialists::encode_payroll(st));
     let _ = store.set(diversion::STORE_DIVERSION, diversion::encode_diversion_day(st.diversion_last_day));
+    let _ = store.set(STORE_MANAGER_RESERVE, st.manager_reserve);
+    let _ = store.set(STORE_BAIL_ALL, diversion::encode_diversion_day(st.bail_all_last_day));
+    let _ = store.set(
+        specialists::STORE_EMERGENCY_LAUNDER,
+        specialists::encode_emergency_launder(st.emergency_launder_day, st.emergency_launder_used),
+    );
+    let _ = store.set(properties::STORE_PROP_PINS, st.properties.encode_pins());
     let _ = store.save();
 }
 
@@ -4928,6 +4999,149 @@ fn action_pay_bail(g: &Game<'_>, state: &Rc<RefCell<ModState>>, sid: u32) -> Res
     Ok(())
 }
 
+/// v0.7.0: computes `(bailable_count, total_cost, max_sec_skipped)` across all currently jailed
+/// soldiers (honoring Family Fund -50% + The Lawyer -50% discounts and skipping max-sec captives).
+pub(crate) fn bail_all_quote(st: &ModState) -> (usize, u64, usize) {
+    let mut count = 0usize;
+    let mut total = 0u64;
+    let mut max_sec = 0usize;
+    for s in &st.soldiers {
+        if let SoldierStatus::Imprisoned { bail_cost } = s.status {
+            if bail_cost == 0 || st.heist.prison_break_captive_id == Some(s.id) {
+                max_sec += 1;
+                continue;
+            }
+            let eff = specialists::effective_bail_cost(bail_cost, st.fund_on, st.specialists.lawyer_hired);
+            count += 1;
+            total = total.saturating_add(eff as u64);
+        }
+    }
+    (count, total, max_sec)
+}
+
+/// v0.7.0: Bail All Arrested Soldiers can be used once per in-game day.
+pub(crate) fn can_use_bail_all(cur_day: u64, last_day: Option<u64>) -> bool {
+    last_day != Some(cur_day)
+}
+
+/// v0.7.0: Bails out ALL cash-bailable imprisoned soldiers in one click (once per in-game day).
+/// Pays cleanly from Clean Vault + Wallet Cash (never burns the daily charge on refusal!).
+pub(crate) fn action_bail_all(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let me = g.player()?;
+    let mut st = state.borrow_mut();
+    let cur_day = st.clock.minutes / specialists::GAME_DAY_MIN;
+    if !can_use_bail_all(cur_day, st.bail_all_last_day) {
+        let rem_min = specialists::GAME_DAY_MIN.saturating_sub(st.clock.minutes % specialists::GAME_DAY_MIN);
+        let h = ((rem_min + 59) / 60).max(1);
+        drop(st);
+        return cs_notify(
+            g,
+            &format!("Bail All already used today — available again in ~{h}h (once per in-game day)."),
+        );
+    }
+    let (count, total_cost, max_sec) = bail_all_quote(&st);
+    if count == 0 {
+        drop(st);
+        return cs_notify(
+            g,
+            if max_sec > 0 {
+                "Only max-security Prison Break captives are in jail (launch a Prison Break in Heists)."
+            } else {
+                "No imprisoned soldiers need bail right now."
+            },
+        );
+    }
+    // Pay from Clean Vault first, then Wallet cash (both Clean money; refuses cleanly if short).
+    let cash = me.cash().unwrap_or(0) as u64;
+    let available = st.safe.saturating_add(cash);
+    if available < total_cost {
+        drop(st);
+        return cs_notify(
+            g,
+            &format!(
+                "Need {} clean funds (Clean Vault + Wallet) to bail all {count} soldier(s) — have {}.",
+                fmt_money(total_cost),
+                fmt_money(available)
+            ),
+        );
+    }
+    let from_safe = st.safe.min(total_cost);
+    let from_wallet = total_cost.saturating_sub(from_safe) as u32;
+    if from_wallet > 0 {
+        st.last_mod_spend_ms = g.now_ms();
+        if me.remove_item(Item::CURRENCY_CASH, from_wallet).is_err() {
+            drop(st);
+            return cs_notify(g, "Could not take the remaining bail funds from your wallet.");
+        }
+    }
+    st.safe = st.safe.saturating_sub(from_safe);
+
+    let mut freed = 0usize;
+    let mut paid_held_total = 0u64;
+    let captive_id = st.heist.prison_break_captive_id;
+    let mut dirty = st.dirty_cash;
+    for s in &mut st.soldiers {
+        if let SoldierStatus::Imprisoned { bail_cost } = s.status {
+            if bail_cost == 0 || captive_id == Some(s.id) {
+                continue;
+            }
+            s.status = SoldierStatus::Available;
+            freed += 1;
+            if s.pending_heist_cut > 0 {
+                let paid = dirty.min(s.pending_heist_cut);
+                dirty = dirty.saturating_sub(paid);
+                paid_held_total = paid_held_total.saturating_add(paid);
+                s.pending_heist_cut = 0;
+            }
+        }
+    }
+    st.dirty_cash = dirty;
+    st.bail_all_last_day = Some(cur_day);
+    let held_note = if paid_held_total > 0 {
+        format!(" (+ {} held heist cuts paid)", fmt_money(paid_held_total))
+    } else {
+        String::new()
+    };
+    let skip_note = if max_sec > 0 {
+        format!(" ({max_sec} max-sec skipped)")
+    } else {
+        String::new()
+    };
+    st.push_log(format!(
+        "[BAIL ALL] Freed {freed} soldier(s) for {}{held_note}{skip_note}",
+        fmt_money(total_cost)
+    ));
+    save_store(g, &st);
+    drop(st);
+    cs_notify(
+        g,
+        &format!(
+            "Bailed out all {freed} soldier(s) for {}{held_note}{skip_note}! (1/day cooldown active.)",
+            fmt_money(total_cost)
+        ),
+    )
+}
+
+/// v0.7.0: Cycles the minimum idle soldier reserve managers must leave available (`0..=6`).
+pub(crate) fn action_cycle_manager_reserve(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    st.manager_reserve = if st.manager_reserve >= MAX_MANAGER_RESERVE {
+        0
+    } else {
+        st.manager_reserve + 1
+    };
+    let r = st.manager_reserve;
+    st.push_log(format!("[MGR] Idle soldier reserve -> {r}"));
+    save_store(g, &st);
+    drop(st);
+    cs_notify(
+        g,
+        &format!(
+            "Manager Idle Soldier Reserve: {r} (managers will always leave at least {r} soldier(s) idle for Diversions & backup)."
+        ),
+    )
+}
+
 /// Removes an Available soldier from the crew for good.
 fn action_remove_soldier(g: &Game<'_>, state: &Rc<RefCell<ModState>>, sid: u32) -> Result<()> {
     let mut st = state.borrow_mut();
@@ -5111,6 +5325,21 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
         ROW_DBG_DIRTY_CASH => {
             st.dirty_cash = st.dirty_cash.saturating_add(250_000);
             format!("[Debug] +$250,000 Dirty Cash (now {}).", fmt_money(st.dirty_cash))
+        }
+        ROW_DBG_RESET_DIVERSION => {
+            st.diversion_last_day = None;
+            String::from("[Debug] Crew Diversion daily cooldown reset — ready to launch immediately!")
+        }
+        ROW_DBG_RESET_DAILY_CAPS => {
+            st.diversion_last_day = None;
+            st.bail_all_last_day = None;
+            st.emergency_launder_used = 0;
+            st.vault_launder_used = 0;
+            String::from("[Debug] Reset all daily timers (Crew Diversion, Bail All, Emergency Wash & Vault Launder).")
+        }
+        ROW_DBG_EXPORT_LOCATIONS => {
+            drop(st);
+            return properties::action_export_locations(g, state);
         }
         _ => return Ok(()),
     };
@@ -5888,15 +6117,20 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             }
 
             let Some(kind_preview) = mgr.order.mission_kind() else { continue };
+            let deploy_budget = dispatchable_soldier_cap(st.available_soldier_count(), st.manager_reserve);
+            if deploy_budget == 0 {
+                continue;
+            }
             let fence = st.fences.get(kind_preview.loot_kind());
             let odds_bonus = job_mods(&st, false).odds_bonus;
-            let dispatches = plan_squad_dispatches(
+            let dispatches = plan_squad_dispatches_capped(
                 &mgr,
                 &st.soldiers,
                 now_min,
                 st.lethality,
                 fence,
                 odds_bonus,
+                deploy_budget,
             );
             if dispatches.is_empty() {
                 continue;
@@ -6321,6 +6555,15 @@ impl SyndicateMenu {
             Row::action("+$250,000 Dirty Cash")
                 .detail(fmt_money(st.dirty_cash))
                 .description("Adds $250,000 Dirty Gang Cash to test laundering & automatic offshore cleaning."),
+            Row::action("Reset Diversion Cooldown")
+                .detail(if st.diversion_last_day.is_some() { "Reset" } else { "Ready" })
+                .description("Clears the 1/day Crew Diversion cooldown so you can launch another distraction op immediately."),
+            Row::action("Reset Daily Caps (Bail All / Wash)")
+                .detail("Reset All")
+                .description("Resets Diversion, Bail All, Emergency Instant Launder & daily Vault launder caps."),
+            Row::action("Export Locations -> syndicate_locations.txt")
+                .detail(format!("{} pinned", st.properties.catalog_overrides.len()))
+                .description("Writes every pinned, custom & default Safehouse / HQ / Front Business coordinate to mods\\viper-crime-syndicate\\syndicate_locations.txt."),
         ]
     }
 
@@ -6359,11 +6602,12 @@ impl SyndicateMenu {
         rows
     }
 
-    fn build_garage_rows(&self) -> Vec<Row> {
+    fn build_garage_category_rows(&self, cat: empire::GarageCategory) -> Vec<Row> {
         let st = self.state.borrow();
-        let mut rows: Vec<Row> = GARAGE
+        GARAGE
             .iter()
             .enumerate()
+            .filter(|(_, it)| it.category == cat)
             .map(|(i, it)| {
                 let owned = garage_owned(st.garage, i);
                 let on_way = st.deliveries.iter().find(|d| d.item == i).map(|d| d.stage);
@@ -6387,7 +6631,7 @@ impl SyndicateMenu {
                 let model = st.garage_models.get(i).and_then(|m| m.as_ref()).map(|m| format!(" ({})", m.1)).unwrap_or_default();
                 let what = if owned {
                     if fee > 0 {
-                        format!("Owned. Call-in fee {} (Safe first, then wallet).", fmt_money(fee as u64))
+                        format!("Owned. Call-in fee {} (Dirty Cash -> Safe -> Wallet).", fmt_money(fee as u64))
                     } else {
                         String::from("Owned. Select to call it.")
                     }
@@ -6396,20 +6640,38 @@ impl SyndicateMenu {
                 };
                 Row::action(it.label).detail(detail).description(format!("{}{}: {} {}", it.label, model, how, what))
             })
-            .collect();
+            .collect()
+    }
+
+    fn build_garage_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let mut rows: Vec<Row> = Vec::new();
         // v0.3.12: the vehicle called last, again in one press (first row).
-        if let Some(i) = st.last_called.filter(|i| garage_owned(st.garage, *i)) {
+        if let Some(i) = st.last_called.filter(|i| *i < GARAGE.len() && garage_owned(st.garage, *i)) {
             let fee = empire::effective_call_cost(i, st.debug_free_calls);
             let det = if fee > 0 { fmt_money(fee as u64) } else { String::from("Free") };
-            rows.insert(
-                0,
+            rows.push(
                 Row::action(format!("Call again: {}", GARAGE[i].label))
                     .detail(det)
-                    .description("The vehicle you called last, called again (same as its row below)."),
+                    .description("The vehicle you called last, called again in one press."),
+            );
+        }
+        // v0.7.0: Garage split cleanly into Cars, Motorcycles, Boats & Aircraft!
+        for cat in empire::GarageCategory::ALL {
+            let total = GARAGE.iter().filter(|it| it.category == cat).count();
+            let owned_n = GARAGE
+                .iter()
+                .enumerate()
+                .filter(|(i, it)| it.category == cat && garage_owned(st.garage, *i))
+                .count();
+            rows.push(
+                Row::submenu(cat.label())
+                    .detail(format!("{owned_n}/{total} owned"))
+                    .description(format!("Browse, buy and call syndicate {}.", cat.label().to_ascii_lowercase())),
             );
         }
         rows.push(Row::action("Ride to Waypoint").description(
-            "With a called car or the helicopter near you and its driver or pilot still around: you ride as a passenger to your map waypoint (the car follows the roads, the helicopter flies there and lands).",
+            "With a called car, bike, or helicopter near you and its driver or pilot still around: you ride as a passenger to your map waypoint.",
         ));
         rows.push(Row::action("Skip the Trip").description(
             "Sitting in a gang car you called: it goes straight to your map waypoint.",
@@ -6443,7 +6705,7 @@ impl SyndicateMenu {
             garage_travel_cut_pct(st.garage),
             garage_score_bonus_pct(st.garage)
         ))
-        .description("Any car or the boat cuts job trips 25%, an aircraft 50%. Each vehicle adds 3% to every score (max 15%)."));
+        .description("Any car, bike, or boat cuts job trips 25%, an aircraft 50%. Each vehicle adds 3% to every score (max 15%)."));
         rows
     }
 
@@ -6797,7 +7059,25 @@ impl SyndicateMenu {
         if st.soldiers.is_empty() {
             return vec![Row::action(format!("No soldiers - press {}", st.keys.scan))];
         }
-        st.soldiers
+        let mut rows: Vec<Row> = Vec::with_capacity(st.soldiers.len() + 1);
+        let (jailed_n, bail_total, max_sec) = bail_all_quote(&st);
+        if jailed_n > 0 {
+            let cur_day = st.clock.minutes / specialists::GAME_DAY_MIN;
+            let ready = can_use_bail_all(cur_day, st.bail_all_last_day);
+            rows.push(
+                Row::action(format!("Bail All Arrested ({jailed_n})"))
+                    .detail(if ready {
+                        fmt_money(bail_total)
+                    } else {
+                        String::from("Used today")
+                    })
+                    .description(format!(
+                        "Once per in-game day: bail out all {jailed_n} cash-bailable soldier(s) in one click (Clean Vault + Wallet{}).",
+                        if max_sec > 0 { format!("; {max_sec} max-sec skipped") } else { String::new() }
+                    )),
+            );
+        }
+        rows.extend(st.soldiers
             .iter()
             .map(|s| {
                 let (status_detail, desc) = match s.status {
@@ -6824,8 +7104,8 @@ impl SyndicateMenu {
                 Row::action(s.codename.clone())
                     .detail(status_detail)
                     .description(desc)
-            })
-            .collect()
+            }));
+        rows
     }
 
     fn build_soldier_rows(&self) -> Vec<Row> {
@@ -6919,6 +7199,9 @@ impl SyndicateMenu {
                     String::from("Locked")
                 })
                 .description("View prep checklists, odds, launch The Yacht Job or Military Jet Heist, or manage your owned Yacht & P-996 LAZER."),
+            Row::action("Idle Soldier Reserve")
+                .detail(format!("Keep {} idle", st.manager_reserve))
+                .description("Managers always leave at least this many soldiers idle for Crew Diversion, backup, or manual ops (default 3; select to cycle 0-6)."),
         ];
         if st.managers.is_empty() {
             let hint = if cap == 0 {
@@ -7457,13 +7740,20 @@ impl SyndicateMenu {
                     fmt_money(st.properties.total_launder_batch()),
                     fmt_money(st.properties.total_passive_revenue_12h())
                 )),
+            Row::submenu("Pin / Move Locations (Set to My Spot)")
+                .detail(format!("{} pinned", st.properties.catalog_overrides.len()))
+                .description("Stand at any real shop, gym, club, tower, or finished house in Leonida and pin any Safehouse, HQ, or Front Business directly to your exact position!"),
+            Row::action("Export Locations -> syndicate_locations.txt")
+                .detail("Copy/Paste")
+                .description("Writes all pinned & custom coordinates to mods\\viper-crime-syndicate\\syndicate_locations.txt (ready to share in Discord!)."),
         ];
         for (i, p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
             let owned = st.properties.is_catalog_owned(i);
+            let pin_tag = if st.properties.is_catalog_pinned(i) { " [PIN]" } else { "" };
             let det = if owned {
-                String::from("OWNED (Travel)")
+                format!("OWNED{pin_tag}")
             } else {
-                fmt_money(p.price as u64)
+                format!("{}{pin_tag}", fmt_money(p.price as u64))
             };
             rows.push(
                 Row::action(format!("{} [{}]", p.name, p.kind.short_tag()))
@@ -7490,6 +7780,38 @@ impl SyndicateMenu {
                     .description(kind.perk_summary())
             })
             .collect()
+    }
+
+    fn build_pin_locations_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let mut rows = vec![
+            Row::action("Export All Locations -> syndicate_locations.txt")
+                .detail(format!("{} pinned", st.properties.catalog_overrides.len()))
+                .description("Saves every pinned & custom coordinate with name + (x, y, z, heading) to mods\\viper-crime-syndicate\\syndicate_locations.txt."),
+        ];
+        for (i, p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
+            let pinned = st.properties.is_catalog_pinned(i);
+            let (pos, hdg, _, _) = st
+                .properties
+                .effective_catalog_loc(i)
+                .unwrap_or((p.pos, p.heading, p.lobby, p.helipad));
+            rows.push(
+                Row::action(format!("Pin Here: {}", p.name))
+                    .detail(if pinned { "PINNED" } else { "Default" })
+                    .description(format!(
+                        "{} — currently ({:.1}, {:.1}, {:.1}) hdg {:.0}. Select to set to YOUR current spot!",
+                        p.kind.label(), pos[0], pos[1], pos[2], hdg
+                    )),
+            );
+        }
+        if !st.properties.catalog_overrides.is_empty() {
+            rows.push(
+                Row::action("Reset All Pinned Locations to Default")
+                    .detail(format!("Clear {}", st.properties.catalog_overrides.len()))
+                    .description("Restores all built-in Safehouse, HQ & Front Business coordinates back to default."),
+            );
+        }
+        rows
     }
 
     fn build_wardrobe_rows(&self) -> Vec<Row> {
@@ -7552,8 +7874,15 @@ impl SyndicateMenu {
                     fmt_money(st.owed_crew_cuts)
                 )),
             Row::action(format!("Emergency Instant Launder ({}% fee)", specialists::EMERGENCY_LAUNDER_CUT_PCT))
-                .detail(format!("Up to {} clean", fmt_money(specialists::EMERGENCY_LAUNDER_MAX_CLEAN)))
-                .description("Bypasses the daily cap at a steep 22% fee so you can cover urgent weekly payroll or a Clean-only purchase right away."),
+                .detail({
+                    let rem = specialists::emergency_launder_remaining(&st);
+                    if rem == 0 {
+                        String::from("Daily limit hit")
+                    } else {
+                        format!("{} left/day", fmt_money(rem))
+                    }
+                })
+                .description("Emergency wash at a steep 22% fee, strictly capped at $50,000 clean per in-game day so you can cover urgent payroll without bypassing laundering."),
         ];
         if !acct_blocked {
             rows.push(
@@ -7665,6 +7994,10 @@ impl SyndicateMenu {
             PAGE_FENCES => self.build_fence_rows(),
             PAGE_INVEST => self.build_invest_rows(),
             PAGE_GARAGE => self.build_garage_rows(),
+            PAGE_GARAGE_CARS => self.build_garage_category_rows(empire::GarageCategory::Cars),
+            PAGE_GARAGE_BIKES => self.build_garage_category_rows(empire::GarageCategory::Motorcycles),
+            PAGE_GARAGE_BOATS => self.build_garage_category_rows(empire::GarageCategory::Boats),
+            PAGE_GARAGE_AIR => self.build_garage_category_rows(empire::GarageCategory::Aircraft),
             PAGE_COLOURS => self.build_colour_rows(),
             PAGE_REQUESTS => self.build_request_rows(),
             PAGE_HIGH_RISK => self.build_high_risk_rows(),
@@ -7681,6 +8014,7 @@ impl SyndicateMenu {
             PAGE_WARDROBE => self.build_wardrobe_rows(),
             PAGE_VAULT => self.build_vault_rows(),
             PAGE_DIVERSION => self.build_diversion_rows(),
+            PAGE_PIN_LOCATIONS => self.build_pin_locations_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -7916,7 +8250,7 @@ impl MenuHandler for SyndicateMenu {
             PAGE_GARAGE => {
                 let again = {
                     let st = self.state.borrow();
-                    st.last_called.filter(|i| garage_owned(st.garage, *i))
+                    st.last_called.filter(|i| *i < GARAGE.len() && garage_owned(st.garage, *i))
                 };
                 let row = match (again, row) {
                     (Some(i), 0) => {
@@ -7931,8 +8265,18 @@ impl MenuHandler for SyndicateMenu {
                     let st = self.state.borrow();
                     (st.heist.yacht_owned, st.heist.jet_owned)
                 };
-                match row.checked_sub(GARAGE.len()) {
-                    None => action_garage_row(g, &self.state, row)?,
+                match row.checked_sub(empire::GarageCategory::ALL.len()) {
+                    None => {
+                        let cat = empire::GarageCategory::ALL[row];
+                        let (pid, title) = match cat {
+                            empire::GarageCategory::Cars => (PAGE_GARAGE_CARS, "Garage — Cars"),
+                            empire::GarageCategory::Motorcycles => (PAGE_GARAGE_BIKES, "Garage — Motorcycles"),
+                            empire::GarageCategory::Boats => (PAGE_GARAGE_BOATS, "Garage — Boats"),
+                            empire::GarageCategory::Aircraft => (PAGE_GARAGE_AIR, "Garage — Aircraft"),
+                        };
+                        m.push(Page::new(pid, title, self.build_garage_category_rows(cat)));
+                        return Ok(());
+                    }
                     Some(ROW_GARAGE_RIDE) => action_ride(g, &self.state)?,
                     Some(ROW_GARAGE_SKIP) => action_skip_trip(g, &self.state)?,
                     Some(ROW_GARAGE_WHEEL) => action_take_wheel(g, &self.state)?,
@@ -7961,6 +8305,17 @@ impl MenuHandler for SyndicateMenu {
                             heist::call_military_jet(g, &self.state)?;
                         }
                     }
+                }
+            }
+            PAGE_GARAGE_CARS | PAGE_GARAGE_BIKES | PAGE_GARAGE_BOATS | PAGE_GARAGE_AIR => {
+                let cat = match page {
+                    PAGE_GARAGE_CARS => empire::GarageCategory::Cars,
+                    PAGE_GARAGE_BIKES => empire::GarageCategory::Motorcycles,
+                    PAGE_GARAGE_BOATS => empire::GarageCategory::Boats,
+                    _ => empire::GarageCategory::Aircraft,
+                };
+                if let Some((orig_idx, _)) = GARAGE.iter().enumerate().filter(|(_, it)| it.category == cat).nth(row) {
+                    action_garage_row(g, &self.state, orig_idx)?;
                 }
             }
             PAGE_COLOURS => {
@@ -8081,11 +8436,17 @@ impl MenuHandler for SyndicateMenu {
                 }
             }
             PAGE_ROSTER => {
-                let sid = self.state.borrow().soldiers.get(row).map(|s| s.id);
-                if let Some(sid) = sid {
-                    self.state.borrow_mut().selected_soldier = Some(sid);
-                    m.push(Page::new(PAGE_SOLDIER, "Soldier", self.build_soldier_rows()));
-                    return Ok(());
+                let has_bail_all = bail_all_quote(&self.state.borrow()).0 > 0;
+                if has_bail_all && row == 0 {
+                    action_bail_all(g, &self.state)?;
+                } else {
+                    let s_idx = if has_bail_all { row - 1 } else { row };
+                    let sid = self.state.borrow().soldiers.get(s_idx).map(|s| s.id);
+                    if let Some(sid) = sid {
+                        self.state.borrow_mut().selected_soldier = Some(sid);
+                        m.push(Page::new(PAGE_SOLDIER, "Soldier", self.build_soldier_rows()));
+                        return Ok(());
+                    }
                 }
             }
             PAGE_SOLDIER => {
@@ -8130,8 +8491,11 @@ impl MenuHandler for SyndicateMenu {
                     m.push(Page::new(PAGE_HIGH_RISK, "High-Risk Ops", self.build_high_risk_rows()));
                     return Ok(());
                 }
+                2 => {
+                    action_cycle_manager_reserve(g, &self.state)?;
+                }
                 r => {
-                    let idx = r - 2;
+                    let idx = r - 3;
                     let mid = self.state.borrow().managers.get(idx).map(|m| m.id);
                     if let Some(mid) = mid {
                         self.state.borrow_mut().selected_manager = Some(mid);
@@ -8263,8 +8627,13 @@ impl MenuHandler for SyndicateMenu {
                     m.push(Page::new(PAGE_PROPERTY_BUY_HERE, "Buy Current Location", self.build_property_buy_here_rows()));
                     return Ok(());
                 }
+                7 => {
+                    m.push(Page::new(PAGE_PIN_LOCATIONS, "Pin / Move Locations", self.build_pin_locations_rows()));
+                    return Ok(());
+                }
+                8 => properties::action_export_locations(g, &self.state)?,
                 r => {
-                    let idx = r - 7;
+                    let idx = r - 9;
                     let cat_len = properties::CATALOG_PROPERTIES.len();
                     if idx < cat_len {
                         let owned = self.state.borrow().properties.is_catalog_owned(idx);
@@ -8279,6 +8648,24 @@ impl MenuHandler for SyndicateMenu {
                     }
                 }
             },
+            PAGE_PIN_LOCATIONS => {
+                let cat_len = properties::CATALOG_PROPERTIES.len();
+                if row == 0 {
+                    properties::action_export_locations(g, &self.state)?;
+                } else if row <= cat_len {
+                    properties::action_pin_property_here(g, &self.state, row - 1)?;
+                } else {
+                    let mut st = self.state.borrow_mut();
+                    let n = st.properties.catalog_overrides.len();
+                    st.properties.catalog_overrides.clear();
+                    for (_, blip) in st.properties_world.blips.drain(..) {
+                        let _ = g.remove_blip(blip);
+                    }
+                    save_store(g, &st);
+                    drop(st);
+                    let _ = cs_notify(g, &format!("Reset {n} pinned location(s) back to default."));
+                }
+            }
             PAGE_PROPERTY_BUY_HERE => {
                 if let Some(&kind) = properties::PropertyKind::BUY_HERE_KINDS.get(row) {
                     properties::action_buy_current_location(g, &self.state, kind)?;
@@ -8680,6 +9067,336 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                             } else {
                                 viper::log!("crime-syndicate: test_v065 step4 lazer_board not_spawned_yet");
                             }
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                    Ok(())
+                });
+                Ok(())
+            }
+            (Some("test_v070"), _, _) => {
+                // v0.7.0 live Mac headless verification of ALL critical fixes & features:
+                // 1) All 3 new Garage Motorcycles (Dirt bike, Sports bike, Highway bike) resolve to
+                //    distinct real GTA VI 1.0.2.1 catalog models and spawn cleanly (also logs all
+                //    catalog bikes so we can audit names).
+                // 2) Sea Sparrow Airborne Diversion stays airborne > 6 s with settled=true,
+                //    engine_on=true, pilot + gunner seated inside, alive, agl > 15 m!
+                // 3) Debug Reset Diversion Cooldown clears cooldown AND Tactical Chopper (Normal heli)
+                //    Diversion ALSO stays airborne > 6 s with settled=true, engine_on=true, crew seated,
+                //    alive, agl > 15 m!
+                // 4) Bail All (1/day) frees regular jailed soldiers, skips Pen captive, blocks 2nd same-day.
+                // 5) Emergency Instant Launder enforces strict $50K/day cap.
+                // 6) Pin Property Here + Export Locations writes syndicate_locations.txt with [PINNED].
+                // 7) SET_DRIVER_RACING_MODIFIER (configure_driver) runs cleanly with zero crash.
+                let Ok(me) = g.player() else { return };
+                let _ = me.set_position(Vec3::new(-2395.0, -5640.0, 4.5));
+                let _ = g.set_max_wanted_level(6);
+                let _ = natives::set_police_ignore_player(g, &me, false);
+                let _ = natives::set_wanted_ignore_crimes(g, &me, false);
+
+                // Log candidate motorcycles in the live catalog + check our 3 garage bikes (indices 11, 12, 13).
+                let all_bikes: Vec<String> = g
+                    .vehicle_models()
+                    .iter()
+                    .filter(|vm| {
+                        let lo = format!("{} {}", vm.name, vm.label()).to_ascii_lowercase();
+                        ["sanchez", "manchez", "bati", "hakuchou", "shinobi", "bagger", "daemon",
+                         "hexer", "sovereign", "pcj", "akuma", "vader", "ruffian", "nightblade",
+                         "zombie", "wolfsbane", "enduro", "bf400", "double", "carbon", "vortex",
+                         "faggio", "fcr", "gargoyle", "cliffhanger", "avarus", "defiler", "lectro",
+                         "nemesis", "thrust", "diabolus", "esskey", "innovation", "ratbike",
+                         "reever", "powersurge", "bike", "moto", "chopper", "dirt"]
+                            .iter()
+                            .any(|k| lo.contains(k))
+                    })
+                    .take(40)
+                    .map(|vm| format!("{}({})", vm.name, vm.label()))
+                    .collect();
+                viper::log!("crime-syndicate: test_v070 catalog_bikes({}): {}", all_bikes.len(), all_bikes.join(", "));
+                let (b11, b12, b13) = {
+                    let mut st = state.borrow_mut();
+                    (
+                        empire::garage_model(g, &mut st, 11),
+                        empire::garage_model(g, &mut st, 12),
+                        empire::garage_model(g, &mut st, 13),
+                    )
+                };
+                viper::log!(
+                    "crime-syndicate: test_v070 bikes resolved: dirt={:?} sports={:?} highway={:?}",
+                    b11.as_ref().map(|x| &x.1),
+                    b12.as_ref().map(|x| &x.1),
+                    b13.as_ref().map(|x| &x.1)
+                );
+                let bikes_distinct = match (&b11, &b12, &b13) {
+                    (Some((m1, _)), Some((m2, _)), Some((m3, _))) => m1 != m2 && m2 != m3 && m1 != m3,
+                    _ => false,
+                };
+                for m in [&b11, &b12, &b13].into_iter().flatten() {
+                    let _ = g.request_model(m.0);
+                }
+
+                // Prepare state for Bail All, Emergency Launder, Pin+Export, and Diversions.
+                {
+                    let mut st = state.borrow_mut();
+                    st.diversion = None;
+                    st.diversion_last_day = None;
+                    st.bail_all_last_day = None;
+                    st.emergency_launder_day = 0;
+                    st.emergency_launder_used = 0;
+                    st.active_missions.clear();
+                    st.properties = properties::PropertiesState::default();
+                    st.clock.minutes = 28_800; // Day 20
+                    st.safe = 100_000;
+                    st.dirty_cash = 250_000;
+                    st.manager_reserve = DEFAULT_MANAGER_RESERVE;
+                    st.heist.prison_break_available = true;
+                    st.heist.prison_break_captive_id = Some(803);
+                    st.soldiers.clear();
+                    for i in 1..=8u32 {
+                        let status = match i {
+                            1 => SoldierStatus::Imprisoned { bail_cost: 4_000 },
+                            2 => SoldierStatus::Imprisoned { bail_cost: 6_000 },
+                            3 => SoldierStatus::Imprisoned { bail_cost: 0 }, // Pen captive
+                            _ => SoldierStatus::Available,
+                        };
+                        st.soldiers.push(Soldier {
+                            id: 800 + i,
+                            codename: format!("V070-{i}"),
+                            elite: i <= 3,
+                            combat: 8,
+                            stealth: 7,
+                            driving: 8,
+                            cut_pct: 12,
+                            model_hash: gang_model_hash(800 + i as u64),
+                            look: Vec::new(),
+                            missions_done: 2,
+                            status,
+                            elite_ops: 0,
+                            pending_heist_cut: 0,
+                        });
+                    }
+                }
+
+                // Verify Bail All (1/day): frees 2, skips Pen captive, blocks 2nd same-day call.
+                let _ = action_bail_all(g, state);
+                let (bail_freed_2, bail_kept_pen, bail_used_saved) = {
+                    let st = state.borrow();
+                    let jailed_ids: Vec<u32> = st
+                        .soldiers
+                        .iter()
+                        .filter(|s| matches!(s.status, SoldierStatus::Imprisoned { .. }))
+                        .map(|s| s.id)
+                        .collect();
+                    (jailed_ids == vec![803], jailed_ids.contains(&803), st.bail_all_last_day == Some(20))
+                };
+                // Put one soldier back in jail and confirm 2nd Bail All same day is blocked.
+                state.borrow_mut().soldiers[0].status = SoldierStatus::Imprisoned { bail_cost: 3_000 };
+                let _ = action_bail_all(g, state);
+                let bail_cd_blocked = matches!(state.borrow().soldiers[0].status, SoldierStatus::Imprisoned { .. });
+                state.borrow_mut().soldiers[0].status = SoldierStatus::Available;
+
+                // Verify Emergency Instant Launder strict $50K/day hard cap!
+                let safe_before_emg = state.borrow().safe;
+                let _ = specialists::action_emergency_launder(g, state);
+                let safe_after_emg1 = state.borrow().safe;
+                let _ = specialists::action_emergency_launder(g, state);
+                let safe_after_emg2 = state.borrow().safe;
+                let emg_cap_ok = safe_after_emg1 == safe_before_emg + 50_000
+                    && safe_after_emg2 == safe_after_emg1
+                    && specialists::emergency_launder_remaining(&state.borrow()) == 0;
+
+                // Verify Pin Property Here + Export Locations -> syndicate_locations.txt!
+                let _ = properties::action_pin_property_here(g, state, 0);
+                let _ = properties::action_export_locations(g, state);
+                let pin_export_ok = state.borrow().properties.is_catalog_pinned(0)
+                    && g.read_mod_file("syndicate_locations.txt")
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .is_some_and(|s| s.contains("[PINNED]") && s.contains("Leonida Keys"));
+                let _ = properties::action_reset_property_pin(g, state, 0);
+
+                // Verify SET_DRIVER_RACING_MODIFIER native runs cleanly on player ped (harmless no-op on player).
+                natives::configure_driver(g, &me, 1.0, 1.0, 1.0);
+
+                // Step 1: Request & wait 4.5 s (with a re-request at 1.5 s) so all 3 motorcycle
+                // models finish streaming cleanly even right after a world teleport, then verify spawns!
+                let st1 = Rc::clone(state);
+                let bike_models = [b11.map(|x| x.0), b12.map(|x| x.0), b13.map(|x| x.0)];
+                g.after(1_500, move |g| {
+                    for mo in bike_models.iter().flatten() {
+                        let _ = g.request_model(*mo);
+                    }
+                    Ok(())
+                });
+                g.after(4_500, move |g| {
+                    // Verify all 3 bikes actually spawn cleanly in GTA VI 1.0.2.1!
+                    let mut bikes_spawned = 0usize;
+                    let origin = g.player().ok().and_then(|p| p.position().ok()).unwrap_or(Vec3::new(-2395.0, -5640.0, 4.5));
+                    for (k, mo) in bike_models.iter().enumerate() {
+                        if let Some(m) = mo {
+                            let loaded = g.is_model_loaded(*m).unwrap_or(false);
+                            viper::log!("crime-syndicate: test_v070 bike[{k}] loaded={loaded}");
+                            if loaded {
+                                let pos = Vec3::new(origin.x + 8.0 + k as f32 * 4.0, origin.y + 8.0, origin.z + 0.5);
+                                if let Ok(v) = g.spawn_vehicle(*m, pos, 0.0) {
+                                    bikes_spawned += 1;
+                                    let _ = v.delete();
+                                }
+                            }
+                        }
+                    }
+
+                    if let Ok(me) = g.player() {
+                        let _ = me.set_wanted_level(2);
+                    }
+                    let st1b = Rc::clone(&st1);
+                    g.after(400, move |g| {
+                        let w_ss = g.player().ok().and_then(|p| p.wanted_level().ok()).unwrap_or(0);
+                        let _ = diversion::action_launch_diversion(g, &st1b, diversion::DiversionMode::Aircraft);
+                        let ss_launched = st1b.borrow().diversion.is_some();
+                        viper::log!("crime-syndicate: test_v070 launch_ss w={w_ss} launched={ss_launched}");
+                        // Keep wanted=2 active during the 7 s airborne observation window so the
+                        // diversion stays live (doesn't auto-complete early on empty Keys highway!).
+                        g.after(2_500, |g| {
+                            if let Ok(me) = g.player() { let _ = me.set_wanted_level(2); }
+                            Ok(())
+                        });
+                        g.after(5_000, |g| {
+                            if let Ok(me) = g.player() { let _ = me.set_wanted_level(2); }
+                            Ok(())
+                        });
+                        let st2 = Rc::clone(&st1b);
+                        // Wait 7.0 s (past model stream + Stage 1A/1B settle + 5 s airborne grace!)
+                        g.after(7_000, move |g| {
+                            let (ss_settled, ss_alive, ss_eng, ss_agl, ss_crew_seated, ss_label) = {
+                                let st = st2.borrow();
+                                if let Some(ref d) = st.diversion {
+                                    let veh = d.vehicle.and_then(|h| g.vehicle_from_handle(h));
+                                    let (alive, eng, agl) = if let Some(v) = veh {
+                                        let vp = v.position().unwrap_or(Vec3::ZERO);
+                                        let gz = resolve_ground_z(g, vp.x, vp.y, vp.z + 5.0);
+                                        let eng = v.is_engine_on().unwrap_or(false);
+                                        (vp.z > -50.0, eng, vp.z - gz)
+                                    } else {
+                                        (false, false, -999.0)
+                                    };
+                                    let vh_raw = d.vehicle;
+                                    let seated = !d.crew_seats.is_empty()
+                                        && d.crew_seats.iter().all(|(ph, _)| {
+                                            g.ped_from_handle(*ph).is_some_and(|p| {
+                                                p.health().unwrap_or(0) > 0
+                                                    && p.vehicle().ok().flatten().is_some_and(|pv| pv.handle().ok() == vh_raw)
+                                            })
+                                        });
+                                    (d.settled, alive, eng, agl, seated, d.veh_label.clone())
+                                } else {
+                                    (false, false, false, -999.0, false, String::new())
+                                }
+                            };
+                            {
+                                let mut st = st2.borrow_mut();
+                                diversion::finish_diversion(g, &mut st, g.now_ms(), true, "test_v070 sea sparrow done");
+                            }
+                            viper::log!(
+                                "crime-syndicate: test_v070 sea_sparrow launched={ss_launched} settled={ss_settled} alive={ss_alive} eng={ss_eng} agl={ss_agl:.1} seated={ss_crew_seated} label={ss_label:?}"
+                            );
+
+                            // Step 2: Test Debug Reset Diversion Cooldown AND launch Tactical Chopper (Normal heli)!
+                            let _ = debug_action(g, &st2, ROW_DBG_RESET_DIVERSION);
+                            let cd_reset_ok = st2.borrow().diversion_last_day.is_none();
+                            if let Ok(me) = g.player() {
+                                let _ = me.set_wanted_level(2);
+                            }
+                            let st3 = Rc::clone(&st2);
+                            g.after(400, move |g| {
+                                let w_nh = g.player().ok().and_then(|p| p.wanted_level().ok()).unwrap_or(0);
+                                let _ = diversion::action_launch_diversion(g, &st3, diversion::DiversionMode::Aircraft);
+                                // Force the opposite (Normal tactical helicopter) variant to verify BOTH heli models!
+                                {
+                                    let mut st = st3.borrow_mut();
+                                    if let Some(ref mut d) = st.diversion {
+                                        if !d.spawned {
+                                            if let Some((m, lbl)) = diversion::resolve_catalog_model(g, diversion::DiversionHeliKind::NormalTactical.models()) {
+                                                let _ = g.request_model(m);
+                                                d.model = m;
+                                                d.veh_label = lbl;
+                                            }
+                                        }
+                                    }
+                                }
+                                viper::log!("crime-syndicate: test_v070 launch_nh w={w_nh} active={}", st3.borrow().diversion.is_some());
+                                g.after(2_500, |g| {
+                                    if let Ok(me) = g.player() { let _ = me.set_wanted_level(2); }
+                                    Ok(())
+                                });
+                                g.after(5_000, |g| {
+                                    if let Ok(me) = g.player() { let _ = me.set_wanted_level(2); }
+                                    Ok(())
+                                });
+                                let st4 = Rc::clone(&st3);
+                                let ss_label_log = ss_label.clone();
+                                g.after(7_000, move |g| {
+                                    let (nh_settled, nh_alive, nh_eng, nh_agl, nh_crew_seated, nh_label) = {
+                                        let st = st4.borrow();
+                                        if let Some(ref d) = st.diversion {
+                                            let veh = d.vehicle.and_then(|h| g.vehicle_from_handle(h));
+                                            let (alive, eng, agl) = if let Some(v) = veh {
+                                                let vp = v.position().unwrap_or(Vec3::ZERO);
+                                                let gz = resolve_ground_z(g, vp.x, vp.y, vp.z + 5.0);
+                                                let eng = v.is_engine_on().unwrap_or(false);
+                                                (vp.z > -50.0, eng, vp.z - gz)
+                                            } else {
+                                                (false, false, -999.0)
+                                            };
+                                            let vh_raw = d.vehicle;
+                                            let seated = !d.crew_seats.is_empty()
+                                                && d.crew_seats.iter().all(|(ph, _)| {
+                                                    g.ped_from_handle(*ph).is_some_and(|p| {
+                                                        p.health().unwrap_or(0) > 0
+                                                            && p.vehicle().ok().flatten().is_some_and(|pv| pv.handle().ok() == vh_raw)
+                                                    })
+                                                });
+                                            (d.settled, alive, eng, agl, seated, d.veh_label.clone())
+                                        } else {
+                                            (false, false, false, -999.0, false, String::new())
+                                        }
+                                    };
+                                    {
+                                        let mut st = st4.borrow_mut();
+                                        diversion::cleanup_diversion(g, &mut st);
+                                    }
+                                    if let Ok(me) = g.player() {
+                                        let _ = me.clear_wanted_level();
+                                    }
+                                    let pass = bikes_distinct
+                                        && bikes_spawned == 3
+                                        && bail_freed_2
+                                        && bail_kept_pen
+                                        && bail_used_saved
+                                        && bail_cd_blocked
+                                        && emg_cap_ok
+                                        && pin_export_ok
+                                        && cd_reset_ok
+                                        && ss_launched
+                                        && ss_settled
+                                        && ss_alive
+                                        && ss_eng
+                                        && ss_agl > 15.0
+                                        && ss_crew_seated
+                                        && nh_settled
+                                        && nh_alive
+                                        && nh_eng
+                                        && nh_agl > 15.0
+                                        && nh_crew_seated;
+                                    viper::log!(
+                                        "crime-syndicate: test_v070 DONE PASS={} bikes_distinct={bikes_distinct} bikes_spawned={bikes_spawned}/3 bail=({bail_freed_2},{bail_kept_pen},{bail_used_saved},{bail_cd_blocked}) emg_cap={emg_cap_ok} pin_export={pin_export_ok} cd_reset={cd_reset_ok} ss=({ss_settled},{ss_alive},{ss_eng},{ss_agl:.1}m,{ss_crew_seated},{ss_label_log:?}) nh=({nh_settled},{nh_alive},{nh_eng},{nh_agl:.1}m,{nh_crew_seated},{nh_label:?})",
+                                        if pass { 1 } else { 0 }
+                                    );
+                                    Ok(())
+                                });
+                                Ok(())
+                            });
                             Ok(())
                         });
                         Ok(())
@@ -11856,5 +12573,61 @@ mod tests {
         assert!(st.specialists.accountant_unlocked);
         assert_eq!(st.managers[0].order, ManagerOrder::Idle);
         assert_eq!(st.managers[1].order, ManagerOrder::AutoGangRaids);
+    }
+
+    #[test]
+    fn manager_idle_reserve_preserves_diversion_headroom() {
+        assert_eq!(dispatchable_soldier_cap(2, 3), 0);
+        assert_eq!(dispatchable_soldier_cap(3, 3), 0);
+        assert_eq!(dispatchable_soldier_cap(5, 3), 2);
+        assert_eq!(dispatchable_soldier_cap(5, 0), 5);
+
+        let mgr = OperationsManager {
+            id: 1,
+            codename: String::from("AlphaLead"),
+            cut_pct: 10,
+            order: ManagerOrder::AutoGangRaids,
+            ready_at_min: 0,
+            ops_managed: 0,
+            squad: Some(0),
+        };
+        let soldiers: Vec<Soldier> = (1..=6u32).map(|id| sample_soldier(id, 9, 9, 9, 10)).collect();
+        // With reserve 3 out of 6 total available soldiers, at most 3 soldiers may be dispatched.
+        let cap = dispatchable_soldier_cap(soldiers.len(), DEFAULT_MANAGER_RESERVE);
+        assert_eq!(cap, 3);
+        let ops = plan_squad_dispatches_capped(
+            &mgr,
+            &soldiers,
+            100,
+            LethalityDirective::Balanced,
+            FenceDirective::BlackMarketBroker,
+            15,
+            cap,
+        );
+        let deployed: usize = ops.iter().map(|(_, ids)| ids.len()).sum();
+        assert!(deployed <= 3, "managers must leave >= 3 idle soldiers, deployed {deployed}");
+        assert!(deployed >= 1, "managers should still dispatch surplus above reserve");
+    }
+
+    #[test]
+    fn bail_all_quote_skips_prison_break_captive_and_enforces_once_per_day() {
+        let mut st = ModState::default();
+        st.clock.minutes = 2880; // day 2
+        let mut s1 = sample_soldier(1, 6, 6, 6, 10);
+        s1.status = SoldierStatus::Imprisoned { bail_cost: 4_000 };
+        let mut s2 = sample_soldier(2, 7, 7, 7, 10);
+        s2.status = SoldierStatus::Imprisoned { bail_cost: 6_000 };
+        let mut s3 = sample_soldier(3, 9, 9, 9, 12);
+        s3.status = SoldierStatus::Imprisoned { bail_cost: 0 };
+        st.heist.prison_break_available = true;
+        st.heist.prison_break_captive_id = Some(3);
+        st.soldiers = vec![s1, s2, s3];
+
+        assert_eq!(bail_all_quote(&st), (2, 10_000, 1));
+        assert!(can_use_bail_all(st.clock.minutes / 1440, st.bail_all_last_day));
+        st.bail_all_last_day = Some(2);
+        assert!(!can_use_bail_all(st.clock.minutes / 1440, st.bail_all_last_day));
+        st.clock.minutes = 4320; // day 3
+        assert!(can_use_bail_all(st.clock.minutes / 1440, st.bail_all_last_day));
     }
 }

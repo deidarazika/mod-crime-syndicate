@@ -121,6 +121,12 @@ pub(crate) enum PhoneAction {
     PropWardSave(usize),
     PropWardWear(usize),
     LaunchDiversion(usize),
+    CycleManagerReserve,
+    BailAll,
+    PinPropertyHere(usize),
+    ResetPropertyPin(usize),
+    ExportLocations,
+    DebugResetDiversion,
     DebugAction(usize),
 }
 
@@ -232,6 +238,12 @@ impl PhoneAction {
             "prop_ward_save" => Some(Self::PropWardSave(idx()?)),
             "prop_ward_wear" => Some(Self::PropWardWear(idx()?)),
             "launch_diversion" => Some(Self::LaunchDiversion(idx()?)),
+            "cycle_mgr_reserve" => Some(Self::CycleManagerReserve),
+            "bail_all" => Some(Self::BailAll),
+            "pin_prop" => Some(Self::PinPropertyHere(idx()?)),
+            "reset_prop_pin" => Some(Self::ResetPropertyPin(idx()?)),
+            "export_locs" => Some(Self::ExportLocations),
+            "debug_reset_diversion" => Some(Self::DebugResetDiversion),
             "dbg" => Some(Self::DebugAction(idx()?)),
             _ => None,
         }
@@ -306,6 +318,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         .effective_launder_cut_pct(st.specialists.accountant_hired);
     j.push_str(&format!(",\"launderCutPct\":{launder_cut}"));
     let rem_today = specialists::vault_daily_remaining_ro(st);
+    let emg_rem = specialists::emergency_launder_remaining(st);
+    let (bail_all_n, bail_all_cost, _) = bail_all_quote(st);
+    let bail_all_ready = bail_all_n > 0 && can_use_bail_all(st.clock.minutes / 1440, st.bail_all_last_day);
     let owed_days = if st.owed_crew_cuts > 0 && st.owed_crew_since_min > 0 {
         st.clock.minutes.saturating_sub(st.owed_crew_since_min) / specialists::GAME_DAY_MIN
     } else {
@@ -342,6 +357,13 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"owedDays\":{owed_days}"));
     j.push_str(&format!(",\"vaultRem\":{rem_today}"));
     j.push_str(&format!(",\"vaultRemLabel\":\"{}\"", json_escape(&fmt_money(rem_today))));
+    j.push_str(&format!(",\"emgRem\":{emg_rem}"));
+    j.push_str(&format!(",\"emgRemLabel\":\"{}\"", json_escape(&fmt_money(emg_rem))));
+    j.push_str(&format!(",\"mgrReserve\":{}", st.manager_reserve));
+    j.push_str(&format!(
+        ",\"bailAll\":{{\"n\":{bail_all_n},\"cost\":\"{}\",\"ready\":{bail_all_ready}}}",
+        json_escape(&fmt_money(bail_all_cost))
+    ));
     j.push_str(&format!(",\"launderedToday\":{laundered_today}"));
     j.push_str(&format!(",\"launderedTodayLabel\":\"{}\"", json_escape(&fmt_money(laundered_today))));
     j.push_str(&format!(",\"launderLimit\":{launder_limit}"));
@@ -616,7 +638,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     }
     j.push(']');
 
-    // Garage (11 vehicles + call-in fees)
+    // Garage (14 vehicles across Cars, Motorcycles, Boats, Aircraft + call-in fees)
     j.push_str(",\"garage\":[");
     for (i, it) in GARAGE.iter().enumerate() {
         if i > 0 {
@@ -648,7 +670,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             String::from("Buy to unlock")
         };
         j.push_str(&format!(
-            "{{\"label\":\"{}\",\"owned\":{},\"sub\":\"{}\",\"detail\":\"{}\"}}",
+            "{{\"idx\":{},\"cat\":\"{}\",\"label\":\"{}\",\"owned\":{},\"sub\":\"{}\",\"detail\":\"{}\"}}",
+            i,
+            it.category.key(),
             json_escape(it.label),
             owned,
             json_escape(&sub),
@@ -949,23 +973,34 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     }
     j.push(']');
 
-    // v0.6.0: Nearest 12 curated Leonida Gang Bases for one-tap Mark on Map in Ops tab.
+    // v0.6.0 / v0.7.0: Nearest 12 curated Leonida Gang Bases for one-tap Mark on Map in Ops tab.
+    // Quantize player position to a 500 m grid and distance to 0.5 km steps so driving in a car
+    // does NOT churn the state JSON every 500 ms (eliminating 3D phone vertical scroll jitter!).
+    let q_pos = st.last_player_pos.map(|(px, py)| {
+        let q = |v: f32| -> f32 {
+            let step = 500.0_f32;
+            let k = (v / step) as i32;
+            k as f32 * step
+        };
+        (q(px), q(py))
+    });
     j.push_str(",\"gangBases\":[");
-    for (i, (orig_idx, base, dist_m)) in context::sorted_gang_bases(st.last_player_pos).into_iter().take(12).enumerate() {
+    for (i, (orig_idx, base, dist_m)) in context::sorted_gang_bases(q_pos).into_iter().take(12).enumerate() {
         if i > 0 {
             j.push(',');
         }
+        let km_half = ((dist_m + 250) / 500) as f32 * 0.5;
         j.push_str(&format!(
             "{{\"idx\":{},\"name\":\"{}\",\"faction\":\"{}\",\"km\":\"{:.1}\"}}",
             orig_idx,
             json_escape(base.name),
             json_escape(base.faction),
-            dist_m as f32 / 1000.0,
+            km_half,
         ));
     }
     j.push(']');
 
-    // v0.6.6: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses (compact JSON).
+    // v0.6.6 / v0.7.0: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses (compact JSON).
     {
         let pr = &st.properties;
         j.push_str(",\"props\":{");
@@ -973,6 +1008,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str(&format!(",\"fronts\":{}", pr.owned_front_count()));
         j.push_str(&format!(",\"tower\":{}", pr.owns_tower_hq()));
         j.push_str(&format!(",\"guards\":{}", pr.house_guards));
+        j.push_str(&format!(",\"pins\":{}", pr.catalog_overrides.len()));
         j.push_str(&format!(",\"gym\":{}", pr.gym_training_speed_cut_pct()));
         j.push_str(&format!(",\"pawn\":{}", pr.pawn_discount_pct()));
         j.push_str(&format!(
@@ -991,12 +1027,15 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         // Nearest owned property within 34m XY of player's last known position for instant On-Site card!
         let near_prop = st.last_player_pos.and_then(|(px, py)| {
             let mut best: Option<(properties::PropertyRef, f32)> = None;
-            for (i, p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
+            for (i, _p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
                 if !pr.is_catalog_owned(i) {
                     continue;
                 }
-                let d1 = crate::sqrt_f32((px - p.pos[0]) * (px - p.pos[0]) + (py - p.pos[1]) * (py - p.pos[1]));
-                let d = p.lobby.map_or(d1, |lob| {
+                let Some((pos, _, lobby, _)) = pr.effective_catalog_loc(i) else {
+                    continue;
+                };
+                let d1 = crate::sqrt_f32((px - pos[0]) * (px - pos[0]) + (py - pos[1]) * (py - pos[1]));
+                let d = lobby.map_or(d1, |lob| {
                     d1.min(crate::sqrt_f32(
                         (px - lob[0]) * (px - lob[0]) + (py - lob[1]) * (py - lob[1]),
                     ))
@@ -1033,12 +1072,13 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
                 j.push(',');
             }
             j.push_str(&format!(
-                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"p\":\"{}\",\"o\":{}}}",
+                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"p\":\"{}\",\"o\":{},\"pin\":{}}}",
                 i,
                 json_escape(p.name),
                 json_escape(p.kind.short_tag()),
                 json_escape(&fmt_money(p.price as u64)),
-                pr.is_catalog_owned(i)
+                pr.is_catalog_owned(i),
+                pr.is_catalog_pinned(i)
             ));
         }
         j.push_str("],\"cust\":[");
@@ -1558,6 +1598,12 @@ impl PhoneApp for SyndicatePhone {
                     Ok(())
                 }
             }
+            PhoneAction::CycleManagerReserve => action_cycle_manager_reserve(g, &self.state),
+            PhoneAction::BailAll => action_bail_all(g, &self.state),
+            PhoneAction::PinPropertyHere(idx) => properties::action_pin_property_here(g, &self.state, idx),
+            PhoneAction::ResetPropertyPin(idx) => properties::action_reset_property_pin(g, &self.state, idx),
+            PhoneAction::ExportLocations => properties::action_export_locations(g, &self.state),
+            PhoneAction::DebugResetDiversion => debug_action(g, &self.state, ROW_DBG_RESET_DIVERSION),
             PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
         };
         self.push_state(g, phone, true);
@@ -1783,6 +1829,12 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"rehire_assoc","idx":2}"#), Some(PhoneAction::RehireAssoc(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"launch_diversion","idx":0}"#), Some(PhoneAction::LaunchDiversion(0)));
         assert_eq!(PhoneAction::parse(r#"{"action":"launch_diversion","idx":2}"#), Some(PhoneAction::LaunchDiversion(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"cycle_mgr_reserve"}"#), Some(PhoneAction::CycleManagerReserve));
+        assert_eq!(PhoneAction::parse(r#"{"action":"bail_all"}"#), Some(PhoneAction::BailAll));
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_prop","idx":2}"#), Some(PhoneAction::PinPropertyHere(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"reset_prop_pin","idx":2}"#), Some(PhoneAction::ResetPropertyPin(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"export_locs"}"#), Some(PhoneAction::ExportLocations));
+        assert_eq!(PhoneAction::parse(r#"{"action":"debug_reset_diversion"}"#), Some(PhoneAction::DebugResetDiversion));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_elite"}"#), Some(PhoneAction::BankElite));
@@ -1841,5 +1893,19 @@ mod tests {
         assert!(PHONE_UI_HTML.contains("ui_toggle_section"));
         assert!(PHONE_UI_HTML.contains("Alpha Squad"));
         assert!(PHONE_UI_HTML.contains("Foxtrot Squad"));
+    }
+
+    #[test]
+    fn phone_state_json_is_stable_across_small_in_car_movement() {
+        let mut st = ModState::default();
+        st.last_player_pos = Some((1050.0, 2050.0));
+        let j1 = build_phone_state_json(&st);
+        // Moving +80 m inside the same 500 m grid cell MUST produce identical JSON (zero phone jitter!).
+        st.last_player_pos = Some((1130.0, 2110.0));
+        let j2 = build_phone_state_json(&st);
+        assert_eq!(j1, j2, "small in-car movement must not churn phone state JSON");
+        assert!(j1.contains("\"cat\":\"bikes\""));
+        assert!(j1.contains("\"mgrReserve\":3"));
+        assert!(j1.contains("\"emgRem\":50000"));
     }
 }

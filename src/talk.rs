@@ -1012,6 +1012,156 @@ pub(crate) struct RideContext {
     pub(crate) yacht_via_heli: bool,
     pub(crate) jet_owned: bool,
     pub(crate) role: Option<SpecialistRole>,
+    /// v0.7.0: active wanted level (`> 0` switches driver from casual chatter/requests to
+    /// contextual police-chase dialogue!).
+    pub(crate) wanted: u32,
+}
+
+/// v0.7.0: returns `true` when the driver should read the room and switch from casual
+/// banter/personal requests to urgent police-chase lines.
+pub(crate) fn is_police_chase(wanted: u32) -> bool {
+    wanted > 0
+}
+
+/// v0.7.0: Contextual police-chase lines spoken ONLY while `wanted > 0` (replaces casual stories
+/// and suppresses personal requests during active pursuits!).
+const CHASE_CHAT: &[(Fit, &[&str])] = &[
+    (Fit::Car, &["Hang on, boss — punching straight through their line!"]),
+    (Fit::Car, &["Cruisers on our six! Keep your head down!"]),
+    (Fit::Car, &["No brakes, no red lights — I'm getting us out of here!"]),
+    (Fit::Car, &["They're boxing the intersection! Brace yourself!"]),
+    (Fit::Car, &["Shots hitting the bodywork — hold tight, boss!"]),
+    (Fit::Car, &["Call a Crew Diversion on your phone if we need to lose 'em!"]),
+    (Fit::Car, &["Squeezing through the gap — don't worry about the paint!"]),
+    (Fit::Role(SpecialistRole::StreetWheelman), &["Rico's got this — watch me drop these cruisers in the corners!"]),
+    (Fit::Role(SpecialistRole::StreetWheelman), &["Redlining every gear, boss! No patrol car catches this setup!"]),
+    (Fit::Role(SpecialistRole::Chauffeur), &["Forgive the rough ride, boss — evasive maneuvers engaged!"]),
+    (Fit::Role(SpecialistRole::HeavyDriver), &["Let 'em put up a barricade — this bullbar's hungry!"]),
+    (Fit::Heli, &["Police chopper on radar — climbing out of their cone, boss!"]),
+    (Fit::Heli, &["Taking fire from the ground! Pushing collective to max!"]),
+    (Fit::Heli, &["Stay buckled, boss — banking hard to break their spotlight!"]),
+    (Fit::Heli, &["Call an Aircraft Diversion if that chopper won't peel off!"]),
+    (Fit::Role(SpecialistRole::AirPilot), &["Vega going evasive! Let's see Leonida PD keep up at redline!"]),
+    (Fit::Boat, &["Harbor patrol on our stern — opening the throttles wide!"]),
+    (Fit::Boat, &["Chop's getting heavy, hang on — cutting across their wake!"]),
+    (Fit::Role(SpecialistRole::BoatCaptain), &["Morales on full throttle — no patrol boat catches us in open water!"]),
+    (Fit::Any, &["Heat's hot, boss — stay low and I'll shake 'em!"]),
+];
+
+const CHASE_START_LINES: &[&str] = &[
+    "Cops are on us! Floorin' it — hang on, boss!",
+    "Sirens behind us! No more small talk, we're moving!",
+    "Heat's lit up! Hold tight, I'm punching through!",
+    "Leonida PD just clocked us — bracing for evasive driving!",
+];
+
+const CHASE_CLEAR_LINES: &[&str] = &[
+    "Lost 'em! Clear streets ahead, boss.",
+    "Sirens are gone — we're in the clear.",
+    "Shook the heat. Breathing easy again, boss.",
+    "Nobody on our tail anymore. Back to business.",
+];
+
+/// Brisker cadence between police-chase callouts (~16 s vs 35 s casual banter).
+const CHASE_CHAT_GAP_MS: u64 = 16_000;
+
+fn chase_pick(ctx: &RideContext, told: &[u16], seed: u64) -> Option<usize> {
+    let fitting: Vec<usize> = (0..CHASE_CHAT.len())
+        .filter(|i| fits(CHASE_CHAT[*i].0, ctx, None))
+        .collect();
+    let fresh: Vec<usize> = fitting
+        .iter()
+        .copied()
+        .filter(|i| !told.contains(&(1000 + *i as u16)))
+        .collect();
+    let from = if fresh.is_empty() { &fitting } else { &fresh };
+    (!from.is_empty()).then(|| from[(mix64(seed) % from.len() as u64) as usize])
+}
+
+/// Immediately drops any queued casual ride stories when a police chase erupts.
+pub(crate) fn cancel_casual_ride_lines(talk: &mut Talk) {
+    talk.ride_queue.clear();
+}
+
+/// Immediate tense callout when a chauffeured ride enters a police chase (`wanted` 0 -> >0).
+pub(crate) fn ride_chase_callout(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    drv: Option<ScriptHandle>,
+    veh: Option<ScriptHandle>,
+    seed: u64,
+    now: u64,
+) {
+    cancel_casual_ride_lines(talk);
+    if !on {
+        return;
+    }
+    let Some(drv_h) = drv else { return };
+    if !speaker_in_range(g, drv_h, veh, Some(DRIVER_TALK_MAX_M)) {
+        return;
+    }
+    talk.ride_last_ms = now;
+    talk.ride_speaker = Some(drv_h);
+    talk.ride_veh = veh;
+    let name = driver_name_of(g, drv, seed);
+    let role = driver_role(g, drv);
+    let line = CHASE_START_LINES[(mix64(seed ^ now) % CHASE_START_LINES.len() as u64) as usize];
+    if let Some(p) = g.ped_from_handle(drv_h) {
+        let _ = say_coordinated_scoped_role(
+            g,
+            talk,
+            true,
+            &p,
+            name,
+            line,
+            role,
+            Priority::High,
+            Mode::Auto,
+            false,
+            veh,
+            Some(DRIVER_TALK_MAX_M),
+        );
+    }
+}
+
+/// Relief line once a chauffeured ride shakes off the cops (`wanted` >0 -> 0).
+pub(crate) fn ride_chase_clear(
+    g: &Game<'_>,
+    talk: &mut Talk,
+    on: bool,
+    drv: Option<ScriptHandle>,
+    veh: Option<ScriptHandle>,
+    seed: u64,
+    now: u64,
+) {
+    if !on {
+        return;
+    }
+    let Some(drv_h) = drv else { return };
+    if !speaker_in_range(g, drv_h, veh, Some(DRIVER_TALK_MAX_M)) {
+        return;
+    }
+    talk.ride_last_ms = now;
+    let name = driver_name_of(g, drv, seed);
+    let role = driver_role(g, drv);
+    let line = CHASE_CLEAR_LINES[(mix64(seed ^ now ^ 0xC1EA) % CHASE_CLEAR_LINES.len() as u64) as usize];
+    if let Some(p) = g.ped_from_handle(drv_h) {
+        let _ = say_coordinated_scoped_role(
+            g,
+            talk,
+            true,
+            &p,
+            name,
+            line,
+            role,
+            Priority::Normal,
+            Mode::Auto,
+            false,
+            veh,
+            Some(DRIVER_TALK_MAX_M),
+        );
+    }
 }
 
 fn fits(fit: Fit, ctx: &RideContext, last_job: Option<(bool, u32)>) -> bool {
@@ -1056,6 +1206,44 @@ pub(crate) fn ride_chat(
 ) {
     if !on {
         talk.ride_queue.clear();
+        return;
+    }
+    if is_police_chase(ctx.wanted) {
+        let chase_due = talk.chat_now
+            || (talk.ride_queue.is_empty() && now.saturating_sub(talk.ride_last_ms) >= CHASE_CHAT_GAP_MS);
+        if ride_queue_step(g, talk, drv, veh, seed, now) || !chase_due {
+            return;
+        }
+        let Some(drv_h) = drv else { return };
+        if !speaker_in_range(g, drv_h, veh, Some(DRIVER_TALK_MAX_M)) {
+            cancel_speaker(talk, drv_h);
+            return;
+        }
+        talk.ride_last_ms = now;
+        talk.ride_speaker = Some(drv_h);
+        talk.ride_veh = veh;
+        let _ = core::mem::take(&mut talk.chat_now);
+        let Some(ci) = chase_pick(ctx, &talk.ride_told, seed ^ now) else { return };
+        talk.ride_told.push(1000 + ci as u16);
+        let name = driver_name_of(g, drv, seed);
+        let role = driver_role(g, drv);
+        let line = CHASE_CHAT[ci].1[0];
+        if let Some(p) = g.ped_from_handle(drv_h) {
+            let _ = say_coordinated_scoped_role(
+                g,
+                talk,
+                true,
+                &p,
+                name,
+                line,
+                role,
+                Priority::Normal,
+                Mode::Auto,
+                false,
+                veh,
+                Some(DRIVER_TALK_MAX_M),
+            );
+        }
         return;
     }
     if ride_queue_step(g, talk, drv, veh, seed, now) || !ride_slot_due(talk, seed, ride_started_ms, now) {
@@ -1456,8 +1644,8 @@ mod tests {
                 assert!(l.len() <= 64 && l.is_ascii(), "{l}");
             }
         }
-        let boat = RideContext { class: VehicleClass::Boat, crew: 3, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::BoatCaptain) };
-        let heli = RideContext { class: VehicleClass::Heli, crew: 30, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::AirPilot) };
+        let boat = RideContext { class: VehicleClass::Boat, crew: 3, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::BoatCaptain), wanted: 0 };
+        let heli = RideContext { class: VehicleClass::Heli, crew: 30, yacht_via_boat: false, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::AirPilot), wanted: 0 };
         // Boat-only and car-only chat never comes up in a helicopter.
         for s in 0..500u64 {
             let i = ride_pick(&heli, None, &[], s).unwrap();
@@ -1476,9 +1664,9 @@ mod tests {
 
     #[test]
     fn heist_reminiscence_lines_match_chosen_approach() {
-        let boat_after_speedboat = RideContext { class: VehicleClass::Boat, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::BoatCaptain) };
-        let heli_after_speedboat = RideContext { class: VehicleClass::Heli, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::AirPilot) };
-        let heli_after_seaheli = RideContext { class: VehicleClass::Heli, crew: 50, yacht_via_boat: false, yacht_via_heli: true, jet_owned: true, role: Some(SpecialistRole::AirPilot) };
+        let boat_after_speedboat = RideContext { class: VehicleClass::Boat, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::BoatCaptain), wanted: 0 };
+        let heli_after_speedboat = RideContext { class: VehicleClass::Heli, crew: 25, yacht_via_boat: true, yacht_via_heli: false, jet_owned: false, role: Some(SpecialistRole::AirPilot), wanted: 0 };
+        let heli_after_seaheli = RideContext { class: VehicleClass::Heli, crew: 50, yacht_via_boat: false, yacht_via_heli: true, jet_owned: true, role: Some(SpecialistRole::AirPilot), wanted: 0 };
 
         assert!(RIDE_CHAT.iter().any(|(f, _)| *f == Fit::YachtViaBoat && fits(*f, &boat_after_speedboat, None)));
         assert!(!RIDE_CHAT.iter().any(|(f, _)| *f == Fit::YachtViaBoat && fits(*f, &heli_after_speedboat, None)));
@@ -1645,6 +1833,32 @@ mod tests {
             keys.push(role.style_key());
             colors.push(role.default_color());
             icons.push(role.icon());
+        }
+    }
+
+    #[test]
+    fn police_chase_dialogue_gates_requests_and_covers_all_vehicle_classes() {
+        assert!(!is_police_chase(0));
+        assert!(is_police_chase(1));
+        assert!(is_police_chase(5));
+        for (cls, role) in [
+            (VehicleClass::Car, Some(SpecialistRole::StreetWheelman)),
+            (VehicleClass::Car, Some(SpecialistRole::Chauffeur)),
+            (VehicleClass::Car, Some(SpecialistRole::HeavyDriver)),
+            (VehicleClass::Heli, Some(SpecialistRole::AirPilot)),
+            (VehicleClass::Boat, Some(SpecialistRole::BoatCaptain)),
+        ] {
+            let ctx = RideContext {
+                class: cls,
+                crew: 12,
+                yacht_via_boat: false,
+                yacht_via_heli: false,
+                jet_owned: false,
+                role,
+                wanted: 3,
+            };
+            let idx = chase_pick(&ctx, &[], 42).expect("chase line must exist for every class/role");
+            assert!(!CHASE_CHAT[idx].1[0].is_empty());
         }
     }
 }

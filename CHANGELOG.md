@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.7.0
+
+- **Helicopter Diversion Mid-Air Spawn Fix (`src/diversion.rs` — Sea Sparrow & Tactical Chopper)**:
+  - Fixed the critical mid-air helicopter diversion spawn where Sea Sparrows and Tactical Choppers could spawn with the engine off and crew outside (causing them to plummet and explode).
+  - Implemented a 2-stage freeze-settle-verify airborne spawn pipeline: freezes the aircraft on spawn tick so GTA VI initializes ECS engine/seat components, then turns the engine ON (`instant = true`), seats and verifies pilot + gunners inside the cabin, issues `TASK_HELI_MISSION` before unfreezing, and guards the first 5 seconds of rotor spool-up so both Sea Sparrow and Tactical Chopper stay airborne and firing rifles/RPGs!
+- **Smarter Managers — Idle Soldier Reserve (`src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a persisted **Idle Soldier Reserve** (`0..6`, default **`3`**) so Operations Managers always leave enough soldiers idle for Crew Diversions, backup, and manual ops instead of instantly draining every newly freed soldier onto background jobs. Configurable from `Managers -> Idle Soldier Reserve` and SYNDICATE OS `Crew`.
+- **Faster, Aggressive Drivers & Escape Driving Style (`src/natives.rs`, `src/empire.rs`)**:
+  - Wired GTA VI 1.0.2.1's verified `SET_DRIVER_RACING_MODIFIER` (`0xF15B_4D68_212A_50A5`) + `SET_DRIVER_AGGRESSIVENESS` + vehicle-class cruise/escape speed profiles (`Race car` / `Sports car` / `Hypercar` / `Sports bike` now rip at `44–56 m/s`, standard cars `28–48 m/s`).
+  - Added `ROAD_DRIVING_ESCAPE` during active police chases (stripping StopBeforeVehicles / StopBeforePeds / AvoidPeds flags) so gang drivers plow aggressively through traffic and police lines instead of stopping and reversing!
+- **Driver Reads the Room — Contextual Police-Chase Dialogue (`src/talk.rs`, `src/empire.rs`)**:
+  - Suppressed casual driver favours, requests, and road banter whenever you have an active wanted level (`wanted > 0`).
+  - Added tense, role-aware police-chase callouts across Cars, Helicopters, and Boats (plus a relief line when heat clears!).
+- **Garage Motorcycles + Category Split (`src/empire.rs`, `src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added 3 new Syndicate Garage motorcycles: **Dirt bike**, **Sports bike**, and **Highway bike**.
+  - Organized the Syndicate Garage into clean categories (**Cars**, **Motorcycles**, **Boats**, **Aircraft**) in both the Classic Menu and SYNDICATE OS!
+- **3D Phone Stability & Polish (`Cargo.toml`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - **Zero Vertical Jitter in Vehicles**: Pinned `viper` + `viper-rt` to `ccc29904` (single-pad arbitration + CEF inline-HTML hash reload), quantized `gangBases` distances to a 500 m grid in `phone.rs`, excluded `gangBases` from off-Ops DOM signatures, and extended ride banner TTL to `4.0 s` so moving cars never cause `#view` scroll bounce.
+  - **Selection Stays in Place**: Activating any option in SYNDICATE OS now preserves focus position & scroll offset (by key, item ID, or clamped index) instead of jumping back to the top!
+- **Mass Bail-Out ("Bail All Arrested" — 1/day)**:
+  - Added a one-tap **Bail All Arrested** button at the top of `Crew Roster` (Classic Menu & SYNDICATE OS `Crew`) usable once per in-game day (draws from Clean Vault + Wallet, pays held Big Heist second-half cuts, and skips max-sec Prison Break captives).
+- **Emergency Instant Launder Hard Daily Cap (`$50K/day`)**:
+  - Fixed a bug allowing unlimited repeated uses of Emergency Instant Launder; strictly enforces a persisted `$50,000` clean / in-game day hard cap and shows remaining daily allowance in Classic Vault & SYNDICATE OS.
+- **Custom Location Pinner, Exporter & Safehouse Scouting (`src/properties.rs`, `src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Updated Safehouse & HQ titles to display target Leonida region + quality tier (e.g. *Leonida Keys — Modest Stash House*, *Vice Beach — Mid-Tier Condo*, *Downtown Vice — Luxury Tower HQ*) for easy scouting.
+  - Added 1-click **Pin to My Current Position** & **Reset Pin** for every Safehouse, HQ, and Front Business (usable even before buying!) plus **Export Coords -> `syndicate_locations.txt`** (`mods\viper-crime-syndicate\syndicate_locations.txt`) ready to copy-paste.
+  - **Safehouse Break-In Alarm & Police Suppression**: Entering an owned Safehouse or HQ cleanly suppresses break-in alarm / trespass 1–2 star wanted spikes (while preserving real chases if you already had heat outside).
+- **Debug Convenience**: Added **Reset Diversion Cooldown**, **Reset Daily Caps**, and **Export Coords** to Debug & SYNDICATE OS Comms.
+
 ## v0.6.9
 
 - **Crew Diversion / Police Distraction Operation (`src/diversion.rs` — Aircraft, Car, Boat)**:

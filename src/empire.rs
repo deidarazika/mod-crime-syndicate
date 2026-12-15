@@ -149,9 +149,40 @@ pub(crate) enum VehicleClass {
     Seaplane,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GarageCategory {
+    Cars,
+    Motorcycles,
+    Boats,
+    Aircraft,
+}
+
+impl GarageCategory {
+    pub(crate) const ALL: [Self; 4] = [Self::Cars, Self::Motorcycles, Self::Boats, Self::Aircraft];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Cars => "Cars",
+            Self::Motorcycles => "Motorcycles",
+            Self::Boats => "Boats",
+            Self::Aircraft => "Aircraft",
+        }
+    }
+
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Cars => "cars",
+            Self::Motorcycles => "bikes",
+            Self::Boats => "boats",
+            Self::Aircraft => "air",
+        }
+    }
+}
+
 pub(crate) struct GarageItem {
     pub(crate) label: &'static str,
     pub(crate) class: VehicleClass,
+    pub(crate) category: GarageCategory,
     pub(crate) price: u32,
     /// v0.4.0: gang bank fee charged each time this vehicle is called in.
     pub(crate) call_cost: u32,
@@ -159,24 +190,24 @@ pub(crate) struct GarageItem {
     pub(crate) names: &'static [&'static str],
 }
 
-/// v0.3.4: model picks checked against the game's catalog (the muscle car was the '70 Ganado, a
-/// car-based pickup carrying a load; the luxury SUV a family XLS; the sports car the Jugular, a
-/// four-door). New items are appended, so the owned-bit of each old item stays the same.
-/// v0.3.11: the sports car is a road car again (the Itali RSX comes in a race livery, ads all over:
-/// it is the new Race car), and the hypercar leads with the Emerus.
-/// v0.4.0: balanced per-call fees (`call_cost`) deducted from Syndicate Safe / wallet.
-pub(crate) const GARAGE: [GarageItem; 11] = [
-    GarageItem { label: "Off-road pickup", class: VehicleClass::Car, price: 12_000, call_cost: 250, names: &["Caracara 4x4", "Sandking XL", "Montagne Pickup"] },
-    GarageItem { label: "Muscle car", class: VehicleClass::Car, price: 20_000, call_cost: 350, names: &["Gauntlet Hellfire", "Dominator GT", "'69 Gauntlet Custom", "Dominator"] },
-    GarageItem { label: "Luxury SUV", class: VehicleClass::Car, price: 35_000, call_cost: 500, names: &["Baller ST-D", "Rebla GTS", "Dubsta", "Baller"] },
-    GarageItem { label: "Sports car", class: VehicleClass::Car, price: 90_000, call_cost: 1_000, names: &["'96 Infernus", "Thrax", "Carbonizzare", "Comet S2", "Banshee"] },
-    GarageItem { label: "Speedboat", class: VehicleClass::Boat, price: 60_000, call_cost: 1_500, names: &["Speeder 700 GT", "Speeder", "S23 CCS", "Tao", "Jetmax"] },
-    GarageItem { label: "Helicopter", class: VehicleClass::Heli, price: 250_000, call_cost: 5_000, names: &["SuperVolito", "Volatus", "Swift", "Maverick", "Buzzard"] },
-    GarageItem { label: "Plane", class: VehicleClass::Plane, price: 350_000, call_cost: 10_000, names: &["Nimbus", "Mammatus", "Dodo"] },
-    GarageItem { label: "Hypercar", class: VehicleClass::Car, price: 300_000, call_cost: 1_500, names: &["Emerus", "Zorrusso", "Thrax", "Tempesta"] },
-    GarageItem { label: "Seaplane", class: VehicleClass::Seaplane, price: 280_000, call_cost: 10_000, names: &["Dodo", "Mallard"] },
-    GarageItem { label: "Sea helicopter", class: VehicleClass::Heli, price: 220_000, call_cost: 5_000, names: &["Sea Sparrow"] },
-    GarageItem { label: "Race car", class: VehicleClass::Car, price: 150_000, call_cost: 1_500, names: &["Itali RSX"] },
+/// v0.3.4 / v0.3.11 / v0.4.0 / v0.7.0: Syndicate Garage catalog split across Cars, Motorcycles,
+/// Boats, and Aircraft. New items are strictly appended so owned bitmasks stay 100% compatible!
+pub(crate) const GARAGE: [GarageItem; 14] = [
+    GarageItem { label: "Off-road pickup", class: VehicleClass::Car, category: GarageCategory::Cars, price: 12_000, call_cost: 250, names: &["Caracara 4x4", "Sandking XL", "Montagne Pickup"] },
+    GarageItem { label: "Muscle car", class: VehicleClass::Car, category: GarageCategory::Cars, price: 20_000, call_cost: 350, names: &["Gauntlet Hellfire", "Dominator GT", "'69 Gauntlet Custom", "Dominator"] },
+    GarageItem { label: "Luxury SUV", class: VehicleClass::Car, category: GarageCategory::Cars, price: 35_000, call_cost: 500, names: &["Baller ST-D", "Rebla GTS", "Dubsta", "Baller"] },
+    GarageItem { label: "Sports car", class: VehicleClass::Car, category: GarageCategory::Cars, price: 90_000, call_cost: 1_000, names: &["'96 Infernus", "Thrax", "Carbonizzare", "Comet S2", "Banshee"] },
+    GarageItem { label: "Speedboat", class: VehicleClass::Boat, category: GarageCategory::Boats, price: 60_000, call_cost: 1_500, names: &["Speeder 700 GT", "Speeder", "S23 CCS", "Tao", "Jetmax"] },
+    GarageItem { label: "Helicopter", class: VehicleClass::Heli, category: GarageCategory::Aircraft, price: 250_000, call_cost: 5_000, names: &["SuperVolito", "Volatus", "Swift", "Maverick", "Buzzard"] },
+    GarageItem { label: "Plane", class: VehicleClass::Plane, category: GarageCategory::Aircraft, price: 350_000, call_cost: 10_000, names: &["Nimbus", "Mammatus", "Dodo"] },
+    GarageItem { label: "Hypercar", class: VehicleClass::Car, category: GarageCategory::Cars, price: 300_000, call_cost: 1_500, names: &["Emerus", "Zorrusso", "Thrax", "Tempesta"] },
+    GarageItem { label: "Seaplane", class: VehicleClass::Seaplane, category: GarageCategory::Aircraft, price: 280_000, call_cost: 10_000, names: &["Dodo", "Mallard"] },
+    GarageItem { label: "Sea helicopter", class: VehicleClass::Heli, category: GarageCategory::Aircraft, price: 220_000, call_cost: 5_000, names: &["Sea Sparrow"] },
+    GarageItem { label: "Race car", class: VehicleClass::Car, category: GarageCategory::Cars, price: 150_000, call_cost: 1_500, names: &["Itali RSX"] },
+    // v0.7.0: Motorcycles (Dirt bike, Sports bike, Highway / Cruiser bike)
+    GarageItem { label: "Dirt bike", class: VehicleClass::Car, category: GarageCategory::Motorcycles, price: 14_000, call_cost: 250, names: &["Sanchez", "Manchez", "Manchez Scout", "BF400", "Enduro", "Dirt Bike", "Dirtbike"] },
+    GarageItem { label: "Sports bike", class: VehicleClass::Car, category: GarageCategory::Motorcycles, price: 65_000, call_cost: 600, names: &["Bati 801", "Hakuchou", "Hakuchou Drag", "Shinobi", "Double-T", "PCJ 600", "Akuma", "Carbon RS", "Vortex", "Defiler", "Ruffian", "Vader"] },
+    GarageItem { label: "Highway bike", class: VehicleClass::Car, category: GarageCategory::Motorcycles, price: 45_000, call_cost: 450, names: &["Sovereign 107", "Sovereign", "Nightblade", "Zombie Bobber", "Bagger", "Daemon", "Hexer", "Wolfsbane", "Cliffhanger", "Avarus", "Chopper"] },
 ];
 
 /// Pure helper returning the effective call-in fee for `idx` (0 when Debug free calls are enabled).
@@ -271,9 +302,9 @@ pub(crate) const ALL_SPECIALISTS: [SpecialistProfile; 5] = [
 /// Maps every Garage item index deterministically to its dedicated recurring specialist!
 pub(crate) fn specialist_for_garage_item(idx: usize) -> SpecialistProfile {
     match idx {
-        0 | 1 => SPECIALIST_HEAVY,                     // Off-road pickup, Muscle car -> Carmen
+        0 | 1 | 11 | 13 => SPECIALIST_HEAVY,           // Pickup, Muscle, Dirt bike, Highway bike -> Carmen
         2 => SPECIALIST_CHAUFFEUR,                     // Luxury SUV -> Marco
-        3 | 7 | 10 => SPECIALIST_RACER,                // Sports car, Hypercar, Race car -> Rico
+        3 | 7 | 10 | 12 => SPECIALIST_RACER,           // Sports car, Hypercar, Race car, Sports bike -> Rico
         4 => SPECIALIST_CAPTAIN,                       // Speedboat -> Morales
         5 | 6 | 8 | 9 => SPECIALIST_PILOT,             // Heli, Plane, Seaplane, Sea heli -> Vega
         _ => SPECIALIST_CHAUFFEUR,
@@ -758,6 +789,9 @@ pub(crate) struct Delivery {
     /// While false and `driver` is alive, our per-tick safety net ensures the boss never
     /// accidentally hijacks Seat::Driver on a piloted Sea Sparrow or 2-seater!
     pub(crate) boss_took_wheel: bool,
+    /// v0.7.0: tracks whether this active chauffeured ride was in a police chase (`wanted > 0`) on
+    /// the previous tick so we immediately trigger escape driving + tense chase callouts and relief!
+    pub(crate) was_wanted_chase: bool,
 }
 
 /// v0.5.2: watches an en-route pickup vehicle so it never drives away from the player down a
@@ -1041,6 +1075,7 @@ impl Delivery {
             takeoff_climb_ms: 0,
             wrong_way: WrongWayWatch::default(),
             boss_took_wheel: false,
+            was_wanted_chase: false,
         }
     }
 }
@@ -1060,8 +1095,56 @@ pub(crate) const AIRSTRIP_HEADING: f32 = 2.433;
 const AIRSTRIP_PLACE_M: f32 = 300.0;
 /// Parked aircraft this close to the plane's spot are moved off the runway first.
 const AIRSTRIP_CLEAR_M: f32 = 16.0;
-/// v0.3.15: 17 m/s (was 22): cars came in scratched and broken.
-const DELIVERY_DRIVE_MPS: f32 = 17.0;
+
+/// v0.7.0: Driving speed, RAGE `DrivingStyle` flags, and AI aggressiveness/racing profile for
+/// chauffeured ground vehicles (scaled up for Sports/Hypercar/Race car and full-aggression escape
+/// during police chases!).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DriverDriveProfile {
+    pub(crate) speed_mps: f32,
+    pub(crate) flags: u32,
+    pub(crate) aggressiveness: f32,
+    pub(crate) racing_mod: f32,
+}
+
+/// Pure selector for ground-vehicle driver speed & RAGE `DrivingStyle` flags.
+/// - `garage_idx` `3 | 7 | 10` (Sports car, Hypercar, Race car -> Rico): genuine high-speed racing line!
+/// - `wanted > 0`: strips `StopBeforeVehicles (0x1)`, `StopBeforePeds (0x2)`, `AvoidPeds (0x10)`,
+///   and `StopAtTrafficLights (0x80)` so drivers punch straight through police blockades & officers
+///   instead of reversing politely while you are taking fire!
+pub(crate) fn driver_profile_for(garage_idx: usize, wanted: u32) -> DriverDriveProfile {
+    let is_racer = matches!(garage_idx, 3 | 7 | 10 | 12);
+    let is_bike = matches!(garage_idx, 11 | 13);
+    if wanted > 0 {
+        DriverDriveProfile {
+            speed_mps: if is_racer { 56.0 } else if is_bike { 50.0 } else { 48.0 },
+            flags: natives::ROAD_DRIVING_ESCAPE,
+            aggressiveness: 1.0,
+            racing_mod: 1.0,
+        }
+    } else if is_racer {
+        DriverDriveProfile {
+            speed_mps: 44.0,
+            flags: natives::ROAD_DRIVING_RACE,
+            aggressiveness: 0.92,
+            racing_mod: 1.0,
+        }
+    } else if is_bike {
+        DriverDriveProfile {
+            speed_mps: 34.0,
+            flags: natives::ROAD_DRIVING_RACE,
+            aggressiveness: 0.78,
+            racing_mod: 0.75,
+        }
+    } else {
+        DriverDriveProfile {
+            speed_mps: 28.0,
+            flags: natives::ROAD_DRIVING_FAST,
+            aggressiveness: 0.60,
+            racing_mod: 0.50,
+        }
+    }
+}
 const DELIVERY_ARRIVE_M: f32 = 18.0;
 /// A driver who stopped this close to the boss for `ROAD_END_WAIT_MS` has reached the end of the
 /// road (the boss stands off it): the car is here.
@@ -2563,18 +2646,25 @@ fn order_drive(
     drv: &Ped<'_>,
     v: &Vehicle<'_>,
     class: VehicleClass,
+    garage_idx: usize,
+    wanted: u32,
     at: Vec3,
     stop: f32,
     watch: &mut HeliLandWatch,
     now: u64,
 ) {
     let done = match class {
-        VehicleClass::Boat => natives::boat_to(g, drv, v, at, 14.0, stop),
+        VehicleClass::Boat => natives::boat_to(g, drv, v, at, if wanted > 0 { 26.0 } else { 18.0 }, stop),
         VehicleClass::Heli => heli_approach_step(g, drv, v, at, watch, now),
-        _ => natives::drive_on_roads_flags(g, drv, v, at, DELIVERY_DRIVE_MPS, stop, natives::ROAD_DRIVING_PICKUP),
+        _ => {
+            let prof = driver_profile_for(garage_idx, wanted);
+            natives::configure_driver(g, drv, 1.0, prof.aggressiveness, prof.racing_mod);
+            natives::drive_on_roads_flags(g, drv, v, at, prof.speed_mps, stop, prof.flags)
+        }
     };
     if done.is_none() {
-        let _ = drv.drive_to(v, at, DELIVERY_DRIVE_MPS, DrivingStyle::NORMAL, stop);
+        let prof = driver_profile_for(garage_idx, wanted);
+        let _ = drv.drive_to(v, at, prof.speed_mps, DrivingStyle(prof.flags), stop);
     }
 }
 
@@ -3175,7 +3265,7 @@ fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
                 let now = g.now_ms();
                 let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                 d.land_watch.reset();
-                order_drive(g, &p, v, VehicleClass::Heli, d.dest, 2.0, &mut d.land_watch, now);
+                order_drive(g, &p, v, VehicleClass::Heli, d.item, 0, d.dest, 2.0, &mut d.land_watch, now);
                 d.last_order_ms = now;
                 viper::log!("crime-syndicate: helicopter in the air at {:?}, flying in", v.position().ok().map(|q| (q.x as i32, q.y as i32, q.z as i32)));
             }
@@ -3668,7 +3758,7 @@ pub(crate) fn action_pull_over(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> R
                 d.land_watch.reset();
                 d.last_order_ms = 0;
                 if let Some(p) = &drv {
-                    order_drive(g, p, &mine, VehicleClass::Heli, spot, 2.0, &mut d.land_watch, now);
+                    order_drive(g, p, &mine, VehicleClass::Heli, d.item, 0, spot, 2.0, &mut d.land_watch, now);
                 }
                 drop(st_guard);
                 let _ = g.subtitle("Pilot is setting down right here.", 3500);
@@ -4261,7 +4351,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     d.land_watch.reset();
                     d.stage_ms = now;
                     d.last_order_ms = now;
-                    order_drive(g, &drv, &v, VehicleClass::Heli, d.dest, 2.0, &mut d.land_watch, now);
+                    order_drive(g, &drv, &v, VehicleClass::Heli, d.item, 0, d.dest, 2.0, &mut d.land_watch, now);
                     return true;
                 } else if item.class != VehicleClass::Heli && dist > DELIVERY_ARRIVE_M && (never_moved || held_up) {
                     // The driver can't get through (or the game didn't take the drive order):
@@ -4317,7 +4407,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             VehicleClass::Heli => 2.0,
                             _ => 8.0,
                         };
-                        order_drive(g, &drv, &v, item.class, target, stop, &mut d.land_watch, now);
+                        let wanted_now = me.wanted_level().unwrap_or(0);
+                        order_drive(g, &drv, &v, item.class, d.item, wanted_now, target, stop, &mut d.land_watch, now);
                         d.last_order_ms = now;
                     }
                     return true;
@@ -4378,7 +4469,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         }
                     } else if v.position().is_ok_and(|p| p.z - d.dest.z > 4.0) && now.saturating_sub(d.last_order_ms) >= 6_000 {
                         if let Some(p) = &drv {
-                            order_drive(g, p, &v, VehicleClass::Heli, d.dest, 2.0, &mut d.land_watch, now);
+                            order_drive(g, p, &v, VehicleClass::Heli, d.item, 0, d.dest, 2.0, &mut d.land_watch, now);
                             d.last_order_ms = now;
                         }
                     }
@@ -4590,12 +4681,30 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     talk.asked_said = false;
                 }
                 let ride_ms = *d.ride_ms.get_or_insert(now);
+                let wanted_ride = me.wanted_level().unwrap_or(0);
+                let in_chase = crate::talk::is_police_chase(wanted_ride);
                 let drv_name = crate::talk::driver_name_of(g, d.driver, d.started_ms);
-                if on && boss_car == Some(v.address()) && d.bail == Bail::None {
-                    st.chat_offer = Some((drv_name, now + 1_500));
+                // v0.7.0: 4 s TTL on ride prompts/banner so 1 s ticks never flicker the phone's
+                // "Pull Over & Stop" banner up & down inside a car! Suppress casual "Ask what's new"
+                // while cops are chasing us so the driver reads the room.
+                if on && boss_car == Some(v.address()) && d.bail == Bail::None && !in_chase {
+                    st.chat_offer = Some((drv_name, now + 4_000));
+                } else if in_chase {
+                    st.chat_offer = None;
                 }
                 if boss_car == Some(v.address()) && d.bail == Bail::None {
-                    st.ride_stop_offer = Some((item.label, now + 1_500));
+                    st.ride_stop_offer = Some((item.label, now + 4_000));
+                }
+                // v0.7.0: detect chase start / escape transitions immediately -> re-order escape
+                // driving profile + fire contextual police-chase callout / all-clear relief!
+                if in_chase && !d.was_wanted_chase {
+                    d.was_wanted_chase = true;
+                    d.last_order_ms = 0; // immediately switch to escape speed & ped-ignore flags!
+                    crate::talk::ride_chase_callout(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, now);
+                } else if !in_chase && d.was_wanted_chase {
+                    d.was_wanted_chase = false;
+                    d.last_order_ms = 0;
+                    crate::talk::ride_chase_clear(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, now);
                 }
                 let ctx = crate::talk::RideContext {
                     class: item.class,
@@ -4604,12 +4713,16 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     yacht_via_heli: st.heist.yacht_owned && st.heist.yacht_approach == crate::heist::YachtApproach::SeaHeli,
                     jet_owned: st.heist.jet_owned,
                     role: Some(specialist_for_garage_item(d.item).role),
+                    wanted: wanted_ride,
                 };
-                // v0.3.12 / v0.5.8: a chat may be a request for the boss instead (answered yes / no),
-                // scoped to `d.vehicle` and <= 30 m so shoved-out drivers stop talking immediately!
+                // v0.3.12 / v0.5.8 / v0.7.0: suppress casual requests during active police chases
+                // (`!in_chase`) so drivers read the room and deliver tense pursuit callouts instead!
                 if d.bail != Bail::None {
                     // v0.3.15: no small talk during the bail-out.
-                } else if crate::talk::ride_slot_due(&talk, d.started_ms, ride_ms, now) && crate::favours::should_ask(st, ride_ms, d.started_ms ^ now, now) {
+                } else if !in_chase
+                    && crate::talk::ride_slot_due(&talk, d.started_ms, ride_ms, now)
+                    && crate::favours::should_ask(st, ride_ms, d.started_ms ^ now, now)
+                {
                     let f = crate::favours::new_favour(st, drv_name, d.driver, d.started_ms ^ now, now);
                     crate::talk::ride_ask(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, crate::favours::ask_lines(&f), now);
                     crate::favours::open(st, f, ride_ms);
@@ -4924,13 +5037,16 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         }
                     }
                     if heli && d.goal.is_none() {
-                        natives::heli_fly(g, &drv, &v, leg, 30.0);
+                        natives::heli_fly(g, &drv, &v, leg, if wanted_ride > 0 { 40.0 } else { 32.0 });
                     } else if !heli && !boat && d.stand_orders >= 2 {
                         // Stood twice on a road/highway: route around any stuck car or frozen light.
-                        viper::log!("crime-syndicate: ride: highway/road stall recovery (stand_orders={}), re-issuing with unstuck flags", d.stand_orders);
-                        let _ = natives::drive_on_roads_flags(g, &drv, &v, leg, DELIVERY_DRIVE_MPS, 8.0, natives::ROAD_DRIVING_UNSTUCK);
+                        let prof = driver_profile_for(d.item, wanted_ride);
+                        let flags = if wanted_ride > 0 { natives::ROAD_DRIVING_ESCAPE } else { natives::ROAD_DRIVING_UNSTUCK };
+                        viper::log!("crime-syndicate: ride: highway/road stall recovery (stand_orders={}), re-issuing with unstuck/escape flags", d.stand_orders);
+                        natives::configure_driver(g, &drv, 1.0, prof.aggressiveness, prof.racing_mod);
+                        let _ = natives::drive_on_roads_flags(g, &drv, &v, leg, prof.speed_mps, 8.0, flags);
                     } else {
-                        order_drive(g, &drv, &v, item.class, leg, 8.0, &mut d.land_watch, now);
+                        order_drive(g, &drv, &v, item.class, d.item, wanted_ride, leg, 8.0, &mut d.land_watch, now);
                     }
                     d.last_order_ms = now;
                     d.last_leg = Some(leg);
@@ -7377,5 +7493,25 @@ mod land_watch_tests {
             0x1111,
             Some(0x2222),
         ));
+    }
+
+    #[test]
+    fn driver_profiles_give_fast_race_cars_and_strip_cop_avoidance_during_chases() {
+        let suv_calm = driver_profile_for(2, 0);
+        let race_calm = driver_profile_for(10, 0);
+        let suv_chase = driver_profile_for(2, 2);
+        let race_chase = driver_profile_for(10, 3);
+
+        assert!(race_calm.speed_mps >= 40.0 && race_calm.speed_mps > suv_calm.speed_mps);
+        assert!(race_calm.aggressiveness >= 0.9 && race_calm.racing_mod >= 0.99);
+        assert!(suv_chase.speed_mps >= 45.0 && race_chase.speed_mps > suv_chase.speed_mps);
+        assert_eq!(suv_chase.aggressiveness, 1.0);
+        assert_eq!(race_chase.aggressiveness, 1.0);
+        // Police escape flags MUST strip StopBeforeVehicles (0x1), StopBeforePeds (0x2),
+        // AvoidPeds (0x10), and StopAtTrafficLights (0x80) so drivers plow through police lines!
+        let timid_bits = 0x1 | 0x2 | 0x10 | 0x80;
+        assert_eq!(suv_chase.flags & timid_bits, 0);
+        assert_eq!(race_chase.flags & timid_bits, 0);
+        assert_eq!(race_calm.flags & timid_bits, 0);
     }
 }

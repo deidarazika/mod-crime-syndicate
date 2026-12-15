@@ -32,6 +32,8 @@ pub(crate) const STORE_DIRTY_CASH: &str = "syndicate.dirty_cash";
 pub(crate) const STORE_DIRTY_LEDGER: &str = "syndicate.dirty_ledger";
 /// v0.6.8: Persisted weekly payroll, family payouts, fallen heist choices & Skilled Associates list.
 pub(crate) const STORE_PAYROLL: &str = "syndicate.payroll";
+/// v0.7.0: persisted Emergency Instant Launder daily cap (`"day:used"`).
+pub(crate) const STORE_EMERGENCY_LAUNDER: &str = "syndicate.emg_launder";
 
 pub(crate) const MAX_INBOX: usize = 16;
 
@@ -1166,48 +1168,96 @@ pub(crate) fn action_decide_fallen_cut(
     crate::cs_notify(g, &msg)
 }
 
-/// Emergency Instant Launder at a steep 22% fee (bypasses daily cap up to $50K clean so you can
-/// cover urgent weekly payroll or a clean lifestyle purchase right away).
-pub(crate) fn action_emergency_launder(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
-    let mut st = state.borrow_mut();
+/// v0.7.0: remaining Emergency Instant Launder boss-clean allowance for the current in-game day
+/// (hard-capped at `EMERGENCY_LAUNDER_MAX_CLEAN` = `$50,000` clean per in-game day!).
+pub(crate) fn emergency_launder_remaining(st: &ModState) -> u64 {
+    let day = st.clock.minutes / GAME_DAY_MIN;
+    if st.emergency_launder_day != day {
+        EMERGENCY_LAUNDER_MAX_CLEAN
+    } else {
+        EMERGENCY_LAUNDER_MAX_CLEAN.saturating_sub(st.emergency_launder_used)
+    }
+}
+
+pub(crate) fn encode_emergency_launder(day: u64, used: u64) -> String {
+    format!("{day}:{used}")
+}
+
+pub(crate) fn decode_emergency_launder(raw: &str) -> (u64, u64) {
+    let mut parts = raw.trim().split(':');
+    let day = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let used = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    (day, used.min(EMERGENCY_LAUNDER_MAX_CLEAN))
+}
+
+/// Pure step for Emergency Instant Launder — strictly enforces the `$50,000/day` hard cap so
+/// players cannot spam unlimited instant washes!
+pub(crate) fn step_emergency_launder_pure(st: &mut ModState) -> core::result::Result<LaunderOutcome, &'static str> {
     if st.dirty_cash == 0 {
-        drop(st);
-        return crate::cs_notify(g, "No Dirty Cash in the Vault for Emergency Wash.");
+        return Err("No Dirty Cash in the Vault for Emergency Wash.");
+    }
+    let day = st.clock.minutes / GAME_DAY_MIN;
+    if st.emergency_launder_day != day {
+        st.emergency_launder_day = day;
+        st.emergency_launder_used = 0;
+    }
+    let rem = EMERGENCY_LAUNDER_MAX_CLEAN.saturating_sub(st.emergency_launder_used);
+    if rem == 0 {
+        return Err("Emergency Wash daily limit reached ($50,000/day). Resets next in-game day.");
     }
     let out = {
         let s = &mut *st;
         launder_with_crew_settlement(
             &mut s.dirty_cash,
             &mut s.owed_crew_cuts,
-            EMERGENCY_LAUNDER_MAX_CLEAN,
+            rem,
             EMERGENCY_LAUNDER_CUT_PCT,
         )
     };
     if out.gross_dirty == 0 {
-        drop(st);
-        return Ok(());
+        return Err("Not enough Dirty Cash to complete an Emergency Wash.");
     }
+    st.emergency_launder_used = st
+        .emergency_launder_used
+        .saturating_add(out.boss_clean)
+        .min(EMERGENCY_LAUNDER_MAX_CLEAN);
     st.safe = st.safe.saturating_add(out.boss_clean);
     st.properties.total_laundered = st.properties.total_laundered.saturating_add(out.gross_dirty);
-    finalize_launder_ledger(&mut st, out.boss_clean, false);
+    finalize_launder_ledger(st, out.boss_clean, false);
+    Ok(out)
+}
+
+/// Emergency Instant Launder at a steep 22% fee (strictly capped at `$50K` clean per in-game day
+/// so you can cover urgent weekly payroll without bypassing the daily laundering economy!).
+pub(crate) fn action_emergency_launder(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    let out = match step_emergency_launder_pure(&mut st) {
+        Ok(o) => o,
+        Err(msg) => {
+            drop(st);
+            return crate::cs_notify(g, msg);
+        }
+    };
     let left_dirty = st.dirty_cash;
+    let left_cap = emergency_launder_remaining(&st);
     st.push_log(format!(
-        "[EMERGENCY WASH] {} dirty -> {} Clean Vault ({}% fee {}, {} dirty left)",
+        "[EMERGENCY WASH] {} dirty -> {} Clean Vault ({}% fee {}, {} left today)",
         fmt_money(out.gross_dirty),
         fmt_money(out.boss_clean),
         EMERGENCY_LAUNDER_CUT_PCT,
         fmt_money(out.fee),
-        fmt_money(left_dirty)
+        fmt_money(left_cap)
     ));
     save_store(g, &st);
     drop(st);
     crate::cs_notify(
         g,
         &format!(
-            "Emergency Wash ({}% fee): {} -> {} Clean Vault ({} dirty left).",
+            "Emergency Wash ({}% fee): {} -> {} Clean Vault ({} daily limit left, {} dirty left).",
             EMERGENCY_LAUNDER_CUT_PCT,
             fmt_money(out.gross_dirty),
             fmt_money(out.boss_clean),
+            fmt_money(left_cap),
             fmt_money(left_dirty)
         ),
     )
@@ -2373,5 +2423,37 @@ mod tests {
         assert_eq!(st.safe, 16_000);
         assert_eq!(st.soldiers[0].status, crate::SoldierStatus::Available);
         assert!(matches!(st.soldiers[1].status, crate::SoldierStatus::Imprisoned { bail_cost: 0 }));
+    }
+
+    #[test]
+    fn emergency_launder_enforces_hard_daily_limit_and_resets_next_day() {
+        let mut st = ModState::default();
+        st.clock.minutes = 10 * GAME_DAY_MIN + 120; // Day 10
+        st.dirty_cash = 500_000;
+        st.safe = 0;
+
+        assert_eq!(emergency_launder_remaining(&st), EMERGENCY_LAUNDER_MAX_CLEAN);
+        // First wash takes up to $50K clean (full daily cap)
+        let out1 = step_emergency_launder_pure(&mut st).expect("first emergency wash should succeed");
+        assert_eq!(out1.boss_clean, EMERGENCY_LAUNDER_MAX_CLEAN);
+        assert_eq!(st.safe, EMERGENCY_LAUNDER_MAX_CLEAN);
+        assert_eq!(emergency_launder_remaining(&st), 0);
+
+        // Second wash on the SAME day MUST be refused cleanly without touching dirty_cash or safe!
+        let dirty_before = st.dirty_cash;
+        let safe_before = st.safe;
+        assert!(step_emergency_launder_pure(&mut st).is_err());
+        assert_eq!(st.dirty_cash, dirty_before);
+        assert_eq!(st.safe, safe_before);
+
+        // Next in-game day (Day 11) resets the $50K allowance cleanly!
+        st.clock.minutes = 11 * GAME_DAY_MIN + 60;
+        assert_eq!(emergency_launder_remaining(&st), EMERGENCY_LAUNDER_MAX_CLEAN);
+        let out2 = step_emergency_launder_pure(&mut st).expect("next day emergency wash should succeed");
+        assert_eq!(out2.boss_clean, EMERGENCY_LAUNDER_MAX_CLEAN);
+
+        // Encode/decode roundtrip
+        let enc = encode_emergency_launder(11, 35_000);
+        assert_eq!(decode_emergency_launder(&enc), (11, 35_000));
     }
 }

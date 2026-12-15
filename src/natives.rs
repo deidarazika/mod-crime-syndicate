@@ -28,6 +28,9 @@ const SET_PED_KEEP_TASK: u64 = 0xF043_FD10_68E2_C789;
 const SET_DRIVER_ABILITY: u64 = 0xFBD0_3A3C_4E6A_0057;
 /// (ped, f32 0..1).
 const SET_DRIVER_AGGRESSIVENESS: u64 = 0x35EF_B1C3_58CE_09F7;
+/// v0.7.0 (IDA 9.5 verified 1.0.2.1 `sub_144BE3390`): `(ped, f32 0..1)` -> `PedVehicleComponent+2844`
+/// (`SET_DRIVER_RACING_MODIFIER`: high-speed racing line & cornering commitment).
+const SET_DRIVER_RACING_MODIFIER: u64 = 0xF15B_4D68_212A_50A5;
 /// (ped, int 0 poor .. 2 professional).
 const SET_PED_COMBAT_ABILITY: u64 = 0xC94D_0257_389D_D3F2;
 /// (ped, int 0 stationary, 1 defensive, 2 will advance, 3 suicidal).
@@ -110,6 +113,19 @@ pub(crate) const ROAD_DRIVING_PICKUP: u32 = (ROAD_DRIVING & !0x80) | 0x4 | 0x200
 /// v0.5.2: direct off-road/short-cut recovery flags used by the wrong-way watchdog when a pickup
 /// driver is still moving away from the player.
 pub(crate) const ROAD_DRIVING_DIRECT: u32 = 0x0000_002F | 0x200 | 0x40_0000;
+/// v0.7.0: brisk daily chauffeuring flags — avoids vehicles/objects, overtakes stalled traffic
+/// (`0x80000`), takes shortest path (`0x40000`), allows wrong-way passing (`0x200`), does not
+/// freeze at red lights (drops `0x80`).
+pub(crate) const ROAD_DRIVING_FAST: u32 = (ROAD_DRIVING & !0x80) | 0x4 | 0x200 | 0x4_0000;
+/// v0.7.0: Sports / Hypercar / Race Car flags — high-speed overtaking & racing line (`0x4 | 0x8 |
+/// 0x20 | 0x200 | 0x40000 | 0x80000`): strips `0x1` (StopBeforeVehicles), `0x2` (StopBeforePeds),
+/// `0x10` (AvoidPeds), and `0x80` (StopAtTrafficLights) so Rico drives like a real wheelman!
+pub(crate) const ROAD_DRIVING_RACE: u32 = 0x0000_0004 | 0x0000_0008 | 0x0000_0020 | 0x0000_0200 | 0x0004_0000 | 0x0008_0000;
+/// v0.7.0: Police Escape flags (`wanted > 0`) — strips ALL pedestrian/cop stopping & avoidance
+/// (`0x1`, `0x2`, `0x10`, `0x80`) while keeping vehicle/object weaving (`0x4 | 0x20`), wrong-way
+/// escape (`0x200`), shortest path (`0x40000`), and aggressive lane-change (`0x80000`) so the
+/// driver punches straight through police roadblocks & pursuing officers instead of backing up!
+pub(crate) const ROAD_DRIVING_ESCAPE: u32 = 0x0000_0004 | 0x0000_0020 | 0x0000_0200 | 0x0004_0000 | 0x0008_0000;
 /// v0.3.15: a boat keeps 0.3.14's flags and swerves around other vehicles (0x4).
 pub(crate) const BOAT_DRIVING: u32 = 0x0010_4083 | 0x4;
 /// The boat mission "go to the coordinate".
@@ -304,15 +320,23 @@ pub(crate) fn clear_tasks_in_seat(g: &Game<'_>, p: &Ped<'_>) -> Option<()> {
     call(g, CLEAR_PED_TASKS_EX, &a, 0).map(|_| ())
 }
 
-/// A careful, skilled driver.
-pub(crate) fn good_driver(g: &Game<'_>, p: &Ped<'_>) {
+/// A skilled driver with configurable ability, aggressiveness, and racing modifier (`0.0..=1.0`).
+pub(crate) fn configure_driver(g: &Game<'_>, p: &Ped<'_>, ability: f32, aggressiveness: f32, racing_mod: f32) {
     let Ok(h) = p.handle() else { return };
     let mut a = Args::new();
-    a.handle(h).f32(1.0);
+    a.handle(h).f32(ability.clamp(0.0, 1.0));
     let _ = call(g, SET_DRIVER_ABILITY, &a, 0);
     let mut b = Args::new();
-    b.handle(h).f32(0.0);
+    b.handle(h).f32(aggressiveness.clamp(0.0, 1.0));
     let _ = call(g, SET_DRIVER_AGGRESSIVENESS, &b, 0);
+    let mut c = Args::new();
+    c.handle(h).f32(racing_mod.clamp(0.0, 1.0));
+    let _ = call(g, SET_DRIVER_RACING_MODIFIER, &c, 0);
+}
+
+/// A skilled, confident syndicate driver (v0.7.0: upgraded from timid `aggressiveness=0.0`!).
+pub(crate) fn good_driver(g: &Game<'_>, p: &Ped<'_>) {
+    configure_driver(g, p, 1.0, 0.55, 0.45);
 }
 
 /// A soldier who fights like a professional: best combat ability, advances on the enemy, fires

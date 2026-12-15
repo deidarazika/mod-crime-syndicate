@@ -275,12 +275,17 @@ pub(crate) struct DiversionRuntime {
     pub(crate) soldier_names: Vec<String>,
     pub(crate) vehicle: Option<viper::ScriptHandle>,
     pub(crate) crew: Vec<viper::ScriptHandle>,
+    /// v0.7.0: intended seat per spawned crew ped so the airborne grace watchdog can guarantee
+    /// pilot & gunners stay seated inside the helicopter/boat/car after spawn settle.
+    pub(crate) crew_seats: Vec<(viper::ScriptHandle, Seat)>,
     pub(crate) blip: Option<Blip>,
     pub(crate) spawn_pos: Vec3,
     pub(crate) spawn_heading: f32,
     /// Anchor coordinate where the player's wanted search zone is pinned while the scene runs.
     pub(crate) pin_pos: Vec3,
     pub(crate) started_ms: u64,
+    pub(crate) spawned_ms: u64,
+    pub(crate) settled_ms: u64,
     pub(crate) ends_ms: u64,
     pub(crate) spawned: bool,
     pub(crate) settled: bool,
@@ -297,7 +302,7 @@ pub(crate) struct DiversionRuntime {
 }
 
 /// Resolves a vehicle model from GTA VI's live catalog matching preferred names in priority order.
-fn resolve_catalog_model(g: &Game<'_>, preferred: &[&str]) -> Option<(Model, String)> {
+pub(crate) fn resolve_catalog_model(g: &Game<'_>, preferred: &[&str]) -> Option<(Model, String)> {
     let catalog = g.vehicle_models();
     for want in preferred {
         let wlo = want.to_ascii_lowercase();
@@ -543,11 +548,14 @@ pub(crate) fn action_launch_diversion(
             soldier_names: s_names.clone(),
             vehicle: None,
             crew: Vec::new(),
+            crew_seats: Vec::new(),
             blip: None,
             spawn_pos,
             spawn_heading,
             pin_pos,
             started_ms: now,
+            spawned_ms: 0,
+            settled_ms: 0,
             ends_ms: now + DIVERSION_DURATION_MS,
             spawned: false,
             settled: false,
@@ -661,7 +669,9 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
     let me_addr = me.address();
     let wanted = me.wanted_level().unwrap_or(0);
 
-    // 1. Spawn vehicle & crew once models have loaded (or after 4 s fallback to fallback model).
+    // 1A. Stage 1 (Tick 0): spawn the vehicle once models are loaded and freeze Aircraft in mid-air
+    // so GTA VI finishes constructing its ECS seat & engine components before we start the engine
+    // or seat the crew (calling put_in_vehicle / set_engine_on on Tick 0 fails silently in RAGE9!).
     let needs_spawn = st.diversion.as_ref().is_some_and(|d| !d.spawned);
     if needs_spawn {
         let (model, ped_models, spawn_pos, spawn_hdg, mode, waited_ms) = {
@@ -683,113 +693,247 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
             return;
         }
-        let spawn_model = if veh_ready {
-            model
-        } else {
-            // Fallback to first loaded model or abort cleanly.
+        if !veh_ready {
             let _ = g.request_model(model);
             return;
-        };
-        match g.spawn_vehicle(spawn_model, spawn_pos, spawn_hdg) {
+        }
+        match g.spawn_vehicle(model, spawn_pos, spawn_hdg) {
             Ok(v) => {
                 let vh = v.handle().ok();
-                let _ = v.set_engine_on(true, true, false);
-                empire::paint(st, &v);
                 empire::register_owned_vehicle(st, vh);
+                // Freeze mid-air helicopter during the 1-tick ECS setup window so it never drops
+                // with uninitialized rotors before Stage 2 starts the engine & seats the pilot!
                 if mode == DiversionMode::Aircraft {
-                    let _ = v.set_velocity(Vec3::new(0.0, 0.0, 1.5));
-                }
-                // Sea Sparrow & Speeder 700 GT always have at least 1 passenger/gunner seat (Seat::Passenger(0))
-                // even if GET_VEHICLE_MAX_PASSENGERS reports 0 on the spawn frame.
-                let max_pass = (v.passenger_seats().unwrap_or(1) as usize).max(1);
-                let mut crew_handles = Vec::new();
-                for (i, &pm) in ped_models.iter().enumerate() {
-                    let use_pm = if g.is_model_loaded(pm).unwrap_or(false) {
-                        pm
-                    } else if let Some(&loaded) = ped_models.iter().find(|&&m| g.is_model_loaded(m).unwrap_or(false)) {
-                        loaded
-                    } else {
-                        continue;
-                    };
-                    let seat = if i == 0 {
-                        Some(Seat::Driver)
-                    } else if i - 1 < max_pass {
-                        Some(Seat::Passenger((i - 1) as u8))
-                    } else {
-                        None
-                    };
-                    // For 2-seat choppers (Sea Sparrow), only spawn the 2 visible crew in the cabin
-                    // (the 3rd soldier coordinates radio support off-screen) so nobody drops in mid-air!
-                    if seat.is_none() && mode == DiversionMode::Aircraft {
-                        continue;
+                    if let Some(h) = vh {
+                        let _ = natives::freeze_entity(g, h, true);
                     }
-                    let off = Vec3::new(spawn_pos.x + (i as f32) * 1.5, spawn_pos.y + 1.5, spawn_pos.z);
-                    if let Ok(p) = g.spawn_ped(use_pm, off, spawn_hdg) {
-                        if let Some(s) = seat {
-                            let _ = p.put_in_vehicle(&v, s);
-                        }
-                        arm_diversion_soldier(g, &p, i >= 1);
-                        if i == 0 {
-                            natives::keep_calm(g, &p);
-                            natives::good_driver(g, &p);
-                        }
-                        if let Ok(ph) = p.handle() {
-                            crew_handles.push(ph);
-                        }
-                    }
-                }
-                let blip_kind = match mode {
-                    DiversionMode::Aircraft => BlipType::OBJECTIVE,
-                    DiversionMode::Car => BlipType::CAR,
-                    DiversionMode::Boat => BlipType::FRIENDLY,
-                };
-                let blip = g.add_blip_on_vehicle(blip_kind, &v).ok();
-                if let Some(b) = blip {
-                    let _ = g.set_blip_style(b, BlipType::YELLOW, true);
-                    let _ = g.set_blip_name(b, "Crew Diversion");
+                    let _ = v.set_velocity(Vec3::ZERO);
                 }
                 if let Some(ref mut d) = st.diversion {
                     d.vehicle = vh;
-                    d.crew = crew_handles;
-                    d.blip = blip;
                     d.spawned = true;
-                    d.settled = true;
-                    d.last_order_ms = 0;
+                    d.settled = false;
+                    d.spawned_ms = now;
                 }
-                // Let the lead soldier shout a radio/speech line!
-                if st.speech {
-                    if let Some((first_h, first_name)) = st
-                        .diversion
-                        .as_ref()
-                        .and_then(|d| Some((*d.crew.first()?, d.soldier_names.first()?.clone())))
-                    {
-                        if let Some(p) = g.ped_from_handle(first_h) {
-                            let line = match mode {
-                                DiversionMode::Aircraft => "We're on the police chopper — get clear, boss!",
-                                DiversionMode::Car => "Cutting off the cruisers now — floor it, boss!",
-                                DiversionMode::Boat => "Drawing the harbor patrol onto us — go!",
-                            };
-                            let on = st.speech;
-                            talk::say_role(
-                                g,
-                                &mut st.talk,
-                                on,
-                                &p,
-                                &first_name,
-                                line,
-                                talk::SpeakerRole::Crew,
-                                Priority::High,
-                                Mode::Auto,
-                            );
-                        }
-                    }
-                }
+                viper::log!(
+                    "crime-syndicate: diversion {:?} vehicle spawned at ({:.0}, {:.0}, {:.1}), settling 1 tick before engine & crew",
+                    mode,
+                    spawn_pos.x,
+                    spawn_pos.y,
+                    spawn_pos.z
+                );
+                return;
             }
             Err(_) => {
                 if waited_ms >= 8_000 {
                     finish_diversion(g, st, now, false, "Diversion vehicle failed to stream — crew stood down.");
                 }
                 return;
+            }
+        }
+    }
+
+    // 1B. Stage 2 (Tick 1, >= 250 ms after vehicle spawn): repair, paint, start engine immediately,
+    // spawn & verify crew seated inside cabin, issue initial flight/drive task BEFORE unfreezing!
+    let needs_settle = st.diversion.as_ref().is_some_and(|d| d.spawned && !d.settled);
+    if needs_settle {
+        let (veh_h, ped_models, spawn_hdg, mode, pin_pos, since_spawn_ms) = {
+            let d = st.diversion.as_ref().unwrap();
+            (
+                d.vehicle,
+                d.ped_models.clone(),
+                d.spawn_heading,
+                d.mode,
+                d.pin_pos,
+                now.saturating_sub(d.spawned_ms),
+            )
+        };
+        if since_spawn_ms < 250 {
+            return;
+        }
+        let Some(v) = veh_h.and_then(|h| g.vehicle_from_handle(h)) else {
+            finish_diversion(g, st, now, false, "Diversion vehicle lost during setup — crew stood down.");
+            return;
+        };
+        let v_pos = v.position().unwrap_or(me_pos);
+        let _ = v.repair();
+        empire::apply_owned_tracker_strip_quiet(g, &v);
+        let _ = v.set_engine_on(true, true, false);
+        empire::paint(st, &v);
+
+        // Sea Sparrow is a 2-seat cockpit chopper (pilot + 1 gunner: Seat::Driver + Seat::Passenger(0)).
+        // Some GTA VI aircraft report extra/non-cabin indices from GET_VEHICLE_MAX_PASSENGERS, so we
+        // cap Sea Sparrow to 1 passenger AND verify `is_seat_free(s)` + post-seat membership so ZERO
+        // peds can ever spawn outside an airborne helicopter!
+        let veh_label_now = st.diversion.as_ref().map_or("", |d| d.veh_label.as_str());
+        let is_sea_sparrow = is_sea_heli_model_name(veh_label_now);
+        let raw_pass = (v.passenger_seats().unwrap_or(1) as usize).max(1);
+        let max_pass = if is_sea_sparrow { 1 } else { raw_pass.min(3) };
+        let mut crew_handles = Vec::new();
+        let mut crew_seats = Vec::new();
+        for (i, &pm) in ped_models.iter().enumerate() {
+            let use_pm = if g.is_model_loaded(pm).unwrap_or(false) {
+                pm
+            } else if let Some(&loaded) = ped_models.iter().find(|&&m| g.is_model_loaded(m).unwrap_or(false)) {
+                loaded
+            } else {
+                continue;
+            };
+            let seat = if i == 0 {
+                Some(Seat::Driver)
+            } else if i - 1 < max_pass {
+                Some(Seat::Passenger((i - 1) as u8))
+            } else {
+                None
+            };
+            // For airborne helicopters, never spawn extra peds outside the cabin!
+            if mode == DiversionMode::Aircraft {
+                let Some(s) = seat else { continue; };
+                if !v.is_seat_free(s).unwrap_or(i <= 1) {
+                    continue;
+                }
+            }
+            let off = Vec3::new(v_pos.x + (i as f32) * 0.6, v_pos.y + 0.6, v_pos.z);
+            if let Ok(p) = g.spawn_ped(use_pm, off, spawn_hdg) {
+                let mut seated_ok = true;
+                if let Some(s) = seat {
+                    let _ = p.put_in_vehicle(&v, s);
+                    if p.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
+                        let _ = p.put_in_vehicle(&v, s);
+                    }
+                    seated_ok = p.vehicle().ok().flatten().map(|x| x.address()) == Some(v.address());
+                }
+                if mode == DiversionMode::Aircraft && !seated_ok {
+                    // Never leave an unseated ped dangling in mid-air outside a helicopter!
+                    let _ = p.delete();
+                    continue;
+                }
+                arm_diversion_soldier(g, &p, i >= 1);
+                if i == 0 {
+                    natives::keep_calm(g, &p);
+                    natives::configure_driver(g, &p, 1.0, 1.0, 1.0);
+                    empire::protect_driver_from_jack(&p, true);
+                } else if mode == DiversionMode::Aircraft {
+                    // v0.7.0: Airborne helicopter gunners MUST block non-temporary events so GTA VI's
+                    // ambient combat AI never forces them to bail out of a 2-seat Sea Sparrow mid-air!
+                    natives::keep_calm(g, &p);
+                    empire::protect_driver_from_jack(&p, true);
+                }
+                if let Ok(ph) = p.handle() {
+                    crew_handles.push(ph);
+                    if let Some(s) = seat {
+                        crew_seats.push((ph, s));
+                    }
+                }
+            }
+        }
+        viper::log!(
+            "crime-syndicate: diversion {:?} settled crew={} seats={} max_pass={}",
+            mode,
+            crew_handles.len(),
+            crew_seats.len(),
+            max_pass
+        );
+
+        // Issue active flight task BEFORE unfreezing an airborne helicopter, then unfreeze with
+        // engine forced ON and gentle upward lift so rotors catch immediately without plummeting!
+        if mode == DiversionMode::Aircraft {
+            let _ = v.set_engine_on(true, true, false);
+            if let Some(&pilot_h) = crew_handles.first() {
+                if let Some(pilot) = g.ped_from_handle(pilot_h) {
+                    let gz = engine::ground_z(Vec3::new(pin_pos.x, pin_pos.y, v_pos.z + 80.0))
+                        .unwrap_or(v_pos.z - 40.0);
+                    let init_air = Vec3::new(pin_pos.x + 25.0, pin_pos.y, (gz + 44.0).max(v_pos.z));
+                    let _ = natives::heli_fly_alt(g, &pilot, &v, init_air, 34.0, 25);
+                }
+            }
+            if let Some(h) = veh_h {
+                let _ = natives::freeze_entity(g, h, false);
+            }
+            let _ = v.set_engine_on(true, true, false);
+            let _ = v.set_velocity(Vec3::new(0.0, 0.0, 2.5));
+        }
+
+        let blip_kind = match mode {
+            DiversionMode::Aircraft => BlipType::OBJECTIVE,
+            DiversionMode::Car => BlipType::CAR,
+            DiversionMode::Boat => BlipType::FRIENDLY,
+        };
+        let blip = g.add_blip_on_vehicle(blip_kind, &v).ok();
+        if let Some(b) = blip {
+            let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+            let _ = g.set_blip_name(b, "Crew Diversion");
+        }
+        if let Some(ref mut d) = st.diversion {
+            d.crew = crew_handles;
+            d.crew_seats = crew_seats;
+            d.blip = blip;
+            d.settled = true;
+            d.settled_ms = now;
+            d.last_order_ms = now;
+        }
+        // Let the lead soldier shout a radio/speech line!
+        if st.speech {
+            if let Some((first_h, first_name)) = st
+                .diversion
+                .as_ref()
+                .and_then(|d| Some((*d.crew.first()?, d.soldier_names.first()?.clone())))
+            {
+                if let Some(p) = g.ped_from_handle(first_h) {
+                    let line = match mode {
+                        DiversionMode::Aircraft => "We're on the police chopper — get clear, boss!",
+                        DiversionMode::Car => "Cutting off the cruisers now — floor it, boss!",
+                        DiversionMode::Boat => "Drawing the harbor patrol onto us — go!",
+                    };
+                    let on = st.speech;
+                    talk::say_role(
+                        g,
+                        &mut st.talk,
+                        on,
+                        &p,
+                        &first_name,
+                        line,
+                        talk::SpeakerRole::Crew,
+                        Priority::High,
+                        Mode::Auto,
+                    );
+                }
+            }
+        }
+    }
+
+    // 1C. Airborne Watchdog: while an Aircraft diversion is live, keep engine running and ensure
+    // every living cabin crew member stays strapped inside the helicopter (never bailing out of a
+    // 2-seat Sea Sparrow mid-air!), plus cushion initial 5 s rotor spool-up so it can NEVER plummet!
+    {
+        let (is_air, veh_h, settled_ms, seats) = {
+            let d = st.diversion.as_ref().unwrap();
+            (d.mode == DiversionMode::Aircraft && d.settled, d.vehicle, d.settled_ms, d.crew_seats.clone())
+        };
+        if is_air {
+            if let Some(v) = veh_h.and_then(|h| g.vehicle_from_handle(h)) {
+                let since_settle = now.saturating_sub(settled_ms);
+                let _ = v.set_engine_on(true, true, false);
+                for &(ph, seat) in &seats {
+                    if let Some(p) = g.ped_from_handle(ph) {
+                        if is_ped_living(&p)
+                            && p.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address())
+                        {
+                            natives::keep_calm(g, &p);
+                            let _ = p.put_in_vehicle(&v, seat);
+                        }
+                    }
+                }
+                if since_settle <= 5_000 {
+                    if let Ok(vp) = v.position() {
+                        let gz = engine::ground_z(Vec3::new(vp.x, vp.y, vp.z + 60.0)).unwrap_or(vp.z - 40.0);
+                        let vel = v.velocity().unwrap_or(Vec3::ZERO);
+                        if vp.z - gz < 22.0 || vel.z < -3.0 {
+                            let _ = v.set_velocity(Vec3::new(vel.x, vel.y, vel.z.max(2.5)));
+                            let _ = v.repair();
+                        }
+                    }
+                }
             }
         }
     }
@@ -858,7 +1002,11 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
         );
         return;
     }
-    if wanted == 0 && now.saturating_sub(st.diversion.as_ref().unwrap().started_ms) >= 6_000 {
+    let settled_base_ms = st
+        .diversion
+        .as_ref()
+        .map_or(now, |d| if d.settled_ms > 0 { d.settled_ms } else { d.started_ms });
+    if wanted == 0 && now.saturating_sub(settled_base_ms) >= 6_000 {
         finish_diversion(
             g,
             st,
@@ -955,9 +1103,9 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                                 &pilot,
                                 v,
                                 dest,
-                                28.0,
+                                36.0,
                                 12.0,
-                                natives::ROAD_DRIVING_DIRECT,
+                                natives::ROAD_DRIVING_ESCAPE,
                             );
                         }
                     }
@@ -1084,6 +1232,9 @@ pub(crate) fn finish_diversion(
     if let Some(b) = d.blip {
         let _ = g.remove_blip(b);
     }
+    if let Some(vh) = d.vehicle {
+        let _ = natives::freeze_entity(g, vh, false);
+    }
     // Extract crew & hand off vehicle cleanly (friendly-fire guard stays active for 120 s!).
     if let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) {
         if d.mode == DiversionMode::Aircraft {
@@ -1132,6 +1283,9 @@ pub(crate) fn finish_diversion(
 pub(crate) fn cleanup_diversion(g: &Game<'_>, st: &mut ModState) {
     restore_player_wanted_flags(g);
     if let Some(d) = st.diversion.take() {
+        if let Some(vh) = d.vehicle {
+            let _ = natives::freeze_entity(g, vh, false);
+        }
         if let Some(b) = d.blip {
             let _ = g.remove_blip(b);
         }

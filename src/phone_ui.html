@@ -154,6 +154,7 @@
 
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
   .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 
   /* Interactive buttons (gamepad, keyboard & pointer navigable) */
@@ -444,8 +445,9 @@
 const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let crewInboxOpen = false;
+let garageCat = "cars";
 let state = {
-  version: "0.6.9",
+  version: "0.7.0",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -463,6 +465,10 @@ let state = {
   owedDays: 0,
   vaultRem: 10000,
   vaultRemLabel: "$10,000",
+  emgRem: 50000,
+  emgRemLabel: "$50,000",
+  mgrReserve: 3,
+  bailAll: { n: 0, cost: "$0", ready: false },
   launderedToday: 0,
   launderedTodayLabel: "$0",
   launderLimit: 10000,
@@ -749,8 +755,8 @@ function renderHQ() {
         <span class="btn-val gold">WASH</span>
       </button>
       <button class="btn sm crimson rowbtn" style="margin-top:5px" data-act="emergency_launder">
-        <div><div>Emergency Instant Launder (22% fee)</div><div class="btn-sub">Bypasses daily cap up to $50K clean for urgent payroll</div></div>
-        <span class="btn-val gold">22%</span>
+        <div><div>Emergency Instant Launder (22% fee)</div><div class="btn-sub">${(s.emgRem || 0) > 0 ? `${esc(s.emgRemLabel || "$50,000")} / $50K daily cap left (urgent payroll)` : "Daily $50K emergency limit reached \u2014 resets tomorrow"}</div></div>
+        <span class="btn-val ${(s.emgRem || 0) > 0 ? "gold" : "crimson"}">${(s.emgRem || 0) > 0 ? "22%" : "LIMIT"}</span>
       </button>
       <button class="btn ${s.safe > 0 ? "green" : ""} rowbtn" style="margin-top:5px" data-act="collect_safe">
         <div><div>Withdraw Clean Cash &rarr; Wallet / BuckMe</div><div class="btn-sub">${s.safe > 0 ? "Clean funds also buy Safehouses, Tower HQ &amp; Payroll" : "Clean Vault empty \u2014 launder Dirty Cash first"}</div></div>
@@ -841,11 +847,21 @@ function renderHQ() {
               <span class="btn-val gold">${esc(k.price)}</span>
             </button>
           `).join("") : ""}
+          <button class="btn sm gold rowbtn" style="margin-top:6px" data-act="export_locs">
+            <div><div>Export Coords &rarr; syndicate_locations.txt</div><div class="btn-sub">${pr.pins || 0} pinned &bull; copy/paste scouted spots</div></div>
+            <span class="btn-val gold">EXPORT</span>
+          </button>
           ${(pr.cat || []).map(p => `
-            <button class="btn sm rowbtn" style="margin-top:5px" data-act="${p.o ? "prop_travel" : "prop_buy_cat"}" data-idx="${p.i}">
-              <div><div>${esc(p.n)}</div><div class="btn-sub">${esc(p.t)}${p.o ? " \u2022 Tap to Fast Travel" : " \u2022 Tap to Acquire"}</div></div>
-              <span class="btn-val ${p.o ? "green" : "gold"}">${p.o ? "TRAVEL" : esc(p.p)}</span>
-            </button>
+            <div class="unit" style="margin-top:5px;padding:8px 10px;gap:6px">
+              <button class="btn sm rowbtn" data-act="${p.o ? "prop_travel" : "prop_buy_cat"}" data-idx="${p.i}">
+                <div><div>${esc(p.n)}${p.pin ? ' <span class="pill backup">PIN</span>' : ""}</div><div class="btn-sub">${esc(p.t)}${p.o ? " \u2022 Tap to Fast Travel" : " \u2022 Tap to Acquire"}</div></div>
+                <span class="btn-val ${p.o ? "green" : "gold"}">${p.o ? "TRAVEL" : esc(p.p)}</span>
+              </button>
+              <div class="${p.pin ? "grid2" : ""}">
+                <button class="btn sm cyan center" data-act="pin_prop" data-idx="${p.i}">Pin to My Spot</button>
+                ${p.pin ? `<button class="btn sm center" data-act="reset_prop_pin" data-idx="${p.i}">Reset Pin</button>` : ""}
+              </div>
+            </div>
           `).join("")}
           ${(pr.cust || []).map(c => `
             <button class="btn sm rowbtn" style="margin-top:5px" data-act="prop_travel" data-idx="${c.i}">
@@ -951,6 +967,7 @@ function renderCrew() {
 
   out += `<div class="sec-title">Operations Managers <span class="sec-sub">${s.managers.length} / ${s.mgrSlots}</span></div>`;
   out += `<button class="btn gold rowbtn" data-act="meet_managers" data-idx="0"><div><div>Meet up with Managers</div><div class="btn-sub">Cruising Luxury SUV briefing (cabin seats)</div></div><span class="btn-val gold">CALL SUV</span></button>`;
+  out += `<button class="btn sm cyan rowbtn" data-act="cycle_mgr_reserve"><div><div>Idle Soldier Reserve</div><div class="btn-sub">Managers always keep this many soldiers idle for Diversions</div></div><span class="btn-val cyan">Keep ${s.mgrReserve != null ? s.mgrReserve : 3}</span></button>`;
   if (!s.managers.length) {
     out += `<div class="empty">${s.mgrSlots === 0 ? "Unlock Managers at 250 Rep (Current: " + s.rep + ")" : "Scan NPCs to recruit Operations Managers & Recruiters."}</div>`;
   } else {
@@ -986,6 +1003,12 @@ function renderCrew() {
     </div>`;
 
   out += `<div class="sec-title">Crew Roster by Squad <span class="sec-sub">${s.crewCount} / ${s.crewCap}</span></div>`;
+  if (s.bailAll && s.bailAll.n > 0) {
+    out += `<button class="btn sm ${s.bailAll.ready ? "gold" : ""} rowbtn" data-act="bail_all">
+      <div><div>Bail All Arrested (${s.bailAll.n})</div><div class="btn-sub">${s.bailAll.ready ? "1/day mass bail (Clean Vault + Wallet; skips Pen captive)" : "Already used today \u2014 resets next game day"}</div></div>
+      <span class="btn-val ${s.bailAll.ready ? "gold" : ""}">${s.bailAll.ready ? esc(s.bailAll.cost) : "USED"}</span>
+    </button>`;
+  }
   if (!s.soldiers.length) {
     out += `<div class="empty">No soldiers recruited yet. Scan nearby NPCs to build your gang!</div>`;
   } else {
@@ -1385,10 +1408,16 @@ function renderGarage() {
       <button class="btn sm" data-act="paint_car">Paint Current Car</button>
     </div>
 
-    <div class="sec-title">Syndicate Garage <span class="sec-sub">Safe paid first</span></div>
+    <div class="sec-title">Syndicate Garage <span class="sec-sub">Dirty Cash &rarr; Safe</span></div>
+    <div class="grid4">
+      <button class="btn sm center ${garageCat === "cars" ? "primary" : ""}" data-act="ui_garage_cat" data-sec="cars">Cars</button>
+      <button class="btn sm center ${garageCat === "bikes" ? "primary" : ""}" data-act="ui_garage_cat" data-sec="bikes">Bikes</button>
+      <button class="btn sm center ${garageCat === "boats" ? "primary" : ""}" data-act="ui_garage_cat" data-sec="boats">Boats</button>
+      <button class="btn sm center ${garageCat === "air" ? "primary" : ""}" data-act="ui_garage_cat" data-sec="air">Air</button>
+    </div>
     <div class="card">
-      ${(s.garage || []).map((v, i) => `
-        <button class="btn sm rowbtn ${v.owned ? "" : "gold"}" data-act="garage_call" data-idx="${i}">
+      ${(s.garage || []).filter(v => (v.cat || "cars") === garageCat).map(v => `
+        <button class="btn sm rowbtn ${v.owned ? "" : "gold"}" data-act="garage_call" data-idx="${v.idx}">
           <div><div>${esc(v.label)}</div><div class="btn-sub">${esc(v.sub)}</div></div>
           <span class="btn-val ${v.owned ? "green" : "gold"}">${esc(v.detail)}</span>
         </button>
@@ -1544,17 +1573,27 @@ function renderComms() {
       <button class="btn sm crimson" data-act="dbg" data-idx="20">Elite Prison Arrest</button>
       <button class="btn sm gold" data-act="dbg" data-idx="21">Win Bank Heist</button>
       <button class="btn sm" data-act="dbg" data-idx="22">+$250K Dirty Cash</button>
+      <button class="btn sm cyan" data-act="debug_reset_diversion">Reset Diversion CD</button>
+      <button class="btn sm" data-act="dbg" data-idx="24">Reset Daily Caps</button>
+      <button class="btn sm gold" data-act="export_locs">Export Coords</button>
     </div>
   `;
 }
 
 let lastBodySig = "";
 let lastFocusKey = null;
+let lastFocusIdx = 0;
+let lastFocusItemId = null;
 let focusedEl = null;
 
 function btnKey(el) {
   if (!el || !el.dataset) return null;
   return (el.dataset.act || "") + ":" + (el.dataset.sec || el.dataset.id || el.dataset.idx || "");
+}
+
+function btnItemId(el) {
+  if (!el || !el.dataset) return null;
+  return el.dataset.id || el.dataset.idx || el.dataset.sec || null;
 }
 
 function viewButtons() {
@@ -1585,12 +1624,16 @@ function setFocused(el, scroll) {
   el.classList.add("focused");
   const k = btnKey(el);
   if (k) lastFocusKey = k;
+  lastFocusItemId = btnItemId(el);
+  const btns = viewButtons();
+  const bi = btns.indexOf(el);
+  if (bi >= 0) lastFocusIdx = bi;
   try { el.focus({ preventScroll: true }); } catch (_) {}
   if (scroll !== false) ensureVisibleInView(el);
 }
 
 // 100% deterministic linear 1D focus list strictly inside `#view`:
-// guarantees EVERY single button (all HQ Investments, all 11 Garage vehicles, all Crew/Ops/Heist
+// guarantees EVERY single button (all HQ Investments, all Garage vehicles, all Crew/Ops/Heist
 // actions) is visited in exact DOM order and scrolled smoothly all the way to the bottom!
 function moveFocus(dir) {
   const btns = viewButtons();
@@ -1600,7 +1643,8 @@ function moveFocus(dir) {
     idx = btns.findIndex(b => btnKey(b) === lastFocusKey);
   }
   if (idx < 0) {
-    setFocused(btns[0], true);
+    idx = Math.max(0, Math.min(btns.length - 1, lastFocusIdx));
+    setFocused(btns[idx], true);
     return;
   }
   const delta = (dir === "up" || dir === "left") ? -1 : 1;
@@ -1612,6 +1656,8 @@ function render(preserveFocus) {
   const view = document.getElementById("view");
   const savedScroll = preserveFocus ? view.scrollTop : 0;
   const prevKey = preserveFocus ? (btnKey(focusedEl) || lastFocusKey) : null;
+  const prevItemId = preserveFocus ? (btnItemId(focusedEl) || lastFocusItemId) : null;
+  const prevIdx = preserveFocus ? lastFocusIdx : 0;
 
   renderHeader();
   document.querySelectorAll(".tab").forEach(el => {
@@ -1634,23 +1680,31 @@ function render(preserveFocus) {
         crewInboxOpen = false;
         activeTab = "heists";
         lastFocusKey = null;
+        lastFocusIdx = 0;
         render(false);
         return;
       }
       if (act === "ui_open_inbox") {
         crewInboxOpen = true;
         lastFocusKey = null;
+        lastFocusIdx = 0;
         render(false);
         return;
       }
       if (act === "ui_close_inbox") {
         crewInboxOpen = false;
         lastFocusKey = null;
+        lastFocusIdx = 0;
         render(false);
         return;
       }
       if (act === "ui_toggle_section" && b.dataset.sec) {
         crewSectionsOpen[b.dataset.sec] = !crewSectionsOpen[b.dataset.sec];
+        render(true);
+        return;
+      }
+      if (act === "ui_garage_cat" && b.dataset.sec) {
+        garageCat = b.dataset.sec;
         render(true);
         return;
       }
@@ -1661,21 +1715,29 @@ function render(preserveFocus) {
     });
   });
 
-  view.scrollTop = savedScroll;
+  const maxScroll = Math.max(0, view.scrollHeight - view.clientHeight);
+  view.scrollTop = preserveFocus ? Math.min(savedScroll, maxScroll) : 0;
 
-  if (prevKey) {
-    const match = btns.find(b => btnKey(b) === prevKey);
-    if (match) {
-      setFocused(match, false);
-      return;
-    }
-  }
-  if (btns.length) {
-    setFocused(btns[0], false);
-    if (!preserveFocus) view.scrollTop = 0;
-  } else {
+  if (!btns.length) {
     setFocused(null, false);
+    return;
   }
+  if (preserveFocus) {
+    let target = prevKey ? btns.find(b => btnKey(b) === prevKey) : null;
+    if (!target && prevItemId != null) {
+      target = btns.find(b => btnItemId(b) === prevItemId) || null;
+    }
+    if (!target) {
+      target = btns[Math.max(0, Math.min(btns.length - 1, prevIdx))];
+    }
+    setFocused(target, false);
+    // Re-clamp scroll after focus without jumping to top.
+    view.scrollTop = Math.min(savedScroll, Math.max(0, view.scrollHeight - view.clientHeight));
+    return;
+  }
+  lastFocusIdx = 0;
+  setFocused(btns[0], false);
+  view.scrollTop = 0;
 }
 
 document.querySelectorAll(".tab").forEach(el => {
@@ -1683,6 +1745,7 @@ document.querySelectorAll(".tab").forEach(el => {
     activeTab = el.dataset.tab;
     crewInboxOpen = false;
     lastFocusKey = null;
+    lastFocusIdx = 0;
     render(false);
   });
 });
@@ -1692,6 +1755,7 @@ function cycleTab(dir) {
   activeTab = TABS[(i + dir + TABS.length) % TABS.length];
   crewInboxOpen = false;
   lastFocusKey = null;
+  lastFocusIdx = 0;
   render(false);
 }
 
@@ -1740,11 +1804,12 @@ function onHostInput(ev) {
   }
 }
 
-// Compute a body signature EXCLUDING `clock` so 1-minute game clock ticks update the top status
-// bar in-place WITHOUT ever rebuilding `#view` or flickering the active focus ring!
+// Compute a body signature EXCLUDING `clock` (and `gangBases` outside the Ops tab) so 1-minute
+// game clock ticks and driving down the highway NEVER rebuild `#view` or jitter scroll position!
 function computeBodySig(msg) {
   const clone = Object.assign({}, msg);
   delete clone.clock;
+  if (activeTab !== "ops") delete clone.gangBases;
   return JSON.stringify(clone);
 }
 

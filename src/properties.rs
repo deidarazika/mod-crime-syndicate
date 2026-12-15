@@ -27,6 +27,10 @@ use crate::{
 };
 
 pub(crate) const STORE_PROPERTIES: &str = "syndicate.properties";
+/// v0.7.0: persisted custom coordinates pinned by the player for catalog Safehouses, HQ & Fronts.
+pub(crate) const STORE_PROP_PINS: &str = "syndicate.prop_pins";
+/// Radius inside/around an owned Safehouse or Tower HQ where break-in alarms & trespass wanted are suppressed.
+pub(crate) const SAFEHOUSE_ALARM_RADIUS_M: f32 = 34.0;
 
 /// Maximum custom player-bought locations ("Buy Current Location").
 pub(crate) const MAX_CUSTOM_PROPERTIES: usize = 24;
@@ -235,8 +239,8 @@ pub(crate) struct CatalogProperty {
 pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     CatalogProperty {
         id: "watson_bay",
-        name: "Watson Bay Stilt Hideout",
-        district: "Keys",
+        name: "Leonida Keys — Modest Stash House",
+        district: "Key Lento / Keys (Starter)",
         kind: PropertyKind::Safehouse,
         price: 250_000,
         pos: [-2202.06, -5238.58, 3.50],
@@ -246,8 +250,8 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     },
     CatalogProperty {
         id: "calder_condo",
-        name: "Calder Beachfront Condo",
-        district: "Vice Beach",
+        name: "Vice Beach — Mid-Tier Condo",
+        district: "Vice Beach (Mid-Tier)",
         kind: PropertyKind::Safehouse,
         price: 450_000,
         pos: [1840.19, 347.09, 3.90],
@@ -257,8 +261,8 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     },
     CatalogProperty {
         id: "north_vice_compound",
-        name: "North Vice Compound",
-        district: "North Vice",
+        name: "North Vice — Mid-High Compound",
+        district: "North Vice / Industrial",
         kind: PropertyKind::Safehouse,
         price: 750_000,
         pos: [-773.90, 1138.60, 3.10],
@@ -268,8 +272,8 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     },
     CatalogProperty {
         id: "suite_701",
-        name: "Ocean View Suite 701",
-        district: "Vice Beach",
+        name: "Vice Beach — High-End Penthouse",
+        district: "Vice Beach / Ocean View (Luxury)",
         kind: PropertyKind::Safehouse,
         price: 1_500_000,
         pos: [2001.47, 1588.82, 25.72],
@@ -279,8 +283,8 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     },
     CatalogProperty {
         id: "vice_tower_hq",
-        name: "The Vice Tower HQ",
-        district: "Vice City",
+        name: "Downtown Vice — Luxury Tower HQ",
+        district: "Downtown Vice City (Flagship HQ)",
         kind: PropertyKind::TowerHq,
         price: 5_000_000,
         pos: [1438.60, 2111.10, 5.00],
@@ -409,6 +413,9 @@ pub(crate) struct PropertiesState {
     pub(crate) total_front_revenue: u64,
     /// 3 persistent Wardrobe outfit slots usable inside any owned Safehouse / Vice Tower HQ.
     pub(crate) wardrobe: [SavedOutfit; 3],
+    /// v0.7.0: player-pinned coordinate overrides `(catalog_idx, [x, y, z], heading)` for any
+    /// catalog Safehouse, Vice Tower HQ, or Front Business (persisted in `STORE_PROP_PINS`).
+    pub(crate) catalog_overrides: Vec<(usize, [f32; 3], f32)>,
 }
 
 impl Default for PropertiesState {
@@ -423,11 +430,78 @@ impl Default for PropertiesState {
             total_laundered: 0,
             total_front_revenue: 0,
             wardrobe: [SavedOutfit::default(), SavedOutfit::default(), SavedOutfit::default()],
+            catalog_overrides: Vec::new(),
         }
     }
 }
 
 impl PropertiesState {
+    /// Returns `(pos, heading, lobby, helipad)` for catalog property `idx`, honoring any player pin!
+    pub(crate) fn effective_catalog_loc(&self, idx: usize) -> Option<([f32; 3], f32, Option<[f32; 3]>, Option<[f32; 3]>)> {
+        let p = CATALOG_PROPERTIES.get(idx)?;
+        if let Some(&(_, pos, hdg)) = self.catalog_overrides.iter().find(|&&(i, _, _)| i == idx) {
+            let helipad = if p.kind == PropertyKind::TowerHq {
+                Some([pos[0] + 10.0, pos[1] + 6.0, pos[2] + 0.5])
+            } else {
+                None
+            };
+            Some((pos, hdg, None, helipad))
+        } else {
+            Some((p.pos, p.heading, p.lobby, p.helipad))
+        }
+    }
+
+    pub(crate) fn is_catalog_pinned(&self, idx: usize) -> bool {
+        self.catalog_overrides.iter().any(|&(i, _, _)| i == idx)
+    }
+
+    pub(crate) fn pin_catalog_property(&mut self, idx: usize, pos: [f32; 3], heading: f32) -> bool {
+        if idx >= CATALOG_PROPERTIES.len() {
+            return false;
+        }
+        if let Some(slot) = self.catalog_overrides.iter_mut().find(|(i, _, _)| *i == idx) {
+            slot.1 = pos;
+            slot.2 = heading;
+        } else {
+            self.catalog_overrides.push((idx, pos, heading));
+        }
+        true
+    }
+
+    pub(crate) fn reset_catalog_pin(&mut self, idx: usize) -> bool {
+        let before = self.catalog_overrides.len();
+        self.catalog_overrides.retain(|&(i, _, _)| i != idx);
+        self.catalog_overrides.len() != before
+    }
+
+    pub(crate) fn encode_pins(&self) -> String {
+        let mut parts: Vec<String> = Vec::with_capacity(self.catalog_overrides.len());
+        for &(i, pos, hdg) in &self.catalog_overrides {
+            parts.push(format!("{i}~{:.2}~{:.2}~{:.2}~{:.1}", pos[0], pos[1], pos[2], hdg));
+        }
+        parts.join(";")
+    }
+
+    pub(crate) fn load_pins_from(&mut self, raw: &str) {
+        self.catalog_overrides.clear();
+        for entry in raw.trim().split(';').filter(|s| !s.is_empty()) {
+            let f: Vec<&str> = entry.split('~').collect();
+            if f.len() < 5 {
+                continue;
+            }
+            if let (Ok(idx), Ok(x), Ok(y), Ok(z), Ok(h)) = (
+                f[0].parse::<usize>(),
+                f[1].parse::<f32>(),
+                f[2].parse::<f32>(),
+                f[3].parse::<f32>(),
+                f[4].parse::<f32>(),
+            ) {
+                if idx < CATALOG_PROPERTIES.len() && x.is_finite() && y.is_finite() && z.is_finite() && h.is_finite() {
+                    self.pin_catalog_property(idx, [x, y, z], h);
+                }
+            }
+        }
+    }
     pub(crate) fn is_catalog_owned(&self, idx: usize) -> bool {
         idx < CATALOG_PROPERTIES.len() && (self.owned_catalog & (1u32 << idx)) != 0
     }
@@ -591,13 +665,14 @@ impl PropertiesState {
         match pref {
             PropertyRef::Catalog(i) => {
                 let p = CATALOG_PROPERTIES.get(i)?;
+                let (pos, heading, lobby, helipad) = self.effective_catalog_loc(i)?;
                 Some((
                     String::from(p.name),
                     p.kind,
-                    p.pos,
-                    p.heading,
-                    p.lobby,
-                    p.helipad,
+                    pos,
+                    heading,
+                    lobby,
+                    helipad,
                     self.is_catalog_owned(i),
                 ))
             }
@@ -612,15 +687,16 @@ impl PropertiesState {
     /// any lobby coord, e.g. Suite 701 elevator lobby).
     pub(crate) fn nearest_owned(&self, pos: Vec3, max_dist_m: f32) -> Option<(PropertyRef, f32, bool)> {
         let mut best: Option<(PropertyRef, f32, bool)> = None;
-        for (i, p) in CATALOG_PROPERTIES.iter().enumerate() {
+        for i in 0..CATALOG_PROPERTIES.len() {
             if !self.is_catalog_owned(i) {
                 continue;
             }
-            let d_main = dist3(pos, Vec3::new(p.pos[0], p.pos[1], p.pos[2]));
+            let Some((ppos, _, plobby, _)) = self.effective_catalog_loc(i) else { continue };
+            let d_main = dist3(pos, Vec3::new(ppos[0], ppos[1], ppos[2]));
             if d_main <= max_dist_m && best.map_or(true, |b| d_main < b.1) {
                 best = Some((PropertyRef::Catalog(i), d_main, false));
             }
-            if let Some(lob) = p.lobby {
+            if let Some(lob) = plobby {
                 let d_lob = dist3(pos, Vec3::new(lob[0], lob[1], lob[2]));
                 if d_lob <= max_dist_m && best.map_or(true, |b| d_lob < b.1) {
                     best = Some((PropertyRef::Catalog(i), d_lob, true));
@@ -789,6 +865,11 @@ pub(crate) struct PropertiesWorld {
     pub(crate) tower_heli_settled: bool,
     /// Edge detector for on-site interact button (`E` / D-Pad Right).
     pub(crate) interact_held: bool,
+    /// v0.7.0: whether burglary/trespass wanted suppression (`SET_WANTED_IGNORE_CRIMES`) is currently
+    /// held active by an owned Safehouse / Vice Tower HQ.
+    pub(crate) safehouse_alarm_suppressed: bool,
+    /// Wanted level recorded right before entering an owned Safehouse radius.
+    pub(crate) pre_safehouse_wanted: u32,
 }
 
 #[inline]
@@ -1451,13 +1532,16 @@ pub(crate) fn sync_property_blips(
     // Collect desired `(wire_idx, name, kind, pos)` for all owned properties.
     let mut desired: Vec<(usize, String, PropertyKind, [f32; 3])> = Vec::new();
     for (i, p) in CATALOG_PROPERTIES.iter().enumerate() {
-        if props.is_catalog_owned(i) && !overlaps_external_safehouse(p.pos, &pw.external_safehouse_coords) {
-            desired.push((
-                PropertyRef::Catalog(i).to_wire_idx(),
-                String::from(p.name),
-                p.kind,
-                p.lobby.unwrap_or(p.pos),
-            ));
+        if props.is_catalog_owned(i) {
+            let Some((ppos, _, plobby, _)) = props.effective_catalog_loc(i) else { continue };
+            if !overlaps_external_safehouse(ppos, &pw.external_safehouse_coords) {
+                desired.push((
+                    PropertyRef::Catalog(i).to_wire_idx(),
+                    String::from(p.name),
+                    p.kind,
+                    plobby.unwrap_or(ppos),
+                ));
+            }
         }
     }
     for (i, c) in props.custom.iter().enumerate() {
@@ -1580,8 +1664,9 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
     if st.properties_world.tower_heli_requested && st.properties_world.tower_heli.is_none() {
         let pad = CATALOG_PROPERTIES
             .iter()
-            .find(|p| p.kind == PropertyKind::TowerHq)
-            .and_then(|p| p.helipad)
+            .enumerate()
+            .find(|(_, p)| p.kind == PropertyKind::TowerHq)
+            .and_then(|(i, _)| st.properties.effective_catalog_loc(i).and_then(|x| x.3))
             .unwrap_or([1456.0, 2118.0, 5.50]);
         let pad_pos = Vec3::new(pad[0], pad[1], pad[2] + 0.5);
         let near = g
@@ -1752,19 +1837,262 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
     }
 }
 
-/// Fast-loop on-site Owner Perk input check (`E` / `INPUT_CONTEXT` / D-Pad Right within 28 m of an owned property).
-/// Strictly gated by `empire::is_gameplay_pad_allowed` so it NEVER fires in Photo Mode, Pause Menu,
+/// v0.7.0: Pins any catalog or custom property (Safehouse, Vice Tower HQ, or Front Business) to the
+/// player's exact current `(x, y, z, heading)` coordinates, persists immediately, and refreshes its blip!
+pub(crate) fn action_pin_property_here(
+    g: &Game<'_>,
+    state: &RefCell<ModState>,
+    wire_idx: usize,
+) -> Result<()> {
+    let Ok(me) = g.player() else {
+        return cs_notify(g, "Player unavailable — cannot pin location.");
+    };
+    let pos = me.position()?;
+    let hdg = me.heading().unwrap_or(0.0);
+    let Some(pref) = PropertyRef::from_wire_idx(wire_idx) else {
+        return cs_notify(g, "Invalid property index.");
+    };
+    let mut st = state.borrow_mut();
+    let name = match pref {
+        PropertyRef::Catalog(i) => {
+            let Some(p) = CATALOG_PROPERTIES.get(i) else {
+                drop(st);
+                return cs_notify(g, "Invalid catalog property.");
+            };
+            st.properties.pin_catalog_property(i, [pos.x, pos.y, pos.z], hdg);
+            String::from(p.name)
+        }
+        PropertyRef::Custom(i) => {
+            let Some(c) = st.properties.custom.get_mut(i) else {
+                drop(st);
+                return cs_notify(g, "Invalid custom property.");
+            };
+            c.pos = [pos.x, pos.y, pos.z];
+            c.heading = hdg;
+            c.name.clone()
+        }
+    };
+    // Remove stale blip so `sync_property_blips` places it cleanly at the new pinned coords!
+    st.properties_world.blips.retain(|&(w, blip)| {
+        if w == wire_idx {
+            let _ = g.remove_blip(blip);
+            false
+        } else {
+            true
+        }
+    });
+    st.push_log(format!(
+        "[PIN] Moved {} to ({:.2}, {:.2}, {:.2}) hdg {:.1}",
+        name, pos.x, pos.y, pos.z, hdg
+    ));
+    save_store(g, &st);
+    drop(st);
+    cs_notify(
+        g,
+        &format!(
+            "Pinned {} to your spot ({:.1}, {:.1}, {:.1}, hdg {:.0}). Use Export Locations to save a pasteable list!",
+            name, pos.x, pos.y, pos.z, hdg
+        ),
+    )
+}
+
+/// v0.7.0: Resets a player-pinned catalog property back to its built-in default coordinates.
+pub(crate) fn action_reset_property_pin(
+    g: &Game<'_>,
+    state: &RefCell<ModState>,
+    cat_idx: usize,
+) -> Result<()> {
+    let Some(p) = CATALOG_PROPERTIES.get(cat_idx) else {
+        return cs_notify(g, "Invalid catalog property.");
+    };
+    let mut st = state.borrow_mut();
+    if !st.properties.reset_catalog_pin(cat_idx) {
+        drop(st);
+        return cs_notify(g, &format!("{} is already at its default location.", p.name));
+    }
+    let wire = PropertyRef::Catalog(cat_idx).to_wire_idx();
+    st.properties_world.blips.retain(|&(w, blip)| {
+        if w == wire {
+            let _ = g.remove_blip(blip);
+            false
+        } else {
+            true
+        }
+    });
+    st.push_log(format!("[PIN] Reset {} back to default coordinates", p.name));
+    save_store(g, &st);
+    drop(st);
+    cs_notify(g, &format!("Reset {} back to its default coordinates.", p.name))
+}
+
+/// Formats a clean, Discord-pasteable summary of all Crime Syndicate properties (catalog + pinned
+/// overrides + custom locations + current player position) for `syndicate_locations.txt`.
+pub(crate) fn format_locations_export(
+    props: &PropertiesState,
+    cur_pos: Option<Vec3>,
+    cur_hdg: f32,
+) -> String {
+    let mut out = String::from("# Crime Syndicate — Property & Business Locations Export\n");
+    out.push_str("# Paste this file (or any [PINNED] lines) into Discord to bake better defaults into Crime Syndicate!\n\n");
+    if let Some(p) = cur_pos {
+        out.push_str(&format!(
+            "CURRENT_PLAYER_POS: [{:.2}, {:.2}, {:.2}] heading={:.1}\n\n",
+            p.x, p.y, p.z, cur_hdg
+        ));
+    }
+    out.push_str("## Catalog Properties (Safehouses, Vice Tower HQ & Front Businesses)\n");
+    for (i, cp) in CATALOG_PROPERTIES.iter().enumerate() {
+        let pinned = props.is_catalog_pinned(i);
+        let (pos, hdg, _, _) = props
+            .effective_catalog_loc(i)
+            .unwrap_or((cp.pos, cp.heading, cp.lobby, cp.helipad));
+        let tag = if pinned { " [PINNED]" } else { " [default]" };
+        out.push_str(&format!(
+            "- {} ({} | id={}): [{:.2}, {:.2}, {:.2}] heading={:.1}{}\n",
+            cp.name,
+            cp.kind.label(),
+            cp.id,
+            pos[0],
+            pos[1],
+            pos[2],
+            hdg,
+            tag
+        ));
+    }
+    if !props.custom.is_empty() {
+        out.push_str("\n## Custom Acquired Locations\n");
+        for c in &props.custom {
+            out.push_str(&format!(
+                "- {} ({}): [{:.2}, {:.2}, {:.2}] heading={:.1}\n",
+                c.name,
+                c.kind.label(),
+                c.pos[0],
+                c.pos[1],
+                c.pos[2],
+                c.heading
+            ));
+        }
+    }
+    out
+}
+
+/// v0.7.0: Writes all pinned/custom/default locations to `<game>\mods\viper-crime-syndicate\syndicate_locations.txt`
+/// AND logs them to `viper.log` so players can easily share better Front/Safehouse/HQ coordinates!
+pub(crate) fn action_export_locations(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let (cur_pos, cur_hdg) = g
+        .player()
+        .ok()
+        .map_or((None, 0.0), |me| (me.position().ok(), me.heading().unwrap_or(0.0)));
+    let (text, pinned_n, custom_n) = {
+        let st = state.borrow();
+        (
+            format_locations_export(&st.properties, cur_pos, cur_hdg),
+            st.properties.catalog_overrides.len(),
+            st.properties.custom.len(),
+        )
+    };
+    viper::log!("crime-syndicate: === EXPORTED LOCATIONS ({pinned_n} pinned, {custom_n} custom) ===\n{text}");
+    let wrote = g.write_mod_file("syndicate_locations.txt", text.as_bytes()).is_ok();
+    {
+        let mut st = state.borrow_mut();
+        st.push_log(format!(
+            "[EXPORT] Exported {} pinned & {} custom location(s) to syndicate_locations.txt",
+            pinned_n, custom_n
+        ));
+    }
+    if wrote {
+        cs_notify(
+            g,
+            &format!(
+                "Exported {pinned_n} pinned + {custom_n} custom location(s) to mods\\viper-crime-syndicate\\syndicate_locations.txt (also logged to viper.log)!"
+            ),
+        )
+    } else {
+        cs_notify(
+            g,
+            &format!(
+                "Logged {pinned_n} pinned + {custom_n} custom location(s) to viper.log (file write unavailable)."
+            ),
+        )
+    }
+}
+
+/// Pure decision helper for v0.7.0 Safehouse break-in alarm / trespass wanted suppression:
+/// when the player enters an owned Safehouse / Tower HQ with `pre_wanted == 0`, suppress
+/// crime/alarm escalation and immediately clear 1–2 star burglary/trespass spikes!
+pub(crate) fn should_suppress_safehouse_alarm(
+    in_owned_safehouse: bool,
+    diversion_active: bool,
+    pre_wanted: u32,
+    current_wanted: u32,
+) -> (bool, bool) {
+    if !in_owned_safehouse {
+        return (false, false);
+    }
+    let suppress_crimes = !diversion_active && pre_wanted == 0;
+    let clear_alarm_spike = pre_wanted == 0 && current_wanted > 0 && current_wanted <= 2;
+    (suppress_crimes, clear_alarm_spike)
+}
+
+/// Fast-loop on-site Owner Perk input check (`E` / `INPUT_CONTEXT` / D-Pad Right within 28 m of an owned property)
+/// + v0.7.0 10 Hz Safehouse Break-In Alarm & Trespass Police Suppression!
+/// Strictly gated by `empire::is_gameplay_pad_allowed` so input NEVER fires in Photo Mode, Pause Menu,
 /// Cutscenes, or while the 3D Phone is open!
 pub(crate) fn poll_property_interact(g: &Game<'_>, state: &RefCell<ModState>) {
     let Ok(me) = g.player() else { return };
     let now = g.now_ms();
+    let Ok(pos) = me.position() else { return };
+
+    // v0.7.0: 10 Hz Safehouse Break-In Alarm Suppression (runs even during brief fade/door animations
+    // so breaking into your OWN safehouse NEVER triggers a burglary alarm or police response!).
+    {
+        let wanted = me.wanted_level().unwrap_or(0);
+        let (in_safe, div_active, was_suppressed, pre_w) = {
+            let Ok(mut st) = state.try_borrow_mut() else { return };
+            let in_safe = if st.properties.owned_count() == 0 {
+                false
+            } else {
+                st.properties
+                    .nearest_owned(pos, SAFEHOUSE_ALARM_RADIUS_M)
+                    .and_then(|(pref, _, _)| st.properties.resolve(pref))
+                    .is_some_and(|(_, kind, .., owned)| owned && kind.is_safehouse_like())
+            };
+            if !in_safe {
+                st.properties_world.pre_safehouse_wanted = wanted;
+            }
+            (
+                in_safe,
+                st.diversion.is_some(),
+                st.properties_world.safehouse_alarm_suppressed,
+                st.properties_world.pre_safehouse_wanted,
+            )
+        };
+        let (want_suppress, clear_spike) =
+            should_suppress_safehouse_alarm(in_safe, div_active, pre_w, wanted);
+        if want_suppress {
+            let _ = crate::natives::set_wanted_ignore_crimes(g, &me, true);
+            if let Ok(mut st) = state.try_borrow_mut() {
+                st.properties_world.safehouse_alarm_suppressed = true;
+            }
+        } else if was_suppressed {
+            if !div_active {
+                let _ = crate::natives::set_wanted_ignore_crimes(g, &me, false);
+            }
+            if let Ok(mut st) = state.try_borrow_mut() {
+                st.properties_world.safehouse_alarm_suppressed = false;
+            }
+        }
+        if clear_spike {
+            let _ = me.clear_wanted_level();
+        }
+    }
+
     if !empire::is_gameplay_pad_allowed(g, &me, now) {
         if let Ok(mut st) = state.try_borrow_mut() {
             st.properties_world.interact_held = false;
         }
         return;
     }
-    let Ok(pos) = me.position() else { return };
     // Check quickly whether we're standing inside an owned property radius without holding RefMut across calls.
     let (near_owned, cooldown_ok) = {
         let Ok(st) = state.try_borrow() else { return };
@@ -1807,6 +2135,12 @@ pub(crate) fn cleanup_properties_world(g: &Game<'_>, pw: &mut PropertiesWorld) {
         let _ = g.remove_blip(b);
     }
     despawn_house_guards(g, pw);
+    if pw.safehouse_alarm_suppressed {
+        pw.safehouse_alarm_suppressed = false;
+        if let Ok(me) = g.player() {
+            let _ = crate::natives::set_wanted_ignore_crimes(g, &me, false);
+        }
+    }
     if pw.stamina_buff_until_ms > 0 {
         pw.stamina_buff_until_ms = 0;
         if let Ok(me) = g.player() {
@@ -1959,5 +2293,43 @@ mod tests {
         let ext = [[2001.47, 1588.82, 25.72]];
         assert!(overlaps_external_safehouse([2005.0, 1590.0, 25.0], &ext));
         assert!(!overlaps_external_safehouse([1950.0, 1588.82, 25.0], &ext));
+    }
+
+    #[test]
+    fn property_pin_reset_roundtrip_and_export_work() {
+        let mut p = PropertiesState::default();
+        assert!(!p.is_catalog_pinned(7));
+        assert!(p.pin_catalog_property(7, [1234.5, -567.25, 12.0], 95.5));
+        assert!(p.is_catalog_pinned(7));
+        let (_, _, pos, hdg, _, _, _) = p.resolve(PropertyRef::Catalog(7)).unwrap();
+        assert!((pos[0] - 1234.5).abs() < 0.01 && (hdg - 95.5).abs() < 0.1);
+
+        let enc = p.encode_pins();
+        let mut p2 = PropertiesState::default();
+        p2.load_pins_from(&enc);
+        assert!(p2.is_catalog_pinned(7));
+        let (_, _, pos2, hdg2, _, _, _) = p2.resolve(PropertyRef::Catalog(7)).unwrap();
+        assert!((pos2[0] - 1234.5).abs() < 0.01 && (hdg2 - 95.5).abs() < 0.1);
+
+        let txt = format_locations_export(&p2, Some(Vec3::new(10.0, 20.0, 3.0)), 45.0);
+        assert!(txt.contains("CURRENT_PLAYER_POS: [10.00, 20.00, 3.00] heading=45.0"));
+        assert!(txt.contains("Vice Beach Iron Club Gym") && txt.contains("[PINNED]"));
+
+        assert!(p2.reset_catalog_pin(7));
+        assert!(!p2.is_catalog_pinned(7));
+    }
+
+    #[test]
+    fn safehouse_alarm_suppression_blocks_breakin_spikes_without_cheesing_active_chase() {
+        // Entering owned safehouse clean (pre=0): suppresses crimes + clears 1-2* burglary spike
+        assert_eq!(should_suppress_safehouse_alarm(true, false, 0, 0), (true, false));
+        assert_eq!(should_suppress_safehouse_alarm(true, false, 0, 1), (true, true));
+        assert_eq!(should_suppress_safehouse_alarm(true, false, 0, 2), (true, true));
+        // Outside safehouse -> never suppresses
+        assert_eq!(should_suppress_safehouse_alarm(false, false, 0, 1), (false, false));
+        // Entered while already wanted -> do NOT override pre-existing chase via alarm guard
+        assert_eq!(should_suppress_safehouse_alarm(true, false, 3, 3), (false, false));
+        // Active Diversion holds wanted flags -> don't fight it
+        assert_eq!(should_suppress_safehouse_alarm(true, true, 0, 1), (false, true));
     }
 }
