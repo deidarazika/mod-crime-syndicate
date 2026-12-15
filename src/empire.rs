@@ -5390,7 +5390,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     st.deliveries = deliveries;
     st.talk = talk;
     for n in notes {
-        let _ = crate::cs_notify(g, &n);
+        crate::cs_notify_ambient(g, st, &n);
     }
 }
 

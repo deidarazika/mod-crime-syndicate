@@ -280,6 +280,17 @@ pub(crate) fn cs_notify(g: &Game<'_>, msg: &str) -> Result<()> {
     g.notify(msg)
 }
 
+/// v0.9.4: Cutscene-safe AND high-profile-heist-safe ambient notification.
+/// Silently suppresses trivial background notifications (passive jobs, vehicle deliveries,
+/// SUV pull-ups, scouts, digests, front payouts) while the player is inside an active
+/// high-profile heist (`Prison Break`, `Skyfall`, `Debt Ceiling`, `Reserve Bank`, `Yacht`, `Jet`).
+pub(crate) fn cs_notify_ambient(g: &Game<'_>, st: &ModState, msg: &str) {
+    if g.cutscene_active() || st.is_high_profile_heist_active() {
+        return;
+    }
+    let _ = g.notify(msg);
+}
+
 /// v0.5.9: Cutscene-safe notification that defers important updates (e.g. heist/prep completions)
 /// until the cutscene finishes instead of dropping them silently.
 pub(crate) fn cs_notify_or_defer(g: &Game<'_>, st: &mut ModState, msg: impl Into<String>) {
@@ -307,9 +318,9 @@ pub(crate) fn cs_subtitle(g: &Game<'_>, msg: &str, ms: u32) {
     }
 }
 
-/// v0.5.9: Hint notification gated by both `HintMode` (`Always`/`Occasional`/`Never`) and cutscenes.
+/// v0.5.9: Hint notification gated by `HintMode`, cutscenes, and active high-profile heists.
 pub(crate) fn cs_hint_notify(g: &Game<'_>, st: &mut ModState, slot: usize, msg: &str) {
-    if g.cutscene_active() {
+    if g.cutscene_active() || st.is_high_profile_heist_active() {
         return;
     }
     let idx = slot.min(HINT_SLOT_COUNT - 1);
@@ -321,9 +332,9 @@ pub(crate) fn cs_hint_notify(g: &Game<'_>, st: &mut ModState, slot: usize, msg: 
     }
 }
 
-/// v0.5.9: Hint help-text prompt gated by both `HintMode` and cutscenes.
+/// v0.5.9: Hint help-text prompt gated by `HintMode`, cutscenes, and active high-profile heists.
 pub(crate) fn cs_hint_help(g: &Game<'_>, st: &mut ModState, slot: usize, msg: &str, ms: u32) {
-    if g.cutscene_active() {
+    if g.cutscene_active() || st.is_high_profile_heist_active() {
         return;
     }
     let idx = slot.min(HINT_SLOT_COUNT - 1);
@@ -3059,6 +3070,21 @@ impl Default for ModState {
             pass_hold_ms: 0,
             pass_stop_down: false,
         }
+    }
+}
+
+impl ModState {
+    /// v0.9.4: True whenever the player is actively participating in a live high-profile heist
+    /// (Prison Break, Operation Skyfall Part 1/2, Operation Debt Ceiling, or an active High-Risk
+    /// Op such as Reserve Bank / Yacht / Military Jet). Used to silence trivial background
+    /// notifications (passive jobs, vehicle deliveries, SUV pull-ups, scouts, digests, hints) so
+    /// ONLY relevant mission information appears on screen!
+    pub(crate) fn is_high_profile_heist_active(&self) -> bool {
+        self.prison_break_scene.is_some()
+            || self.skyfall_airbase.is_some()
+            || self.skyfall_kidnap.is_some()
+            || self.debt_ceiling_scene.is_some()
+            || self.heist.active_op.is_some()
     }
 }
 
@@ -5877,11 +5903,11 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         finish_mission(g, state, mission);
     }
 
-    // 1a. v0.5.9: flush up to one deferred notification once cutscenes finish.
+    // 1a. v0.5.9 / v0.9.4: flush up to one deferred notification once cutscenes & high-profile heists finish.
     if !g.cutscene_active() {
         let next_msg = {
             let mut st = state.borrow_mut();
-            if st.deferred_notifies.is_empty() {
+            if st.deferred_notifies.is_empty() || st.is_high_profile_heist_active() {
                 None
             } else {
                 Some(st.deferred_notifies.remove(0))
@@ -5930,12 +5956,16 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         favours::tick_fund(g, &mut st);
     }
 
-    // 1c. Scouting gang hangouts around the boss.
+    // 1c. Scouting gang hangouts around the boss (silenced during active high-profile heists).
     let note = {
         let mut st = state.borrow_mut();
-        match g.player().ok().and_then(|p| p.position().ok()) {
-            Some(p) => scout(g, &mut st, p, now),
-            None => None,
+        if st.is_high_profile_heist_active() {
+            None
+        } else {
+            match g.player().ok().and_then(|p| p.position().ok()) {
+                Some(p) => scout(g, &mut st, p, now),
+                None => None,
+            }
         }
     };
     if let Some(n) = note {
@@ -5956,12 +5986,16 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         befriend_partner(g, &mut st);
     }
 
-    // 4. The Digest notification.
+    // 4. The Digest notification (v0.9.4: held back while a high-profile heist is live).
     {
         let mut st = state.borrow_mut();
         match st.notify {
             NotifyMode::Digest => {
-                if !st.digest.is_empty() && !g.cutscene_active() && now.saturating_sub(st.digest_last_ms) >= DIGEST_INTERVAL_MS {
+                if !st.digest.is_empty()
+                    && !g.cutscene_active()
+                    && !st.is_high_profile_heist_active()
+                    && now.saturating_sub(st.digest_last_ms) >= DIGEST_INTERVAL_MS
+                {
                     let text = st.digest.text();
                     st.digest = Digest::default();
                     st.digest_last_ms = now;
@@ -6036,15 +6070,17 @@ fn pay_out(g: &Game<'_>, st: &mut ModState, res: &MissionResolution, cut_note: O
         st.owed_crew_cuts = st.owed_crew_cuts.saturating_add(crew_cut);
     }
     if let Some(note) = cut_note {
-        cs_notify_or_defer(
-            g,
-            st,
-            format!(
-                "{note} (Dirty Vault +{}, owed crew cuts: {})",
-                fmt_money(gross),
-                fmt_money(st.owed_crew_cuts)
-            ),
-        );
+        if !st.is_high_profile_heist_active() {
+            cs_notify_or_defer(
+                g,
+                st,
+                format!(
+                    "{note} (Dirty Vault +{}, owed crew cuts: {})",
+                    fmt_money(gross),
+                    fmt_money(st.owed_crew_cuts)
+                ),
+            );
+        }
     }
     Payout { gross_to_wallet: false, to_wallet: 0, to_safe: res.net_payout }
 }
@@ -6306,7 +6342,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
         save_store(g, &st);
         drop(st);
 
-        if loud {
+        if loud && !state.borrow().is_high_profile_heist_active() {
             let where_money = if paid.gross_to_wallet {
                 String::new()
             } else if paid.to_safe > 0 {
@@ -6430,7 +6466,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
         save_store(g, &st);
         drop(st);
 
-        if loud {
+        if loud && !state.borrow().is_high_profile_heist_active() {
             let banner = format!(
                 "Syndicate {}FAILED: {} @ {} - {}",
                 mgr_tag,
@@ -6663,8 +6699,10 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             talk::manager_chat(g, &mut st.talk, on, &mp, id, &mgr.codename, running, recruiter, now);
         }
     }
-    for line in loud_lines {
-        let _ = cs_notify(g, &line);
+    if !state.borrow().is_high_profile_heist_active() {
+        for line in loud_lines {
+            let _ = cs_notify(g, &line);
+        }
     }
 }
 
@@ -14703,12 +14741,75 @@ mod tests {
         assert_eq!(heist::format_elite_name("Elite Sable-77"), "Elite Sable-77");
         assert_eq!(heist::format_elite_name("Sable-77"), "Elite Sable-77");
 
-        // B4: Sea Sparrow / Air Diversion ALWAYS spawns >= 135 m away from player!
+        // B4 / v0.9.4: Air Diversion spawns visibly beside/ahead (`>= 65 m` safe clearance, `<= 115 m` so it's in view!).
         let me = Vec3::new(0.0, 0.0, 80.0);
         let (sp1, _, _) = diversion::diversion_heli_intercept_pose(me, 0.0, None);
-        assert!(sp1.distance(me) >= 135.0, "air diversion too close: {}", sp1.distance(me));
+        assert!(
+            sp1.distance(me) >= 65.0 && sp1.distance(me) <= 115.0,
+            "air diversion offset out of visible safe range: {}",
+            sp1.distance(me)
+        );
         let (sp2, _, _) = diversion::diversion_heli_intercept_pose(me, 1.2, Some(Vec3::new(10.0, 10.0, 85.0)));
-        assert!(sp2.distance(me) >= 135.0, "police-anchored air diversion too close: {}", sp2.distance(me));
+        assert!(
+            sp2.distance(me) >= 65.0 && sp2.distance(me) <= 115.0,
+            "police-anchored air diversion offset out of visible safe range: {}",
+            sp2.distance(me)
+        );
+    }
+
+    #[test]
+    fn v094_wild_hog_exfil_diversion_gunners_heist_silence_and_skyfall_blips() {
+        // 1. Prison Break exfil LZ is Wild Hog Airstrip (NOT the old swamp coordinates!).
+        let airstrip = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
+        assert!(
+            heist::PRISON_EXFIL_LZ.distance(airstrip) < 1.0,
+            "PRISON_EXFIL_LZ must be Wild Hog Airstrip, got {:?}",
+            heist::PRISON_EXFIL_LZ
+        );
+
+        // 2. Diversion gunship uses rear side-door seats (Passenger 1 & 2) on 4-seat helis and
+        // NEVER pins wanted search zone while hovering close or still in police LOS.
+        assert_eq!(
+            diversion::diversion_gunner_seats(3),
+            alloc::vec![viper::Seat::Passenger(1), viper::Seat::Passenger(2)]
+        );
+        assert_eq!(diversion::diversion_gunner_seats(1), alloc::vec![viper::Seat::Passenger(0)]);
+        assert!(!diversion::should_pin_diversion_search_zone(
+            Vec3::new(0.0, 0.0, 50.0),
+            Vec3::new(80.0, 0.0, 50.0),
+            false
+        ));
+        assert!(!diversion::should_pin_diversion_search_zone(
+            Vec3::new(0.0, 0.0, 50.0),
+            Vec3::new(250.0, 0.0, 50.0),
+            true
+        ));
+        assert!(diversion::should_pin_diversion_search_zone(
+            Vec3::new(0.0, 0.0, 50.0),
+            Vec3::new(250.0, 0.0, 50.0),
+            false
+        ));
+
+        // 3. High-profile heist notification silence guard.
+        let mut st = ModState::default();
+        assert!(!st.is_high_profile_heist_active());
+        st.heist.active_op = Some(heist::ActiveHighRiskOp {
+            op: heist::HighRiskOp::Bank,
+            soldier_ids: Vec::new(),
+            started_min: 0,
+            complete_at_min: 100,
+            crew_cuts: Vec::new(),
+        });
+        assert!(st.is_high_profile_heist_active());
+        st.heist.active_op = None;
+        assert!(!st.is_high_profile_heist_active());
+
+        // 4. Skyfall uses guaranteed long-range BlipType::OBJECTIVE + BlipType::RED (never style-only ENEMY as kind).
+        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::OBJECTIVE);
+        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_STYLE, viper::BlipType::RED);
+        assert!(skyfall::is_base_fighter_name("P-996 LAZER"));
+        assert!(skyfall::is_base_fighter_name("F-160 Raiju"));
+        assert!(skyfall::is_base_fighter_name("Military Fighter Jet"));
     }
 
     #[test]

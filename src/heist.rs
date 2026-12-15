@@ -2347,6 +2347,10 @@ pub(crate) fn choose_briefing_option(g: &Game<'_>, state: &core::cell::RefCell<M
 
 /// 1 Hz tick advancing the Manager SUV pickup, auto-cruise (no waypoint needed!), and briefing bubbles.
 pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
+    // v0.9.4: Never pull up an ambient Manager SUV meeting while a high-profile heist is live!
+    if st.is_high_profile_heist_active() {
+        return;
+    }
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
     let Some(mut m) = st.meeting.take() else { return };
@@ -4958,8 +4962,9 @@ pub(crate) const PRISON_YARD_LZ: Vec3 = Vec3::new(-5200.1, 1649.4, 22.7);
 /// South touchdown heading (`180.0°` / `PI` rad) for clean rotor clearance in the prison yard.
 pub(crate) const PRISON_YARD_HEADING_DEG: f32 = 180.0;
 pub(crate) const PRISON_YARD_HEADING_RAD: f32 = core::f32::consts::PI;
-/// Quiet rural exfil clearing ~1.1 km NE of Leonida State Penitentiary (outside restricted airspace).
-pub(crate) const PRISON_EXFIL_LZ: Vec3 = Vec3::new(-4390.0, 2480.0, 20.5);
+/// v0.9.4: Verified flat, obstacle-free Wild Hog Airstrip tarmac LZ (replaces the old swamp clearing
+/// so the Prison Break extraction chopper ALWAYS touches down cleanly on open runway!).
+pub(crate) const PRISON_EXFIL_LZ: Vec3 = Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2);
 pub(crate) const PRISON_SPARE_RIFLE_HASH: u32 = crate::diversion::WEAPON_CARBINE_HASH;
 pub(crate) const PRISON_SHOTGUN_HASH: u32 = 0x1D07_3A89; // WEAPON_PUMPSHOTGUN
 
@@ -6470,7 +6475,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         crate::cs_notify_or_defer(
                             g,
                             st,
-                            String::from("Everyone's aboard! Friendly Cover Chopper engaging police towers to draw fire — lifting off!"),
+                            String::from("Everyone's aboard! Cover Chopper engaging police towers — lifting off for Wild Hog Airstrip!"),
                         );
                     }
                 }
@@ -6512,14 +6517,33 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         } else {
                             sc.heli_climbed = true;
                             let d_exfil = hpos.distance(PRISON_EXFIL_LZ);
-                            if wanted > 0 || d_exfil > 75.0 {
+                            if wanted > 0 || d_exfil > 160.0 {
                                 let cruise = Vec3::new(PRISON_EXFIL_LZ.x, PRISON_EXFIL_LZ.y, PRISON_EXFIL_LZ.z + 65.0);
-                                let _ = natives::heli_fly_alt(g, &pilot, &hv, cruise, 46.0, 30);
+                                let _ = natives::heli_fly_alt(g, &pilot, &hv, cruise, 48.0, 30);
                             } else {
-                                let _ = natives::heli_to(g, &pilot, &hv, PRISON_EXFIL_LZ, 16.0);
+                                let _ = natives::heli_to_heading(
+                                    g,
+                                    &pilot,
+                                    &hv,
+                                    PRISON_EXFIL_LZ,
+                                    18.0,
+                                    AIRSTRIP_HEADING.to_degrees(),
+                                );
                             }
                         }
                         sc.last_order_ms = now;
+                    }
+                }
+                // v0.9.4: Smooth runway descent assist when hovering over Wild Hog Airstrip with 0 stars.
+                if pilot_driving && sc.heli_climbed && wanted == 0 {
+                    let hdist_exfil = crate::sqrt_f32(
+                        (hpos.x - PRISON_EXFIL_LZ.x) * (hpos.x - PRISON_EXFIL_LZ.x)
+                            + (hpos.y - PRISON_EXFIL_LZ.y) * (hpos.y - PRISON_EXFIL_LZ.y),
+                    );
+                    if let Some(vel) = hv.velocity().ok() {
+                        if let Some(new_vz) = prison_heli_descent_nudge(hdist_exfil, agl, vel.z, now.saturating_sub(sc.stage_ms)) {
+                            let _ = hv.set_velocity(Vec3::new(vel.x * 0.85, vel.y * 0.85, new_vz));
+                        }
                     }
                 }
 
