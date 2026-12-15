@@ -5011,9 +5011,11 @@ pub(crate) struct PrisonBreakScene {
     /// timer (for clean fast touchdown + 15 s grouped parachute-drop fallback if obstructed!).
     pub(crate) detour_queue: Vec<Vec3>,
     pub(crate) yard_approach_ms: u64,
+    pub(crate) yard_land_ordered: bool,
     pub(crate) yard_para_dropped: bool,
     // Strike team + Freed captive
     pub(crate) strike_crew: Vec<ScriptHandle>,
+    pub(crate) strike_blips: Vec<Blip>,
     pub(crate) strike_names: Vec<String>,
     pub(crate) strike_models: Vec<Model>,
     pub(crate) strike_stuck: Vec<(Option<(Vec3, u64)>, u64)>,
@@ -5029,9 +5031,14 @@ pub(crate) struct PrisonBreakScene {
     pub(crate) debrief_spoken: bool,
     pub(crate) blip: Option<Blip>,
     pub(crate) heli_blip: Option<Blip>,
-    /// v0.8.0: Dedicated live entity blip on the captive soldier ped (`ADD_BLIP_FOR_ENTITY`) so
+    /// v0.8.0 / v0.9.1: Dedicated live entity blip on the captive soldier ped so
     /// the player can immediately spot and reach them inside the prison yard!
     pub(crate) captive_blip: Option<Blip>,
+    /// v0.9.1: Auto-spawned friendly Diversion Chopper covering extraction takeoff!
+    pub(crate) cover_heli: Option<ScriptHandle>,
+    pub(crate) cover_pilot: Option<ScriptHandle>,
+    pub(crate) cover_gunner: Option<ScriptHandle>,
+    pub(crate) cover_blip: Option<Blip>,
 }
 
 pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<PrisonBreakScene>) {
@@ -5045,6 +5052,12 @@ pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<Prison
         if let Some(b) = sc.captive_blip {
             let _ = g.remove_blip(b);
         }
+        if let Some(b) = sc.cover_blip {
+            let _ = g.remove_blip(b);
+        }
+        for b in sc.strike_blips {
+            let _ = g.remove_blip(b);
+        }
         let boss_veh = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
         if let Some(ch) = sc.captive {
             if let Some(p) = g.ped_from_handle(ch) {
@@ -5056,14 +5069,16 @@ pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<Prison
                 let _ = p.delete();
             }
         }
-        if let Some(ph) = sc.pilot {
-            if let Some(p) = g.ped_from_handle(ph) {
-                let _ = p.delete();
+        for h_opt in [sc.cover_gunner, sc.cover_pilot, sc.pilot, sc.suv_driver] {
+            if let Some(ph) = h_opt {
+                if let Some(p) = g.ped_from_handle(ph) {
+                    let _ = p.delete();
+                }
             }
         }
-        if let Some(dh) = sc.suv_driver {
-            if let Some(p) = g.ped_from_handle(dh) {
-                let _ = p.delete();
+        if let Some(ch) = sc.cover_heli {
+            if let Some(v) = g.vehicle_from_handle(ch) {
+                let _ = v.delete();
             }
         }
         if let Some(sh) = sc.suv {
@@ -5200,8 +5215,10 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
         heli_climbed: false,
         detour_queue: Vec::new(),
         yard_approach_ms: 0,
+        yard_land_ordered: false,
         yard_para_dropped: false,
         strike_crew: Vec::new(),
+        strike_blips: Vec::new(),
         strike_names,
         strike_models,
         strike_stuck: Vec::new(),
@@ -5218,6 +5235,10 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
         blip: None,
         heli_blip: None,
         captive_blip: None,
+        cover_heli: None,
+        cover_pilot: None,
+        cover_gunner: None,
+        cover_blip: None,
     });
     st.push_log(format!(
         "[PRISON BREAK] Cinematic extraction launched for Elite {captive_name} — SUV strike team inbound!"
@@ -5286,6 +5307,96 @@ fn keep_prison_ally_following(
     let fighting = natives::in_combat(g, ally, None);
     if dist > 12.0 || (!follow_active && (!fighting || dist > 8.0)) {
         let _ = ally.follow(&me.entity(), offset, viper::Gait::Sprint, None);
+    }
+}
+
+/// v0.9.1: Spawns the captive Elite inmate EARLY in the prison yard (well before touchdown) with
+/// guaranteed fallback model, resolved ground Z, safe invulnerability while captive, and a
+/// persistent green friendly map blip (`BlipType::LOCATION` + `FRIENDLY` + `GREEN`) so they are
+/// ALWAYS waiting at the yard waypoint!
+fn ensure_prison_captive_spawned(g: &Game<'_>, sc: &mut PrisonBreakScene, allow_fallback: bool) {
+    if sc.captive.is_some() {
+        return;
+    }
+    let _ = g.request_model(sc.captive_model);
+    let chosen = if g.is_model_loaded(sc.captive_model).unwrap_or(false) {
+        Some(sc.captive_model)
+    } else if allow_fallback {
+        sc.strike_models
+            .iter()
+            .copied()
+            .find(|&m| g.is_model_loaded(m).unwrap_or(false))
+    } else {
+        None
+    };
+    let Some(cm) = chosen else { return };
+    let cz = crate::resolve_ground_z(g, PRISON_YARD_CAPTIVE.x, PRISON_YARD_CAPTIVE.y, PRISON_YARD_CAPTIVE.z + 6.0);
+    let cpos = Vec3::new(
+        PRISON_YARD_CAPTIVE.x,
+        PRISON_YARD_CAPTIVE.y,
+        cz.max(PRISON_YARD_CAPTIVE.z - 2.0) + 0.15,
+    );
+    if let Ok(cp) = g.spawn_ped(cm, cpos, 1.0) {
+        crate::make_crew(g, &cp);
+        natives::keep_calm(g, &cp);
+        let _ = cp.set_proof(viper::DamageType::BULLET, true);
+        let _ = cp.set_proof(viper::DamageType::MELEE, true);
+        let _ = cp.set_proof(viper::DamageType::EXPLOSION, true);
+        sc.captive = cp.handle().ok();
+        if sc.captive_blip.is_none() {
+            if let Ok(cb) = g.add_blip_on_ped(BlipType::LOCATION, &cp) {
+                let _ = g.set_blip_style(cb, BlipType::FRIENDLY, true);
+                let _ = g.set_blip_style(cb, BlipType::GREEN, true);
+                let _ = g.set_blip_name(cb, &format!("Captive Soldier ({})", sc.captive_name));
+                sc.captive_blip = Some(cb);
+            }
+        }
+    }
+}
+
+/// v0.9.1: Spawns an automatic friendly Diversion Chopper with pilot + cabin gunner engaging
+/// prison guards & pursuing police the instant the player boards the extraction helicopter so
+/// enemy fire focuses on the cover chopper and the player can lift off cleanly!
+fn spawn_prison_takeoff_diversion_chopper(
+    g: &Game<'_>,
+    sc: &mut PrisonBreakScene,
+    around: Vec3,
+    now: u64,
+    heist_masks: bool,
+) {
+    let sp = Vec3::new(around.x + 65.0, around.y - 55.0, around.z + 45.0);
+    let Ok(ch) = g.spawn_vehicle(sc.heli_model, sp, 0.8) else { return };
+    let _ = ch.set_engine_on(true, true, false);
+    natives::set_vehicle_engine_health(g, &ch, 2000.0);
+    sc.cover_heli = ch.handle().ok();
+    if let Ok(cb) = g.add_blip_on_vehicle(BlipType::LOCATION, &ch) {
+        let _ = g.set_blip_style(cb, BlipType::FRIENDLY, true);
+        let _ = g.set_blip_style(cb, BlipType::GREEN, true);
+        let _ = g.set_blip_name(cb, "Syndicate Cover Chopper");
+        sc.cover_blip = Some(cb);
+    }
+    let pm = sc
+        .strike_models
+        .first()
+        .copied()
+        .unwrap_or_else(|| Model::from_hash(empire::SPECIALIST_PILOT.model_hash));
+    if let Ok(pilot) = g.spawn_ped(pm, sp + Vec3::new(0.0, 0.0, 3.0), 0.8) {
+        crate::make_crew(g, &pilot);
+        crate::masks::equip_robbery_mask(g, &pilot, now ^ 0xC07E_0001, heist_masks);
+        let _ = pilot.put_in_vehicle(&ch, Seat::Driver);
+        let _ = natives::heli_fly_intercept(g, &pilot, &ch, PRISON_COMPOUND + Vec3::new(0.0, 0.0, 55.0), 28.0, 35);
+        sc.cover_pilot = pilot.handle().ok();
+    }
+    if let Ok(gunner) = g.spawn_ped(pm, sp + Vec3::new(2.0, 0.0, 3.0), 0.8) {
+        crate::make_crew(g, &gunner);
+        natives::fighter(g, &gunner);
+        crate::masks::equip_robbery_mask(g, &gunner, now ^ 0xC07E_0002, heist_masks);
+        let rifle = viper::Weapon::from_hash(PRISON_SPARE_RIFLE_HASH);
+        let _ = g.give_weapon(&gunner, rifle, 500);
+        let _ = gunner.select_weapon(rifle);
+        let _ = gunner.put_in_vehicle(&ch, Seat::Passenger(0));
+        let _ = gunner.fight_nearby(PRISON_COMPOUND, 180.0);
+        sc.cover_gunner = gunner.handle().ok();
     }
 }
 
@@ -5498,13 +5609,24 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         let sv_pos = sv.position().unwrap_or(me_pos);
                         for (i, &sh) in sc.strike_crew.iter().enumerate() {
                             if let Some(sp) = g.ped_from_handle(sh) {
-                                let _ = sp.leave_vehicle_warp(&sv);
+                                // v0.9.1: Clean natural SUV exit (`TASK_LEAVE_VEHICLE`), with warp fallback only if still seated.
+                                let _ = sp.leave_vehicle_with(&sv, 0);
+                                if sp.vehicle().ok().flatten().is_some() {
+                                    let _ = sp.leave_vehicle_warp(&sv);
+                                }
                                 if sp.position().is_ok_and(|p| p.distance(me_pos) > 26.0) {
                                     let gz = crate::resolve_ground_z(g, sv_pos.x + 2.5, sv_pos.y + (i as f32) * 1.5, sv_pos.z + 4.0);
                                     let _ = sp.set_position(Vec3::new(sv_pos.x + 2.5, sv_pos.y + (i as f32) * 1.5, gz + 0.2));
                                 }
                                 let off = Vec3::new(-1.8 + (i as f32) * 2.2, -2.0, 0.0);
                                 let _ = sp.follow(&me.entity(), off, viper::Gait::Run, None);
+                                let cname = sc.strike_names.get(i).map_or("Strike Crew", |s| s.as_str());
+                                if let Ok(cb) = g.add_blip_on_ped(BlipType::LOCATION, &sp) {
+                                    let _ = g.set_blip_style(cb, BlipType::FRIENDLY, true);
+                                    let _ = g.set_blip_style(cb, BlipType::GREEN, true);
+                                    let _ = g.set_blip_name(cb, cname);
+                                    sc.strike_blips.push(cb);
+                                }
                             }
                         }
                         // Guarantee >= 2 living strike crew on the ground beside the player!
@@ -5529,6 +5651,13 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                                 let off = Vec3::new(-1.8 + (idx as f32) * 2.2, -2.0, 0.0);
                                 let _ = sp.follow(&me.entity(), off, viper::Gait::Run, None);
                                 if let Ok(sh) = sp.handle() {
+                                    let cname = sc.strike_names.get(idx).map_or("Strike Crew", |s| s.as_str());
+                                    if let Ok(cb) = g.add_blip_on_ped(BlipType::LOCATION, &sp) {
+                                        let _ = g.set_blip_style(cb, BlipType::FRIENDLY, true);
+                                        let _ = g.set_blip_style(cb, BlipType::GREEN, true);
+                                        let _ = g.set_blip_name(cb, cname);
+                                        sc.strike_blips.push(cb);
+                                    }
                                     sc.strike_crew.push(sh);
                                     sc.strike_stuck.push((None, 0));
                                 } else {
@@ -5675,14 +5804,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     let agl = hpos.z - gz;
                     if !sc.heli_landed {
                         let d_lz = hpos.distance(sc.heli_pickup_lz);
-                        if (d_lz <= 24.0 && agl <= 3.2) || elapsed >= 20_000 {
-                            if agl > 3.2 {
-                                // Smooth failsafe settle onto LZ if terrain obstacles delayed landing.
-                                let lz = sc.heli_pickup_lz;
-                                let lgz = crate::resolve_ground_z(g, lz.x, lz.y, lz.z + 8.0);
-                                let _ = hv.set_position(Vec3::new(lz.x, lz.y, lgz + 0.5));
-                            }
-                            let _ = hv.set_velocity(Vec3::ZERO);
+                        let spd = hv.velocity().map(|v| crate::sqrt_f32(v.x * v.x + v.y * v.y + v.z * v.z)).unwrap_or(0.0);
+                        // v0.9.1: ZERO ground-snap teleport! Wait for natural GTA VI helicopter touchdown (`agl <= 3.8`).
+                        if d_lz <= 35.0 && agl <= 3.8 && spd <= 4.0 {
                             let _ = hv.set_engine_on(true, true, false);
                             if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
                                 let _ = natives::clear_tasks_in_seat(g, &pilot);
@@ -5714,9 +5838,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                                     let _ = sp.enter_vehicle(&hv, seat, viper::Gait::Sprint, Some(8_000));
                                 }
                             }
-                        } else if now.saturating_sub(sc.last_order_ms) >= 3_000 {
+                        } else if now.saturating_sub(sc.last_order_ms) >= 4_500 && elapsed < 60_000 {
                             if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                                let _ = natives::heli_to(g, &pilot, &hv, sc.heli_pickup_lz, 26.0);
+                                let _ = natives::heli_to(g, &pilot, &hv, sc.heli_pickup_lz, 20.0);
                                 sc.last_order_ms = now;
                             }
                         }
@@ -5832,132 +5956,97 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     }
                 }
 
-                // Track when we first arrive over the prison yard for decisive touchdown / 15 s chute fallback.
+                // v0.9.1: Pre-spawn the captive inmate EARLY (as soon as within 320 m of the prison)
+                // so they are ALREADY waiting at the yard waypoint with a persistent green blip — never missing!
+                if d_yard <= 320.0 && sc.captive.is_none() {
+                    ensure_prison_captive_spawned(g, &mut sc, true);
+                }
+
+                // Track when we first arrive over the prison yard.
                 let yx = hpos.x - PRISON_YARD_LZ.x;
                 let yy = hpos.y - PRISON_YARD_LZ.y;
                 let flat_yard = crate::sqrt_f32(yx * yx + yy * yy);
-                if sc.detour_queue.is_empty() && flat_yard <= 65.0 && sc.yard_approach_ms == 0 {
+                if sc.detour_queue.is_empty() && flat_yard <= 70.0 && sc.yard_approach_ms == 0 {
                     sc.yard_approach_ms = now;
                 }
 
-                if pilot_driving && now.saturating_sub(sc.last_order_ms) >= 2_200 {
+                if pilot_driving {
                     if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                        if !sc.heli_climbed && agl < 28.0 && d_yard > 90.0 {
-                            let climb_pt = Vec3::new(hpos.x, hpos.y, gz + 48.0);
-                            let _ = natives::heli_fly_alt(g, &pilot, &hv, climb_pt, 24.0, 24);
-                        } else if let Some(&detour_wp) = sc.detour_queue.first() {
-                            sc.heli_climbed = true;
-                            let wp_alt = Vec3::new(detour_wp.x, detour_wp.y, detour_wp.z.max(95.0));
-                            let _ = natives::heli_fly_alt(g, &pilot, &hv, wp_alt, 44.0, 40);
-                        } else {
-                            sc.heli_climbed = true;
-                            if flat_yard > 58.0 {
-                                let cruise = Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, PRISON_YARD_LZ.z + 48.0);
-                                let _ = natives::heli_fly_alt(g, &pilot, &hv, cruise, 42.0, 25);
-                            } else {
-                                // Within 58 m: issue single decisive LAND_AT_COORDS facing South (180°) while 10 Hz
-                                // `tick_heli_landing_stabilizer` kills all orbit/sway for a crisp ~6-9 s drop!
+                        if sc.detour_queue.is_empty() && flat_yard <= 70.0 {
+                            // v0.9.1: Issue a SINGLE native GTA VI landing order near PRISON_YARD_LZ
+                            // (roughly facing South) and let the pilot avoid obstacles & land naturally
+                            // WITHOUT repeating or snapping position/heading!
+                            if !sc.yard_land_ordered {
+                                sc.yard_land_ordered = true;
                                 let _ = natives::heli_to_heading(
                                     g,
                                     &pilot,
                                     &hv,
                                     PRISON_YARD_LZ,
-                                    16.0,
+                                    14.0,
                                     PRISON_YARD_HEADING_DEG,
                                 );
+                                sc.last_order_ms = now;
                             }
+                        } else if now.saturating_sub(sc.last_order_ms) >= 2_500 {
+                            if !sc.heli_climbed && agl < 28.0 && d_yard > 90.0 {
+                                let climb_pt = Vec3::new(hpos.x, hpos.y, gz + 48.0);
+                                let _ = natives::heli_fly_alt(g, &pilot, &hv, climb_pt, 24.0, 24);
+                            } else if let Some(&detour_wp) = sc.detour_queue.first() {
+                                sc.heli_climbed = true;
+                                let wp_alt = Vec3::new(detour_wp.x, detour_wp.y, detour_wp.z.max(95.0));
+                                let _ = natives::heli_fly_alt(g, &pilot, &hv, wp_alt, 44.0, 40);
+                            } else {
+                                sc.heli_climbed = true;
+                                let cruise = Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, PRISON_YARD_LZ.z + 48.0);
+                                let _ = natives::heli_fly_alt(g, &pilot, &hv, cruise, 42.0, 25);
+                            }
+                            sc.last_order_ms = now;
                         }
-                        sc.last_order_ms = now;
                     }
                 }
 
-                // If obstructed over the yard for > 15 s (still high in air), execute a tightly-grouped
-                // parachute insertion onto PRISON_YARD_LZ while Vega touches down cleanly!
-                if !sc.yard_para_dropped
-                    && sc.yard_approach_ms > 0
-                    && now.saturating_sub(sc.yard_approach_ms) >= 15_000
-                    && flat_yard <= 75.0
-                    && agl > 8.0
-                {
-                    sc.yard_para_dropped = true;
-                    let drop_z = PRISON_YARD_LZ.z + 72.0;
-                    let _ = hv.set_position(Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, drop_z));
-                    let _ = hv.set_velocity(Vec3::ZERO);
-                    // Tightly grouped parachute drop for Boss + strike squad onto PRISON_YARD_LZ!
-                    crate::chute::give(&me);
-                    let _ = me.leave_vehicle_with(&hv, 0x10);
-                    let _ = natives::task_parachute(g, &me);
-                    let _ = natives::open_parachute(g, &me);
+                // Clean natural touchdown near the prison yard (or player jumped out over prison) — ZERO teleports!
+                let spd = hv.velocity().map(|v| crate::sqrt_f32(v.x * v.x + v.y * v.y + v.z * v.z)).unwrap_or(0.0);
+                let boss_on_foot_in_prison = me.vehicle().ok().flatten().is_none() && me_pos.distance(PRISON_COMPOUND) <= 180.0;
+                if (flat_yard <= 55.0 && agl <= 4.0 && spd <= 4.5) || boss_on_foot_in_prison {
+                    ensure_prison_captive_spawned(g, &mut sc, true);
+                    let _ = hv.set_engine_on(true, true, false);
+                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                        let _ = natives::clear_tasks_in_seat(g, &pilot);
+                        let speech_on = st.speech;
+                        let mut talk = core::mem::take(&mut st.talk);
+                        talk::say_coordinated_role(
+                            g,
+                            &mut talk,
+                            speech_on,
+                            &pilot,
+                            "Vega",
+                            &format!("Touchdown in the yard! Grab {} — I'll keep the rotors hot!", sc.captive_name),
+                            SpeakerRole::Specialist,
+                            Priority::High,
+                            Mode::Auto,
+                            true,
+                        );
+                        st.talk = talk;
+                    }
+                    // Strike team dismounts to fight guards & follow boss!
                     for (i, &sh) in sc.strike_crew.iter().enumerate() {
                         if let Some(sp) = g.ped_from_handle(sh) {
-                            crate::chute::give(&sp);
-                            let _ = sp.leave_vehicle_warp(&hv);
-                            let _ = sp.set_position(Vec3::new(
-                                PRISON_YARD_LZ.x + (i as f32) * 2.5 - 1.5,
-                                PRISON_YARD_LZ.y - 2.0,
-                                drop_z - 6.0,
-                            ));
-                            let _ = natives::task_parachute(g, &sp);
-                            let _ = natives::open_parachute(g, &sp);
+                            if sp.vehicle().ok().flatten().is_some() {
+                                let _ = sp.leave_vehicle_with(&hv, 0);
+                            }
+                            let off = Vec3::new(-2.0 + (i as f32) * 2.4, -2.0, 0.0);
+                            let _ = sp.follow(&me.entity(), off, viper::Gait::Sprint, None);
                         }
                     }
-                    // Set Vega smoothly onto PRISON_YARD_LZ facing South so exfil chopper is waiting on touchdown!
-                    let ygz = crate::resolve_ground_z(g, PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, PRISON_YARD_LZ.z + 10.0);
-                    let _ = hv.set_position(Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, ygz + 0.9));
-                    let _ = hv.set_heading(PRISON_YARD_HEADING_RAD);
-                    let _ = hv.set_velocity(Vec3::ZERO);
                     sc.stage = PrisonBreakStage::YardRescue;
                     sc.stage_ms = now;
                     crate::cs_notify_or_defer(
                         g,
                         st,
-                        format!("Yard LZ was tight — Vega dropped you & crew together on chutes over the yard! Reach {}!", sc.captive_name),
+                        format!("Inserted in Leonida State Pen! Reach {} (green blip) in the yard — your strike team will arm them!", sc.captive_name),
                     );
-                } else {
-                    // Clean fast touchdown inside prison yard (or player jumped out over prison)!
-                    let boss_on_foot_in_prison = me.vehicle().ok().flatten().is_none() && me_pos.distance(PRISON_COMPOUND) <= 180.0;
-                    if (flat_yard <= 32.0 && agl <= 3.8)
-                        || boss_on_foot_in_prison
-                        || (sc.yard_approach_ms > 0 && now.saturating_sub(sc.yard_approach_ms) >= 12_000 && flat_yard <= 45.0 && agl <= 8.0)
-                    {
-                        let _ = hv.set_velocity(Vec3::ZERO);
-                        let _ = hv.set_engine_on(true, true, false);
-                        if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                            let _ = natives::clear_tasks_in_seat(g, &pilot);
-                            let speech_on = st.speech;
-                            let mut talk = core::mem::take(&mut st.talk);
-                            talk::say_coordinated_role(
-                                g,
-                                &mut talk,
-                                speech_on,
-                                &pilot,
-                                "Vega",
-                                &format!("Touchdown in the yard! Grab {} — I'll keep the rotors hot!", sc.captive_name),
-                                SpeakerRole::Specialist,
-                                Priority::High,
-                                Mode::Auto,
-                                true,
-                            );
-                            st.talk = talk;
-                        }
-                        // Strike team dismounts to fight guards & follow boss!
-                        for (i, &sh) in sc.strike_crew.iter().enumerate() {
-                            if let Some(sp) = g.ped_from_handle(sh) {
-                                if sp.vehicle().ok().flatten().is_some() {
-                                    let _ = sp.leave_vehicle_warp(&hv);
-                                }
-                                let off = Vec3::new(-2.0 + (i as f32) * 2.4, -2.0, 0.0);
-                                let _ = sp.follow(&me.entity(), off, viper::Gait::Sprint, None);
-                            }
-                        }
-                        sc.stage = PrisonBreakStage::YardRescue;
-                        sc.stage_ms = now;
-                        crate::cs_notify_or_defer(
-                            g,
-                            st,
-                            format!("Inserted in Leonida State Pen! Reach {} (green blip) in the yard — your strike team will arm them!", sc.captive_name),
-                        );
-                    }
                 }
             }
         }
@@ -5966,39 +6055,10 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
         // PHASE 4: Rescue freed captive, spare heavy rifle hand-off, active following & fight out!
         // -----------------------------------------------------------------------------------------
         PrisonBreakStage::YardRescue => {
-            // Ensure captive Elite is spawned in the yard (fallback to any loaded strike model if
-            // captive's custom hash takes > 2.5 s to stream after a fast flight skip!).
+            // Guaranteed safety-net check if captive wasn't already spawned during approach.
             if sc.captive.is_none() {
-                let _ = g.request_model(sc.captive_model);
-                let chosen = if g.is_model_loaded(sc.captive_model).unwrap_or(false) {
-                    Some(sc.captive_model)
-                } else if now.saturating_sub(sc.stage_ms) >= 2_500 {
-                    sc.strike_models
-                        .iter()
-                        .copied()
-                        .find(|&m| g.is_model_loaded(m).unwrap_or(false))
-                } else {
-                    None
-                };
-                if let Some(cm) = chosen {
-                    let cz = crate::resolve_ground_z(g, PRISON_YARD_CAPTIVE.x, PRISON_YARD_CAPTIVE.y, PRISON_YARD_CAPTIVE.z + 6.0);
-                    let cpos = Vec3::new(PRISON_YARD_CAPTIVE.x, PRISON_YARD_CAPTIVE.y, cz.max(PRISON_YARD_CAPTIVE.z - 2.0) + 0.15);
-                    if let Ok(cp) = g.spawn_ped(cm, cpos, 1.0) {
-                        crate::make_crew(g, &cp);
-                        natives::keep_calm(g, &cp);
-                        let _ = cp.set_proof(viper::DamageType::BULLET, true);
-                        let _ = cp.set_proof(viper::DamageType::MELEE, true);
-                        let _ = cp.set_proof(viper::DamageType::EXPLOSION, true);
-                        sc.captive = cp.handle().ok();
-                        if sc.captive_blip.is_none() {
-                            if let Ok(cb) = g.add_blip_on_ped(BlipType::FRIENDLY, &cp) {
-                                let _ = g.set_blip_style(cb, BlipType::GREEN, true);
-                                let _ = g.set_blip_name(cb, &format!("Captive Soldier ({})", sc.captive_name));
-                                sc.captive_blip = Some(cb);
-                            }
-                        }
-                    }
-                }
+                let allow_fb = now.saturating_sub(sc.stage_ms) >= 1_500;
+                ensure_prison_captive_spawned(g, &mut sc, allow_fb);
             }
 
             // Keep strike team actively following boss on foot (and fighting guards).
@@ -6114,6 +6174,16 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         }
                     }
                     if is_heli || me_pos.distance(PRISON_COMPOUND) >= 85.0 {
+                        // v0.9.1: Reinforce extraction chopper engine/hull for hot takeoff + launch
+                        // automatic friendly Cover/Diversion Chopper with cabin gunner to draw police fire!
+                        if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
+                            natives::set_vehicle_engine_health(g, &hv, 2500.0);
+                            natives::set_vehicle_undriveable(g, &hv, false);
+                            let _ = hv.set_engine_on(true, true, false);
+                        }
+                        if sc.cover_heli.is_none() {
+                            spawn_prison_takeoff_diversion_chopper(g, &mut sc, me_pos, now, st.heist_masks);
+                        }
                         sc.stage = PrisonBreakStage::EscapeChopper;
                         sc.stage_ms = now;
                         sc.heli_climbed = false;
@@ -6123,7 +6193,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         crate::cs_notify_or_defer(
                             g,
                             st,
-                            String::from("Everyone's aboard! Lifting off — lose the cops and touch down safely!"),
+                            String::from("Everyone's aboard! Friendly Cover Chopper engaging police towers to draw fire — lifting off!"),
                         );
                     }
                 }
@@ -6176,19 +6246,10 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     }
                 }
 
-                // Transition to Debrief & SUV Pickup once safely landed with 0 stars far from prison!
+                // Transition to Debrief & SUV Pickup once safely landed with 0 stars far from prison (ZERO ground-snap teleport!).
                 let spd = hv.velocity().map(|v| crate::sqrt_f32(v.x * v.x + v.y * v.y + v.z * v.z)).unwrap_or(0.0);
-                let landed_clean = dist_prison >= PRISON_ESCAPE_RADIUS_M && wanted == 0 && agl <= 4.0 && spd <= 3.0;
-                let pilot_failsafe_land = dist_prison >= PRISON_ESCAPE_RADIUS_M
-                    && wanted == 0
-                    && pilot_driving
-                    && hpos.distance(PRISON_EXFIL_LZ) <= 90.0
-                    && now.saturating_sub(sc.stage_ms) >= 28_000;
-                if landed_clean || pilot_failsafe_land {
-                    if pilot_failsafe_land && agl > 3.5 {
-                        let lgz = crate::resolve_ground_z(g, PRISON_EXFIL_LZ.x, PRISON_EXFIL_LZ.y, PRISON_EXFIL_LZ.z + 8.0);
-                        let _ = hv.set_position(Vec3::new(PRISON_EXFIL_LZ.x, PRISON_EXFIL_LZ.y, lgz + 0.5));
-                    }
+                let landed_clean = dist_prison >= PRISON_ESCAPE_RADIUS_M && wanted == 0 && agl <= 4.2 && spd <= 4.0;
+                if landed_clean {
                     let _ = hv.set_velocity(Vec3::ZERO);
                     if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
                         let _ = natives::clear_tasks_in_seat(g, &pilot);

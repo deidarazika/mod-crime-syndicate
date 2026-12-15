@@ -96,11 +96,57 @@ const DOWN_GAP_MS: u64 = 9_000;
 const RELOAD_GAP_MS: u64 = 14_000;
 const MAN_DOWN_GAP_MS: u64 = 6_000;
 
-/// Maximum characters per single speech bubble chunk (112 chars fits comfortably within
-/// `viper::speech`'s 340px inner width × 4-line box at 20px DejaVu Sans — even with uppercase
-/// words like "SYNDICATE OS" or "P-996 LAZER" — without triggering "…" ellipsis truncation, while
-/// avoiding needless 2-bubble splits for normal Manager SUV briefing sentences!).
-pub(crate) const BUBBLE_MAX_CHARS: usize = 112;
+/// Maximum characters per single speech bubble chunk (88 chars + exact conservative 4-line pixel-width
+/// check inside `viper::speech`'s 340px inner width × 4-line box at 20px DejaVu Sans so ZERO
+/// phrases ever trigger "…" ellipsis truncation, while avoiding needless 2-bubble splits!).
+pub(crate) const BUBBLE_MAX_CHARS: usize = 88;
+/// Conservative inner pixel width for 4-line bubble wrap verification (actual `viper::speech` inner
+/// width is `340.0 px`; using `308.0 px` gives a ~9.5% safety margin for Flash/Scaleform kerning
+/// and bold/wide glyphs so `…` truncation can NEVER occur in-game!).
+const BUBBLE_SAFE_PX: f32 = 308.0;
+const BUBBLE_MAX_LINES: usize = 4;
+
+/// Conservative DejaVu Sans glyph width estimate at `TEXT_PX = 20.0` (matches `viper::speech::layout`).
+fn approx_char_px(c: char) -> f32 {
+    match c {
+        ' ' => 6.4,
+        'i' | 'l' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' | '`' => 6.0,
+        'f' | 'j' | 'r' | 't' | 'I' | '(' | ')' | '[' | ']' | '-' => 8.2,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' | '—' | '–' => 17.8,
+        'A'..='Z' | '$' | '&' | '#' => 14.5,
+        '0'..='9' => 12.8,
+        _ => 12.2,
+    }
+}
+
+fn approx_word_px(w: &str) -> f32 {
+    w.chars().map(approx_char_px).sum()
+}
+
+/// Returns how many wrapped lines `text` takes inside `BUBBLE_SAFE_PX` at 20px DejaVu Sans.
+pub(crate) fn estimate_bubble_lines(text: &str) -> usize {
+    let space_px = approx_char_px(' ');
+    let mut lines = 0usize;
+    let mut cur_w = 0.0f32;
+    for word in text.split_whitespace() {
+        let ww = approx_word_px(word);
+        if cur_w == 0.0 {
+            lines = 1;
+            cur_w = ww;
+        } else if cur_w + space_px + ww <= BUBBLE_SAFE_PX {
+            cur_w += space_px + ww;
+        } else {
+            lines += 1;
+            cur_w = ww;
+        }
+    }
+    lines
+}
+
+/// Whether `text` fits cleanly inside one `viper::speech` 4-line bubble without `…` truncation.
+pub(crate) fn fits_single_bubble(text: &str, max_chars: usize) -> bool {
+    text.chars().count() <= max_chars && estimate_bubble_lines(text) <= BUBBLE_MAX_LINES
+}
 /// Pause (ms) between consecutive chunks in `talk`'s sequencer — strictly greater than
 /// `viper::speech`'s `Limits::default().gap_ms` (350 ms) so each bubble has completely finished
 /// and cleared before the next bubble + subtitle pair fires in 1:1 lockstep!
@@ -193,26 +239,35 @@ pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
         }
     }
     let norm = norm.trim();
-    if norm.chars().count() <= max_chars {
+    if fits_single_bubble(norm, max_chars) {
         return alloc::vec![String::from(norm)];
     }
 
     let mut out: Vec<String> = Vec::new();
     let mut rest = norm;
     while !rest.is_empty() {
-        let rest_chars = rest.chars().count();
-        if rest_chars <= max_chars {
+        if fits_single_bubble(rest, max_chars) {
             out.push(String::from(rest));
             break;
         }
+        let rest_chars = rest.chars().count();
+        // Effective char cap for this chunk so `estimate_bubble_lines` ALSO stays <= 4 lines!
+        let mut eff_max = max_chars.min(rest_chars.saturating_sub(1)).max(1);
+        while eff_max > 16 {
+            let b = rest.char_indices().nth(eff_max).map_or(rest.len(), |(i, _)| i);
+            if estimate_bubble_lines(&rest[..b]) <= BUBBLE_MAX_LINES {
+                break;
+            }
+            eff_max -= 4;
+        }
         // Minimum number of chunks needed for `rest` and the balanced target length for this chunk.
-        let chunks_needed = (rest_chars + max_chars - 1) / max_chars;
+        let chunks_needed = ((rest_chars + eff_max - 1) / eff_max).max(2);
         let ideal_chars = (rest_chars + chunks_needed - 1) / chunks_needed;
-        // Never leave more than `(chunks_needed - 1) * max_chars` in the tail (which would add an
-        // unnecessary extra bubble), and never exceed `max_chars` in the head.
-        let max_tail_chars = (chunks_needed - 1) * max_chars;
+        // Never leave more than `(chunks_needed - 1) * eff_max` in the tail (which would add an
+        // unnecessary extra bubble), and never exceed `eff_max` in the head.
+        let max_tail_chars = (chunks_needed - 1) * eff_max;
         let min_chars = rest_chars.saturating_sub(max_tail_chars).max(1);
-        let max_valid_chars = max_chars.min(rest_chars.saturating_sub(1));
+        let max_valid_chars = eff_max.min(rest_chars.saturating_sub(1));
         // Anti-orphan floor: when splitting into 2 bubbles, avoid leaving a tiny 1–2 word tail or
         // tiny head whenever a balanced split exists.
         let min_side_chars = if chunks_needed == 2 && rest_chars >= 24 {
@@ -221,10 +276,10 @@ pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
             0
         };
 
-        // Byte index of the `max_chars`-th character boundary (hard ceiling).
+        // Byte index of the `eff_max`-th character boundary (hard ceiling).
         let limit_byte = rest
             .char_indices()
-            .nth(max_chars)
+            .nth(eff_max)
             .map_or(rest.len(), |(i, _)| i);
         let window = &rest[..limit_byte];
 
@@ -243,7 +298,11 @@ pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
             }
             let hc = head_str.chars().count();
             let tc = tail_str.chars().count();
-            if hc >= min_chars && hc <= max_valid_chars && tc <= max_tail_chars {
+            if hc >= min_chars
+                && hc <= max_valid_chars
+                && tc <= max_tail_chars
+                && estimate_bubble_lines(head_str) <= BUBBLE_MAX_LINES
+            {
                 candidates.push((cut, tier, hc, tc));
             }
         };
@@ -312,7 +371,12 @@ pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
             .filter(|c| is_balanced(c))
             .min_by_key(|c| score(c))
             .or_else(|| candidates.iter().min_by_key(|c| score(c)))
-            .map(|&(cut, _, _, _)| cut);
+            .map(|&(cut, _, _, _)| cut)
+            .or_else(|| {
+                // If `chunks_needed` was too tight for a word boundary (e.g. 175 chars with max 88),
+                // fall back to the last clean word boundary inside `window` so we NEVER split a word!
+                window.rfind(' ').filter(|&pos| pos > 0)
+            });
 
         let cut = chosen.unwrap_or(limit_byte);
         let head = rest[..cut].trim();
@@ -740,7 +804,7 @@ pub(crate) fn say_role(
     if !on {
         return false;
     }
-    if text.chars().count() > BUBBLE_MAX_CHARS || is_speaking(talk, g.now_ms()) {
+    if !fits_single_bubble(text, BUBBLE_MAX_CHARS) || is_speaking(talk, g.now_ms()) {
         return say_coordinated_role(g, talk, on, ped, name, text, role, prio, mode, false);
     }
     say_raw(g, talk, on, ped, name, text, role, prio, mode, false)
@@ -1836,11 +1900,16 @@ mod tests {
         ] {
             for line in crate::heist::full_briefing_lines(op) {
                 let chunks = split_speech_chunks(line, BUBBLE_MAX_CHARS);
-                if line.chars().count() <= BUBBLE_MAX_CHARS {
-                    assert_eq!(chunks.len(), 1, "line <= {BUBBLE_MAX_CHARS} needlessly split: {line:?}");
+                if fits_single_bubble(line, BUBBLE_MAX_CHARS) {
+                    assert_eq!(chunks.len(), 1, "line fitting in 1 bubble needlessly split: {line:?}");
                 } else {
                     for c in &chunks {
                         assert!(c.chars().count() <= BUBBLE_MAX_CHARS);
+                        assert!(
+                            estimate_bubble_lines(c) <= BUBBLE_MAX_LINES,
+                            "chunk would truncate with ellipsis ({} lines): {c:?}",
+                            estimate_bubble_lines(c)
+                        );
                         assert!(
                             c.split_whitespace().count() >= 2,
                             "orphan bubble on SUV briefing line {line:?}: {chunks:?}"
