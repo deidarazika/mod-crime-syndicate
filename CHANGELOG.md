@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.8.2
+
+- **Manager SUV Speech Bubble Wrapping & Anti-Orphan Fix (`src/talk.rs`)**:
+  - Raised single-bubble capacity (`BUBBLE_MAX_CHARS`) from `58` to `112` characters to match `viper::speech`'s actual `340 px × 4-line` DejaVu Sans box (verified against exact font glyph widths so normal 60–112 char Manager SUV briefing sentences stay in a **single bubble** without triggering `…` truncation).
+  - Replaced greedy tail-chopping in `split_speech_chunks` with a **balanced, anti-orphan splitter** that targets even chunk lengths around natural sentence (`. ! ?`), clause (`; : , — -`), or word boundaries — eliminating 1-word orphan second bubbles while preserving every word and punctuation mark.
+  - Raised max single-bubble reading time (`chunk_read_ms`) to `6.8 s` so full 4-line bubbles stay comfortably readable.
+- **Playtest & Showcase Debug Progression Resets (`src/lib.rs`, `src/phone_ui.html`)**:
+  - Added granular one-click Debug reset options in both the Classic Debug Menu and SYNDICATE OS Phone (`Reset Progression`):
+    - **Reset Rep (0)**
+    - **Reset Garage Vehicles**
+    - **Reset Soldier Roster** (clears soldiers, active jobs, street backup blips, fallen list & unpaid cuts)
+    - **Reset Managers & Specialists** (clears managers, specialists & Messages inbox)
+    - **Reset Vault Cash** (Clean Safe, Dirty Cash, lifetime earnings & daily launder counters)
+    - **Reset Gang Investments** (Armory, Intel, Fronts)
+    - **Reset Properties & Fronts** (clears owned Safehouses, Tower HQ & Fronts while preserving custom pinned coordinates)
+    - **Reset High-Risk Ops & Skyfall** (resets Yacht, Bank, Prison Break, Military Jet, Skyfall, Yacht/Lazer ownership, ops counters & daily cooldowns)
+    - **FULL MOD RESET (Fresh Start)** — resets all Crime Syndicate progression at once while keeping your Settings, Hotkeys, Gang Colour, and custom pinned property coordinates intact!
+
 ## v0.8.1
 
 - **Heavy Semi Truck Garage Vehicle + Twin Semi-Truck Highway Blockade & Switch-Car Diversion (`src/empire.rs`, `src/diversion.rs`, `src/phone.rs`, `src/phone_ui.html`, `src/lib.rs`)**:

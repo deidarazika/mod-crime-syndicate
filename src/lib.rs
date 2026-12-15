@@ -507,6 +507,13 @@ const ROW_DBG_RESET_DIVERSION: usize = 23;
 const ROW_DBG_RESET_DAILY_CAPS: usize = 24;
 const ROW_DBG_EXPORT_LOCATIONS: usize = 25;
 const ROW_DBG_UNLOCK_SKYFALL: usize = 26;
+const ROW_DBG_RESET_GARAGE: usize = 27;
+const ROW_DBG_RESET_SOLDIERS: usize = 28;
+const ROW_DBG_RESET_MANAGERS_SPECS: usize = 29;
+const ROW_DBG_RESET_CASH: usize = 30;
+const ROW_DBG_RESET_PROPERTIES: usize = 31;
+const ROW_DBG_RESET_HEISTS: usize = 32;
+const ROW_DBG_RESET_FULL: usize = 33;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -3035,6 +3042,99 @@ impl Default for ModState {
 }
 
 impl ModState {
+    fn reset_garage(&mut self) -> u32 {
+        let was = self.garage.count_ones();
+        self.garage = 0;
+        self.last_called = None;
+        self.owned_vehicles.clear();
+        was
+    }
+
+    fn reset_soldiers(&mut self) -> usize {
+        let was = self.soldiers.len();
+        self.soldiers.clear();
+        self.active_missions.clear();
+        self.selected_soldier = None;
+        self.fallen.clear();
+        self.owed_crew_cuts = 0;
+        self.owed_crew_since_min = 0;
+        self.owed_last_warn_day = 0;
+        self.family_owed = 0;
+        self.pending_fallen_choices.clear();
+        was
+    }
+
+    fn reset_managers_and_specialists(&mut self) -> (usize, usize) {
+        let mgrs = self.managers.len();
+        let msgs = self.inbox.len();
+        self.managers.clear();
+        self.selected_manager = None;
+        self.manager_peds.clear();
+        self.skilled_associates.clear();
+        self.specialists = specialists::SpecialistsState::default();
+        self.inbox.clear();
+        self.auto_open_inbox = false;
+        self.dirty_cop_encounter = None;
+        (mgrs, msgs)
+    }
+
+    fn reset_cash(&mut self) -> (u64, u64) {
+        let was = (self.safe, self.dirty_cash);
+        self.safe = 0;
+        self.dirty_cash = 0;
+        self.total_earned = 0;
+        self.owed_crew_cuts = 0;
+        self.owed_crew_since_min = 0;
+        self.owed_last_warn_day = 0;
+        self.family_owed = 0;
+        self.laundered_today_total = 0;
+        self.vault_launder_used = 0;
+        self.emergency_launder_used = 0;
+        was
+    }
+
+    fn reset_properties(&mut self) -> usize {
+        let owned = self.properties.owned_count();
+        self.properties.owned_catalog = 0;
+        self.properties.custom.clear();
+        self.properties.next_custom_id = 1;
+        self.properties.last_launder_min = 0;
+        self.properties.last_revenue_min = 0;
+        self.properties.total_laundered = 0;
+        self.properties.total_front_revenue = 0;
+        owned
+    }
+
+    fn reset_heists_and_ops(&mut self) {
+        self.heist = heist::HeistState::default();
+        self.skyfall = skyfall::SkyfallState::default();
+        self.successful_ops = 0;
+        self.total_ops = 0;
+        self.diversion_last_day = None;
+        self.bail_all_last_day = None;
+    }
+
+    fn reset_full_progression(&mut self) {
+        let _ = self.reset_garage();
+        let _ = self.reset_soldiers();
+        let _ = self.reset_managers_and_specialists();
+        let _ = self.reset_cash();
+        let _ = self.reset_properties();
+        self.reset_heists_and_ops();
+        self.rep = 0;
+        self.alignment = 0;
+        self.morale = favours::MORALE_START;
+        self.upgrades = Upgrades::default();
+        self.ops_log.clear();
+        self.hangouts.clear();
+        self.fund_on = false;
+        self.fund_next_min = 0;
+        self.party_min = 0;
+        self.missed_payroll_weeks = 0;
+        self.last_payroll_min = 0;
+        self.debug_free_calls = false;
+    }
+
     fn push_log(&mut self, entry: String) {
         self.ops_log.insert(0, entry);
         if self.ops_log.len() > MAX_OPS_LOG {
@@ -5570,6 +5670,48 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             drop(st);
             return skyfall::action_toggle_debug_unlock(g, state);
         }
+        ROW_DBG_RESET_GARAGE => {
+            let was = st.reset_garage();
+            format!("[Debug] Garage reset ({was} owned vehicle(s) cleared).")
+        }
+        ROW_DBG_RESET_SOLDIERS => {
+            for b in st.backup_members.drain(..) {
+                if let Some(bl) = b.blip {
+                    let _ = g.remove_blip(bl);
+                }
+            }
+            let was = st.reset_soldiers();
+            format!("[Debug] Soldier roster reset ({was} soldier(s) & active ops cleared).")
+        }
+        ROW_DBG_RESET_MANAGERS_SPECS => {
+            let (mgrs, msgs) = st.reset_managers_and_specialists();
+            format!("[Debug] Managers & Specialists reset ({mgrs} manager(s), all specialists & {msgs} inbox msg(s) cleared).")
+        }
+        ROW_DBG_RESET_CASH => {
+            let (safe, dirty) = st.reset_cash();
+            format!(
+                "[Debug] Vault cash reset (Clean {} -> $0, Dirty {} -> $0).",
+                fmt_money(safe),
+                fmt_money(dirty)
+            )
+        }
+        ROW_DBG_RESET_PROPERTIES => {
+            let owned = st.reset_properties();
+            format!("[Debug] Empire Properties & Fronts reset ({owned} owned cleared; custom pinned coords kept).")
+        }
+        ROW_DBG_RESET_HEISTS => {
+            st.reset_heists_and_ops();
+            String::from("[Debug] High-Risk Ops, Yacht, Military Jet, Skyfall & ops counters reset.")
+        }
+        ROW_DBG_RESET_FULL => {
+            for b in st.backup_members.drain(..) {
+                if let Some(bl) = b.blip {
+                    let _ = g.remove_blip(bl);
+                }
+            }
+            st.reset_full_progression();
+            String::from("[Debug] FULL MOD RESET complete! Rep, Crew, Garage, Cash, Investments, Properties, Heists & Cooldowns reset (Settings & pinned coords kept).")
+        }
         _ => return Ok(()),
     };
     st.push_log(msg.clone());
@@ -6839,6 +6981,27 @@ impl SyndicateMenu {
             Row::action("Debug: Unlock Operation Skyfall")
                 .detail(if st.skyfall.force_unlocked { "Unlocked" } else { "Normal" })
                 .description("Force-unlocks Operation Skyfall (grants P-996 LAZER, Private Jet, Soviet Connection & Hacker prerequisites for testing)."),
+            Row::action("Reset Garage Vehicles")
+                .detail(format!("{} owned", st.garage.count_ones()))
+                .description("Clears all owned Garage vehicles & last-called slot (no refund). Great for recording progression."),
+            Row::action("Reset Soldier Roster")
+                .detail(format!("{} crew", st.soldiers.len()))
+                .description("Clears all recruited soldiers, active jobs, fallen list & unpaid crew cuts."),
+            Row::action("Reset Managers & Specialists")
+                .detail(format!("{} mgrs", st.managers.len()))
+                .description("Clears all Managers, Recruiter, High-Profile Specialists (Hacker, Viktor, Kovacs, Lawyer, Accountant) & Messages inbox."),
+            Row::action("Reset Vault Cash (Clean & Dirty)")
+                .detail(format!("{} / {}", fmt_money(st.safe), fmt_money(st.dirty_cash)))
+                .description("Sets Clean Safe, Dirty Cash, lifetime earnings & daily launder counters back to $0."),
+            Row::action("Reset Properties & Fronts")
+                .detail(format!("{} owned", st.properties.owned_count()))
+                .description("Clears all owned Safehouses, Vice Tower HQ & Front Businesses (keeps your custom pinned coordinates)."),
+            Row::action("Reset High-Risk Ops & Skyfall")
+                .detail(format!("{} ops", st.successful_ops))
+                .description("Resets Yacht Job, Bank Heist, Prison Break, Military Jet Heist, Operation Skyfall, Yacht/Lazer ownership & ops counters."),
+            Row::action("FULL MOD RESET (Fresh Start)")
+                .detail("Reset All")
+                .description("Resets ALL Crime Syndicate progression (Rep, Alignment, Crew, Managers, Specialists, Garage, Cash, Investments, Properties, Heists & Cooldowns) while keeping your Settings & pinned coords."),
         ]
     }
 
@@ -14236,5 +14399,108 @@ mod tests {
         st.garage |= 1u32 << SEMI_TRUCK_ITEM;
         assert!(empire::owns_semi_truck(&st));
         assert!(st.heist_masks, "Heist Crew Masks default ON");
+    }
+
+    #[test]
+    fn v082_debug_progression_resets_clear_state_and_preserve_settings() {
+        let mut st = ModState::default();
+        // Populate progression across every subsystem.
+        st.rep = 2_400;
+        st.alignment = -45;
+        st.morale = 22;
+        st.safe = 750_000;
+        st.dirty_cash = 420_000;
+        st.total_earned = 3_500_000;
+        st.total_ops = 40;
+        st.successful_ops = 32;
+        st.garage = 0b1111_1111;
+        st.last_called = Some(2);
+        st.upgrades = Upgrades { armory: 3, intel: 2, fronts: 3 };
+        st.soldiers.push(Soldier {
+            id: 1,
+            codename: String::from("Vega-01"),
+            elite: true,
+            combat: 90,
+            stealth: 80,
+            driving: 85,
+            cut_pct: 12,
+            model_hash: 0x1234,
+            look: Vec::new(),
+            missions_done: 7,
+            status: SoldierStatus::Available,
+            elite_ops: 3,
+            pending_heist_cut: 0,
+        });
+        st.managers.push(OperationsManager {
+            id: 2,
+            codename: String::from("Elena"),
+            cut_pct: 10,
+            order: ManagerOrder::AutoGangRaids,
+            ready_at_min: 100,
+            ops_managed: 4,
+            squad: Some(0),
+        });
+        st.specialists.hacker_hired = true;
+        st.specialists.dirty_cop_hired = true;
+        st.heist.yacht_owned = true;
+        st.heist.jet_owned = true;
+        st.skyfall.force_unlocked = true;
+        st.diversion_last_day = Some(12);
+        st.bail_all_last_day = Some(12);
+        st.properties.owned_catalog = 0b1011;
+        st.properties.catalog_overrides.push((0, [100.0, 200.0, 30.0], 90.0));
+        // User settings that MUST survive a full progression reset.
+        st.colour = 4;
+        st.heist_masks = false;
+        st.heli_outside_cam = false;
+        st.manager_reserve = 5;
+
+        // Granular resets work independently.
+        assert_eq!(st.reset_garage(), 8);
+        assert_eq!(st.garage, 0);
+        assert_eq!(st.last_called, None);
+        assert_eq!(st.soldiers.len(), 1);
+
+        assert_eq!(st.reset_soldiers(), 1);
+        assert!(st.soldiers.is_empty());
+        assert_eq!(st.managers.len(), 1);
+
+        assert_eq!(st.reset_managers_and_specialists().0, 1);
+        assert!(st.managers.is_empty());
+        assert!(!st.specialists.hacker_hired);
+        assert!(!st.specialists.dirty_cop_hired);
+
+        assert_eq!(st.reset_cash(), (750_000, 420_000));
+        assert_eq!(st.safe, 0);
+        assert_eq!(st.dirty_cash, 0);
+
+        assert_eq!(st.reset_properties(), 3);
+        assert_eq!(st.properties.owned_catalog, 0);
+        assert_eq!(st.properties.catalog_overrides.len(), 1, "pinned coords preserved");
+
+        st.reset_heists_and_ops();
+        assert!(!st.heist.yacht_owned);
+        assert!(!st.heist.jet_owned);
+        assert!(!st.skyfall.force_unlocked);
+        assert_eq!(st.successful_ops, 0);
+        assert_eq!(st.diversion_last_day, None);
+
+        // Full reset clears everything including rep/alignment/investments while preserving settings.
+        st.rep = 900;
+        st.alignment = 30;
+        st.garage = 0b11;
+        st.safe = 100_000;
+        st.reset_full_progression();
+        assert_eq!(st.rep, 0);
+        assert_eq!(st.alignment, 0);
+        assert_eq!(st.morale, favours::MORALE_START);
+        assert_eq!(st.garage, 0);
+        assert_eq!(st.safe, 0);
+        assert_eq!(st.upgrades, Upgrades::default());
+        assert_eq!(st.properties.catalog_overrides.len(), 1);
+        assert_eq!(st.colour, 4);
+        assert!(!st.heist_masks);
+        assert!(!st.heli_outside_cam);
+        assert_eq!(st.manager_reserve, 5);
     }
 }
