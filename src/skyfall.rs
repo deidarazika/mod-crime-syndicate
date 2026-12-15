@@ -578,10 +578,27 @@ pub(crate) struct KidnapJetScene {
     pub(crate) boss_bailed: bool,
     pub(crate) senator_chute_deployed: bool,
     pub(crate) senator_landed: bool,
+    pub(crate) player_chute_given: bool,
     pub(crate) outside_cam_enabled: bool,
     pub(crate) blip: Option<Blip>,
     pub(crate) senator_blip: Option<Blip>,
     pub(crate) drop_blip: Option<Blip>,
+}
+
+/// v0.9.5: Streaming range around Wild Hog Airstrip before spawning the Part 2 Private Jet on the tarmac.
+pub(crate) const PART2_AIRSTRIP_SPAWN_RANGE_M: f32 = 450.0;
+
+/// v0.9.5: Canonical Part 2 Private Jet spawn pose — ALWAYS Wild Hog Airstrip (`AIRSTRIP`), NEVER in front of the player!
+pub(crate) fn part2_jet_spawn_pose() -> (Vec3, f32) {
+    (
+        Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2),
+        empire::AIRSTRIP_HEADING,
+    )
+}
+
+/// v0.9.5: Pure one-shot parachute gate — NEVER re-spawns a parachute pack every tick!
+pub(crate) fn should_give_part2_parachute(already_given: bool, has_pack: bool) -> bool {
+    !already_given && !has_pack
 }
 
 /// Pure helper deciding whether the midair sticky bomb should detonate right now (either manual
@@ -1005,7 +1022,19 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
     }
     let (vcia_pos, vcia_hdg) = st.skyfall.effective_vcia_spot();
     let drop_zone = st.skyfall.effective_drop_zone();
+    let (airstrip_pos, _) = part2_jet_spawn_pose();
     let now = g.now_ms();
+    let airstrip_blip = g.add_blip(BlipType::OBJECTIVE, airstrip_pos).ok();
+    if let Some(b) = airstrip_blip {
+        let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+        let _ = g.set_blip_name(b, "Syndicate Private Jet (Wild Hog)");
+    }
+    let _ = g.set_waypoint(airstrip_pos);
+
+    // v0.9.5: Equip player parachute ONCE on launch (if not already wearing one) — NEVER every tick!
+    if should_give_part2_parachute(false, chute::has_pack(&me)) {
+        chute::give(&me);
+    }
 
     st.skyfall_kidnap = Some(KidnapJetScene {
         stage: KidnapStage::BoardAndFlyToVcia,
@@ -1030,31 +1059,30 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         boss_bailed: false,
         senator_chute_deployed: false,
         senator_landed: false,
+        player_chute_given: true,
         outside_cam_enabled: true,
-        blip: None,
+        blip: airstrip_blip,
         senator_blip: None,
         drop_blip: None,
     });
     st.push_log(format!(
-        "[SKYFALL] Part 2 LIVE (Player Required): Private Jet boarding -> VCIA ({:.0},{:.0}) -> midair bailout over Drop Zone ({:.0},{:.0})!",
+        "[SKYFALL] Part 2 LIVE (Player Required): Private Jet parked at Wild Hog Airstrip -> VCIA ({:.0},{:.0}) -> midair bailout over Drop Zone ({:.0},{:.0})!",
         vcia_pos.x, vcia_pos.y, drop_zone.x, drop_zone.y
     ));
     save_store(g, &st);
     drop(st);
 
-    // Proactively equip player parachute right on launch!
-    chute::give(&me);
     let _ = crate::cs_subtitle(
         g,
         &format!(
-            "Vega: Private Jet's prepped with two crew in the cabin, boss (distance {:.0} m to VCIA). Board the cabin seat and I'll fly us straight into VCIA clearance!",
-            me_pos.distance(vcia_pos)
+            "Vega: Your Private Jet is parked at Wild Hog Airstrip with engines off ({:.0} m away). Head over, board the cabin seat, and I'll fly us to VCIA!",
+            me_pos.distance(airstrip_pos)
         ),
         5_500,
     );
     crate::cs_notify(
         g,
-        "Part 2 LIVE: Board your Syndicate Private Jet cabin seat! Pilot Vega will fly you & crew to VCIA for Senator Armstrong.",
+        "Part 2 LIVE: Head to Wild Hog Airstrip (GPS set) & board your Private Jet (parked with engines off)!",
     )
 }
 
@@ -1573,6 +1601,10 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                     let _ = jet.set_heading(hdg);
                     let _ = jet.set_velocity(Vec3::new((dx / flat) * spd, (dy / flat) * spd, dz * 0.45));
                 }
+            } else {
+                // v0.9.5: Keep the parked Private Jet 100% stationary with engines OFF until Boss boards!
+                let _ = jet.set_engine_on(false, true, true);
+                let _ = jet.set_velocity(Vec3::ZERO);
             }
         }
         KidnapStage::ClimbToDropZone => {
@@ -1614,8 +1646,11 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         return;
     };
 
-    // Keep player's parachute stocked throughout Part 2!
-    chute::give(&me);
+    // v0.9.5: Equip player parachute AT MOST ONCE (never spawn parachutes endlessly every tick!).
+    if should_give_part2_parachute(sc.player_chute_given, chute::has_pack(&me)) {
+        chute::give(&me);
+        sc.player_chute_given = true;
+    }
 
     // Suppress VCIA airport trespassing wanted level during VCIA clearance stages!
     if matches!(
@@ -1633,33 +1668,37 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         // STAGE 1: Spawn Garage Private Jet (`Nimbus`) with Vega + 2 cabin crew -> Boss boards -> VCIA
         // -----------------------------------------------------------------------------------------
         KidnapStage::BoardAndFlyToVcia => {
+            let (airstrip_pos, airstrip_hdg) = part2_jet_spawn_pose();
             if sc.jet.is_none() {
-                let _ = g.request_model(sc.jet_model);
-                let _ = g.request_model(Model::from_hash(empire::SPECIALIST_PILOT.model_hash));
-                if g.is_model_loaded(sc.jet_model).unwrap_or(false) {
-                    // Spawn Private Jet cleanly on clear flat ground near player (or VCIA apron if close!).
-                    let sp = if me_pos.distance(sc.vcia_pos) <= 220.0 {
-                        let gz = crate::resolve_ground_z(g, sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 20.0);
-                        Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, gz + 1.2)
-                    } else {
-                        let hdg = me.heading().unwrap_or(0.0);
-                        let (s, c) = sin_cos(hdg);
-                        let px = me_pos.x - s * 28.0;
-                        let py = me_pos.y + c * 28.0;
-                        let gz = crate::resolve_ground_z(g, px, py, me_pos.z + 18.0);
-                        Vec3::new(px, py, gz + 1.4)
-                    };
-                    let shdg = sc.vcia_hdg;
-                    if let Ok(jet) = g.spawn_vehicle(sc.jet_model, sp, shdg) {
-                        if let Ok(jh) = jet.handle() {
-                            sc.jet = Some(jh);
-                            sc.jet_spawned_ms = now;
-                            sc.jet_settled = false;
-                            empire::register_owned_vehicle(st, Some(jh));
-                            if let Ok(b) = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &jet) {
-                                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
-                                let _ = g.set_blip_name(b, "Syndicate Private Jet");
-                                sc.blip = Some(b);
+                // v0.9.5: ALWAYS spawn the Part 2 Private Jet at Wild Hog Airstrip once the player
+                // enters streaming range (450 m) — NEVER spawn it in front of the player!
+                if me_pos.distance(airstrip_pos) <= PART2_AIRSTRIP_SPAWN_RANGE_M {
+                    let _ = g.request_model(sc.jet_model);
+                    let _ = g.request_model(Model::from_hash(empire::SPECIALIST_PILOT.model_hash));
+                    if g.is_model_loaded(sc.jet_model).unwrap_or(false) {
+                        let gz = crate::resolve_ground_z(
+                            g,
+                            airstrip_pos.x,
+                            airstrip_pos.y,
+                            airstrip_pos.z + 12.0,
+                        );
+                        let sp = Vec3::new(airstrip_pos.x, airstrip_pos.y, gz + 1.0);
+                        if let Ok(jet) = g.spawn_vehicle(sc.jet_model, sp, airstrip_hdg) {
+                            let _ = jet.set_engine_on(false, true, true);
+                            let _ = jet.set_velocity(Vec3::ZERO);
+                            if let Ok(jh) = jet.handle() {
+                                sc.jet = Some(jh);
+                                sc.jet_spawned_ms = now;
+                                sc.jet_settled = false;
+                                empire::register_owned_vehicle(st, Some(jh));
+                                if let Some(old_b) = sc.blip.take() {
+                                    let _ = g.remove_blip(old_b);
+                                }
+                                if let Ok(b) = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &jet) {
+                                    let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                                    let _ = g.set_blip_name(b, "Syndicate Private Jet");
+                                    sc.blip = Some(b);
+                                }
                             }
                         }
                     }
@@ -1668,7 +1707,10 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
                     let _ = jet.repair();
                     empire::apply_owned_tracker_strip_quiet(g, &jet);
-                    let _ = jet.set_engine_on(true, true, false);
+                    // v0.9.5: Keep ENGINES OFF and stationary on the Wild Hog tarmac until Boss boards!
+                    let _ = jet.set_engine_on(false, true, true);
+                    let _ = jet.set_velocity(Vec3::ZERO);
+                    let _ = natives::on_ground_properly(g, &jet);
                     let _ = paint(st, &jet);
                     let jp = jet.position().unwrap_or(me_pos);
                     let pm = pick_loaded_pilot_model(g);
