@@ -14710,4 +14710,25 @@ mod tests {
         let (sp2, _, _) = diversion::diversion_heli_intercept_pose(me, 1.2, Some(Vec3::new(10.0, 10.0, 85.0)));
         assert!(sp2.distance(me) >= 135.0, "police-anchored air diversion too close: {}", sp2.distance(me));
     }
+
+    #[test]
+    fn v093_prison_enroute_dialogue_and_smooth_descent_nudge() {
+        for beat in 0..4u8 {
+            let (is_pilot, line) = heist::prison_enroute_dialogue_line(beat, "Elite Sable-77")
+                .expect("expected enroute dialogue beat");
+            assert!(!line.contains("Elite Elite"), "duplicated Elite prefix: {line}");
+            assert_eq!(is_pilot, beat == 3);
+            if beat < 3 {
+                assert!(line.contains("Elite Sable-77"));
+            }
+        }
+        assert!(heist::prison_enroute_dialogue_line(4, "Sable-77").is_none());
+
+        // Descent nudge: none when far, too early, or already descending briskly; smooth negative when hovering.
+        assert_eq!(heist::prison_heli_descent_nudge(50.0, 20.0, -0.5, 5_000), None);
+        assert_eq!(heist::prison_heli_descent_nudge(15.0, 20.0, -0.5, 1_500), None);
+        assert_eq!(heist::prison_heli_descent_nudge(15.0, 20.0, -5.0, 5_000), None);
+        let vz = heist::prison_heli_descent_nudge(15.0, 20.0, -0.5, 4_000).expect("expected gentle descent nudge");
+        assert!(vz < -0.5 && vz >= -4.8, "unexpected descent nudge: {vz}");
+    }
 }

@@ -2125,6 +2125,18 @@ mod tests {
         assert!(!PHONE_UI_HTML.contains("msg.type === \"tab\""));
         // v0.5.8: collapsible Managers & Squad dropdowns in the Crew tab.
         assert!(PHONE_UI_HTML.contains("ui_toggle_section"));
+        // v0.9.3 [CRITICAL]: `renderHeists()` uses `state` (not `s`) — guard against ReferenceError
+        // that previously blocked switching to the Heists tab!
+        let heists_fn_start = PHONE_UI_HTML.find("function renderHeists()").expect("renderHeists missing");
+        let heists_fn_end = PHONE_UI_HTML[heists_fn_start..]
+            .find("function renderGarage()")
+            .expect("renderGarage missing");
+        let heists_body = &PHONE_UI_HTML[heists_fn_start..heists_fn_start + heists_fn_end];
+        assert!(
+            !heists_body.contains("s.debtCeiling"),
+            "renderHeists() must use `state.debtCeiling`, never undeclared `s.debtCeiling`!"
+        );
+        assert!(heists_body.contains("state.debtCeiling"));
         assert!(PHONE_UI_HTML.contains("Alpha Squad"));
         assert!(PHONE_UI_HTML.contains("Foxtrot Squad"));
     }
