@@ -526,6 +526,21 @@ pub(crate) fn holster_weapon(g: &Game<'_>, p: &Ped<'_>) -> bool {
     call(g, SET_CURRENT_PED_WEAPON, &a, 0).is_some()
 }
 
+/// v0.9.3: Forces `weapon_hash` visibly into the ped's right hand (`SET_CURRENT_PED_WEAPON` with
+/// `bForceInHand = true`, exact 7-arg GTA VI 1.0.2.1 signature) so breach crew visibly hold rifles!
+pub(crate) fn force_weapon_in_hand(g: &Game<'_>, p: &Ped<'_>, weapon_hash: u32) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h)
+        .u32(weapon_hash)
+        .bool(true)
+        .i32(0)
+        .bool(true)
+        .bool(true)
+        .i32(0);
+    call(g, SET_CURRENT_PED_WEAPON, &a, 0).is_some()
+}
+
 /// v0.6.5: turns a vehicle's radio on (`0x31B0_1D2D_A84E_FE7B`, IDA 9.5 verified 1.0.2.1).
 pub(crate) fn turn_vehicle_radio_on(g: &Game<'_>, v: &Vehicle<'_>, immediate: bool) -> bool {
     let Ok(h) = v.handle() else { return false };

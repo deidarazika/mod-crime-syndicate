@@ -448,8 +448,10 @@ let crewInboxOpen = false;
 let garageCat = "cars";
 let divDropdownOpen = false;
 let state = {
-  version: "0.8.1",
+  version: "0.9.3",
   clock: "00:00",
+  debtCeiling: {},
+  news: [],
   rep: 0,
   alignment: 0,
   alignLabel: "Neutral",
@@ -1440,7 +1442,7 @@ function renderHeists() {
       </button>`}
     </div>
   `;
-  const dc = s.debtCeiling || {};
+  const dc = state.debtCeiling || {};
   const dcStatus = dc.done ? "COMPLETE — DEBT WIPED!"
     : dc.live ? (dc.stage || "LIVE")
     : dc.ready ? `PREPS ${dc.prepsDone || 0}/3`

@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.9.3
+
+- **SYNDICATE OS Phone `Heists` Tab Switching Fix (`src/phone_ui.html`, `src/phone.rs`)**:
+  - Fixed a `ReferenceError: s is not defined` inside `renderHeists()` (`s.debtCeiling` -> `state.debtCeiling`) that blocked switching into the **Heists** tab in `v0.9.0`–`v0.9.2`. Verified all 6 SYNDICATE OS tabs render cleanly with zero JS errors.
+- **Prison Break Complete Immersion & Combat Polish (`src/heist.rs`, `src/natives.rs`)**:
+  - **Open-Road SUV Spawn**: Multi-compass drivable road-node probe (`find_open_road_spawn`) snaps the Prison Break SUV onto a clean open road (`18–120 m`) instead of spawning in trees.
+  - **Full Stop Before Crew Exit + Rifles Visibly In Hand**: SUV driver brakes to a true full stop (`< 0.8 m/s` via handbrake `TASK_VEHICLE_TEMP_ACTION(27)`) before strike crew exit, and every strike soldier has their Carbine Rifle forced visibly into hand (`SET_CURRENT_PED_WEAPON` with `bForceInHand = true`) on spawn, SUV exit, and prison yard dismount.
+  - **Masked Extraction Pilot**: Extraction chopper pilot now uses a mask-compatible crew model when `Heist Crew Masks` is ON so the pilot always wears a visible robbery mask/balaclava.
+  - **Direct Forward Takeoff + Faster Touchdown**: Replaced stationary straight-up climb with forward-bearing climb toward the prison (eliminating the backwards flight loop), transitioned into landing earlier (`<= 220 m` at `22 m/s`), and added smooth physics-guided descent assist (`prison_heli_descent_nudge`, zero teleports/snaps) for a crisp ~6–10 s yard touchdown.
+  - **En-Route Crew Dialogue**: Added 4 atmospheric crew & pilot dialogue beats during the flight to Leonida State Penitentiary referencing your captive's actual callsign.
+  - **Active Yard Combat + Visible Cover Chopper + Reinforced Extraction Heli**: Strike crew actively follows you around the prison yard when > 12 m behind and engages guards within 65 m; a visible friendly **Syndicate Cover Chopper** (green blip + pilot + 2 armed cabin gunners) deploys overhead on yard touchdown (`~85 m` lateral / `+52 m` AGL) to draw tower & police fire; and the extraction helicopter is reinforced (`engine_health = 5000.0` + bullet protection while parked in the yard) so small-arms fire can't cripple it before extraction!
+
 ## v0.9.2
 
 - **Prison Break Death / Chopper-Destroyed Fail Guard & Polish (`src/heist.rs`)**:
