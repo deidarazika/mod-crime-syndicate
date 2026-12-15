@@ -1706,8 +1706,9 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let _ = veh.repair();
                 let _ = veh.set_dirt(0.0);
                 st.properties_world.tower_heli_settled = true;
-                let _ = cs_notify(
+                crate::cs_notify_ambient(
                     g,
+                    st,
                     "HQ Helicopter ready on The Vice Tower HQ pad (player-owned, tracker stripped).",
                 );
             } else {
@@ -1753,7 +1754,7 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
                 fmt_money(passive_rev)
             ));
         }
-        if st.notify == crate::NotifyMode::Everything {
+        if st.notify == crate::NotifyMode::Everything && !st.is_high_profile_heist_active() {
             if out.gross_dirty > 0 && passive_rev > 0 {
                 let _ = cs_notify(
                     g,

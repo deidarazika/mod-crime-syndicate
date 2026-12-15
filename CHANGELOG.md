@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.9.4
+
+- **Prison Break Extraction Landing Spot -> Wild Hog Airstrip (`src/heist.rs`)**:
+  - Replaced the swamp exfil LZ with **Wild Hog Airstrip** (`AIRSTRIP`) so the extraction helicopter always flies to and touches down cleanly on flat, obstacle-free runway tarmac (with smooth runway descent assist and zero swamp/tree crashes).
+- **Diversion Chopper Proximity, No Artificial Wanted Clear & Side-Door Gunners (`src/diversion.rs`)**:
+  - **Closer Visible Spawn**: Diversion gunship now spawns `~72 m` laterally beside & `38 m` ahead of your flight path (`~81 m` total, `>= 65 m` safe separation) so it flies right into view instead of spawning far behind.
+  - **Real 4-Seat Gunship + Side-Door Gunners**: Prioritizes 4-seat tactical helicopters (`Buzzard`, `Maverick`, `SuperVolito`) and seats 2 armed gunners in the left & right rear side-door seats (`Seat::Passenger(1)` & `Seat::Passenger(2)`) with GTA V/RAGE driveby combat attributes (`BF_CanUseVehicles`, `BF_CanDoDrivebys`, `BF_AlwaysFight`, `BF_CanLeaveVehicle = false`), rifles/RPGs forced in hand, and active `fight` + `shoot_at_coord` bursts + side-door MG/rocket volleys against pursuing police choppers.
+  - **Natural Wanted Escape**: Removed blanket `set_wanted_ignore_crimes(true)` and gated search-zone pinning behind `!has_police_los && dist >= 140 m` so the diversion genuinely draws police choppers off you without artificially wiping your wanted stars.
+- **Silence Trivial Background Notifications During Active High-Profile Heists (`src/lib.rs`, `src/empire.rs`, `src/heist.rs`, `src/properties.rs`)**:
+  - Added `ModState::is_high_profile_heist_active()` (active during Prison Break, Operation Skyfall, Operation Debt Ceiling, Reserve Bank, Yacht, and Military Jet ops) and silenced all trivial ambient toasts (passive job completions/payouts, vehicle deliveries, ambient Manager SUV pull-ups, scouts, digests, hints, and front revenue toasts) so ONLY active-mission notifications appear during high-profile heists.
+- **Operation Skyfall Native Base Jets, Natural 4-Star Scramble & Guaranteed Red Blips (`src/skyfall.rs`, `src/debt_ceiling.rs`)**:
+  - **Zero Fake/Stationary Spawned Jets**: Completely removed spawned target jets and spawned defending jets in Operation Skyfall! Instead, attacking Mile Zero maintains a **4-star wanted level** so GTA VI's native base defense jets scramble naturally.
+  - **Track & Blip Existing Native Mile Zero Jets**: Continuously scans all native military jets already parked or scrambling at Mile Zero (expanded military aircraft matching, excluding player's own vehicle), attaches guaranteed long-range red blips (`BlipType::OBJECTIVE` + `BlipType::RED` — fixing the broken `BlipType::ENEMY` base-icon bug that hid both base and target blips!), counts every destroyed native jet cleanly without double-counting, and includes a 6-second empty-base anti-softlock guard once `>= 3` native jets are destroyed.
+
 ## v0.9.3
 
 - **SYNDICATE OS Phone `Heists` Tab Switching Fix (`src/phone_ui.html`, `src/phone.rs`)**:

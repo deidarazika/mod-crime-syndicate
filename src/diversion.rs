@@ -54,14 +54,43 @@ pub(crate) const WEAPON_RPG_HASH: u32 = 0xB1CA_77B1;
 const EXPLOSION_ROCKET: u32 = 4;
 
 /// Preferred models for each diversion vehicle mode (matched against the live GTA VI catalog).
+/// v0.9.4: Prioritize 4-seat tactical helicopters (`Buzzard`, `Maverick`, `SuperVolito`) with real
+/// rear side-door gunner seats (`Seat::Passenger(1)` & `Seat::Passenger(2)`) so side-door gunners
+/// visibly lean out and fire machine guns & rockets at pursuing police choppers!
 pub(crate) const DIVERSION_NORMAL_HELI_MODELS: &[&str] = &[
+    "Buzzard",
+    "Maverick",
     "SuperVolito",
     "Volatus",
     "Swift",
-    "Maverick",
-    "Buzzard",
 ];
 pub(crate) const DIVERSION_SEA_HELI_MODELS: &[&str] = &["Sea Sparrow", "Buzzard", "Maverick"];
+
+/// v0.9.4: Pure helper returning the side-door gunner seats for a diversion helicopter.
+/// On 4-seat tactical helis (`max_pass >= 3`), seats 2 gunners in the left & right rear side-door
+/// seats (`Passenger(1)` & `Passenger(2)`) so they visibly lean/fire out the sides; falls back to
+/// `[Passenger(0)]` on 2-seat helis (e.g. Sea Sparrow).
+pub(crate) fn diversion_gunner_seats(max_pass: usize) -> Vec<Seat> {
+    if max_pass >= 3 {
+        alloc::vec![Seat::Passenger(1), Seat::Passenger(2)]
+    } else if max_pass >= 1 {
+        alloc::vec![Seat::Passenger(0)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// v0.9.4: Pure helper determining whether `pin_wanted_search_coord` should anchor the search zone
+/// at the diversion firefight. Requires the player to have broken direct police LOS AND pulled at
+/// least `140 m` clear of the diversion firefight — never prematurely wipes wanted stars while
+/// hovering right beside the diversion chopper!
+pub(crate) fn should_pin_diversion_search_zone(
+    me_pos: Vec3,
+    pin_pos: Vec3,
+    has_police_los: bool,
+) -> bool {
+    !has_police_los && me_pos.distance(pin_pos) >= 140.0
+}
 pub(crate) const DIVERSION_CAR_MODELS: &[&str] = &[
     "Granger 3600LX",
     "Gauntlet Hellfire",
@@ -641,20 +670,21 @@ pub(crate) fn diversion_heli_intercept_pose(
     let (s, c) = crate::heist::sin_cos(flight_hdg_rad);
     let fwd = Vec3::new(-s, c, 0.0);
     let right = Vec3::new(c, s, 0.0);
-    // v0.9.2 [MAJOR B4]: Always guarantee >= 135 m lateral clearance from the player's aircraft
-    // so the Sea Sparrow / diversion chopper NEVER spawns inside or collides with the player's heli!
+    // v0.9.4: Spawn visibly beside & slightly ahead of the player (`72 m` lateral right + `38 m`
+    // forward, ~81 m total, always >= 65 m clearance) so the diversion gunship flies right into view
+    // beside you instead of spawning far behind, while staying safely clear of rotor collision!
     let safe_fallback = Vec3::new(
-        me_pos.x + right.x * 140.0 + fwd.x * 45.0,
-        me_pos.y + right.y * 140.0 + fwd.y * 45.0,
-        me_pos.z + 40.0,
+        me_pos.x + right.x * 72.0 + fwd.x * 38.0,
+        me_pos.y + right.y * 72.0 + fwd.y * 38.0,
+        me_pos.z + 24.0,
     );
     if let Some(pol_pos) = police_chopper_pos {
         let mut sp = Vec3::new(
-            pol_pos.x + right.x * 48.0 + fwd.x * 28.0,
-            pol_pos.y + right.y * 48.0 + fwd.y * 28.0,
-            (pol_pos.z + 14.0).max(me_pos.z + 32.0),
+            pol_pos.x + right.x * 42.0 + fwd.x * 26.0,
+            pol_pos.y + right.y * 42.0 + fwd.y * 26.0,
+            (pol_pos.z + 12.0).max(me_pos.z + 20.0),
         );
-        if sp.distance(me_pos) < 135.0 {
+        if sp.distance(me_pos) < 65.0 {
             sp = safe_fallback;
         }
         (sp, flight_hdg_rad, pol_pos)
@@ -726,12 +756,17 @@ pub(crate) fn action_launch_diversion(
     let mut semi_fwd = Vec3::new(0.0, 1.0, 0.0);
     let (model, veh_label, spawn_pos, spawn_heading, pin_pos) = match mode {
         DiversionMode::Aircraft => {
-            let in_sea = player_is_in_sea_heli(g, &state.borrow());
-            let heli_kind = choose_diversion_heli_kind(in_sea);
-            let Some((m, lbl)) = resolve_catalog_model(g, heli_kind.models())
-                .or_else(|| resolve_catalog_model(g, DIVERSION_NORMAL_HELI_MODELS))
+            // v0.9.4: Prefer 4-seat tactical gunships (`Buzzard`, `Maverick`, `SuperVolito`) with
+            // real rear side-door gunner seats so 2 armed gunners lean out and fire MGs & rockets!
+            let Some((m, lbl)) = resolve_catalog_model(g, DIVERSION_NORMAL_HELI_MODELS)
+                .or_else(|| resolve_catalog_model(g, DIVERSION_SEA_HELI_MODELS))
             else {
                 return cs_notify(g, "No diversion helicopter model available in catalog.");
+            };
+            let heli_kind = if is_sea_heli_model_name(&lbl) {
+                DiversionHeliKind::SeaSparrow
+            } else {
+                DiversionHeliKind::NormalTactical
             };
             // v0.7.1: Use the player's actual vehicle/ped flight heading (in RADIANS!) and spawn
             // slightly ahead & abeam facing the EXACT same direction so the chopper intercepts
@@ -1016,14 +1051,14 @@ pub(crate) fn action_launch_diversion(
 }
 
 /// Anchors the player's wanted search zone at `pin_pos` ONLY while the player has broken direct
-/// police/helicopter line-of-sight (`!has_police_los`), and suppresses crime escalation from the
-/// diversion crew's own gunfire.
+/// police/helicopter line-of-sight AND pulled >= 140 m clear of the diversion firefight.
 ///
-/// v0.8.0: NEVER calls `clear_wanted_level()`, `set_wanted_level()`, or `set_police_ignore_player(true)`!
-/// The diversion crew physically engages police choppers & patrols so the player escapes naturally.
+/// v0.9.4: NEVER calls `clear_wanted_level()`, `set_wanted_level()`, `set_police_ignore_player(true)`,
+/// or blanket `set_wanted_ignore_crimes(true)` — the diversion chopper physically draws pursuing
+/// police choppers & units off you so you escape naturally!
 fn pin_player_wanted_at(g: &Game<'_>, me: &Ped<'_>, me_pos: Vec3, pin_pos: Vec3) {
-    let _ = natives::set_wanted_ignore_crimes(g, me, true);
-    if !crate::specialists::has_police_los(g, me, me_pos) {
+    let has_los = crate::specialists::has_police_los(g, me, me_pos);
+    if should_pin_diversion_search_zone(me_pos, pin_pos, has_los) {
         let _ = natives::pin_wanted_search_coord(g, me, pin_pos);
     }
 }
@@ -1385,6 +1420,11 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
             }
         } else {
+        let gunner_seats = if mode == DiversionMode::Aircraft {
+            diversion_gunner_seats(max_pass)
+        } else {
+            Vec::new()
+        };
         for (i, &pm) in ped_models.iter().enumerate() {
             let use_pm = if g.is_model_loaded(pm).unwrap_or(false) {
                 pm
@@ -1395,6 +1435,8 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             };
             let seat = if i == 0 {
                 Some(Seat::Driver)
+            } else if mode == DiversionMode::Aircraft {
+                gunner_seats.get(i - 1).copied()
             } else if i - 1 < max_pass {
                 Some(Seat::Passenger((i - 1) as u8))
             } else {
@@ -1403,7 +1445,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             // For airborne aircraft, never spawn extra peds outside the cockpit/cabin!
             if mode.is_airborne() {
                 let Some(s) = seat else { continue; };
-                if !v.is_seat_free(s).unwrap_or(i <= 1) {
+                if !v.is_seat_free(s).unwrap_or(i <= 2) {
                     continue;
                 }
             }
@@ -1422,15 +1464,24 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let _ = p.delete();
                     continue;
                 }
-                arm_diversion_soldier(g, &p, i >= 1);
+                arm_diversion_soldier(g, &p, i >= 2);
                 if i == 0 {
                     natives::keep_calm(g, &p);
                     natives::configure_driver(g, &p, 1.0, 1.0, 1.0);
                     empire::protect_driver_from_jack(&p, true);
                 } else if mode.is_airborne() {
-                    // v0.7.0: Airborne gunners MUST block non-temporary events so ambient AI never
-                    // forces them to bail out mid-air!
-                    natives::keep_calm(g, &p);
+                    // v0.9.4: Real GTA V / FiveM helicopter side-door gunner setup!
+                    // Enable `BF_CanUseVehicles (1)`, `BF_CanDoDrivebys (2)`, `BF_AlwaysFight (46)`,
+                    // and disable `BF_CanLeaveVehicle (3)` so side-door gunners lean out and fire
+                    // machine guns & rockets at police choppers without ever bailing out mid-air!
+                    let _ = p.set_combat_attribute(1, true);
+                    let _ = p.set_combat_attribute(2, true);
+                    let _ = p.set_combat_attribute(3, false);
+                    let _ = p.set_combat_attribute(5, true);
+                    let _ = p.set_combat_attribute(46, true);
+                    let _ = p.set_accuracy(75);
+                    let w_hash = if i >= 2 { WEAPON_RPG_HASH } else { WEAPON_CARBINE_HASH };
+                    let _ = natives::force_weapon_in_hand(g, &p, w_hash);
                     empire::protect_driver_from_jack(&p, true);
                 }
                 if let Ok(ph) = p.handle() {
@@ -1931,50 +1982,61 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
     }
 
-    // 4. Visible Gunfire & RPG / Bazooka Volleys from our crew at police units (or dramatic sky/road scene)!
+    // 4. Visible Side-Door Gunner Fire & RPG / Homing Rocket Volleys from our crew at police units!
     let ignore_vh = veh_h.unwrap_or(viper::ScriptHandle::NONE);
-    let gunner_h = living_crew.get(1).copied().or_else(|| living_crew.first().copied());
-    if let Some(gh) = gunner_h {
+    let gunners: Vec<viper::ScriptHandle> = if living_crew.len() > 1 {
+        living_crew[1..].to_vec()
+    } else {
+        living_crew.clone()
+    };
+    let mut fired_volley_this_tick = false;
+    let mut fired_rpg_this_tick = false;
+    for (gidx, &gh) in gunners.iter().enumerate() {
         if let Some(gunner) = g.ped_from_handle(gh) {
             if let Ok(gp) = gunner.position() {
                 let aim_to = if let Some((cop_h, tp, _, _)) = target {
                     if let Some(cop) = g.ped_from_handle(cop_h) {
-                        if !mode.is_airborne() || gunner.vehicle().ok().flatten().is_none() {
-                            let _ = gunner.fight(&cop);
-                        }
+                        // v0.9.4: Actively task helicopter side-door gunners to lean out & fire!
+                        let _ = gunner.fight(&cop);
+                        let _ = gunner.shoot_at_coord(tp, Some(2_000), 0xC6EE_6B4C, true);
                     }
                     tp
                 } else {
                     // Dramatic diversion fire outward from the scene to draw attention even before patrol arrives!
-                    let (sn, cs) = crate::heist::sin_cos(((now / 1_200) as f32) * 1.4);
-                    Vec3::new(gp.x + cs * 45.0, gp.y + sn * 45.0, (gp.z - 6.0).max(2.0))
+                    let (sn, cs) = crate::heist::sin_cos(((now / 1_200) as f32) * 1.4 + (gidx as f32));
+                    let out = Vec3::new(gp.x + cs * 45.0, gp.y + sn * 45.0, (gp.z - 6.0).max(2.0));
+                    let _ = gunner.shoot_at_coord(out, Some(1_500), 0xC6EE_6B4C, true);
+                    out
                 };
-                // Offset muzzle slightly toward target so we never clip our own rotor/hull.
+                // Offset muzzle out the left/right side door & toward target so we never clip rotors/hull.
                 let dir = Vec3::new(aim_to.x - gp.x, aim_to.y - gp.y, aim_to.z - gp.z);
                 let len = sqrt_f32(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z).max(1.0);
+                let side_sign = if gidx % 2 == 0 { 1.0f32 } else { -1.0f32 };
                 let from = Vec3::new(
-                    gp.x + (dir.x / len) * 4.5,
-                    gp.y + (dir.y / len) * 4.5,
-                    gp.z + (dir.z / len) * 4.5 + 0.6,
+                    gp.x + (dir.x / len) * 3.8 + (-dir.y / len) * side_sign * 1.6,
+                    gp.y + (dir.y / len) * 3.8 + (dir.x / len) * side_sign * 1.6,
+                    gp.z + (dir.z / len) * 3.8 + 0.3,
                 );
 
-                // Rifle burst every 1.4 s!
-                if now.saturating_sub(last_volley_ms) >= 1_400 {
-                    if natives::shoot_projectile(g, from, aim_to, 30, WEAPON_CARBINE_HASH, gh, ignore_vh) {
+                // Side-door rifle/MG burst every 0.95 s!
+                if !fired_volley_this_tick && now.saturating_sub(last_volley_ms) >= 950 {
+                    if natives::shoot_projectile(g, from, aim_to, 32, WEAPON_CARBINE_HASH, gh, ignore_vh) {
+                        fired_volley_this_tick = true;
                         if let Some(ref mut d) = st.diversion {
                             d.last_volley_ms = now;
                             d.bullet_shots_fired = d.bullet_shots_fired.saturating_add(1);
                         }
                     }
                 }
-                // RPG / Bazooka rocket volley every 6.5 s (safely clear of the player > 30 m)!
-                if now.saturating_sub(last_rpg_ms) >= 6_500 && aim_to.distance(me_pos) >= 28.0 {
-                    let fired = natives::shoot_projectile(g, from, aim_to, 180, WEAPON_RPG_HASH, gh, ignore_vh);
+                // RPG / Rocket volley every 4.8 s (safely clear of the player > 28 m)!
+                if !fired_rpg_this_tick && now.saturating_sub(last_rpg_ms) >= 4_800 && aim_to.distance(me_pos) >= 28.0 {
+                    let fired = natives::shoot_projectile(g, from, aim_to, 185, WEAPON_RPG_HASH, gh, ignore_vh);
                     // Also fire a dramatic distraction blast near a police target if outside 35 m of player.
                     if target.is_some() && aim_to.distance(me_pos) >= 35.0 && aim_to.distance(gp) >= 18.0 {
                         let _ = g.add_explosion(aim_to, EXPLOSION_ROCKET, 0.75, true, false, 0.35);
                     }
                     if fired {
+                        fired_rpg_this_tick = true;
                         if let Some(ref mut d) = st.diversion {
                             d.last_rpg_ms = now;
                             d.rpg_shots_fired = d.rpg_shots_fired.saturating_add(1);

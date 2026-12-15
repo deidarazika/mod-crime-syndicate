@@ -1117,9 +1117,8 @@ fn spawn_enemy_lazer(
     let _ = pilot.set_relationship_group(RelationshipGroup::from_name("HATES_PLAYER"));
     let _ = pilot.set_accuracy(75);
     let _ = pilot.fight(target_ped);
-    let blip = g.add_blip_on_vehicle(BlipType::LOCATION, &v).ok().inspect(|&b| {
+    let blip = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &v).ok().inspect(|&b| {
         let _ = g.set_blip_style(b, BlipType::RED, true);
-        let _ = g.set_blip_style(b, BlipType::ENEMY, true);
         let _ = g.set_blip_name(b, "Hostile Fighter Jet");
     });
     Some(TrackedEnemyJet {
@@ -1153,7 +1152,7 @@ fn spawn_part3_ground_convoy(g: &Game<'_>, target_ped: &viper::Ped<'_>) -> Vec<T
                         let _ = drv.set_relationship_group(RelationshipGroup::from_name("HATES_PLAYER"));
                         let _ = natives::drive_on_roads(g, &drv, &v, pad, 22.0, 12.0);
                         let _ = drv.fight(target_ped);
-                        let blip = g.add_blip_on_vehicle(BlipType::LOCATION, &v).ok().inspect(|&b| {
+                        let blip = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &v).ok().inspect(|&b| {
                             let _ = g.set_blip_style(b, BlipType::RED, true);
                             let _ = g.set_blip_name(b, "Military Tank Battalion");
                         });
