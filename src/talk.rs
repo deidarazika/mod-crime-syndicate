@@ -96,10 +96,11 @@ const DOWN_GAP_MS: u64 = 9_000;
 const RELOAD_GAP_MS: u64 = 14_000;
 const MAN_DOWN_GAP_MS: u64 = 6_000;
 
-/// Maximum characters per single speech bubble chunk (conservatively sized at 58 chars so even
-/// wide uppercase words wrap to at most 3-4 lines inside `viper::speech`'s 360px × 4-line box
-/// and NEVER trigger "…" ellipsis truncation!).
-pub(crate) const BUBBLE_MAX_CHARS: usize = 58;
+/// Maximum characters per single speech bubble chunk (112 chars fits comfortably within
+/// `viper::speech`'s 340px inner width × 4-line box at 20px DejaVu Sans — even with uppercase
+/// words like "SYNDICATE OS" or "P-996 LAZER" — without triggering "…" ellipsis truncation, while
+/// avoiding needless 2-bubble splits for normal Manager SUV briefing sentences!).
+pub(crate) const BUBBLE_MAX_CHARS: usize = 112;
 /// Pause (ms) between consecutive chunks in `talk`'s sequencer — strictly greater than
 /// `viper::speech`'s `Limits::default().gap_ms` (350 ms) so each bubble has completely finished
 /// and cleared before the next bubble + subtitle pair fires in 1:1 lockstep!
@@ -168,9 +169,10 @@ pub(crate) struct Talk {
     pub(crate) refused: u32,
 }
 
-/// v0.5.7 / v0.5.9: splits a long line into readable bubble-sized chunks (`<= max_chars` each) at
-/// clean sentence, clause, or word boundaries — NEVER dropping words, punctuation, or characters,
-/// and NEVER exceeding `BUBBLE_MAX_CHARS` so `viper::speech` never cuts off with "…"!
+/// v0.5.7 / v0.5.9 / v0.8.2: splits a long line into balanced, readable bubble-sized chunks
+/// (`<= max_chars` each) at clean sentence, clause, or word boundaries — NEVER dropping words,
+/// punctuation, or characters, NEVER splitting lines that already fit in a single bubble, and
+/// NEVER stranding a tiny 1–2 word orphan on the final bubble when a balanced split exists!
 pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() || max_chars == 0 {
@@ -194,66 +196,125 @@ pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
     if norm.chars().count() <= max_chars {
         return alloc::vec![String::from(norm)];
     }
+
     let mut out: Vec<String> = Vec::new();
     let mut rest = norm;
     while !rest.is_empty() {
-        if rest.chars().count() <= max_chars {
+        let rest_chars = rest.chars().count();
+        if rest_chars <= max_chars {
             out.push(String::from(rest));
             break;
         }
-        // Byte index of the `max_chars`-th character boundary.
+        // Minimum number of chunks needed for `rest` and the balanced target length for this chunk.
+        let chunks_needed = (rest_chars + max_chars - 1) / max_chars;
+        let ideal_chars = (rest_chars + chunks_needed - 1) / chunks_needed;
+        // Never leave more than `(chunks_needed - 1) * max_chars` in the tail (which would add an
+        // unnecessary extra bubble), and never exceed `max_chars` in the head.
+        let max_tail_chars = (chunks_needed - 1) * max_chars;
+        let min_chars = rest_chars.saturating_sub(max_tail_chars).max(1);
+        let max_valid_chars = max_chars.min(rest_chars.saturating_sub(1));
+        // Anti-orphan floor: when splitting into 2 bubbles, avoid leaving a tiny 1–2 word tail or
+        // tiny head whenever a balanced split exists.
+        let min_side_chars = if chunks_needed == 2 && rest_chars >= 24 {
+            (rest_chars / 4).clamp(12, 24)
+        } else {
+            0
+        };
+
+        // Byte index of the `max_chars`-th character boundary (hard ceiling).
         let limit_byte = rest
             .char_indices()
             .nth(max_chars)
             .map_or(rest.len(), |(i, _)| i);
         let window = &rest[..limit_byte];
-        let min_split = limit_byte / 3;
 
-        // 1. Prefer sentence boundary (". ", "! ", "? ") in the latter two-thirds of the window.
-        let mut split_at: Option<usize> = None;
+        // Collect all valid boundary candidates `(cut_byte, tier, head_chars, tail_chars)`:
+        // Tier 0 = sentence end (`. `, `! `, `? `), Tier 1 = clause (`; `, `: `, `, `, ` — `, ` - `),
+        // Tier 2 = plain word boundary (` `).
+        let mut candidates: Vec<(usize, u8, usize, usize)> = Vec::new();
+        let mut push_cand = |cut: usize, tier: u8| {
+            if cut == 0 || cut > limit_byte || !rest.is_char_boundary(cut) {
+                return;
+            }
+            let head_str = rest[..cut].trim();
+            let tail_str = rest[cut..].trim_start();
+            if head_str.is_empty() || tail_str.is_empty() {
+                return;
+            }
+            let hc = head_str.chars().count();
+            let tc = tail_str.chars().count();
+            if hc >= min_chars && hc <= max_valid_chars && tc <= max_tail_chars {
+                candidates.push((cut, tier, hc, tc));
+            }
+        };
+
         for sep in [". ", "! ", "? "] {
-            if let Some(pos) = window.rfind(sep) {
-                let end = pos + 1; // keep punctuation on chunk 1
-                if end >= min_split {
-                    split_at = Some(split_at.map_or(end, |prev| prev.max(end)));
-                }
+            let mut offset = 0;
+            while let Some(pos) = window[offset..].find(sep) {
+                let end = offset + pos + 1; // keep punctuation on chunk 1
+                push_cand(end, 0);
+                offset += pos + sep.len();
             }
         }
-        // 2. Next prefer clause boundary (", ", "; ", ": ", " — ", " - "), keeping ALL punctuation!
-        if split_at.is_none() {
-            for sep in ["; ", ": ", ", "] {
-                if let Some(pos) = window.rfind(sep) {
-                    let end = pos + 1;
-                    if end >= min_split {
-                        split_at = Some(split_at.map_or(end, |prev| prev.max(end)));
-                    }
-                }
+        for sep in ["; ", ": ", ", "] {
+            let mut offset = 0;
+            while let Some(pos) = window[offset..].find(sep) {
+                let end = offset + pos + 1;
+                push_cand(end, 1);
+                offset += pos + sep.len();
             }
         }
-        if split_at.is_none() {
-            for sep in [" — ", " - "] {
-                if let Some(pos) = window.rfind(sep) {
-                    // Keep the dash intact at the end of chunk 1 or start of chunk 2 (never drop it!).
-                    let end = pos + sep.len() - 1; // includes the dash, stops before trailing space
-                    if end >= min_split && rest[..end].chars().count() <= max_chars {
-                        split_at = Some(split_at.map_or(end, |prev| prev.max(end)));
-                    }
-                }
+        for sep in [" — ", " - "] {
+            let mut offset = 0;
+            while let Some(pos) = window[offset..].find(sep) {
+                let end = offset + pos + sep.len() - 1; // keep dash intact at end of chunk 1
+                push_cand(end, 1);
+                offset += pos + sep.len();
             }
         }
-        // 3. Otherwise split cleanly at the last word boundary (space).
-        if split_at.is_none() {
-            if let Some(pos) = window.rfind(' ') {
-                if pos > 0 {
-                    split_at = Some(pos);
-                }
+        for (pos, ch) in window.char_indices() {
+            if ch == ' ' {
+                push_cand(pos, 2);
             }
         }
-        // If the character right at `limit_byte` is a space, we can keep the full `window` cleanly.
-        if split_at.is_none() && rest[limit_byte..].starts_with(' ') {
-            split_at = Some(limit_byte);
+        if rest[limit_byte..].starts_with(' ') {
+            push_cand(limit_byte, 2);
         }
-        let cut = split_at.unwrap_or(limit_byte);
+
+        // Choose the best balanced candidate:
+        // 1. Prefer candidates that satisfy the anti-orphan balance rule on BOTH sides (and at
+        //    least 2 words on the final tail when `chunks_needed == 2` and `rest` has >= 4 words).
+        // 2. Among eligible candidates, prefer lower tier (sentence > clause > word), then closest
+        //    head length to `ideal_chars`.
+        let multi_word_rest = rest.split_whitespace().count() >= 4;
+        let is_balanced = |&(cut, _, hc, tc): &(usize, u8, usize, usize)| -> bool {
+            if min_side_chars == 0 {
+                return true;
+            }
+            if hc < min_side_chars || tc < min_side_chars {
+                return false;
+            }
+            if multi_word_rest {
+                let tail_words = rest[cut..].split_whitespace().count();
+                if tail_words < 2 {
+                    return false;
+                }
+            }
+            true
+        };
+
+        let score = |&(_, tier, hc, _): &(usize, u8, usize, usize)| -> (u8, usize) {
+            (tier, hc.abs_diff(ideal_chars))
+        };
+
+        let chosen = candidates
+            .iter()
+            .filter(|c| is_balanced(c))
+            .min_by_key(|c| score(c))
+            .or_else(|| candidates.iter().min_by_key(|c| score(c)))
+            .map(|&(cut, _, _, _)| cut);
+
+        let cut = chosen.unwrap_or(limit_byte);
         let head = rest[..cut].trim();
         if !head.is_empty() {
             out.push(String::from(head));
@@ -263,12 +324,12 @@ pub(crate) fn split_speech_chunks(text: &str, max_chars: usize) -> Vec<String> {
     out
 }
 
-/// v0.5.7 / v0.5.9: comfortable reading duration for one speech bubble chunk (ms).
+/// v0.5.7 / v0.5.9 / v0.8.2: comfortable reading duration for one speech bubble chunk (ms).
 /// Passed explicitly to BOTH `SayOpts::secs(...)` AND `g.subtitle(...)` so bubble and subtitle
 /// have identical lifetimes!
 pub(crate) fn chunk_read_ms(chunk: &str) -> u64 {
     let chars = chunk.chars().count() as u64;
-    (1_600 + chars * 60).clamp(3_000, 5_400)
+    (1_600 + chars * 60).clamp(3_000, 6_800)
 }
 
 /// v0.5.9: pure 1:1 chunk timeline calculator returning `(emit_at_ms, duration_ms, chunk_text)`
@@ -1712,17 +1773,26 @@ mod tests {
 
     #[test]
     fn multi_chunk_speech_splits_cleanly_without_cutoff_and_coordinates_timing() {
-        // Short line fits in 1 chunk untouched.
+        // Short & medium lines (<= BUBBLE_MAX_CHARS) stay in 1 single bubble untouched.
         let short = split_speech_chunks("Pulled up for you, boss.", BUBBLE_MAX_CHARS);
         assert_eq!(short, vec!["Pulled up for you, boss."]);
+        let medium = split_speech_chunks(
+            "Here's what the heist takes: three preps before we hit the hull.",
+            BUBBLE_MAX_CHARS,
+        );
+        assert_eq!(
+            medium,
+            vec!["Here's what the heist takes: three preps before we hit the hull."],
+            "64-char SUV briefing line must fit in 1 bubble without stranding 'hull.'"
+        );
 
-        // Long briefing line (> BUBBLE_MAX_CHARS) splits cleanly into <= BUBBLE_MAX_CHARS chunks
-        // with ZERO lost words or dropped characters!
+        // Long briefing lines (> BUBBLE_MAX_CHARS) split cleanly into balanced <= BUBBLE_MAX_CHARS
+        // chunks with ZERO lost words, ZERO dropped characters, and ZERO 1-word orphan bubbles!
         let samples = [
             "Second, drill twelve veterans into an Elite CQB squad ($150K), and third, bribe Harbor Patrol ($120K) to blind their transponder.",
-            "Vault, helipad, private deck — the whole deal — plus a Sea Sparrow parked right beside the stern for fast exfil.",
-            "Open SYNDICATE OS on your phone (Heists tab) whenever you're ready to green-light preps or launch the strike team.",
-            "Wait — one more thing: don't fly near Vice City International Airport or Mile Zero without clearing radar first!",
+            "That's the whole play, boss. Open SYNDICATE OS on your phone and head to Heists to give the order whenever you're ready.",
+            "You have two routes: pay Viktor to train your soldiers in jet flight — giving us a permanent Jet Crew & Jet Diversion — or fly the Lazer yourself for a bigger cut.",
+            "At 420 meters over your Drop Zone, we hit him with the flight recording and Leek's terabyte drive, arm a sticky bomb in the cabin, bail out on chutes, and blow the jet midair!",
         ];
         for sample in samples {
             let chunks = split_speech_chunks(sample, BUBBLE_MAX_CHARS);
@@ -1733,6 +1803,10 @@ mod tests {
                     c.chars().count() <= BUBBLE_MAX_CHARS,
                     "chunk too long ({} > {BUBBLE_MAX_CHARS}): {c:?}",
                     c.chars().count()
+                );
+                assert!(
+                    c.split_whitespace().count() >= 2,
+                    "single-word orphan bubble in {sample:?}: {chunks:?}"
                 );
             }
             // Exact word-for-word preservation (ZERO lost words, punctuation, or dashes!).
@@ -1751,7 +1825,31 @@ mod tests {
             }
         }
 
-        // Reading durations stay in comfortable 3.0–5.4 s range.
+        // Every Manager SUV briefing line across ALL High-Risk Ops splits without single-word orphans.
+        for op in [
+            crate::heist::HighRiskOp::Yacht,
+            crate::heist::HighRiskOp::Bank,
+            crate::heist::HighRiskOp::PrisonBreak,
+            crate::heist::HighRiskOp::MilitaryJet,
+            crate::heist::HighRiskOp::Skyfall,
+        ] {
+            for line in crate::heist::full_briefing_lines(op) {
+                let chunks = split_speech_chunks(line, BUBBLE_MAX_CHARS);
+                if line.chars().count() <= BUBBLE_MAX_CHARS {
+                    assert_eq!(chunks.len(), 1, "line <= {BUBBLE_MAX_CHARS} needlessly split: {line:?}");
+                } else {
+                    for c in &chunks {
+                        assert!(c.chars().count() <= BUBBLE_MAX_CHARS);
+                        assert!(
+                            c.split_whitespace().count() >= 2,
+                            "orphan bubble on SUV briefing line {line:?}: {chunks:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Reading durations stay in comfortable 3.0–6.8 s range.
         assert_eq!(chunk_read_ms("Short line."), 3_000);
 
         // Sequencer coordination: `is_speaking` holds true while queue non-empty or before busy_until.

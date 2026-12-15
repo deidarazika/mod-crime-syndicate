@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "viper-crime-syndicate"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "viper",
  "viper-rt",
