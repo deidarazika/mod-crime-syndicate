@@ -2192,6 +2192,13 @@ pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Resu
     let cop_los = if wanted > 0 { has_police_los(g, &me, me_pos) } else { false };
 
     let mut st = state.borrow_mut();
+    if crate::debt_ceiling::blocks_kovacs(&st) {
+        drop(st);
+        return crate::cs_notify(
+            g,
+            "Sgt. Kovacs: \"It's way too hot — federal task force & NORAD are on every channel. You're on your own until Debt Ceiling is over!\"",
+        );
+    }
     if let Err(msg) = can_clear_wanted(
         st.specialists.dirty_cop_hired,
         wanted,
@@ -2747,7 +2754,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
         let cur_day = st.clock.minutes / GAME_DAY_MIN;
         let used_today = misinfo_uses_today(st);
         let (should_fire, reset_flag) = eval_dirty_cop_misinfo(
-            st.specialists.dirty_cop_hired && !st.specialists.dirty_cop_flipped,
+            st.specialists.dirty_cop_hired && !st.specialists.dirty_cop_flipped && !crate::debt_ceiling::blocks_kovacs(st),
             !st.specialists.dirty_cop_passive_disabled,
             wanted,
             st.specialists.misinfo_used_this_pursuit,

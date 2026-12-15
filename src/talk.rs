@@ -1832,6 +1832,7 @@ mod tests {
             crate::heist::HighRiskOp::PrisonBreak,
             crate::heist::HighRiskOp::MilitaryJet,
             crate::heist::HighRiskOp::Skyfall,
+            crate::heist::HighRiskOp::DebtCeiling,
         ] {
             for line in crate::heist::full_briefing_lines(op) {
                 let chunks = split_speech_chunks(line, BUBBLE_MAX_CHARS);

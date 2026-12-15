@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.9.0
+
+- **Operation Debt Ceiling — High-Altitude P-996 LAZER Orbital Strike (`src/debt_ceiling.rs`, `src/heist.rs`, `src/natives.rs`, `src/specialists.rs`, `src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - **5-Prerequisite Endgame Gate**: Unlocks after **Operation Skyfall** once you own the **P-996 LAZER** and have **Viktor**, **C. Leek**, and **Elena (The Accountant)** hired, complete with a full **Manager SUV Cruising Briefing**.
+  - **3 Multi-Day Preps**:
+    1. **High-Altitude P-996 LAZER Upgrade (Viktor, `$280K`)**: Permanently lifts your owned Lazer's flight ceiling to `~2,350 m` and equips faster, extended-range (`1,650 m`) custom lock-on & intercept missiles active **ONLY** in your upgraded Lazer (enemy Lazers remain strictly stock!).
+    2. **Shell Company Loans (Elena, `$120K`)**: Closes massive shell-company credit lines that unlock on victory with zero penalty on failure.
+    3. **Orbital Telemetry Lock (C. Leek, `$140K`)**: Locks the billionaire's orbital debt-record satellite pass directly over Vice City.
+  - **3-Part Live Aerial Execution (Fly It Yourself)**:
+    - **Part 1 — Low Dogfight Over Vice City (Hydra Rule)**: Clear 4 enemy Lazers over downtown while staying below `320 m`; climbing too early scrambles reinforcements.
+    - **Part 2 — The Climb (Option A Starry Stratosphere)**: Stock enemy Lazers stall out around `~850 m` while you climb into the stratosphere. **Option A** smoothly blends a custom GTA VI `TimecycleModifier` (`cs_debt_stratosphere`) + temporary night sky-clock shift above `900–2,100 m` so GTA VI's real stars come out at peak altitude, restoring your exact original time of day smoothly on descent! Viktor shares cosmonaut stories over radio (subtitles + bubbles) while Leek guides your lock onto the frozen orbital target — detonate it on cue with a multi-stage fireball!
+    - **Part 3 — The Descent (Wild Hog Defense & Anti-Softlock Rule)**: Fight 5 elite enemy jets + a military tank battalion rushing Wild Hog Airstrip on a 6-minute timer. Sgt. Kovacs is locked out ("too hot"). You cannot land at Wild Hog until every jet is down, backed by long-range red blips, an urgent yellow last-jet marker, and an automatic stuck/out-of-bounds watchdog so it can never soft-lock! High-Stakes Lazer loss rule applies during the op.
+  - **Rewards, Leonida News Wire & Aftermath**:
+    - Modest one-time clean-money loan payoff (`$3.5M` clean to Safe + `+1,800 Rep`) + permanent High-Altitude Lazer in Garage.
+    - **Friendlier City**: `CIVMALE`/`CIVFEMALE` set to `Respect` toward you plus occasional friendly local speech-bubble greetings celebrating the debt wipe.
+    - **Leonida Shop Discounts**: Automatic **18% instant cashback** rebate on regular shop purchases (while owned Front Businesses still offer deeper discounts).
+    - **Leonida News Wire (Text-Only)**: New dynamic news feed in SYNDICATE OS (`Comms -> Leonida News Wire`) reacting to all of your major heists, the orbital debt wipe, the billionaire's reaction, and Senator Armstrong.
+    - **Aftermath**: Occasional billionaire armored-SUV hit-squad ambushes (separate from wanted heat) with ~45 s early warning from C. Leek, a **$150K Clean Pay & Reassure Senator Armstrong** moment, and clean persisted hook state for a future billionaire op!
+  - **Debug Controls**: Added `Unlock Debt Ceiling`, `Finish Debt Preps`, and `Trigger Hit Squad` to both Classic Debug Menu and SYNDICATE OS, and wired `debt_ceiling` into `Reset High-Risk Ops & Skyfall` and `FULL MOD RESET`.
+
 ## v0.8.2
 
 - **Manager SUV Speech Bubble Wrapping & Anti-Orphan Fix (`src/talk.rs`)**:
