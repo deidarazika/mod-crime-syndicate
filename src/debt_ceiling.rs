@@ -1119,6 +1119,7 @@ fn spawn_enemy_lazer(
     let _ = pilot.fight(target_ped);
     let blip = g.add_blip_on_vehicle(BlipType::LOCATION, &v).ok().inspect(|&b| {
         let _ = g.set_blip_style(b, BlipType::RED, true);
+        let _ = g.set_blip_style(b, BlipType::ENEMY, true);
         let _ = g.set_blip_name(b, "Hostile Fighter Jet");
     });
     Some(TrackedEnemyJet {

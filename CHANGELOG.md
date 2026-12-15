@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.9.1
+
+- **Prison Break Live-Playtest Overhaul (`src/heist.rs`, `src/empire.rs`)**:
+  - **Clean SUV Disembark + Friendly Crew Blips**: Strike squad soldiers cleanly exit the SUV (`TASK_LEAVE_VEHICLE`), immediately follow/cover the player, and every crew member now gets a persistent friendly green map blip.
+  - **Zero Helicopter Ground-Snap Teleports**: Removed all `hv.set_position(...)` ground-snap teleports on pickup, prison insertion, and exfil, and removed the 10 Hz heading/position snapping loop in `tick_heli_landing_stabilizer` so Pilot Vega uses native GTA VI helicopter landing AI (`TASK_HELI_MISSION` / `heli_to_heading`), steers clear of obstacles, and touches down naturally near the LZ without micro-teleporting.
+  - **Early Captive Inmate Spawn + Persistent Blip**: Pre-spawns the captive Elite inmate as soon as you approach within `320 m` of Leonida State Penitentiary (with guaranteed fallback model, ground Z resolution, and fixed `BlipType::LOCATION` + `FRIENDLY` + `GREEN` map blip) so they are ALWAYS waiting at the yard waypoint.
+  - **Automatic Extraction Takeoff Diversion Chopper + Armor Boost**: The moment you board the extraction helicopter to lift off, your extraction chopper's engine/hull is reinforced and a friendly **Syndicate Cover Chopper** (pilot + armed cabin gunner) automatically deploys overhead to draw police & tower fire while you escape!
+- **Operation Skyfall Target Blips & Persistent Objective HUD (`src/skyfall.rs`, `src/debt_ceiling.rs`)**:
+  - **Fixed Missing Target Jet Map Blips**: Fixed `add_blip_on_vehicle(BlipType::ENEMY, ...)` (which passed a style-only enum as the base blip icon!) to use `BlipType::LOCATION` layered with `BlipType::RED` + `BlipType::ENEMY`, with per-tick blip persistence checks so EVERY Skyfall & Debt Ceiling enemy jet always shows an unmistakable long-range red radar/map blip.
+  - **Non-Buried `X / N` Target Counter**: Added a crisp, persistent on-screen objective HUD (`SKYFALL — Targets Destroyed: X / N`) refreshed immediately on every kill and every 3 s so kill progress is never buried by overlapping feed notifications.
+- **Speech Bubble Zero-Truncation Fix (`src/talk.rs`)**:
+  - Replaced pure char-count thresholding (`112` chars, which could still wrap to 5 lines and trigger `…` on wide words) with `BUBBLE_MAX_CHARS = 88` **plus** a conservative DejaVu Sans pixel-width 4-line wrap check (`308 px × 4` inside `viper::speech`'s `340 px × 4` box) so **ZERO** lines ever truncate with `…` while keeping balanced, zero-orphan multi-bubble splits!
+
 ## v0.9.0
 
 - **Operation Debt Ceiling — High-Altitude P-996 LAZER Orbital Strike (`src/debt_ceiling.rs`, `src/heist.rs`, `src/natives.rs`, `src/specialists.rs`, `src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:

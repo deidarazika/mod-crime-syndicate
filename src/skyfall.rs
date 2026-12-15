@@ -480,6 +480,28 @@ pub(crate) struct AirbaseStrikeScene {
     pub(crate) targets_seeded: bool,
     pub(crate) base_blip: Option<Blip>,
     pub(crate) escape_clear_since_ms: Option<u64>,
+    pub(crate) last_hud_ms: u64,
+}
+
+/// v0.9.1: Crisp, non-buried objective counter for Operation Skyfall Part 1 target jets.
+pub(crate) fn format_skyfall_target_hud(destroyed: usize, target_count: usize, tracked_alive: usize) -> String {
+    let rem = target_count.saturating_sub(destroyed);
+    if rem == 0 {
+        format!("SKYFALL — All {target_count} Mile Zero Jets Destroyed! Escape airspace (> 650 m)!")
+    } else {
+        format!("SKYFALL — Targets Destroyed: {destroyed} / {target_count} ({rem} left, {tracked_alive} blipped)")
+    }
+}
+
+/// v0.9.1: Attaches a guaranteed long-range hostile red blip to a target jet using valid base icon
+/// `BlipType::LOCATION` layered with `BlipType::RED` + `BlipType::ENEMY` (never passing a style-only
+/// `BlipType::ENEMY` as the base icon kind!).
+fn attach_hostile_jet_blip(g: &Game<'_>, v: &Vehicle<'_>, label: &str) -> Option<Blip> {
+    let bl = g.add_blip_on_vehicle(BlipType::LOCATION, v).ok()?;
+    let _ = g.set_blip_style(bl, BlipType::RED, true);
+    let _ = g.set_blip_style(bl, BlipType::ENEMY, true);
+    let _ = g.set_blip_name(bl, label);
+    Some(bl)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -898,6 +920,7 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         targets_seeded: false,
         base_blip,
         escape_clear_since_ms: None,
+        last_hud_ms: 0,
     });
     st.skyfall.part1_route = AirbaseRoute::FlyYourself;
     st.push_log(format!(
@@ -1344,11 +1367,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
                 let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
                 if is_fighter && sc.targets.len() + sc.destroyed_count < 10 {
-                    let b = g.add_blip_on_vehicle(BlipType::ENEMY, &v).ok();
-                    if let Some(bl) = b {
-                        let _ = g.set_blip_style(bl, BlipType::RED, true);
-                        let _ = g.set_blip_name(bl, "Mile Zero Fighter");
-                    }
+                    let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                     sc.targets.push((vh, b));
                 }
             }
@@ -1368,11 +1387,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         if let Ok(v) = g.spawn_vehicle(lm, pos, hdg) {
                             let _ = v.set_engine_on(true, true, false);
                             if let Ok(vh) = v.handle() {
-                                let b = g.add_blip_on_vehicle(BlipType::ENEMY, &v).ok();
-                                if let Some(bl) = b {
-                                    let _ = g.set_blip_style(bl, BlipType::RED, true);
-                                    let _ = g.set_blip_name(bl, "Mile Zero Fighter");
-                                }
+                                let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                                 sc.targets.push((vh, b));
                             }
                         }
@@ -1391,32 +1406,44 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
     }
 
-    // Check which tracked Mile Zero fighters were destroyed!
+    // Check which tracked Mile Zero fighters were destroyed, and ensure every live target keeps
+    // a visible long-range red map/radar blip!
     let mut alive_targets = Vec::with_capacity(sc.targets.len());
     let mut newly_killed = 0usize;
-    for (vh, blip) in sc.targets.drain(..) {
-        let still_alive = g.vehicle_from_handle(vh).is_some_and(|v| v.is_alive());
-        if still_alive {
-            alive_targets.push((vh, blip));
-        } else {
-            if let Some(b) = blip {
-                let _ = g.remove_blip(b);
+    for (vh, mut blip) in sc.targets.drain(..) {
+        if let Some(v) = g.vehicle_from_handle(vh) {
+            if v.is_alive() {
+                if blip.map_or(true, |b| !g.blip_exists(b)) {
+                    blip = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
+                }
+                alive_targets.push((vh, blip));
+                continue;
             }
-            sc.destroyed_count = sc.destroyed_count.saturating_add(1);
-            newly_killed += 1;
         }
+        if let Some(b) = blip {
+            let _ = g.remove_blip(b);
+        }
+        sc.destroyed_count = sc.destroyed_count.saturating_add(1);
+        newly_killed += 1;
     }
     sc.targets = alive_targets;
 
     if newly_killed > 0 {
+        let hud = format_skyfall_target_hud(sc.destroyed_count, sc.target_count, sc.targets.len());
+        let _ = g.help_text(&hud, 4_500);
+        sc.last_hud_ms = now;
         let _ = crate::cs_subtitle(
             g,
             &format!(
-                "Base fighter splashed! Mile Zero targets destroyed: {}/{}.",
+                "Base fighter splashed! Skyfall Targets Destroyed: {} / {}.",
                 sc.destroyed_count, sc.target_count
             ),
             3_600,
         );
+    } else if sc.stage == AirbaseStage::DestroyJets && now.saturating_sub(sc.last_hud_ms) >= 3_000 {
+        sc.last_hud_ms = now;
+        let hud = format_skyfall_target_hud(sc.destroyed_count, sc.target_count, sc.targets.len());
+        let _ = g.help_text(&hud, 3_400);
     }
 
     // Transition to Escape Airspace once target quota is met!
@@ -2278,5 +2305,15 @@ mod tests {
         assert!(is_base_fighter_name("JoBuilt P-996 LAZER"));
         assert!(is_base_fighter_name("Mammoth Hydra"));
         assert!(!is_base_fighter_name("Buckingham Nimbus"));
+    }
+
+    #[test]
+    fn v091_skyfall_target_hud_formats_clear_non_buried_progress() {
+        let mid = format_skyfall_target_hud(2, 5, 3);
+        assert!(mid.contains("2 / 5"));
+        assert!(mid.contains("3 left"));
+        let done = format_skyfall_target_hud(5, 5, 0);
+        assert!(done.contains("All 5"));
+        assert!(done.contains("Escape airspace"));
     }
 }

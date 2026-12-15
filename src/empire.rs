@@ -3153,35 +3153,9 @@ pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
         }
     }
 
-    // v0.8.0: Critically-damped 10 Hz landing stabilizer for Prison Break extraction chopper!
-    // Kills endless circling over `PRISON_YARD_LZ` and `heli_pickup_lz` for crisp ~6–9 s touchdowns!
-    if let Some(ref sc) = st.prison_break_scene {
-        if sc.heli_settled && !sc.heli_landed && sc.detour_queue.is_empty() && !sc.yard_para_dropped {
-            let (spot_opt, align_south) = match sc.stage {
-                crate::heist::PrisonBreakStage::ChopperPickup => (Some(sc.heli_pickup_lz), false),
-                crate::heist::PrisonBreakStage::FlightToPrison => (Some(crate::heist::PRISON_YARD_LZ), true),
-                _ => (None, false),
-            };
-            if let (Some(spot), Some(hv)) = (spot_opt, sc.heli.and_then(|h| g.vehicle_from_handle(h))) {
-                if !heli_landed(g, &hv, false) {
-                    if let (Ok(vp), Ok(vel)) = (hv.position(), hv.velocity()) {
-                        let flat = sqrt_f32((vp.x - spot.x) * (vp.x - spot.x) + (vp.y - spot.y) * (vp.y - spot.y));
-                        let over = vp.z - spot.z;
-                        if flat <= 58.0 {
-                            if align_south && flat <= 22.0 && over <= 28.0 {
-                                let _ = hv.set_heading(crate::heist::PRISON_YARD_HEADING_RAD);
-                            }
-                            if flat <= 8.0 && over <= 1.6 {
-                                let _ = hv.set_velocity(Vec3::new(vel.x * 0.25, vel.y * 0.25, (vel.z * 0.25).min(0.0)));
-                            } else if let Some(new_vel) = heli_damped_landing_velocity(vp, spot, vel, false) {
-                                let _ = hv.set_velocity(new_vel);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // v0.9.1: Prison Break extraction chopper uses pure native GTA VI helicopter landing AI
+    // (`TASK_HELI_MISSION` / `heli_to_heading`) without 10 Hz velocity/heading snapping so it
+    // steers cleanly around obstacles and touches down naturally without micro-teleporting!
 }
 
 /// v0.3.18 / v0.5.0: phased helicopter approach & landing (`Approach -> Descend -> Touchdown`).
