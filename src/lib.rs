@@ -108,6 +108,8 @@ mod boss;
 mod diversion;
 /// v0.8.0: Operation Skyfall (P-996 LAZER Airbase Strike + Standing Jet Crew + Senator Armstrong Midair Kidnapping).
 mod skyfall;
+/// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).
+mod masks;
 use context::*;
 mod natives;
 
@@ -163,6 +165,8 @@ const STORE_HINT_MODE_TOML: &str = "syndicate.hint_mode_toml";
 const STORE_MANAGER_RESERVE: &str = "syndicate.mgr_reserve";
 /// v0.7.0: last in-game day "Bail All Arrested Soldiers" was used (once per in-game day).
 const STORE_BAIL_ALL: &str = "syndicate.bail_all";
+/// v0.8.1: Heist Crew Robbery Masks toggle (`true` = On by default).
+const STORE_HEIST_MASKS: &str = "syndicate.heist_masks";
 pub(crate) const DEFAULT_MANAGER_RESERVE: u8 = 3;
 pub(crate) const MAX_MANAGER_RESERVE: u8 = 6;
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
@@ -472,7 +476,8 @@ const ROW_SET_PROMPTS: usize = 4;
 const ROW_SET_PAD_MENU: usize = 5;
 const ROW_SET_HELI_CAM: usize = 6;
 const ROW_SET_PHONE_MODE: usize = 7;
-const ROW_SET_KEYS: usize = 8;
+const ROW_SET_MASKS: usize = 8;
+const ROW_SET_KEYS: usize = 9;
 
 // Debug page rows.
 const ROW_DBG_REP_50: usize = 0;
@@ -2447,9 +2452,9 @@ fn decide_stuck_follow_action(
     }
 }
 
-/// v0.6.2: records a dismissed/released syndicate soldier in `recent_friendly_peds` for 180 s
-/// so 10 Hz `keep_crew_loyal` keeps them locked to `RelationshipGroup::PLAYER` and non-hostile.
-const DISMISSED_FRIENDLY_MS: u64 = 180_000;
+/// v0.6.2 / v0.8.1: keeps dismissed/released syndicate soldiers protected in `recent_friendly_peds`
+/// until they actually despawn (15 min ceiling) so friendly-fire aim-block & loyalty stay active!
+const DISMISSED_FRIENDLY_MS: u64 = 900_000;
 
 fn record_dismissed_friendly(recent: &mut Vec<(ScriptHandle, u64)>, handle: ScriptHandle, now: u64) {
     let until = now.saturating_add(DISMISSED_FRIENDLY_MS);
@@ -2861,6 +2866,14 @@ struct ModState {
     /// v0.7.0: Persisted Emergency Instant Launder daily cap tracker (`$50,000` clean / day).
     pub(crate) emergency_launder_day: u64,
     pub(crate) emergency_launder_used: u64,
+    /// v0.8.1: Equip robbery masks/balaclavas on Prison Break strike crew, pilot & freed captive (default ON).
+    pub(crate) heist_masks: bool,
+    /// v0.8.1: Tracks live GTA VI native friendly-fire aim-block (`SET_PED_FIRING_BLOCKED` bit 4).
+    pub(crate) friendly_aim_blocked: bool,
+    /// v0.8.1: In-vehicle passenger Hold Triangle/Y takeover & direct Square/X full-stop edge states.
+    pub(crate) pass_hold_down: bool,
+    pub(crate) pass_hold_ms: u64,
+    pub(crate) pass_stop_down: bool,
 }
 
 impl Default for ModState {
@@ -3012,6 +3025,11 @@ impl Default for ModState {
             bail_all_last_day: None,
             emergency_launder_day: 0,
             emergency_launder_used: 0,
+            heist_masks: true,
+            friendly_aim_blocked: false,
+            pass_hold_down: false,
+            pass_hold_ms: 0,
+            pass_stop_down: false,
         }
     }
 }
@@ -3430,6 +3448,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(skyfall::STORE_SKYFALL) {
         st.skyfall = skyfall::SkyfallState::decode(&s);
     }
+    if let Some(v) = store.get_i64(STORE_HEIST_MASKS) {
+        st.heist_masks = v != 0;
+    }
     // v0.6.2 / v0.6.4: auto-unlock earned heist specialists for veteran saves (zero spoilers!).
     specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
@@ -3510,6 +3531,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     );
     let _ = store.set(properties::STORE_PROP_PINS, st.properties.encode_pins());
     let _ = store.set(skyfall::STORE_SKYFALL, st.skyfall.encode());
+    let _ = store.set(STORE_HEIST_MASKS, st.heist_masks as u8);
     let _ = store.save();
 }
 
@@ -4056,12 +4078,14 @@ fn enlist_backup(g: &Game<'_>, st: &mut ModState, ped: &Ped<'_>, sid: u32) -> bo
 }
 
 /// One of the boss's people (backup, a led job's crew, a gang driver, yacht crew, specialists):
-/// placed in `RelationshipGroup::PLAYER`, locked as default group, AND given bidirectional
-/// `Companion` relationship with `PLAYER` so gang models NEVER turn hostile on the boss!
+/// placed in `RelationshipGroup::PLAYER`, locked as default group, given bidirectional `Companion`
+/// relationship with `PLAYER`, AND marked non-targetable (`SET_PED_CAN_BE_TARGETTED(false)`,
+/// `PedConfigFlag 194`) so auto-aim never snaps onto allies and friendly-fire aim-block protects them!
 pub(crate) fn make_crew(g: &Game<'_>, p: &Ped<'_>) {
     let _ = p.set_relationship_group(RelationshipGroup::PLAYER);
     natives::set_default_group(g, p, RelationshipGroup::PLAYER.hash());
     let _ = g.set_relationship(RelationshipGroup::PLAYER, RelationshipGroup::PLAYER, Relationship::Companion);
+    let _ = natives::set_ped_can_be_targetted(g, p, false);
 }
 
 /// The blip style for crew markers in the gang colour (the map's own colours).
@@ -4178,12 +4202,172 @@ fn collect_all_friendly_handles(st: &ModState) -> Vec<(ScriptHandle, bool)> {
     if let Some(ch) = st.yacht_world.captain {
         out.push((ch, true));
     }
+    if let Some(ref sc) = st.prison_break_scene {
+        if let Some(dh) = sc.suv_driver {
+            out.push((dh, true));
+        }
+        if let Some(ph) = sc.pilot {
+            out.push((ph, true));
+        }
+        if let Some(ch) = sc.captive {
+            out.push((ch, false));
+        }
+        for &sh in &sc.strike_crew {
+            out.push((sh, false));
+        }
+    }
+    if let Some(ref kj) = st.skyfall_kidnap {
+        if let Some(ph) = kj.pilot {
+            out.push((ph, true));
+        }
+        for &ch in &kj.crew {
+            out.push((ch, false));
+        }
+    }
+    if let Some(ref dv) = st.diversion {
+        for &ch in &dv.crew {
+            out.push((ch, false));
+        }
+    }
     if let Some(ref enc) = st.dirty_cop_encounter {
-        if let Some(oh) = enc.officer {
-            out.push((oh, true));
+        // Only protect Sgt. Kovacs when he is hired & loyal (NEVER while hostile/ambushing/unhired!).
+        if !enc.ambush_triggered && st.specialists.dirty_cop_hired {
+            if let Some(oh) = enc.officer {
+                out.push((oh, true));
+            }
         }
     }
     out
+}
+
+/// v0.8.1: Pure ray-vs-ped-cylinder intersection test for GTA VI friendly-fire aim-block.
+/// Given gameplay camera `(cam_pos, cam_dir)` (unit vector), checks whether a living friendly ped
+/// centered at `ped_center` (torso height `ped_pos.z + 0.95`) within `max_dist` lies inside a
+/// tight `max_perp_m` aim cylinder AND in front of any closer wall/map hit (`wall_dist`).
+pub(crate) fn ray_hits_ped_cylinder(
+    cam_pos: Vec3,
+    cam_dir: Vec3,
+    ped_center: Vec3,
+    max_dist: f32,
+    max_perp_m: f32,
+    wall_dist: f32,
+) -> bool {
+    let rx = ped_center.x - cam_pos.x;
+    let ry = ped_center.y - cam_pos.y;
+    let rz = ped_center.z - cam_pos.z;
+    let along = rx * cam_dir.x + ry * cam_dir.y + rz * cam_dir.z;
+    if along < 0.8 || along > max_dist || along > wall_dist + 0.75 {
+        return false;
+    }
+    let px = rx - cam_dir.x * along;
+    let py = ry - cam_dir.y * along;
+    let pz = rz - cam_dir.z * along;
+    let perp_sq = px * px + py * py + pz * pz;
+    perp_sq <= max_perp_m * max_perp_m
+}
+
+/// v0.8.1: Pure camera-rotation (degrees: pitch, heading) -> unit forward direction in RAGE world space.
+pub(crate) fn camera_forward_dir(pitch_deg: f32, heading_deg: f32) -> Vec3 {
+    let p = pitch_deg.to_radians();
+    let h = heading_deg.to_radians();
+    let (sp, cp) = heist::sin_cos(p);
+    let (sh, ch) = heist::sin_cos(h);
+    Vec3::new(-sh * cp, ch * cp, sp)
+}
+
+/// v0.8.1: Per-frame GTA VI native friendly-fire aim-block ("blocked" crosshair dot + zero firing)
+/// across ALL Syndicate NPCs (drivers, pilots, boat captains, escorts — including dismissed ones
+/// until despawn — heist soldiers, diversion crew, rescued prisoner, managers, and loyal specialists).
+fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
+    let Ok(me) = g.player() else { return };
+    let now = g.now_ms();
+    if !empire::is_gameplay_pad_allowed(g, &me, now) {
+        let was_blocked = state.borrow().friendly_aim_blocked;
+        if was_blocked {
+            natives::set_ped_firing_blocked(g, &me, false);
+            state.borrow_mut().friendly_aim_blocked = false;
+        }
+        return;
+    }
+
+    let handles = {
+        let st = state.borrow();
+        collect_all_friendly_handles(&st)
+    };
+    if handles.is_empty() {
+        let was_blocked = state.borrow().friendly_aim_blocked;
+        if was_blocked {
+            natives::set_ped_firing_blocked(g, &me, false);
+            state.borrow_mut().friendly_aim_blocked = false;
+        }
+        return;
+    }
+
+    // Resolve living friendly ped addresses, torso centers, and occupied vehicle addresses!
+    let mut friendly_ped_addrs: Vec<(usize, Vec3)> = Vec::new();
+    let mut friendly_veh_addrs: Vec<usize> = Vec::new();
+    for (h, _) in handles {
+        let Some(p) = g.ped_from_handle(h) else { continue };
+        if !is_ped_living(&p) {
+            continue;
+        }
+        let Ok(pp) = p.position() else { continue };
+        friendly_ped_addrs.push((p.address(), Vec3::new(pp.x, pp.y, pp.z + 0.90)));
+        if let Ok(Some(v)) = p.vehicle() {
+            let va = v.address();
+            if !friendly_veh_addrs.contains(&va) {
+                friendly_veh_addrs.push(va);
+            }
+        }
+    }
+
+    let mut aim_blocked = false;
+    if !friendly_ped_addrs.is_empty() {
+        let cam = g.gameplay_camera();
+        let dir = camera_forward_dir(cam.rotation.pitch, cam.rotation.yaw);
+        let max_dist = 70.0f32;
+        let to = Vec3::new(
+            cam.position.x + dir.x * max_dist,
+            cam.position.y + dir.y * max_dist,
+            cam.position.z + dir.z * max_dist,
+        );
+        let hits = viper::query::Hits::PEDS | viper::query::Hits::VEHICLES | viper::query::Hits::MAP;
+        let mut wall_dist = max_dist;
+        if let Ok(Some(rh)) = g.raycast(cam.position, to, hits, Some(&me.entity())) {
+            wall_dist = cam.position.distance(rh.position);
+            if let Some(ent) = rh.entity {
+                let ea = ent.address();
+                if friendly_ped_addrs.iter().any(|&(pa, _)| pa == ea)
+                    || friendly_veh_addrs.contains(&ea)
+                {
+                    aim_blocked = true;
+                }
+            }
+        }
+        if !aim_blocked {
+            for &(_, center) in &friendly_ped_addrs {
+                if ray_hits_ped_cylinder(cam.position, dir, center, max_dist, 0.55, wall_dist) {
+                    aim_blocked = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    let was_blocked = state.borrow().friendly_aim_blocked;
+    if aim_blocked {
+        natives::set_ped_firing_blocked(g, &me, true);
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_ATTACK"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_ATTACK2"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_VEH_ATTACK"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_VEH_ATTACK2"));
+        if !was_blocked {
+            state.borrow_mut().friendly_aim_blocked = true;
+        }
+    } else if was_blocked {
+        natives::set_ped_firing_blocked(g, &me, false);
+        state.borrow_mut().friendly_aim_blocked = false;
+    }
 }
 
 /// v0.6.0: Runs at 100 ms (10 Hz!) across ALL syndicate-aligned peds (backup, active & recently
@@ -4191,7 +4375,7 @@ fn collect_all_friendly_handles(st: &ModState) -> Vec<(ScriptHandle, bool)> {
 /// Guarantees ZERO friendly fire after led raids, grenade splash, or aiming while holding weapons!
 fn keep_crew_loyal(g: &Game<'_>, st: &mut ModState) {
     let now = g.now_ms();
-    st.recent_friendly_peds.retain(|&(_, until)| now < until);
+    st.recent_friendly_peds.retain(|&(h, until)| now < until && g.ped_from_handle(h).is_some());
     let has_live_enemies = st.fighting_until_ms > now
         || st.lead_scene.as_ref().is_some_and(|sc| {
             sc.engaged
@@ -6488,6 +6672,9 @@ impl SyndicateMenu {
             Row::action("Override: Jet Diversion (P-996 LAZER)")
                 .detail(jet_det)
                 .description("Scrambles your Viktor-trained Standing Jet Crew in a P-996 LAZER overhead to roar past police units! Permanently unlocked after training Jet Crew for Operation Skyfall."),
+            Row::action("Override: Twin Semi-Truck Blockade (+ Switch Car)")
+                .detail(if empire::owns_semi_truck(&st) { "3 crew | ULTIMATE LAND" } else { "Buy Semi Truck first" })
+                .description("Spawns two heavy semis 180 m ahead driving your direction with a clear pass lane; the instant you pass, both rigs slam sideways across the highway to block pursuing cops while Soldier #3 waits ahead in a fresh clean getaway switch car!"),
         ]
     }
 
@@ -6522,6 +6709,9 @@ impl SyndicateMenu {
             Row::action("3D Phone UI")
                 .detail(if st.phone_ui_default { "Syndicate OS" } else { "Stock GTA Phone" })
                 .description("Choose what opens on D-Pad Up / Up Arrow: Syndicate OS or Stock GTA Phone. Press Y / Triangle / Tab anytime while holding the phone to switch between both!"),
+            Row::action("Heist crew masks")
+                .detail(if st.heist_masks { "On" } else { "Off" })
+                .description("Equip robbery masks & balaclavas on Prison Break strike soldiers, Pilot Vega, and the freed prisoner when armed (gracefully skips incompatible models)."),
             Row::action("Keys")
                 .detail(format!("{} / {} / {}", st.keys.scan, st.keys.backup, st.keys.dismiss))
                 .description(style.keys_desc(st.menu_key.as_deref(), st.pad_menu_chord)),
@@ -8496,6 +8686,18 @@ impl MenuHandler for SyndicateMenu {
                         "3D Phone default: Stock GTA Phone (press Y / Triangle / Tab anytime for Syndicate OS)."
                     })?;
                 }
+                ROW_SET_MASKS => {
+                    let mut st = self.state.borrow_mut();
+                    st.heist_masks = !st.heist_masks;
+                    let on = st.heist_masks;
+                    save_store(g, &st);
+                    drop(st);
+                    g.notify(if on {
+                        "Heist Crew Masks: ON (Prison Break strike squad, Vega & freed captive mask up)."
+                    } else {
+                        "Heist Crew Masks: OFF."
+                    })?;
+                }
                 ROW_SET_KEYS => {}
                 _ => {}
             },
@@ -9019,6 +9221,7 @@ impl MenuHandler for SyndicateMenu {
                 3 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Car)?,
                 4 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Boat)?,
                 5 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Jet)?,
+                6 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::SemiBlockade)?,
                 _ => {}
             },
             PAGE_BRIEFING => {
@@ -9175,6 +9378,222 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 Err(_) => Ok(()),
             },
             (Some("finish"), _, _) => debug_action(g, state, ROW_DBG_FINISH_JOBS),
+            (Some("test_v081"), _, _) => {
+                // v0.8.1 Live Headless Verification on GTA VI 1.0.2.1:
+                // 1) Semi Truck Garage Vehicle (`GARAGE[14]`) resolves + Twin Semi-Truck Highway Blockade + Switch Car
+                // 2) Robbery Masks (`src/masks.rs`) live PIECES scan + safe equip on gang ped (0 crashes)
+                // 3) Native Friendly-Fire Aim-Block (`SET_PED_CAN_BE_TARGETTED` flag 194 + `SET_PED_FIRING_BLOCKED` bit 4)
+                // 4) True Clean Full Stop (`TASK_VEHICLE_TEMP_ACTION(27)` + velocity damping)
+                // 5) Restored Hold Triangle/Y takeover (`PED_CFG_NO_JACK` set & cleared cleanly)
+                let Ok(me) = g.player() else { return };
+                let now = g.now_ms();
+
+                // 1. Check Semi Truck Garage catalog resolution & Twin Semi-Truck Blockade launch!
+                let semi_model_opt = empire::garage_model(g, &mut state.borrow_mut(), empire::SEMI_TRUCK_ITEM);
+                let semi_catalog_ok = semi_model_opt.is_some();
+                let semi_label = semi_model_opt.as_ref().map_or("none", |(_, l)| l.as_str());
+
+                // Give 3 idle soldiers, own Semi Truck, clear police_ignored (headless test save sets it!),
+                // set wanted=2, and launch SemiBlockade!
+                while state.borrow().available_soldier_count() < 3 {
+                    let _ = debug_action(g, state, ROW_DBG_ADD_SOLDIERS);
+                }
+                {
+                    let mut st = state.borrow_mut();
+                    st.garage |= 1u32 << empire::SEMI_TRUCK_ITEM;
+                    st.diversion_last_day = None;
+                }
+                let prev_ignored = me.ignored_by_police().unwrap_or(false);
+                let prev_ign_all = me.ignored_by_everyone().unwrap_or(false);
+                let _ = me.set_position(Vec3::new(-2395.0, -5640.0, 4.5));
+                let _ = g.set_max_wanted_level(6);
+                let _ = me.never_wanted(false);
+                let _ = me.set_ignored_by_police(false);
+                let _ = me.set_ignored_by_everyone(false);
+                let _ = natives::set_police_ignore_player(g, &me, false);
+                let _ = natives::set_wanted_ignore_crimes(g, &me, false);
+                let _ = me.set_wanted_level(2);
+
+                // 2. Robbery Masks live PIECES catalog scan + real equip check on player ped!
+                let masks_found = masks::cached_masks();
+                let masks_n = masks_found.len();
+                let me_mask_ok = masks::equip_robbery_mask(g, &me, 17, true);
+
+                // 3. Native Friendly-Fire Aim-Block + Robbery Mask equip on a real gang ped!
+                let gang_m = Model::from_hash(gang_model_hash(0x81));
+                let _ = g.request_model(gang_m);
+                let block_on = natives::set_ped_firing_blocked(g, &me, true);
+                let block_off = natives::set_ped_firing_blocked(g, &me, false);
+
+                viper::log!(
+                    "crime-syndicate: test_v081 STEP0 semi_ok={semi_catalog_ok}({semi_label}) w0={} ign=({prev_ignored},{prev_ign_all}) masks={masks_n}(me={me_mask_ok}) fire_block=({block_on},{block_off})",
+                    me.wanted_level().unwrap_or(0)
+                );
+
+                let st_w = Rc::clone(state);
+                let semi_ok = semi_catalog_ok;
+                let fb_ok = block_on && block_off;
+                // Step 0.5: after teleport settles (300 ms), re-assert wanted=2 & wait 450 ms for CWanted::Update!
+                g.after(300, move |g| {
+                    if let Ok(me) = g.player() {
+                        let _ = g.set_max_wanted_level(6);
+                        let _ = me.never_wanted(false);
+                        let _ = me.set_ignored_by_police(false);
+                        let _ = me.set_ignored_by_everyone(false);
+                        let _ = natives::set_police_ignore_player(g, &me, false);
+                        let _ = natives::set_wanted_ignore_crimes(g, &me, false);
+                        let _ = me.set_wanted_level(2);
+                    }
+                    let st_w2 = Rc::clone(&st_w);
+                    g.after(450, move |g| {
+                        let me = g.player()?;
+                        let me_pos = me.position()?;
+                        let w_now = me.wanted_level().unwrap_or(0);
+                        let _ = diversion::action_launch_diversion(g, &st_w2, diversion::DiversionMode::SemiBlockade);
+                        let mut gp_handle: Option<ScriptHandle> = None;
+                        let mut ped_target_blocked = false;
+                        let gang_m = Model::from_hash(gang_model_hash(0x81));
+                        if g.is_model_loaded(gang_m).unwrap_or(false) {
+                            if let Ok(gp) = g.spawn_ped(gang_m, me_pos + Vec3::new(3.0, 3.0, 0.2), 0.0) {
+                                make_crew(g, &gp);
+                                ped_target_blocked = gp.config_flag(194).unwrap_or(false);
+                                let _ = masks::equip_robbery_mask(g, &gp, 42, true);
+                                gp_handle = gp.entity().handle().ok();
+                            }
+                        }
+                        viper::log!(
+                            "crime-syndicate: test_v081 STEP1 wanted={w_now} ign=({:?},{:?}) launched={} gp_f194={ped_target_blocked}",
+                            me.ignored_by_police().ok(),
+                            me.ignored_by_everyone().ok(),
+                            st_w2.borrow().diversion.is_some()
+                        );
+
+                        let st_c = Rc::clone(&st_w2);
+                        g.after(4_500, move |g| {
+                            let me = g.player()?;
+                            let me_pos = me.position()?;
+                            let now = g.now_ms();
+                            // Tick diversion twice so Semi A, Semi B, Switch Car & crew are spawned & settled!
+                            {
+                                let mut st = st_c.borrow_mut();
+                                diversion::tick_diversion(g, &mut st, now);
+                                diversion::tick_diversion(g, &mut st, now + 500);
+                            }
+                            let (dv_spawned, dv_settled, has_sb, has_sw, sw_target_ok, semi_mid, semi_fwd) = {
+                                let st = st_c.borrow();
+                                if let Some(ref d) = st.diversion {
+                                    let ap = d.vehicle
+                                        .and_then(|h| g.vehicle_from_handle(h))
+                                        .and_then(|v| v.position().ok())
+                                        .unwrap_or(d.spawn_pos);
+                                    let bp = d.semi_b
+                                        .and_then(|h| g.vehicle_from_handle(h))
+                                        .and_then(|v| v.position().ok())
+                                        .unwrap_or(ap);
+                                    let mid = Vec3::new((ap.x + bp.x) * 0.5, (ap.y + bp.y) * 0.5, (ap.z + bp.z) * 0.5);
+                                    (
+                                        d.spawned,
+                                        d.settled,
+                                        d.semi_b.is_some(),
+                                        d.switch_car.is_some(),
+                                        diversion::active_switch_car_target(g, &st).is_some(),
+                                        mid,
+                                        d.semi_fwd,
+                                    )
+                                } else {
+                                    (false, false, false, false, false, me_pos, Vec3::new(0.0, 1.0, 0.0))
+                                }
+                            };
+
+                            if !ped_target_blocked {
+                                let gang_m = Model::from_hash(gang_model_hash(0x81));
+                                if g.is_model_loaded(gang_m).unwrap_or(false) {
+                                    if let Ok(gp) = g.spawn_ped(gang_m, me_pos + Vec3::new(3.0, 3.0, 0.2), 0.0) {
+                                        make_crew(g, &gp);
+                                        ped_target_blocked = gp.config_flag(194).unwrap_or(false);
+                                        let _ = gp.delete();
+                                    }
+                                }
+                            }
+                            if let Some(gh) = gp_handle {
+                                if let Some(gp) = g.ped_from_handle(gh) {
+                                    let _ = gp.delete();
+                                }
+                            }
+
+                            // Test TASK_VEHICLE_TEMP_ACTION(27) + PED_CFG_NO_JACK clear on Semi #1!
+                            let mut temp_act_ok = false;
+                            let mut no_jack_roundtrip = false;
+                            {
+                                let st = st_c.borrow();
+                                if let Some(ref d) = st.diversion {
+                                    if let (Some(vh), Some(&dh)) = (d.vehicle, d.crew.first()) {
+                                        if let (Some(v), Some(drv)) = (g.vehicle_from_handle(vh), g.ped_from_handle(dh)) {
+                                            temp_act_ok = natives::vehicle_temp_action(g, &drv, &v, 27, 2_000).is_some();
+                                            let was_nj = drv.config_flag(empire::PED_CFG_NO_JACK).unwrap_or(false);
+                                            empire::protect_driver_from_jack(&drv, false);
+                                            let now_nj = drv.config_flag(empire::PED_CFG_NO_JACK).unwrap_or(true);
+                                            empire::protect_driver_from_jack(&drv, true);
+                                            no_jack_roundtrip = was_nj && !now_nj;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Simulate passing the two semis -> trigger Stage 2 Swerve Blockade!
+                            let past_pos = Vec3::new(
+                                semi_mid.x + semi_fwd.x * 22.0,
+                                semi_mid.y + semi_fwd.y * 22.0,
+                                semi_mid.z + 0.5,
+                            );
+                            let _ = me.set_position(past_pos);
+                            {
+                                let mut st = st_c.borrow_mut();
+                                if let Some(ref mut d) = st.diversion {
+                                    d.last_order_ms = 0;
+                                }
+                                diversion::tick_diversion(g, &mut st, now + 4_000);
+                            }
+                            let swerved_ok = st_c.borrow().diversion.as_ref().is_some_and(|d| {
+                                d.semi_stage == diversion::SemiBlockadeStage::BlockadeLocked
+                            });
+
+                            // Clean up diversion & wanted level so world returns spotless!
+                            {
+                                let mut st = st_c.borrow_mut();
+                                diversion::cleanup_diversion(g, &mut st);
+                            }
+                            let _ = me.set_wanted_level(0);
+                            let _ = me.set_ignored_by_police(prev_ignored);
+                            let _ = me.set_ignored_by_everyone(prev_ign_all);
+                            let _ = me.teleport(me_pos);
+
+                            let pass = semi_ok
+                                && dv_spawned
+                                && dv_settled
+                                && has_sb
+                                && has_sw
+                                && sw_target_ok
+                                && swerved_ok
+                                && masks_n > 0
+                                && me_mask_ok
+                                && fb_ok
+                                && ped_target_blocked
+                                && temp_act_ok
+                                && no_jack_roundtrip;
+                            viper::log!(
+                                "crime-syndicate: test_v081 DONE PASS={} semi=({semi_ok},sp={dv_spawned},set={dv_settled},b={has_sb},sw={has_sw},ovr={sw_target_ok},swrv={swerved_ok}) masks={masks_n}(me={me_mask_ok}) aim=(fb={fb_ok},f194={ped_target_blocked}) stop={temp_act_ok} nojack={no_jack_roundtrip}",
+                                if pass { 1 } else { 0 }
+                            );
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                    Ok(())
+                });
+                let _ = now;
+                Ok(())
+            }
             (Some("test_v064"), _, _) => {
                 // Live headless verification of v0.6.4:
                 // 1) Zero spoilers before Bank / Prison Break wins
@@ -12702,6 +13121,7 @@ fn register(m: &mut Mod) {
             let enter_st = Rc::clone(&st);
             g.every(0, move |g| {
                 poll_boat_boarding(g, &enter_st);
+                poll_friendly_aim_block(g, &enter_st);
                 Ok(viper::Flow::Continue)
             });
             let board_st = Rc::clone(&st);
@@ -12778,6 +13198,7 @@ fn register(m: &mut Mod) {
             padlatch::stop();
             if let Ok(me) = g.player() {
                 helicam::set_outside_cam(&me, false);
+                natives::set_ped_firing_blocked(g, &me, false);
             }
             if let Some(id) = st.borrow_mut().tick_task.take() {
                 g.cancel(id);
@@ -13687,14 +14108,14 @@ mod tests {
     }
 
     #[test]
-    fn dismissed_soldier_stays_tracked_in_recent_friendly_peds_for_180s() {
+    fn dismissed_soldier_stays_tracked_in_recent_friendly_peds_until_despawn() {
         let mut recent: Vec<(ScriptHandle, u64)> = Vec::new();
         let h = ScriptHandle([0x55AA, 1]);
         record_dismissed_friendly(&mut recent, h, 50_000);
-        assert_eq!(recent, vec![(h, 230_000)]);
+        assert_eq!(recent, vec![(h, 50_000 + DISMISSED_FRIENDLY_MS)]);
         // Refreshing extends deadline without duplicating.
         record_dismissed_friendly(&mut recent, h, 70_000);
-        assert_eq!(recent, vec![(h, 250_000)]);
+        assert_eq!(recent, vec![(h, 70_000 + DISMISSED_FRIENDLY_MS)]);
     }
 
     #[test]
@@ -13781,5 +14202,39 @@ mod tests {
         assert!(!can_use_bail_all(st.clock.minutes / 1440, st.bail_all_last_day));
         st.clock.minutes = 4320; // day 3
         assert!(can_use_bail_all(st.clock.minutes / 1440, st.bail_all_last_day));
+    }
+
+    #[test]
+    fn v081_friendly_aim_block_ray_cylinder_and_wall_occlusion() {
+        // Looking straight North (+Y): pitch=0, heading=0 -> dir=(0, 1, 0)
+        let dir = camera_forward_dir(0.0, 0.0);
+        assert!(dir.x.abs() < 1e-3 && (dir.y - 1.0).abs() < 1e-3 && dir.z.abs() < 1e-3);
+        let cam = Vec3::new(0.0, 0.0, 1.5);
+        // Friendly ped 15 m directly ahead -> BLOCKED!
+        assert!(ray_hits_ped_cylinder(cam, dir, Vec3::new(0.2, 15.0, 1.5), 70.0, 0.55, 70.0));
+        // Friendly ped 15 m ahead but behind a wall at 8 m -> NOT blocked!
+        assert!(!ray_hits_ped_cylinder(cam, dir, Vec3::new(0.0, 15.0, 1.5), 70.0, 0.55, 8.0));
+        // Friendly ped 3 m to the side -> NOT blocked (free to shoot enemy beside them!)
+        assert!(!ray_hits_ped_cylinder(cam, dir, Vec3::new(3.0, 15.0, 1.5), 70.0, 0.55, 70.0));
+        // Friendly ped behind camera -> NOT blocked!
+        assert!(!ray_hits_ped_cylinder(cam, dir, Vec3::new(0.0, -5.0, 1.5), 70.0, 0.55, 70.0));
+    }
+
+    #[test]
+    fn v081_passenger_hold_triangle_and_semi_truck_garage_unlock() {
+        use empire::{passenger_hold_decision, PassengerTriangleAction, GARAGE, SEMI_TRUCK_ITEM};
+        // Short tap release -> exit vehicle cleanly; hold >= 480 ms -> take over driving!
+        assert_eq!(passenger_hold_decision(true, 200, 480), PassengerTriangleAction::Wait);
+        assert_eq!(passenger_hold_decision(false, 200, 480), PassengerTriangleAction::ExitVehicle);
+        assert_eq!(passenger_hold_decision(true, 480, 480), PassengerTriangleAction::TakeOverWheel);
+        assert_eq!(passenger_hold_decision(true, 650, 480), PassengerTriangleAction::TakeOverWheel);
+
+        // Semi Truck is Garage index 14 and unlocks SemiBlockade via bit 14!
+        assert_eq!(GARAGE[SEMI_TRUCK_ITEM].label, "Semi truck");
+        let mut st = ModState::default();
+        assert!(!empire::owns_semi_truck(&st));
+        st.garage |= 1u32 << SEMI_TRUCK_ITEM;
+        assert!(empire::owns_semi_truck(&st));
+        assert!(st.heist_masks, "Heist Crew Masks default ON");
     }
 }

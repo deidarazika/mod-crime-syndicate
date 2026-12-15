@@ -448,7 +448,7 @@ let crewInboxOpen = false;
 let garageCat = "cars";
 let divDropdownOpen = false;
 let state = {
-  version: "0.8.0",
+  version: "0.8.1",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -504,6 +504,7 @@ let state = {
   heliCam: true,
   phoneUiDefault: true,
   crewMarkers: true,
+  heistMasks: true,
   promptStyle: "Auto",
   padChord: "LB + D-pad Up",
   colourName: "Default",
@@ -1097,6 +1098,11 @@ function renderDiversionCard(onlyWhenHot) {
       <button class="btn sm violet rowbtn" style="margin-top:6px" data-act="launch_diversion" data-idx="3">
         <div><div>Jet Diversion (P-996 LAZER)</div><div class="btn-sub">Standing Jet Crew (${dv.jetPilots} pilots) supersonic distraction!</div></div>
         <span class="btn-val violet">SCRAMBLE</span>
+      </button>` : ""}
+      ${dv.ownsSemi ? `
+      <button class="btn sm gold rowbtn" style="margin-top:6px" data-act="launch_diversion" data-idx="4">
+        <div><div>Twin Semi-Truck Blockade + Switch Car</div><div class="btn-sub">2 semis seal highway behind you + Soldier #3 clean getaway car ahead!</div></div>
+        <span class="btn-val gold">BLOCKADE</span>
       </button>` : ""}` : ""}
     </div>
   `;
@@ -1626,6 +1632,7 @@ function renderComms() {
       <button class="btn sm rowbtn" data-act="cycle_prompts"><span>Button Prompts</span><span class="btn-val gold">${esc(s.promptStyle)}</span></button>
       <button class="btn sm rowbtn" data-act="cycle_pad_chord"><span>Classic Menu Chord</span><span class="btn-val">${esc(s.padChord)}</span></button>
       <button class="btn sm rowbtn" data-act="toggle_markers"><span>Crew Map Markers</span><span class="btn-val ${s.crewMarkers ? "green" : ""}">${s.crewMarkers ? "On" : "Off"}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_heist_masks"><span>Heist Crew Masks</span><span class="btn-val ${s.heistMasks !== false ? "green" : ""}">${s.heistMasks !== false ? "On" : "Off"}</span></button>
     </div>
 
     <div class="sec-title">Encrypted Ops Log <span class="sec-sub">${lines.length} msgs</span></div>

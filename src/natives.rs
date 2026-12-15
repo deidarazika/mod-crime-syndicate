@@ -59,6 +59,16 @@ const TASK_PARACHUTE: u64 = 0x6811_7E54_2D0E_3AC3;
 const TASK_CLIMB: u64 = 0x677C_E296_6F2D_EA9E;
 /// v0.7.1 (verified 1.0.2.1 `viper-layout`): `(ped, i32 ms) -> void`, crouches ped in cover/ambush.
 const TASK_CROUCH: u64 = 0x6794_53DC_5EB4_A040;
+/// v0.8.1 (verified 1.0.2.1 `viper-layout` RVA `0x044CA420`): `(ped, vehicle, i32 action, i32 ms)`.
+/// Action `27` = brake + handbrake (clean full stop & hold); `6` = brake; `7`/`8` = swerve left/right!
+const TASK_VEHICLE_TEMP_ACTION: u64 = 0x4CC6_1ED6_3BD6_2311;
+/// v0.8.1 (IDA 9.5 verified 1.0.2.1 `sub_144BD8330` -> `sub_144BE1BE0`): `(ped, bool can_be_targetted)`.
+/// Sets `PedConfigFlag 194` (`CantBeTargeted = !can_be_targetted`), preventing auto-aim lock-on onto allies.
+const SET_PED_CAN_BE_TARGETTED: u64 = 0x16F5_45DA_2066_C11A;
+/// v0.8.1 (IDA 9.5 verified 1.0.2.1 `sub_144BF3850` -> `sub_144C0C180`): `(ped, bool blocked)`.
+/// Toggles `PedComponent71 + 1232` weapon-block bit 4, triggering GTA VI's native "blocked" crosshair dot
+/// and preventing weapon firing while aimed at a friendly Syndicate NPC!
+const SET_PED_FIRING_BLOCKED: u64 = 0xD7E6_EB2F_7F2A_BEB3;
 /// v0.6.2 (verified 1.0.2.1 `game.rs:2860`): `(ped, u32 weapon, bool, i32 slot, bool instant, bool force, i32 mode)`.
 const SET_CURRENT_PED_WEAPON: u64 = 0xAB68_83F3_5209_6D4D;
 const WEAPON_UNARMED: u32 = 0xA271_9263;
@@ -771,4 +781,43 @@ pub(crate) fn trigger_six_star_wanted(g: &Game<'_>, me: &viper::Player<'_>) {
         g.max_wanted_level(),
         me.ignored_by_police().ok()
     );
+}
+
+/// v0.8.1: issues `TASK_VEHICLE_TEMP_ACTION` (`0x4CC6_1ED6_3BD6_2311`, action `27` = handbrake stop,
+/// `7`/`8` = swerve left/right, `6` = hard brake) on a vehicle driver.
+pub(crate) fn vehicle_temp_action(
+    g: &Game<'_>,
+    drv: &Ped<'_>,
+    v: &Vehicle<'_>,
+    action: i32,
+    duration_ms: i32,
+) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(drv.handle().ok()?)
+        .handle(v.handle().ok()?)
+        .i32(action)
+        .i32(duration_ms);
+    call(g, TASK_VEHICLE_TEMP_ACTION, &a, 0).map(|_| ())
+}
+
+/// v0.8.1: sets whether a ped can be targeted / auto-locked (`0x16F5_45DA_2066_C11A`, `PedConfigFlag 194`).
+/// Pass `false` for all friendly Syndicate NPCs and `true` if Sgt. Kovacs turns hostile/betrays you!
+pub(crate) fn set_ped_can_be_targetted(g: &Game<'_>, p: &Ped<'_>, can: bool) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(can);
+    let ok = call(g, SET_PED_CAN_BE_TARGETTED, &a, 0).is_some();
+    if !ok {
+        let _ = p.set_config_flag(194, !can);
+    }
+    ok
+}
+
+/// v0.8.1: sets GTA VI's native weapon-firing block bit 4 (`0xD7E6_EB2F_7F2A_BEB3` -> `PedComponent71 + 1232`),
+/// triggering the native "blocked" crosshair dot and stopping shots while aimed at a friendly Syndicate NPC.
+pub(crate) fn set_ped_firing_blocked(g: &Game<'_>, p: &Ped<'_>, blocked: bool) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(blocked);
+    call(g, SET_PED_FIRING_BLOCKED, &a, 0).is_some()
 }

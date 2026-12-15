@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.8.1
+
+- **Heavy Semi Truck Garage Vehicle + Twin Semi-Truck Highway Blockade & Switch-Car Diversion (`src/empire.rs`, `src/diversion.rs`, `src/phone.rs`, `src/phone_ui.html`, `src/lib.rs`)**:
+  - Added the **Semi Truck** (`JoBuilt '81 Phantom Custom` / `Cartright Hauler` / `MTL Packer`, driven by Carmen) to the Syndicate Garage (`Cars`).
+  - Buying the Semi Truck unlocks the **Twin Semi-Truck Blockade** as your **Ultimate Land Diversion** (selectable in the Quick Diversion override dropdown and automatically used by **Quick Diversion (Auto-Match)** when fleeing in a land vehicle!):
+    - Spawns **two heavy semi trucks** `~180 m` ahead along your road/highway driving your direction at highway speed with a clean `8 m` center pass gap so you never see pop-in.
+    - The instant you pass through the gap, both rigs **slam sideways (`±82°`) across the lanes with handbrakes locked** (`TASK_VEHICLE_TEMP_ACTION(27)`), sealing the highway behind you against pursuing police cruisers!
+    - Simultaneously, **Soldier #3** waits `~150 m` further ahead in a **fresh, clean, tracker-stripped, player-owned getaway Switch Car** (green-blipped on your radar with `Seat::Driver` open!).
+    - If you're riding with a Syndicate driver when the Switch Car is ready, your driver automatically **overrides your GPS waypoint**, pulls right beside the Switch Car, comes to a clean full stop for you to hop across, and drives off to draw heat!
+- **Robbery Masks & Balaclavas on Heist Crew NPCs (`src/masks.rs`, `src/heist.rs`, `src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Dynamically discovers authentic GTA VI 1.0.2.1 `masks` & `bandanas` pieces (prioritizing balaclavas and facemasks) from the live clothing catalog with full memory safety checks, equipping them onto **Prison Break strike squad soldiers**, **Pilot Vega during the Prison Break**, and the **freed captive prisoner** when armed in the yard!
+  - Gracefully skips any NPC model that declines outfit pieces (zero crashes, zero missing heads), and adds a persisted **`Heist Crew Masks: On/Off`** toggle in both Settings and SYNDICATE OS (ON by default).
+- **Native GTA VI Friendly-Fire Aim-Block ("Blocked" Crosshair) on ALL Syndicate NPCs (`src/natives.rs`, `src/lib.rs`, `src/specialists.rs`)**:
+  - Uses IDA-verified GTA VI 1.0.2.1 natives **`SET_PED_CAN_BE_TARGETTED` (`0x16F5_45DA_2066_C11A`, `PedConfigFlag 194`)** and **`SET_PED_FIRING_BLOCKED` (`0xD7E6_EB2F_7F2A_BEB3` -> `PedComponent71 + 1232` bit 4)** plus per-frame camera-ray & vehicle-occupant checks so aiming at **ANY** Syndicate NPC — drivers, pilots, boat captains, escorts (including after sending them home until they despawn!), heist crew, diversion crew, rescued prisoner, managers, and loyal specialists — shows GTA VI's native **"blocked" crosshair** and prevents firing!
+  - Preserves normal aiming & combat against enemies, cops, and unhired or hostile/betrayed Sgt. Kovacs!
+- **True Clean Full Stop (`Square` / `X`) on ALL Syndicate Vehicles (`src/empire.rs`, `src/natives.rs`)**:
+  - Directly polls **`Square` / `X`** while riding as a passenger in any Syndicate ride (`Taxi` / Manager SUV `Cruising`).
+  - **Cars / SUVs / Trucks**: Immediately clears the drive task, locks the handbrake via verified `TASK_VEHICLE_TEMP_ACTION(27)`, and damps velocity smoothly at 10 Hz to `0.0 m/s` until you set a new waypoint.
+  - **Speedboats**: Immediately cuts propulsion and damps water velocity cleanly to a stationary `0.0 m/s` hold.
+  - **Helicopters**: Immediately lands at the nearest clear spot below, OR if over unlandable terrain/water, immediately launches the **parachute bail-out climb**!
+- **Restored Hold `Triangle` / `Y` to Take Over Driving (`src/empire.rs`)**:
+  - **Short-tap `Triangle` / `Y`** outside ANY Garage vehicle (including 2-seaters & Sea Sparrow): peaceful passenger boarding with zero carjacking (`PED_CFG_NO_JACK = 3`).
+  - **Hold `Triangle` / `Y` (`~0.5 s`)** outside OR inside ANY Syndicate Garage vehicle: clears `PED_CFG_NO_JACK`, permanently dismisses the driver/pilot out of the seat, and hands you `Seat::Driver` cleanly!
+
 ## v0.8.0
 
 - **Blockbuster Two-Part Late-Game Heist — Operation Skyfall (`src/skyfall.rs`, `src/heist.rs`, `src/diversion.rs`, `src/phone.rs`, `src/phone_ui.html`)**:

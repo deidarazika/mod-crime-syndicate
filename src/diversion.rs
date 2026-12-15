@@ -77,6 +77,32 @@ pub(crate) const DIVERSION_BOAT_MODELS: &[&str] = &[
     "Longfin",
     "Dinghy",
 ];
+/// v0.8.1: Verified GTA VI 1.0.2.1 heavy semi cabs for the Twin Semi-Truck Highway Blockade!
+pub(crate) const DIVERSION_SEMI_MODELS: &[&str] = &[
+    "'81 Phantom Custom",
+    "Phantom Custom",
+    "Hauler",
+    "Packer",
+    "Biff",
+];
+/// v0.8.1: Clean getaway switch cars driven by Soldier #3 ahead of the Twin Semi-Truck Blockade!
+pub(crate) const DIVERSION_SWITCH_CAR_MODELS: &[&str] = &[
+    "Itali RSX",
+    "Gauntlet Hellfire",
+    "Comet S2",
+    "Dominator GT",
+    "Buffalo",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SemiBlockadeStage {
+    /// Two semis cruising ahead along the road with a clear center lane gap waiting for Boss to pass.
+    ApproachGap,
+    /// Boss passed the gap: both semis slammed sideways across the road with handbrakes locked!
+    BlockadeLocked,
+    /// Boss swapped into the fresh getaway switch car ahead — old ride & semis hold the heat!
+    BossSwitched,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiversionMode {
@@ -86,6 +112,11 @@ pub(crate) enum DiversionMode {
     /// v0.8.0: Permanent Standing Jet Crew P-996 LAZER supersonic diversion (unlocked once Viktor
     /// trains at least one soldier in jet flight during/after Operation Skyfall Part 1!).
     Jet,
+    /// v0.8.1: Ultimate Land Diversion (unlocked once you own the Semi Truck in the Garage!):
+    /// Two semis drive ahead in your direction leaving a clean pass gap, slam sideways into a
+    /// solid two-truck blockade wall the instant you pass, while Soldier #3 waits ahead in a
+    /// fresh clean getaway switch car!
+    SemiBlockade,
 }
 
 impl DiversionMode {
@@ -95,6 +126,7 @@ impl DiversionMode {
             1 => Some(Self::Car),
             2 => Some(Self::Boat),
             3 => Some(Self::Jet),
+            4 => Some(Self::SemiBlockade),
             _ => None,
         }
     }
@@ -105,6 +137,7 @@ impl DiversionMode {
             Self::Car => "Car",
             Self::Boat => "Boat",
             Self::Jet => "Jet Crew (Lazer)",
+            Self::SemiBlockade => "Semi Blockade",
         }
     }
 
@@ -308,6 +341,61 @@ pub(crate) struct DiversionRuntime {
     pub(crate) rpg_shots_fired: u32,
     pub(crate) bullet_shots_fired: u32,
     pub(crate) cops_distracted: u32,
+    // v0.8.1: Twin Semi-Truck Highway Blockade + Fresh Switch-Car fields (`DiversionMode::SemiBlockade`).
+    pub(crate) semi_b_pos: Vec3,
+    pub(crate) semi_b: Option<viper::ScriptHandle>,
+    pub(crate) switch_model: Option<Model>,
+    pub(crate) switch_pos: Vec3,
+    pub(crate) switch_car: Option<viper::ScriptHandle>,
+    pub(crate) switch_blip: Option<Blip>,
+    pub(crate) semi_fwd: Vec3,
+    pub(crate) semi_stage: SemiBlockadeStage,
+    pub(crate) swerved_ms: u64,
+}
+
+/// v0.8.1: Pure spawn geometry for the Twin Semi-Truck Highway Blockade (`SemiBlockade`).
+/// Places two semis `~180 m` ahead along `travel_hdg_rad` offset `±4.0 m` laterally (8.0 m clear
+/// pass gap for the player!) and Soldier #3's clean getaway switch car `~330 m` ahead (`150 m` past
+/// the blockade!). Returns `(semi_a_pos, semi_b_pos, switch_car_pos, fwd_unit)`.
+pub(crate) fn semi_blockade_spawn_poses(me_pos: Vec3, travel_hdg_rad: f32) -> (Vec3, Vec3, Vec3, Vec3) {
+    let (s, c) = crate::heist::sin_cos(travel_hdg_rad);
+    let fwd = Vec3::new(-s, c, 0.0);
+    let right = Vec3::new(c, s, 0.0);
+    let semi_mid = Vec3::new(me_pos.x + fwd.x * 180.0, me_pos.y + fwd.y * 180.0, me_pos.z);
+    let semi_a = Vec3::new(semi_mid.x - right.x * 4.0, semi_mid.y - right.y * 4.0, semi_mid.z);
+    let semi_b = Vec3::new(semi_mid.x + right.x * 4.0, semi_mid.y + right.y * 4.0, semi_mid.z);
+    let switch_p = Vec3::new(me_pos.x + fwd.x * 330.0, me_pos.y + fwd.y * 330.0, me_pos.z);
+    (semi_a, semi_b, switch_p, fwd)
+}
+
+/// v0.8.1: Pure pass-through detector: returns `true` the instant the player crosses `>= 8 m`
+/// past the midpoint of the two semis along `fwd_unit` so both rigs immediately swerve sideways!
+pub(crate) fn has_player_passed_semis(player_pos: Vec3, semi_mid: Vec3, fwd_unit: Vec3) -> bool {
+    let dx = player_pos.x - semi_mid.x;
+    let dy = player_pos.y - semi_mid.y;
+    (dx * fwd_unit.x + dy * fwd_unit.y) >= 8.0
+}
+
+/// v0.8.1: Pure sideways blockade headings (`±82°` across the highway lanes to seal the road!).
+pub(crate) fn semi_blockade_swerve_headings(travel_hdg_rad: f32) -> (f32, f32) {
+    const TURN_RAD: f32 = 1.431; // ~82 deg
+    (travel_hdg_rad + TURN_RAD, travel_hdg_rad - TURN_RAD)
+}
+
+/// v0.8.1: If a Twin Semi-Truck Blockade diversion has a live getaway switch car waiting for the
+/// boss (and the boss hasn't switched into it yet), returns `(switch_car_handle, switch_car_pos)`
+/// so any chauffeured Syndicate driver overrides the normal waypoint and drives straight to it!
+pub(crate) fn active_switch_car_target(g: &Game<'_>, st: &ModState) -> Option<(viper::ScriptHandle, Vec3)> {
+    let d = st.diversion.as_ref()?;
+    if d.mode != DiversionMode::SemiBlockade || d.semi_stage == SemiBlockadeStage::BossSwitched {
+        return None;
+    }
+    let sh = d.switch_car?;
+    let pos = g
+        .vehicle_from_handle(sh)
+        .and_then(|v| v.position().ok())
+        .unwrap_or(d.switch_pos);
+    Some((sh, pos))
 }
 
 /// Resolves a vehicle model from GTA VI's live catalog matching preferred names in priority order.
@@ -387,14 +475,16 @@ fn find_nearest_police_chopper(
     best.map(|(_, vh, vp, vel, ph)| (vh, vp, vel, ph))
 }
 
-/// v0.8.0: Pure context-smart Quick Diversion selector — automatically matches the player's
-/// current travel medium (Jet -> Jet Crew if trained else Aircraft; Aircraft -> Aircraft;
-/// Boat/Swimming -> Boat; Land/On-Foot -> Car)!
+/// v0.8.0 / v0.8.1: Pure context-smart Quick Diversion selector — automatically matches the
+/// player's current travel medium (Jet -> Jet Crew if trained else Aircraft; Aircraft -> Aircraft;
+/// Boat/Swimming -> Boat; Land vehicle + owns Semi Truck -> SemiBlockade; Land/On-Foot -> Car)!
 pub(crate) fn auto_diversion_mode(
     in_jet: bool,
     has_jet_crew: bool,
     in_aircraft: bool,
     on_water: bool,
+    in_land_veh: bool,
+    owns_semi_truck: bool,
 ) -> DiversionMode {
     if in_jet && has_jet_crew {
         DiversionMode::Jet
@@ -402,6 +492,8 @@ pub(crate) fn auto_diversion_mode(
         DiversionMode::Aircraft
     } else if on_water {
         DiversionMode::Boat
+    } else if in_land_veh && owns_semi_truck {
+        DiversionMode::SemiBlockade
     } else {
         DiversionMode::Car
     }
@@ -411,6 +503,7 @@ pub(crate) fn auto_diversion_mode(
 pub(crate) fn detect_auto_diversion_mode(g: &Game<'_>, st: &ModState) -> DiversionMode {
     let Ok(me) = g.player() else { return DiversionMode::Car };
     let has_jet = crate::skyfall::has_jet_crew(st);
+    let owns_semi = empire::owns_semi_truck(st);
     if let Ok(Some(v)) = me.vehicle() {
         if let Ok(m) = v.model() {
             if let Some(vm) = g.vehicle_models().iter().find(|vm| vm.model.hash() == m.hash()) {
@@ -441,9 +534,10 @@ pub(crate) fn detect_auto_diversion_mode(g: &Game<'_>, st: &ModState) -> Diversi
                     || lbl.contains("marquis")
                     || lbl.contains("yacht")
                     || lbl.contains("tug");
-                return auto_diversion_mode(in_jet, has_jet, in_air, in_boat);
+                return auto_diversion_mode(in_jet, has_jet, in_air, in_boat, !in_air && !in_boat, owns_semi);
             }
         }
+        return auto_diversion_mode(false, has_jet, false, false, true, owns_semi);
     }
     let on_water = me.position().ok().is_some_and(|p| {
         g.water_height(Vec3::new(p.x, p.y, p.z + 4.0))
@@ -451,7 +545,7 @@ pub(crate) fn detect_auto_diversion_mode(g: &Game<'_>, st: &ModState) -> Diversi
             .flatten()
             .is_some_and(|wz| wz >= p.z - 0.6)
     });
-    auto_diversion_mode(false, has_jet, false, on_water)
+    auto_diversion_mode(false, has_jet, false, on_water, false, owns_semi)
 }
 
 /// Launches the context-smart Quick Diversion matching the player's current vehicle/medium!
@@ -593,6 +687,13 @@ pub(crate) fn action_launch_diversion(
                 "No Jet-Trained pilots yet! Have Viktor (Soviet Connection) train your soldiers in Operation Skyfall first.",
             );
         }
+        if mode == DiversionMode::SemiBlockade && !empire::owns_semi_truck(&st) {
+            drop(st);
+            return cs_notify(
+                g,
+                "Buy the Heavy Semi Truck in your Syndicate Garage first to unlock Twin Semi-Truck Blockades!",
+            );
+        }
         if let Err(blocked) = check_diversion_eligibility(
             st.diversion.is_some(),
             wanted,
@@ -616,6 +717,10 @@ pub(crate) fn action_launch_diversion(
     }
 
     // 2. Pick vehicle model + verified spawn position BEFORE burning daily charge!
+    let mut semi_b_pos = Vec3::ZERO;
+    let mut switch_model: Option<Model> = None;
+    let mut switch_pos = Vec3::ZERO;
+    let mut semi_fwd = Vec3::new(0.0, 1.0, 0.0);
     let (model, veh_label, spawn_pos, spawn_heading, pin_pos) = match mode {
         DiversionMode::Aircraft => {
             let in_sea = player_is_in_sea_heli(g, &state.borrow());
@@ -702,6 +807,93 @@ pub(crate) fn action_launch_diversion(
             sp.z = sp.z.max(gz + 68.0).max(68.0);
             (m, format!("Jet Crew ({lbl})"), sp, hdg, pin)
         }
+        DiversionMode::SemiBlockade => {
+            let Some((m, lbl)) = resolve_catalog_model(g, DIVERSION_SEMI_MODELS) else {
+                return cs_notify(g, "Semi truck model unavailable in catalog.");
+            };
+            let sw = resolve_catalog_model(g, DIVERSION_SWITCH_CAR_MODELS)
+                .or_else(|| resolve_catalog_model(g, DIVERSION_CAR_MODELS));
+            switch_model = sw.as_ref().map(|(sm, _)| *sm);
+            let travel_hdg = me
+                .vehicle()
+                .ok()
+                .flatten()
+                .and_then(|v| v.heading().ok())
+                .unwrap_or(me_hdg);
+            let (_raw_a, _raw_b, _raw_sw, init_fwd) = semi_blockade_spawn_poses(me_pos, travel_hdg);
+            // Probe multiple distances ahead along the travel vector for a real DRY road node (`z >= 1.0`)
+            // so Keys bridges / curved highways never drop the semis into water!
+            let mut best_mid: Option<(Vec3, f32)> = None;
+            for dist in [175.0_f32, 140.0, 105.0, 75.0, 45.0] {
+                let probe = Vec3::new(
+                    me_pos.x + init_fwd.x * dist,
+                    me_pos.y + init_fwd.y * dist,
+                    me_pos.z,
+                );
+                if let Some((n, h)) = natives::road_node_near(g, probe) {
+                    if n.z >= 1.0 && n.distance(probe) <= 65.0 && n.distance(me_pos) >= 35.0 {
+                        best_mid = Some((n, h));
+                        break;
+                    }
+                }
+            }
+            let (mid_road, road_hdg) = best_mid.unwrap_or_else(|| {
+                let fallback = Vec3::new(
+                    me_pos.x + init_fwd.x * 75.0,
+                    me_pos.y + init_fwd.y * 75.0,
+                    me_pos.z,
+                );
+                let gz = crate::resolve_ground_z(g, fallback.x, fallback.y, me_pos.z + 10.0)
+                    .max(me_pos.z.max(1.5));
+                (Vec3::new(fallback.x, fallback.y, gz), travel_hdg)
+            });
+            let (rs, rc) = crate::heist::sin_cos(road_hdg);
+            let use_hdg = if (-rs * init_fwd.x + rc * init_fwd.y) >= 0.0 {
+                road_hdg
+            } else {
+                travel_hdg
+            };
+            let (us, uc) = crate::heist::sin_cos(use_hdg);
+            semi_fwd = Vec3::new(-us, uc, 0.0);
+            let right = Vec3::new(uc, us, 0.0);
+            let sp_a_xy = Vec3::new(mid_road.x - right.x * 4.0, mid_road.y - right.y * 4.0, mid_road.z);
+            let sp_b_xy = Vec3::new(mid_road.x + right.x * 4.0, mid_road.y + right.y * 4.0, mid_road.z);
+            let gz_a = crate::resolve_ground_z(g, sp_a_xy.x, sp_a_xy.y, mid_road.z + 8.0);
+            let gz_b = crate::resolve_ground_z(g, sp_b_xy.x, sp_b_xy.y, mid_road.z + 8.0);
+            // Clamp to road deck elevation if a shoulder probe falls below a bridge/causeway.
+            let za = if gz_a < mid_road.z - 2.5 { mid_road.z } else { gz_a };
+            let zb = if gz_b < mid_road.z - 2.5 { mid_road.z } else { gz_b };
+            let sp_a = Vec3::new(sp_a_xy.x, sp_a_xy.y, za + 0.5);
+            semi_b_pos = Vec3::new(sp_b_xy.x, sp_b_xy.y, zb + 0.5);
+
+            // Probe ahead of the blockade for a dry road node for the 3rd soldier's Switch Car!
+            let mut best_sw: Option<Vec3> = None;
+            for dist in [145.0_f32, 110.0, 80.0, 55.0] {
+                let probe = Vec3::new(
+                    mid_road.x + semi_fwd.x * dist,
+                    mid_road.y + semi_fwd.y * dist,
+                    mid_road.z,
+                );
+                if let Some((n, _)) = natives::road_node_near(g, probe) {
+                    if n.z >= 1.0 && n.distance(probe) <= 70.0 && n.distance(mid_road) >= 35.0 {
+                        best_sw = Some(n);
+                        break;
+                    }
+                }
+            }
+            let sw_road = best_sw.unwrap_or_else(|| {
+                let raw_sw = Vec3::new(
+                    mid_road.x + semi_fwd.x * 90.0,
+                    mid_road.y + semi_fwd.y * 90.0,
+                    mid_road.z,
+                );
+                let gz = crate::resolve_ground_z(g, raw_sw.x, raw_sw.y, mid_road.z + 10.0);
+                let z = if gz < mid_road.z - 2.5 { mid_road.z } else { gz };
+                Vec3::new(raw_sw.x, raw_sw.y, z)
+            });
+            switch_pos = Vec3::new(sw_road.x, sw_road.y, sw_road.z + 0.5);
+            (m, format!("2x {lbl} + Switch Car"), sp_a, use_hdg, mid_road)
+        }
     };
 
     // 3. Commit 3 available soldiers + record daily cooldown + request models!
@@ -742,6 +934,9 @@ pub(crate) fn action_launch_diversion(
         st.diversion_last_day = Some(cur_day);
 
         let _ = g.request_model(model);
+        if let Some(sm) = switch_model {
+            let _ = g.request_model(sm);
+        }
         for &pm in &p_models {
             let _ = g.request_model(pm);
         }
@@ -786,6 +981,15 @@ pub(crate) fn action_launch_diversion(
             rpg_shots_fired: 0,
             bullet_shots_fired: 0,
             cops_distracted: 0,
+            semi_b_pos,
+            semi_b: None,
+            switch_model,
+            switch_pos,
+            switch_car: None,
+            switch_blip: None,
+            semi_fwd,
+            semi_stage: SemiBlockadeStage::ApproachGap,
+            swerved_ms: 0,
         });
         save_store(g, &st);
         (
@@ -1010,8 +1214,30 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                     }
                     let _ = v.set_velocity(Vec3::ZERO);
                 }
+                // v0.8.1: For Twin Semi-Truck Blockade, ALSO spawn Semi #2 & Soldier #3's Switch Car!
+                let mut semi_b_h = None;
+                let mut sw_h = None;
+                if mode == DiversionMode::SemiBlockade {
+                    let (sb_pos, sw_m, sw_pos) = {
+                        let d = st.diversion.as_ref().unwrap();
+                        (d.semi_b_pos, d.switch_model, d.switch_pos)
+                    };
+                    if let Ok(vb) = g.spawn_vehicle(model, sb_pos, spawn_hdg) {
+                        semi_b_h = vb.handle().ok();
+                        empire::register_owned_vehicle(st, semi_b_h);
+                    }
+                    if let Some(sm) = sw_m {
+                        let use_sm = if g.is_model_loaded(sm).unwrap_or(false) { sm } else { model };
+                        if let Ok(swv) = g.spawn_vehicle(use_sm, sw_pos, spawn_hdg) {
+                            sw_h = swv.handle().ok();
+                            empire::register_owned_vehicle(st, sw_h);
+                        }
+                    }
+                }
                 if let Some(ref mut d) = st.diversion {
                     d.vehicle = vh;
+                    d.semi_b = semi_b_h;
+                    d.switch_car = sw_h;
                     d.spawned = true;
                     d.settled = false;
                     d.spawned_ms = now;
@@ -1078,6 +1304,84 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
         };
         let mut crew_handles = Vec::new();
         let mut crew_seats = Vec::new();
+        if mode == DiversionMode::SemiBlockade {
+            // v0.8.1: Seat Soldier #0 in Semi #1 Driver, Soldier #1 in Semi #2 Driver,
+            // Soldier #2 in Switch Car Passenger(0) (leaving Seat::Driver WIDE OPEN for Boss!).
+            let (semi_b_h, sw_h, semi_fwd_v) = {
+                let d = st.diversion.as_ref().unwrap();
+                (d.semi_b, d.switch_car, d.semi_fwd)
+            };
+            let semi_b_opt = semi_b_h.and_then(|h| g.vehicle_from_handle(h));
+            let sw_opt = sw_h.and_then(|h| g.vehicle_from_handle(h));
+            if let Some(ref vb) = semi_b_opt {
+                let _ = vb.repair();
+                empire::apply_owned_tracker_strip_quiet(g, vb);
+                let _ = vb.set_engine_on(true, true, false);
+                empire::paint(st, vb);
+            }
+            if let Some(ref swv) = sw_opt {
+                let _ = swv.repair();
+                empire::apply_owned_tracker_strip_quiet(g, swv);
+                let _ = natives::set_vehicle_doors_locked(g, swv, 1);
+                let _ = swv.set_engine_on(true, true, false);
+                empire::paint(st, swv);
+            }
+            for (i, &pm) in ped_models.iter().enumerate() {
+                let use_pm = if g.is_model_loaded(pm).unwrap_or(false) {
+                    pm
+                } else if let Some(&loaded) = ped_models.iter().find(|&&m| g.is_model_loaded(m).unwrap_or(false)) {
+                    loaded
+                } else {
+                    continue;
+                };
+                let (tgt_veh, tgt_seat): (Option<&viper::Vehicle<'_>>, Seat) = match i {
+                    0 => (Some(&v), Seat::Driver),
+                    1 => (semi_b_opt.as_ref(), Seat::Driver),
+                    _ => (sw_opt.as_ref(), Seat::Passenger(0)),
+                };
+                let base_p = tgt_veh.and_then(|tv| tv.position().ok()).unwrap_or(v_pos);
+                if let Ok(p) = g.spawn_ped(use_pm, base_p + Vec3::new(0.8, 0.4, 0.2), spawn_hdg) {
+                    if let Some(tv) = tgt_veh {
+                        let _ = p.put_in_vehicle(tv, tgt_seat);
+                    }
+                    arm_diversion_soldier(g, &p, i >= 2);
+                    natives::keep_calm(g, &p);
+                    natives::configure_driver(g, &p, 1.0, 0.85, 0.95);
+                    empire::protect_driver_from_jack(&p, true);
+                    if let Ok(ph) = p.handle() {
+                        crew_handles.push(ph);
+                        crew_seats.push((ph, tgt_seat));
+                    }
+                }
+            }
+            // Launch both semis cruising forward along the highway at ~21 m/s with a clean center gap!
+            let cruise_spd = 21.0f32;
+            let cruise_vel = Vec3::new(semi_fwd_v.x * cruise_spd, semi_fwd_v.y * cruise_spd, 0.0);
+            let _ = v.set_heading(spawn_hdg);
+            let _ = v.set_velocity(cruise_vel);
+            if let Some(drv_a) = crew_handles.first().and_then(|&h| g.ped_from_handle(h)) {
+                let ahead_a = Vec3::new(v_pos.x + semi_fwd_v.x * 260.0, v_pos.y + semi_fwd_v.y * 260.0, v_pos.z);
+                let _ = natives::drive_on_roads_flags(g, &drv_a, &v, ahead_a, 24.0, 10.0, natives::ROAD_DRIVING_FAST);
+            }
+            if let Some(ref vb) = semi_b_opt {
+                let vb_pos = vb.position().unwrap_or(v_pos);
+                let _ = vb.set_heading(spawn_hdg);
+                let _ = vb.set_velocity(cruise_vel);
+                if let Some(drv_b) = crew_handles.get(1).and_then(|&h| g.ped_from_handle(h)) {
+                    let ahead_b = Vec3::new(vb_pos.x + semi_fwd_v.x * 260.0, vb_pos.y + semi_fwd_v.y * 260.0, vb_pos.z);
+                    let _ = natives::drive_on_roads_flags(g, &drv_b, vb, ahead_b, 24.0, 10.0, natives::ROAD_DRIVING_FAST);
+                }
+            }
+            if let Some(ref swv) = sw_opt {
+                if let Ok(sb) = g.add_blip_on_vehicle(BlipType::CAR, swv) {
+                    let _ = g.set_blip_style(sb, BlipType::GREEN, true);
+                    let _ = g.set_blip_name(sb, "Switch Car (Getaway)");
+                    if let Some(ref mut d) = st.diversion {
+                        d.switch_blip = Some(sb);
+                    }
+                }
+            }
+        } else {
         for (i, &pm) in ped_models.iter().enumerate() {
             let use_pm = if g.is_model_loaded(pm).unwrap_or(false) {
                 pm
@@ -1133,6 +1437,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                     }
                 }
             }
+        }
         }
         viper::log!(
             "crime-syndicate: diversion {:?} settled crew={} seats={} max_pass={}",
@@ -1219,7 +1524,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
 
         let blip_kind = match mode {
             DiversionMode::Aircraft | DiversionMode::Jet => BlipType::OBJECTIVE,
-            DiversionMode::Car => BlipType::CAR,
+            DiversionMode::Car | DiversionMode::SemiBlockade => BlipType::CAR,
             DiversionMode::Boat => BlipType::FRIENDLY,
         };
         let blip = g.add_blip_on_vehicle(blip_kind, &v).ok();
@@ -1248,6 +1553,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                         DiversionMode::Car => "Cutting off the cruisers now — floor it, boss!",
                         DiversionMode::Boat => "Drawing the harbor patrol onto us — go!",
                         DiversionMode::Jet => "Jet Crew on station — going supersonic across their radar, boss!",
+                        DiversionMode::SemiBlockade => "Two semis rolling ahead with a gap for you, boss — pass us and we'll seal the highway! Fresh switch car up ahead!",
                     };
                     let on = st.speech;
                     talk::say_role(
@@ -1405,7 +1711,18 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
 
     // 3. Drive/fly/steer the diversion vehicle visibly into action!
     let target = find_best_police_target(g, me_pos, pin_pos, 260.0);
-    let order_cadence_ms = if mode.is_airborne() { 1_000 } else { 2_500 };
+    let order_cadence_ms = if mode == DiversionMode::SemiBlockade
+        && st
+            .diversion
+            .as_ref()
+            .is_some_and(|d| d.semi_stage == SemiBlockadeStage::ApproachGap)
+    {
+        250
+    } else if mode.is_airborne() {
+        1_000
+    } else {
+        2_500
+    };
     if let (Some(ref v), Some(pilot_h)) = (&veh_opt, living_crew.first().copied()) {
         if now.saturating_sub(last_order_ms) >= order_cadence_ms {
             if let Some(pilot) = g.ped_from_handle(pilot_h) {
@@ -1499,6 +1816,109 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                         let _ = v.set_heading(target_hdg);
                         let _ = v.set_engine_on(true, true, false);
                         let _ = v.set_velocity(Vec3::new((dx / dxy) * 72.0, (dy / dxy) * 72.0, dz * 0.5));
+                    }
+                    DiversionMode::SemiBlockade => {
+                        // v0.8.1: Check pass-through -> slam BOTH semis sideways across the highway
+                        // to form a solid physical two-truck wall blocking pursuing cruisers!
+                        let (semi_stage, semi_b_h, semi_fwd, base_hdg, sw_h) = {
+                            let d = st.diversion.as_ref().unwrap();
+                            (d.semi_stage, d.semi_b, d.semi_fwd, d.spawn_heading, d.switch_car)
+                        };
+                        let semi_b_opt = semi_b_h.and_then(|h| g.vehicle_from_handle(h));
+                        let semi_mid = if let Some(ref vb) = semi_b_opt {
+                            let bp = vb.position().unwrap_or(vp);
+                            Vec3::new((vp.x + bp.x) * 0.5, (vp.y + bp.y) * 0.5, (vp.z + bp.z) * 0.5)
+                        } else {
+                            vp
+                        };
+                        match semi_stage {
+                            SemiBlockadeStage::ApproachGap => {
+                                let passed = has_player_passed_semis(me_pos, semi_mid, semi_fwd);
+                                if passed {
+                                    let (ha, hb) = semi_blockade_swerve_headings(base_hdg);
+                                    let _ = natives::clear_tasks_in_seat(g, &pilot);
+                                    let _ = v.set_heading(ha);
+                                    let _ = natives::vehicle_temp_action(g, &pilot, v, 27, 4_000);
+                                    let _ = v.set_velocity(Vec3::ZERO);
+                                    if let Some(ref vb) = semi_b_opt {
+                                        let _ = vb.set_heading(hb);
+                                        if let Some(&drv_b_h) = living_crew.get(1) {
+                                            if let Some(drv_b) = g.ped_from_handle(drv_b_h) {
+                                                let _ = natives::clear_tasks_in_seat(g, &drv_b);
+                                                let _ = natives::vehicle_temp_action(g, &drv_b, vb, 27, 4_000);
+                                            }
+                                        }
+                                        let _ = vb.set_velocity(Vec3::ZERO);
+                                    }
+                                    if let Some(ref mut d) = st.diversion {
+                                        d.semi_stage = SemiBlockadeStage::BlockadeLocked;
+                                        d.swerved_ms = now;
+                                        d.pin_pos = semi_mid;
+                                    }
+                                    let _ = cs_notify(
+                                        g,
+                                        "Semis slammed sideways — highway sealed! Pull up to your green-blipped Switch Car ahead!",
+                                    );
+                                    viper::log!(
+                                        "crime-syndicate: SemiBlockade swerved sideways at ({:.0}, {:.0}) sealing road behind boss",
+                                        semi_mid.x,
+                                        semi_mid.y
+                                    );
+                                } else {
+                                    // Keep both semis cruising ahead with a clean center pass gap!
+                                    let ahead = Vec3::new(vp.x + semi_fwd.x * 220.0, vp.y + semi_fwd.y * 220.0, vp.z);
+                                    let _ = natives::drive_on_roads_flags(g, &pilot, v, ahead, 22.0, 10.0, natives::ROAD_DRIVING_FAST);
+                                    if let Some(ref vb) = semi_b_opt {
+                                        if let Some(&drv_b_h) = living_crew.get(1) {
+                                            if let Some(drv_b) = g.ped_from_handle(drv_b_h) {
+                                                let bp = vb.position().unwrap_or(vp);
+                                                let ahead_b = Vec3::new(bp.x + semi_fwd.x * 220.0, bp.y + semi_fwd.y * 220.0, bp.z);
+                                                let _ = natives::drive_on_roads_flags(g, &drv_b, vb, ahead_b, 22.0, 10.0, natives::ROAD_DRIVING_FAST);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            SemiBlockadeStage::BlockadeLocked | SemiBlockadeStage::BossSwitched => {
+                                // Keep both semis planted sideways as a solid roadblock!
+                                let _ = natives::vehicle_temp_action(g, &pilot, v, 27, 2_500);
+                                if v.speed().unwrap_or(0.0) > 1.2 {
+                                    let _ = v.set_velocity(Vec3::ZERO);
+                                }
+                                if let Some(ref vb) = semi_b_opt {
+                                    if let Some(&drv_b_h) = living_crew.get(1) {
+                                        if let Some(drv_b) = g.ped_from_handle(drv_b_h) {
+                                            let _ = natives::vehicle_temp_action(g, &drv_b, vb, 27, 2_500);
+                                        }
+                                    }
+                                    if vb.speed().unwrap_or(0.0) > 1.2 {
+                                        let _ = vb.set_velocity(Vec3::ZERO);
+                                    }
+                                }
+                                // Detect when Boss hops into the fresh getaway Switch Car!
+                                if semi_stage == SemiBlockadeStage::BlockadeLocked {
+                                    if let Some(swv) = sw_h.and_then(|h| g.vehicle_from_handle(h)) {
+                                        let boss_in_sw = me
+                                            .vehicle()
+                                            .ok()
+                                            .flatten()
+                                            .is_some_and(|mv| mv.address() == swv.address());
+                                        if boss_in_sw {
+                                            if let Some(ref mut d) = st.diversion {
+                                                d.semi_stage = SemiBlockadeStage::BossSwitched;
+                                                if let Some(sb) = d.switch_blip.take() {
+                                                    let _ = g.remove_blip(sb);
+                                                }
+                                            }
+                                            let _ = cs_notify(
+                                                g,
+                                                "Clean switch car secured! Your semi blockade is holding the cops back — shake the search zone!",
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1617,6 +2037,9 @@ pub(crate) fn finish_diversion(
     if let Some(b) = d.blip {
         let _ = g.remove_blip(b);
     }
+    if let Some(sb) = d.switch_blip {
+        let _ = g.remove_blip(sb);
+    }
     if let Some(vh) = d.vehicle {
         let _ = natives::freeze_entity(g, vh, false);
     }
@@ -1677,6 +2100,9 @@ pub(crate) fn cleanup_diversion(g: &Game<'_>, st: &mut ModState) {
         }
         if let Some(b) = d.blip {
             let _ = g.remove_blip(b);
+        }
+        if let Some(sb) = d.switch_blip {
+            let _ = g.remove_blip(sb);
         }
         for sid in &d.soldier_ids {
             if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == *sid) {
@@ -1818,10 +2244,33 @@ mod tests {
 
     #[test]
     fn context_smart_auto_diversion_matches_vehicle_medium() {
-        assert_eq!(auto_diversion_mode(false, false, false, false), DiversionMode::Car);
-        assert_eq!(auto_diversion_mode(false, false, false, true), DiversionMode::Boat);
-        assert_eq!(auto_diversion_mode(false, false, true, false), DiversionMode::Aircraft);
-        assert_eq!(auto_diversion_mode(true, false, true, false), DiversionMode::Aircraft);
-        assert_eq!(auto_diversion_mode(true, true, true, false), DiversionMode::Jet);
+        assert_eq!(auto_diversion_mode(false, false, false, false, false, false), DiversionMode::Car);
+        assert_eq!(auto_diversion_mode(false, false, false, false, false, true), DiversionMode::Car);
+        assert_eq!(auto_diversion_mode(false, false, false, false, true, false), DiversionMode::Car);
+        // v0.8.1: Driving a land vehicle while owning the Semi Truck upgrades Auto land diversion!
+        assert_eq!(auto_diversion_mode(false, false, false, false, true, true), DiversionMode::SemiBlockade);
+        assert_eq!(auto_diversion_mode(false, false, false, true, false, true), DiversionMode::Boat);
+        assert_eq!(auto_diversion_mode(false, false, true, false, false, true), DiversionMode::Aircraft);
+        assert_eq!(auto_diversion_mode(true, false, true, false, false, true), DiversionMode::Aircraft);
+        assert_eq!(auto_diversion_mode(true, true, true, false, false, true), DiversionMode::Jet);
+    }
+
+    #[test]
+    fn semi_blockade_spawn_pass_through_and_swerve_geometry() {
+        // Driving North (+Y, heading 0 rad): semis spawn ~180 m ahead with 8 m lateral gap; switch car ~330 m ahead!
+        let me = Vec3::new(100.0, 200.0, 12.0);
+        let (sa, sb, sw, fwd) = semi_blockade_spawn_poses(me, 0.0);
+        assert!((sa.y - 380.0).abs() < 1.0 && (sb.y - 380.0).abs() < 1.0);
+        assert!((sb.x - sa.x - 8.0).abs() < 0.2, "must leave ~8 m clean pass gap between semis");
+        assert!((sw.y - 530.0).abs() < 1.0, "switch car must wait ~150 m past the semis");
+        let mid = Vec3::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5, sa.z);
+        // Approaching behind or right beside -> NOT passed yet
+        assert!(!has_player_passed_semis(Vec3::new(100.0, 370.0, 12.0), mid, fwd));
+        assert!(!has_player_passed_semis(Vec3::new(100.0, 385.0, 12.0), mid, fwd));
+        // Cleared >= 8 m past midpoint -> TRIGGER SIDEWAYS SWERVE BLOCKADE!
+        assert!(has_player_passed_semis(Vec3::new(100.0, 390.0, 12.0), mid, fwd));
+        let (ha, hb) = semi_blockade_swerve_headings(0.0);
+        assert!(ha > 1.3 && hb < -1.3, "both semis must angle ~±82° sideways across the highway");
+        assert_eq!(DiversionMode::from_idx(4), Some(DiversionMode::SemiBlockade));
     }
 }

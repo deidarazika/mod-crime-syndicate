@@ -5364,6 +5364,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         if let Ok(sp) = g.spawn_ped(use_pm, sv_pos + Vec3::new(-1.0, i as f32, 0.2), 0.0) {
                             crate::make_crew(g, &sp);
                             natives::fighter(g, &sp);
+                            crate::masks::equip_robbery_mask(g, &sp, now.wrapping_add(i as u64 * 31), st.heist_masks);
                             let _ = g.give_weapon(&sp, rifle, 360);
                             if i == 0 {
                                 let _ = g.give_weapon(&sp, shotgun, 64);
@@ -5473,6 +5474,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             if let Ok(sp) = g.spawn_ped(use_pm, Vec3::new(sv_pos.x + 3.0, sv_pos.y + (idx as f32) * 1.8, gz + 0.2), 0.0) {
                                 crate::make_crew(g, &sp);
                                 natives::fighter(g, &sp);
+                                crate::masks::equip_robbery_mask(g, &sp, now.wrapping_add(idx as u64 * 47), st.heist_masks);
                                 let _ = g.give_weapon(&sp, rifle, 360);
                                 if idx == 0 {
                                     let _ = g.give_weapon(&sp, shotgun, 64);
@@ -5607,6 +5609,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         crate::make_crew(g, &pilot);
                         natives::keep_calm(g, &pilot);
                         empire::protect_driver_from_jack(&pilot, true);
+                        crate::masks::equip_robbery_mask(g, &pilot, now ^ 0x5645_4741, st.heist_masks);
                         let _ = pilot.put_in_vehicle(&hv, Seat::Driver);
                         let _ = natives::heli_to(g, &pilot, &hv, sc.heli_pickup_lz, 28.0);
                         sc.pilot = pilot.handle().ok();
@@ -5972,6 +5975,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         natives::stop_calm(g, &cp);
                         crate::make_crew(g, &cp);
                         natives::fighter(g, &cp);
+                        crate::masks::equip_robbery_mask(g, &cp, now ^ 0x4341_5054, st.heist_masks);
                         let rifle = viper::Weapon::from_hash(PRISON_SPARE_RIFLE_HASH);
                         let _ = g.give_weapon(&cp, rifle, 320);
                         let _ = cp.select_weapon(rifle);

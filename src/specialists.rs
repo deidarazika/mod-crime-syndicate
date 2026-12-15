@@ -2965,6 +2965,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                         );
                         st.talk = talk;
                         natives::stop_calm(g, &op);
+                        natives::set_ped_can_be_targetted(g, &op, true);
                         natives::fighter(g, &op);
                         let _ = op.clear_tasks();
                         let _ = op.fight(&me);

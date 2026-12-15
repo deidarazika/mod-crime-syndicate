@@ -113,6 +113,7 @@ pub(crate) enum PhoneAction {
     CyclePrompts,
     CyclePadChord,
     ToggleMarkers,
+    ToggleHeistMasks,
     PropBuyCatalog(usize),
     PropBuyHere(usize),
     PropWaypoint(usize),
@@ -247,6 +248,7 @@ impl PhoneAction {
             "cycle_prompts" => Some(Self::CyclePrompts),
             "cycle_pad_chord" => Some(Self::CyclePadChord),
             "toggle_markers" => Some(Self::ToggleMarkers),
+            "toggle_heist_masks" => Some(Self::ToggleHeistMasks),
             "prop_buy_cat" => Some(Self::PropBuyCatalog(idx()?)),
             "prop_buy_here" => Some(Self::PropBuyHere(idx()?)),
             "prop_wp" => Some(Self::PropWaypoint(idx()?)),
@@ -456,6 +458,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"heliCam\":{}", st.heli_outside_cam));
     j.push_str(&format!(",\"phoneUiDefault\":{}", st.phone_ui_default));
     j.push_str(&format!(",\"crewMarkers\":{}", st.crew_markers));
+    j.push_str(&format!(",\"heistMasks\":{}", st.heist_masks));
     j.push_str(&format!(",\"promptStyle\":\"{}\"", json_escape(st.prompt_style.label())));
     j.push_str(&format!(",\"padChord\":\"{}\"", json_escape(&pad_chord_label)));
     j.push_str(&format!(",\"colourName\":\"{}\"", json_escape(colour_name)));
@@ -1155,20 +1158,22 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str("]}");
     }
 
-    // v0.6.9 / v0.8.0: Crew Diversion / Police Distraction status (1/day, 1-5 stars, Aircraft/Car/Boat + Standing Jet Crew!).
+    // v0.6.9 / v0.8.0 / v0.8.1: Crew Diversion / Police Distraction status (1/day, 1-5 stars, Aircraft/Car/Boat + Standing Jet Crew + Twin Semi-Truck Blockade!).
     {
         let div_active = st.diversion.is_some();
         let div_mode = st.diversion.as_ref().map_or("", |d| d.mode.label());
         let div_status = diversion::status_label(st, st.last_wanted_level, 0);
         let jet_pilots = skyfall::count_jet_pilots(&st.soldiers);
+        let owns_semi = empire::owns_semi_truck(st);
         j.push_str(&format!(
-            ",\"diversion\":{{\"active\":{},\"mode\":\"{}\",\"status\":\"{}\",\"wanted\":{},\"avail\":{},\"jetPilots\":{}}}",
+            ",\"diversion\":{{\"active\":{},\"mode\":\"{}\",\"status\":\"{}\",\"wanted\":{},\"avail\":{},\"jetPilots\":{},\"ownsSemi\":{}}}",
             div_active,
             json_escape(div_mode),
             json_escape(&div_status),
             st.last_wanted_level,
             st.available_soldier_count(),
             jet_pilots,
+            owns_semi,
         ));
     }
 
@@ -1697,6 +1702,14 @@ impl PhoneApp for SyndicatePhone {
                 save_store(g, &st);
                 drop(st);
                 g.notify(if on { "Crew map markers: On." } else { "Crew map markers: Off." })
+            }
+            PhoneAction::ToggleHeistMasks => {
+                let mut st = self.state.borrow_mut();
+                st.heist_masks = !st.heist_masks;
+                let on = st.heist_masks;
+                save_store(g, &st);
+                drop(st);
+                g.notify(if on { "Heist Crew Masks: ON." } else { "Heist Crew Masks: OFF." })
             }
             PhoneAction::PropBuyCatalog(idx) => properties::action_buy_catalog_property(g, &self.state, idx),
             PhoneAction::PropBuyHere(kind_idx) => {

@@ -190,9 +190,9 @@ pub(crate) struct GarageItem {
     pub(crate) names: &'static [&'static str],
 }
 
-/// v0.3.4 / v0.3.11 / v0.4.0 / v0.7.0: Syndicate Garage catalog split across Cars, Motorcycles,
+/// v0.3.4 / v0.3.11 / v0.4.0 / v0.7.0 / v0.8.1: Syndicate Garage catalog split across Cars, Motorcycles,
 /// Boats, and Aircraft. New items are strictly appended so owned bitmasks stay 100% compatible!
-pub(crate) const GARAGE: [GarageItem; 14] = [
+pub(crate) const GARAGE: [GarageItem; 15] = [
     GarageItem { label: "Off-road pickup", class: VehicleClass::Car, category: GarageCategory::Cars, price: 12_000, call_cost: 250, names: &["Caracara 4x4", "Sandking XL", "Montagne Pickup"] },
     GarageItem { label: "Muscle car", class: VehicleClass::Car, category: GarageCategory::Cars, price: 20_000, call_cost: 350, names: &["Gauntlet Hellfire", "Dominator GT", "'69 Gauntlet Custom", "Dominator"] },
     GarageItem { label: "Luxury SUV", class: VehicleClass::Car, category: GarageCategory::Cars, price: 35_000, call_cost: 500, names: &["Baller ST-D", "Rebla GTS", "Dubsta", "Baller"] },
@@ -208,7 +208,17 @@ pub(crate) const GARAGE: [GarageItem; 14] = [
     GarageItem { label: "Dirt bike", class: VehicleClass::Car, category: GarageCategory::Motorcycles, price: 14_000, call_cost: 250, names: &["Sanchez", "Manchez", "Manchez Scout", "BF400", "Enduro", "Dirt Bike", "Dirtbike"] },
     GarageItem { label: "Sports bike", class: VehicleClass::Car, category: GarageCategory::Motorcycles, price: 65_000, call_cost: 600, names: &["Bati 801", "Hakuchou", "Hakuchou Drag", "Shinobi", "Double-T", "PCJ 600", "Akuma", "Carbon RS", "Vortex", "Defiler", "Ruffian", "Vader"] },
     GarageItem { label: "Highway bike", class: VehicleClass::Car, category: GarageCategory::Motorcycles, price: 45_000, call_cost: 450, names: &["Sovereign 107", "Sovereign", "Nightblade", "Zombie Bobber", "Bagger", "Daemon", "Hexer", "Wolfsbane", "Cliffhanger", "Avarus", "Chopper"] },
+    // v0.8.1: Heavy Semi Truck (unlocks Twin Semi-Truck Highway Blockade Ultimate Land Diversion!)
+    GarageItem { label: "Semi truck", class: VehicleClass::Car, category: GarageCategory::Cars, price: 120_000, call_cost: 1_200, names: &["'81 Phantom Custom", "Phantom Custom", "Hauler", "Packer", "Biff", "Rubble"] },
 ];
+
+/// v0.8.1: Garage index for the Heavy Semi Truck (`st.garage` bit 14).
+pub(crate) const SEMI_TRUCK_ITEM: usize = 14;
+
+/// v0.8.1: Whether the player owns the Heavy Semi Truck (unlocking Twin Semi-Truck Blockades!).
+pub(crate) fn owns_semi_truck(st: &ModState) -> bool {
+    (st.garage & (1u32 << SEMI_TRUCK_ITEM)) != 0
+}
 
 /// Pure helper returning the effective call-in fee for `idx` (0 when Debug free calls are enabled).
 pub(crate) fn effective_call_cost(idx: usize, debug_free: bool) -> u32 {
@@ -302,7 +312,7 @@ pub(crate) const ALL_SPECIALISTS: [SpecialistProfile; 5] = [
 /// Maps every Garage item index deterministically to its dedicated recurring specialist!
 pub(crate) fn specialist_for_garage_item(idx: usize) -> SpecialistProfile {
     match idx {
-        0 | 1 | 11 | 13 => SPECIALIST_HEAVY,           // Pickup, Muscle, Dirt bike, Highway bike -> Carmen
+        0 | 1 | 11 | 13 | 14 => SPECIALIST_HEAVY,      // Pickup, Muscle, Dirt/Highway bike, Semi truck -> Carmen
         2 => SPECIALIST_CHAUFFEUR,                     // Luxury SUV -> Marco
         3 | 7 | 10 | 12 => SPECIALIST_RACER,           // Sports car, Hypercar, Race car, Sports bike -> Rico
         4 => SPECIALIST_CAPTAIN,                       // Speedboat -> Morales
@@ -792,6 +802,12 @@ pub(crate) struct Delivery {
     /// v0.7.0: tracks whether this active chauffeured ride was in a police chase (`wanted > 0`) on
     /// the previous tick so we immediately trigger escape driving + tense chase callouts and relief!
     pub(crate) was_wanted_chase: bool,
+    /// v0.8.1: true when the player pressed Square/X (`Pull Over & Stop`) — holds a true 0.0 m/s
+    /// handbrake/stationary stop across cars, trucks, and speedboats until a NEW waypoint is set!
+    pub(crate) full_stop_hold: bool,
+    /// v0.8.1: true while a chauffeured car driver is actively steering to Soldier #3's Switch Car
+    /// during a Twin Semi-Truck Highway Blockade!
+    pub(crate) switch_car_handoff: bool,
 }
 
 /// v0.5.2: watches an en-route pickup vehicle so it never drives away from the player down a
@@ -1076,6 +1092,8 @@ impl Delivery {
             wrong_way: WrongWayWatch::default(),
             boss_took_wheel: false,
             was_wanted_chase: false,
+            full_stop_hold: false,
+            switch_car_handoff: false,
         }
     }
 }
@@ -2963,30 +2981,37 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
     let speech_on = st.speech;
     let mut talk = core::mem::take(&mut st.talk);
 
-    let brake_one = |v: &Vehicle<'_>, drv_h: Option<ScriptHandle>, clear_task: bool| {
-        if clear_task {
-            if let Some(drv) = drv_h.and_then(|h| g.ped_from_handle(h)) {
+    let brake_one = |v: &Vehicle<'_>, drv_h: Option<ScriptHandle>, is_car: bool, clear_task: bool| {
+        if let Some(drv) = drv_h.and_then(|h| g.ped_from_handle(h)) {
+            if clear_task {
                 let _ = natives::clear_tasks_in_seat(g, &drv);
+            }
+            if is_car {
+                let _ = natives::vehicle_temp_action(g, &drv, v, 27, 1_500);
             }
         }
         if let Ok(vel) = v.velocity() {
             if let Some(next) = damp_braking_velocity(vel) {
                 let _ = v.set_velocity(next);
+            } else if vel.x * vel.x + vel.y * vel.y > 0.04 {
+                let _ = v.set_velocity(Vec3::new(0.0, 0.0, vel.z.min(0.0)));
             }
         }
     };
 
     for d in &mut st.deliveries {
-        if GARAGE[d.item].class != VehicleClass::Car {
+        let class = GARAGE[d.item].class;
+        if !matches!(class, VehicleClass::Car | VehicleClass::Boat) {
             continue;
         }
+        let is_car = class == VehicleClass::Car;
         let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { continue };
         match d.stage {
-            DeliveryStage::Driving if !boss_in_car => {
+            DeliveryStage::Driving if is_car && !boss_in_car => {
                 if v.position().is_ok_and(|vp| {
                     live_pickup_decision(vp, d.dest, me_pos) == LivePickupAction::StopHere
                 }) {
-                    brake_one(&v, d.driver, true);
+                    brake_one(&v, d.driver, true, true);
                     secure_vehicle(g, &v, "arrived");
                     d.stage = DeliveryStage::Waiting;
                     d.stage_ms = now;
@@ -3000,8 +3025,11 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                 }
             }
             DeliveryStage::Waiting => {
-                let creeping = v.speed().unwrap_or(0.0) > 0.8;
-                brake_one(&v, d.driver, creeping);
+                let spd = v.speed().unwrap_or(0.0);
+                let creeping = spd > 0.45 || d.full_stop_hold;
+                if creeping {
+                    brake_one(&v, d.driver, is_car, spd > 0.8 || d.full_stop_hold);
+                }
             }
             _ => {}
         }
@@ -3014,7 +3042,7 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                     if v.position().is_ok_and(|vp| {
                         live_pickup_decision(vp, m.dest, me_pos) == LivePickupAction::StopHere
                     }) {
-                        brake_one(&v, m.driver, true);
+                        brake_one(&v, m.driver, true, true);
                         m.stage = crate::heist::MeetingStage::WaitingForBoss;
                         m.stage_ms = now;
                         crate::talk::say_pulled_up(g, &mut talk, speech_on, m.driver, m.started_ms);
@@ -3026,7 +3054,10 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                     }
                 }
                 crate::heist::MeetingStage::WaitingForBoss => {
-                    brake_one(&v, m.driver, false);
+                    let spd = v.speed().unwrap_or(0.0);
+                    if spd > 0.35 {
+                        brake_one(&v, m.driver, true, spd > 0.8);
+                    }
                 }
                 _ => {}
             }
@@ -3752,6 +3783,7 @@ pub(crate) fn action_pull_over(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> R
             st.ride_stop_offer = None;
             if let Some(drv) = mt.driver.and_then(|h| g.ped_from_handle(h)) {
                 let _ = natives::clear_tasks_in_seat(g, &drv);
+                let _ = natives::vehicle_temp_action(g, &drv, &mine, 27, 3_000);
             }
             if let Ok(vel) = mine.velocity() {
                 if let Some(next) = damp_braking_velocity(vel) {
@@ -3767,12 +3799,15 @@ pub(crate) fn action_pull_over(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> R
     }
 
     // 2. Check active chauffeured / piloted syndicate ride (`DeliveryStage::Taxi`).
-    if let Some(d) = st.deliveries.iter_mut().find(|d| {
+    if let Some(d_idx) = st.deliveries.iter().position(|d| {
         d.stage == DeliveryStage::Taxi
             && d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == my_addr)
     }) {
         st.last_pull_over_ms = now;
         st.ride_stop_offer = None;
+        let speech_on = st.speech;
+        let mut talk = core::mem::take(&mut st.talk);
+        let d = &mut st.deliveries[d_idx];
         let item = &GARAGE[d.item];
         let sea_heli = is_sea_heli_item(d.item);
         let drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p));
@@ -3790,22 +3825,41 @@ pub(crate) fn action_pull_over(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> R
                 if let Some(p) = &drv {
                     order_drive(g, p, &mine, VehicleClass::Heli, d.item, 0, spot, 2.0, &mut d.land_watch, now);
                 }
+                st.talk = talk;
                 drop(st_guard);
                 let _ = g.subtitle("Pilot is setting down right here.", 3500);
                 return g.notify("Setting down at the nearest clear spot.");
             }
+            // v0.8.1: Over unlandable terrain/water -> IMMEDIATELY initiate parachute bail-out climb!
+            let mut notes = Vec::new();
+            d.done_wp = wp_now;
+            d.detour_queue.clear();
+            d.takeoff_climb_z = None;
+            let mut deliveries = core::mem::take(&mut st.deliveries);
+            if let Some(p) = &drv {
+                start_heli_bail(g, st, &mut talk, speech_on, &mut deliveries[d_idx], &mine, p, vp, now, &mut notes, "pull-over no clear pad below");
+            }
+            st.deliveries = deliveries;
+            st.talk = talk;
             drop(st_guard);
-            return g.notify("No clear spot right below — fly over open ground or water and tap Pull Over again.");
+            let _ = g.subtitle("No clear landing zone below — pilot climbing for parachute drop!", 4000);
+            return g.notify("No clear landing zone below — pilot climbing to altitude for parachute drop!");
         }
-        // Car or Boat: immediately clear drive task, start smooth active braking to a full halt!
+        // Car, Truck, or Boat: immediately cancel task, lock handbrake (cars), set `full_stop_hold`,
+        // and let 10 Hz `tick_pickup_braking` bring velocity smoothly all the way to 0.0 m/s!
         if let Some(p) = &drv {
             let _ = natives::clear_tasks_in_seat(g, p);
+            if item.class == VehicleClass::Car {
+                let _ = natives::vehicle_temp_action(g, p, &mine, 27, 3_000);
+            }
         }
         if let Ok(vel) = mine.velocity() {
             if let Some(next) = damp_braking_velocity(vel) {
                 let _ = mine.set_velocity(next);
             }
         }
+        d.full_stop_hold = true;
+        d.switch_car_handoff = false;
         d.taxi_to = None;
         d.goal = None;
         d.done_wp = wp_now;
@@ -3813,9 +3867,10 @@ pub(crate) fn action_pull_over(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> R
         d.stage_ms = now;
         d.ride_ms = None;
         let label = item.label.to_ascii_lowercase();
+        st.talk = talk;
         drop(st_guard);
-        let _ = g.subtitle("Driver is pulling over to a full stop.", 3500);
-        return g.notify(&format!("Pulling over — your {label} is stopping cleanly."));
+        let _ = g.subtitle("Coming to a full stop.", 3500);
+        return g.notify(&format!("Full stop — your {label} is halting cleanly."));
     }
     Ok(())
 }
@@ -4058,11 +4113,20 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         } else {
                             d.partner_wait_ms = 0;
                         }
-                        // The boss got in beside the driver: a ride to the waypoint if there is
-                        // one, else the driver hands over when the wait is up. v0.3.12: not to
-                        // the waypoint the last ride ended at (still set after arriving).
-                        let new_wp = g.waypoint().filter(|wp| d.done_wp.is_none_or(|o| (wp.0 - o.0).abs() + (wp.1 - o.1).abs() > 40.0));
+                        // v0.8.1: If a Twin Semi-Truck Blockade Switch Car is waiting ahead, override
+                        // normal waypoint and automatically drive straight to the switch car!
+                        let switch_override = if item.class == VehicleClass::Car {
+                            crate::diversion::active_switch_car_target(g, st).map(|(_, p)| (p.x, p.y))
+                        } else {
+                            None
+                        };
+                        let new_wp = switch_override.or_else(|| {
+                            g.waypoint().filter(|wp| d.done_wp.is_none_or(|o| (wp.0 - o.0).abs() + (wp.1 - o.1).abs() > 40.0))
+                        });
                         if let Some(wp) = new_wp {
+                            let is_sw = switch_override.is_some();
+                            d.full_stop_hold = false;
+                            d.switch_car_handoff = is_sw;
                             d.done_wp = None;
                             d.stage = DeliveryStage::Taxi;
                             d.stage_ms = now;
@@ -4073,7 +4137,11 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                             d.still_at = None;
                             d.stand_orders = 0;
                             d.stuck_told = false;
-                            notes.push(String::from("Riding to your waypoint."));
+                            if is_sw {
+                                notes.push(String::from("Heading straight to your Switch Car!"));
+                            } else {
+                                notes.push(String::from("Riding to your waypoint."));
+                            }
                             crate::talk::driver_taxi(g, &mut talk, on, d.driver, d.started_ms, false);
                             return true;
                         }
@@ -4664,41 +4732,85 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         return true;
                     }
                     // The boss got out (or the driver is gone): the ride is over. v0.3.12: a
-                    // driver still at the wheel stops and waits for orders there.
+                    // driver still at the wheel stops and waits for orders there — OR drives away
+                    // cleanly if we just dropped the boss off at a Semi Blockade Switch Car!
                     crate::talk::ride_over(&mut talk);
-                    let seated = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| is_ped_living(p)).is_some_and(|p| {
-                        p.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address())
+                    let seated_drv = d.driver.and_then(|h| g.ped_from_handle(h)).filter(|p| {
+                        is_ped_living(p) && p.vehicle().ok().flatten().is_some_and(|x| x.address() == v.address())
                     });
-                    if seated {
-                        viper::log!("crime-syndicate: ride: the boss got out, the driver waits");
-                        wait_for_orders(g, d, &v, item.class, None, now);
+                    if let Some(p) = seated_drv {
+                        if d.switch_car_handoff {
+                            d.switch_car_handoff = false;
+                            viper::log!("crime-syndicate: boss exited for switch car -> old driver pulling away");
+                            flee(g, &p, &v, item.class, me_pos);
+                            if let Some(b) = d.blip.take() {
+                                let _ = g.remove_blip(b);
+                            }
+                            d.stage = DeliveryStage::Fled;
+                            d.stage_ms = now;
+                        } else {
+                            viper::log!("crime-syndicate: ride: the boss got out, the driver waits");
+                            wait_for_orders(g, d, &v, item.class, None, now);
+                        }
                     } else {
                         hand_over(g, &mut talk, d, &v, false, now);
                     }
                     return true;
                 };
                 let Ok(vp) = v.position() else { return true };
+                // v0.8.1: Twin Semi-Truck Blockade Switch Car override — while riding in a chauffeured
+                // car and Soldier #3's Switch Car is live ahead, ignore normal GPS waypoint, drive
+                // straight to the Switch Car, stop right beside it, and let the boss swap cars!
+                if item.class == VehicleClass::Car {
+                    if let Some((_, sw_pos)) = crate::diversion::active_switch_car_target(g, st) {
+                        let d_sw = vp.distance(sw_pos);
+                        if !d.switch_car_handoff {
+                            d.switch_car_handoff = true;
+                            d.taxi_to = Some((sw_pos.x, sw_pos.y));
+                            d.last_leg = None;
+                            d.last_order_ms = 0;
+                            notes.push(String::from("Driver overriding route — heading straight to your Switch Car!"));
+                        } else {
+                            d.taxi_to = Some((sw_pos.x, sw_pos.y));
+                        }
+                        if d_sw <= 11.5 {
+                            let _ = natives::clear_tasks_in_seat(g, &drv);
+                            let _ = natives::vehicle_temp_action(g, &drv, &v, 27, 3_000);
+                            let _ = v.set_velocity(Vec3::ZERO);
+                            d.full_stop_hold = true;
+                            d.taxi_to = None;
+                            d.done_wp = g.waypoint();
+                            d.stage = DeliveryStage::Waiting;
+                            d.stage_ms = now;
+                            d.ride_ms = None;
+                            notes.push(String::from("Switch car's right beside you — hop in and shake the cops!"));
+                            return true;
+                        }
+                    }
+                }
                 // v0.3.11 / v0.6.2: a waypoint moved during the ride re-targets immediately (even
                 // during `Bail::Climbing | Bail::Jump`!), clears any stale landing/mission task in
                 // seat so `HELI_LAND_ON_ARRIVAL` never fights the new course, and notifies the boss.
-                if let (Some(wp), Some(cur)) = (g.waypoint(), d.taxi_to) {
-                    if should_retarget_waypoint(wp, cur, d.bail) {
-                        viper::log!("crime-syndicate: ride: the waypoint moved to ({:.0}, {:.0}): new course", wp.0, wp.1);
-                        d.bail = Bail::None;
-                        d.bail_ms = 0;
-                        d.goal = None;
-                        d.goal_for = None;
-                        d.goal_checked_ms = 0;
-                        d.taxi_to = Some(wp);
-                        d.last_leg = None;
-                        d.last_order_ms = 0;
-                        d.still_at = None;
-                        d.land_watch.reset();
-                        d.detour_queue.clear();
-                        d.takeoff_climb_z = None;
-                        d.takeoff_climb_ms = 0;
-                        let _ = natives::clear_tasks_in_seat(g, &drv);
-                        notes.push(String::from("Course updated to your new waypoint."));
+                if !d.switch_car_handoff {
+                    if let (Some(wp), Some(cur)) = (g.waypoint(), d.taxi_to) {
+                        if should_retarget_waypoint(wp, cur, d.bail) {
+                            viper::log!("crime-syndicate: ride: the waypoint moved to ({:.0}, {:.0}): new course", wp.0, wp.1);
+                            d.bail = Bail::None;
+                            d.bail_ms = 0;
+                            d.goal = None;
+                            d.goal_for = None;
+                            d.goal_checked_ms = 0;
+                            d.taxi_to = Some(wp);
+                            d.last_leg = None;
+                            d.last_order_ms = 0;
+                            d.still_at = None;
+                            d.land_watch.reset();
+                            d.detour_queue.clear();
+                            d.takeoff_climb_z = None;
+                            d.takeoff_climb_ms = 0;
+                            let _ = natives::clear_tasks_in_seat(g, &drv);
+                            notes.push(String::from("Course updated to your new waypoint."));
+                        }
                     }
                 }
                 let Some((tx, ty)) = d.taxi_to else { return true };
@@ -5395,8 +5507,10 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
         })
         .is_some();
         if should_lockout_enter(true, dist, reach, spd, drv_in, free_seat) {
-            // Instant press-edge boarding (ZERO release/hold delay!) on all 2-seaters & Sea Sparrow!
-            let instant_passenger = is_sea_heli || n_seats <= 1;
+            // v0.8.1: Restore Hold Triangle/Y (`>= 480 ms`) to take over driving on ALL Garage
+            // vehicles (including 2-seaters & Sea Sparrow!), while short tap boards peacefully as
+            // passenger (`PED_CFG_NO_JACK = 3` guarantees zero carjacking!).
+            let instant_passenger = false;
             if best.map_or(true, |(bd, _, _, _)| dist < bd) {
                 best = Some((dist, vh, instant_passenger, GARAGE[d.item].label));
             }
@@ -5502,6 +5616,25 @@ pub(crate) fn is_gameplay_pad_allowed(g: &Game<'_>, me: &Ped<'_>, now: u64) -> b
         viper_rt::bus::any_menu_blocking(now),
         viper_rt::surface::is_phone_rendering(now),
     )
+}
+
+/// v0.8.1: Pure decision for short-tap vs hold Triangle/Y while riding as a passenger inside a
+/// Syndicate vehicle (short tap < 480 ms = exit cleanly; hold >= 480 ms = take over driving!).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PassengerTriangleAction {
+    Wait,
+    ExitVehicle,
+    TakeOverWheel,
+}
+
+pub(crate) fn passenger_hold_decision(down: bool, held_ms: u64, threshold_ms: u64) -> PassengerTriangleAction {
+    if down && held_ms >= threshold_ms {
+        PassengerTriangleAction::TakeOverWheel
+    } else if !down {
+        PassengerTriangleAction::ExitVehicle
+    } else {
+        PassengerTriangleAction::Wait
+    }
 }
 
 /// v0.5.2: runs EVERY FRAME (`g.every(0, ...)`) to disable `INPUT_ENTER` whenever the player is on
@@ -5672,12 +5805,130 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     // Studio or VIper Photo Mode), Pause Menu, Map, Cutscenes, VIper Mod Menus, or 3D/Stock Phone!
     // Also drain `padlatch` so pressing Triangle to hide UI in Photo Mode never lingers on exit.
     if !is_gameplay_pad_allowed(g, &me, now) {
-        let _ = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F);
+        let _ = crate::padlatch::take(viper_rt::pad::BTN_Y | viper_rt::pad::BTN_X | crate::padlatch::KEY_F);
         let mut st = state.borrow_mut();
         st.ride_near = None;
         st.ride_enter_down = false;
         st.ride_press_ms = 0;
+        st.pass_hold_down = false;
+        st.pass_hold_ms = 0;
+        st.pass_stop_down = false;
         return;
+    }
+
+    // 1c. v0.8.1: Direct in-vehicle passenger controls while riding in a Syndicate vehicle!
+    //     - Tap Square / X (`BTN_X`): true clean full stop (cars/SUVs/trucks handbrake to 0 m/s,
+    //       boats halt on water, helicopters land immediately or start parachute bail-out climb!).
+    //     - Hold Triangle / Y (`BTN_Y` / `F` >= 480 ms): dismiss driver & take over `Seat::Driver`!
+    //       (Short tap < 480 ms cleanly exits the vehicle, with parachute `0x10` if airborne heli!)
+    if let Some(ref cv) = boss_veh {
+        let cv_addr = cv.address();
+        let me_is_driver = cv
+            .driver()
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.address() == me.address());
+        if !me_is_driver {
+            let (is_active_ride, is_takeable_delivery, is_heli_ride) = {
+                let st = state.borrow();
+                let meeting_cruising = st.meeting.as_ref().is_some_and(|mt| {
+                    mt.stage == crate::heist::MeetingStage::Cruising
+                        && mt.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == cv_addr)
+                });
+                let mut del_taxi = false;
+                let mut del_takeable = false;
+                let mut del_heli = false;
+                for d in &st.deliveries {
+                    if !d.boss_took_wheel
+                        && d.driver.is_some()
+                        && d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == cv_addr)
+                    {
+                        del_takeable = true;
+                        del_taxi = d.stage == DeliveryStage::Taxi;
+                        del_heli = GARAGE[d.item].class == VehicleClass::Heli;
+                        break;
+                    }
+                }
+                (meeting_cruising || del_taxi, del_takeable, del_heli)
+            };
+
+            if is_active_ride {
+                let pad_x = (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_X != 0)
+                    || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_X != 0);
+                let latched_x = crate::padlatch::take(viper_rt::pad::BTN_X).unwrap_or(0) != 0;
+                let trigger_stop = {
+                    let mut st = state.borrow_mut();
+                    let was = st.pass_stop_down;
+                    st.pass_stop_down = pad_x;
+                    (pad_x && !was) || latched_x
+                };
+                if trigger_stop {
+                    let _ = action_pull_over(g, state);
+                }
+            } else {
+                state.borrow_mut().pass_stop_down = false;
+            }
+
+            if is_takeable_delivery {
+                let exit_ctrl = viper::controls::Control::named("INPUT_VEH_EXIT");
+                let ctrl_exit_just = viper::controls::just_pressed(g, exit_ctrl)
+                    || viper::controls::just_pressed(g, viper::controls::ENTER);
+                let ctrl_exit_down = viper::controls::pressed(g, exit_ctrl)
+                    || viper::controls::pressed(g, viper::controls::ENTER);
+                viper::controls::disable(g, exit_ctrl);
+                viper::controls::disable(g, viper::controls::ENTER);
+
+                let latched_y = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F).unwrap_or(0) != 0;
+                let held_y = ctrl_exit_down
+                    || (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_Y != 0)
+                    || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_Y != 0)
+                    || viper_rt::keys::read_game_keyboard().vk_down(0x46);
+
+                let mut st = state.borrow_mut();
+                let was = st.pass_hold_down;
+                st.pass_hold_down = held_y;
+                if ((held_y && !was) || latched_y || ctrl_exit_just) && st.pass_hold_ms == 0 {
+                    st.pass_hold_ms = now;
+                }
+                if st.pass_hold_ms != 0 {
+                    let held = now.saturating_sub(st.pass_hold_ms);
+                    match passenger_hold_decision(held_y, held, HOLD_TAKE_WHEEL_MS) {
+                        PassengerTriangleAction::TakeOverWheel => {
+                            st.pass_hold_ms = 0;
+                            drop(st);
+                            viper::log!("crime-syndicate: in-vehicle Triangle/Y held {held} ms -> taking over wheel!");
+                            let _ = action_take_wheel(g, state);
+                            return;
+                        }
+                        PassengerTriangleAction::ExitVehicle => {
+                            st.pass_hold_ms = 0;
+                            drop(st);
+                            let agl = cv.position().ok().map_or(0.0, |p| {
+                                let gz = engine::ground_z(Vec3::new(p.x, p.y, p.z + 4.0)).unwrap_or(p.z);
+                                p.z - gz
+                            });
+                            if is_heli_ride && agl > 10.0 {
+                                crate::chute::give(&me);
+                                let _ = me.leave_vehicle_with(cv, 0x10);
+                            } else {
+                                let _ = me.leave_vehicle(cv);
+                            }
+                            return;
+                        }
+                        PassengerTriangleAction::Wait => {}
+                    }
+                }
+            } else {
+                let mut st = state.borrow_mut();
+                st.pass_hold_down = false;
+                st.pass_hold_ms = 0;
+            }
+        }
+    } else {
+        let mut st = state.borrow_mut();
+        st.pass_hold_down = false;
+        st.pass_hold_ms = 0;
+        st.pass_stop_down = false;
     }
 
     // Skip for 1.5 s right after seating into a vehicle so a 1-frame settle lag never re-locks it!
