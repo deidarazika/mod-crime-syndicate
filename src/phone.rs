@@ -120,6 +120,7 @@ pub(crate) enum PhoneAction {
     PropToggleGuards,
     PropWardSave(usize),
     PropWardWear(usize),
+    LaunchDiversion(usize),
     DebugAction(usize),
 }
 
@@ -230,6 +231,7 @@ impl PhoneAction {
             "prop_guards" => Some(Self::PropToggleGuards),
             "prop_ward_save" => Some(Self::PropWardSave(idx()?)),
             "prop_ward_wear" => Some(Self::PropWardWear(idx()?)),
+            "launch_diversion" => Some(Self::LaunchDiversion(idx()?)),
             "dbg" => Some(Self::DebugAction(idx()?)),
             _ => None,
         }
@@ -1054,6 +1056,21 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str("]}");
     }
 
+    // v0.6.9: Crew Diversion / Police Distraction status (1/day, 1-5 stars, 3 crew, Aircraft/Car/Boat).
+    {
+        let div_active = st.diversion.is_some();
+        let div_mode = st.diversion.as_ref().map_or("", |d| d.mode.label());
+        let div_status = diversion::status_label(st, st.last_wanted_level, 0);
+        j.push_str(&format!(
+            ",\"diversion\":{{\"active\":{},\"mode\":\"{}\",\"status\":\"{}\",\"wanted\":{},\"avail\":{}}}",
+            div_active,
+            json_escape(div_mode),
+            json_escape(&div_status),
+            st.last_wanted_level,
+            st.available_soldier_count(),
+        ));
+    }
+
     // Encrypted Ops Log (capped)
     j.push_str(",\"chat\":[");
     for (i, line) in st.ops_log.iter().take(MAX_PHONE_CHAT).enumerate() {
@@ -1534,6 +1551,13 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::PropToggleGuards => properties::action_toggle_house_guards(g, &self.state),
             PhoneAction::PropWardSave(slot) => properties::action_wardrobe_save(g, &self.state, slot),
             PhoneAction::PropWardWear(slot) => properties::action_wardrobe_wear(g, &self.state, slot),
+            PhoneAction::LaunchDiversion(idx) => {
+                if let Some(mode) = diversion::DiversionMode::from_idx(idx) {
+                    diversion::action_launch_diversion(g, &self.state, mode)
+                } else {
+                    Ok(())
+                }
+            }
             PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
         };
         self.push_state(g, phone, true);
@@ -1757,6 +1781,8 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"fallen_family","idx":0}"#), Some(PhoneAction::FallenFamily(0)));
         assert_eq!(PhoneAction::parse(r#"{"action":"fallen_keep","idx":1}"#), Some(PhoneAction::FallenKeep(1)));
         assert_eq!(PhoneAction::parse(r#"{"action":"rehire_assoc","idx":2}"#), Some(PhoneAction::RehireAssoc(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"launch_diversion","idx":0}"#), Some(PhoneAction::LaunchDiversion(0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"launch_diversion","idx":2}"#), Some(PhoneAction::LaunchDiversion(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_elite"}"#), Some(PhoneAction::BankElite));

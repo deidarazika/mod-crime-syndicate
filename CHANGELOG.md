@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.6.9
+
+- **Crew Diversion / Police Distraction Operation (`src/diversion.rs` — Aircraft, Car, Boat)**:
+  - **Pin the Wanted Area While You Escape**: When wanted (`1–5` stars) with at least **3 Available soldiers**, call in a visible **Crew Diversion** once per in-game day from **SYNDICATE OS** (urgent quick-banner on `HQ` whenever you have 1–5 stars, plus full controls in `Ops`) or the Classic Menu (`Orders -> Crew Diversion`).
+  - **Counts as an Operation & Fair Limits**: Locks 3 of your real named soldiers onto the job, awards `+15` Rep & increments completed operations when finished, tracks a persisted **once-per-in-game-day** cooldown (`syndicate.diversion`), and refuses **6-star federal heat** cleanly without wasting your daily charge!
+  - **Three Visible Vehicle Modes (`Aircraft`, `Car`, `Boat`) with Rifle + RPG / Bazooka Fire**:
+    - **Aircraft (Opposite Helicopter Pairing)**: Automatically dispatches a **Tactical Helicopter** (*SuperVolito / Volatus / Swift / Maverick*) if you are escaping in a **Sea Sparrow**, or a **Sea Sparrow** if you are in a normal chopper / car / boat / on foot! Pulls right alongside any pursuing police helicopter while gunners visibly fire assault rifles and **RPG / bazooka** rockets!
+    - **Car (Roadside Ambush)**: Roars onto the road behind you in a gang-painted SUV/muscle car, cutting off pursuing patrol cruisers in a loud roadside firefight & RPG ambush.
+    - **Boat (Harbor Gunboat)**: Verifies navigable water nearby first (so inland calls never burn your daily charge), then deploys an armed **Speeder 700 GT** crew firing rifles & RPGs at police boats, shoreline units, and choppers!
+  - **IDA-Verified Wanted Search-Zone Pinning & Police Aggro Redirect**: Uses GTA VI 1.0.2.1's verified LAW natives (`Script_SetWantedFlag10`, `Wanted_SetSearchState(0)`, `PIN_WANTED_SEARCH_COORD`, `Script_SetWantedIgnoreCrimes`) to keep the wanted search area pinned at the diversion scene instead of tracking you, redirects nearby police officers & police choppers onto your distraction crew (with zero friendly fire against Jason/Lucia), lets you cleanly lose 1–5 stars once you pull clear, and always restores normal wanted state when finished!
+
 ## v0.6.8
 
 - **Refined Dirty Money Economy, Laundering Scale & Weekly Payroll (`@deidarazika` Tuning)**:

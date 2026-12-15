@@ -104,6 +104,8 @@ mod scuba;
 mod properties;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
+/// v0.6.9: Crew Diversion / Police Distraction Operation (Aircraft opposite heli, Car, Boat + wanted search-zone pinning).
+mod diversion;
 use context::*;
 mod natives;
 
@@ -411,6 +413,7 @@ const PAGE_PROPERTIES: u32 = 27;
 const PAGE_PROPERTY_BUY_HERE: u32 = 28;
 const PAGE_WARDROBE: u32 = 29;
 const PAGE_VAULT: u32 = 30;
+const PAGE_DIVERSION: u32 = 31;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -445,6 +448,7 @@ const ROW_BACKUP_STAND_DOWN: usize = 3;
 // Orders page.
 const ROW_ORDERS_LETHALITY: usize = 0;
 const ROW_ORDERS_FENCES: usize = 1;
+const ROW_ORDERS_DIVERSION: usize = 2;
 // Settings page.
 const ROW_SET_COLOURS: usize = 0;
 const ROW_SET_NOTIFY: usize = 1;
@@ -2773,6 +2777,10 @@ struct ModState {
     pub(crate) pending_fallen_choices: Vec<specialists::FallenCutChoice>,
     /// v0.6.8: Former crew/managers who walked out over missed payroll — saved here so they can be rehired!
     pub(crate) skilled_associates: Vec<specialists::FormerAssociate>,
+    /// v0.6.9: Last in-game day a Crew Diversion operation was deployed (once per in-game day).
+    pub(crate) diversion_last_day: Option<u64>,
+    /// v0.6.9: Active visible Crew Diversion scene (Aircraft / Car / Boat).
+    pub(crate) diversion: Option<diversion::DiversionRuntime>,
 }
 
 impl Default for ModState {
@@ -2915,6 +2923,8 @@ impl Default for ModState {
             laundered_today_total: 0,
             pending_fallen_choices: Vec::new(),
             skilled_associates: Vec::new(),
+            diversion_last_day: None,
+            diversion: None,
         }
     }
 }
@@ -3313,6 +3323,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(specialists::STORE_PAYROLL) {
         specialists::decode_payroll(&s, &mut st);
     }
+    if let Some(s) = store.get(diversion::STORE_DIVERSION) {
+        st.diversion_last_day = diversion::decode_diversion_day(&s);
+    }
     // v0.6.2 / v0.6.4: auto-unlock earned heist specialists for veteran saves (zero spoilers!).
     specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
@@ -3384,6 +3397,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     );
     let _ = store.set(properties::STORE_PROPERTIES, st.properties.encode());
     let _ = store.set(specialists::STORE_PAYROLL, specialists::encode_payroll(st));
+    let _ = store.set(diversion::STORE_DIVERSION, diversion::encode_diversion_day(st.diversion_last_day));
     let _ = store.save();
 }
 
@@ -5211,6 +5225,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         heist::tick_prison_break_scene(g, &mut st, now);
         specialists::tick_specialists(g, &mut st, now);
         properties::tick_properties(g, &mut st, now);
+        diversion::tick_diversion(g, &mut st, now);
     }
 
     // 1b2. v0.3.12: crew morale's daily drift and unanswered requests.
@@ -6123,6 +6138,7 @@ impl SyndicateMenu {
 
     fn build_orders_rows(&self) -> Vec<Row> {
         let st = self.state.borrow();
+        let div_status = diversion::status_label(&st, st.last_wanted_level, 0);
         vec![
             Row::action("Lethality Directive")
                 .detail(st.lethality.label())
@@ -6130,6 +6146,32 @@ impl SyndicateMenu {
             Row::submenu("Fences (per loot)")
                 .detail("4 kinds")
                 .description("Pick who buys each kind of loot: Tyrone, Yasmani, a street fence, a broker or a collector."),
+            Row::submenu("Crew Diversion (Police Distraction)")
+                .detail(div_status)
+                .description("Once per in-game day (1–5 stars, needs 3 idle crew): send a visible Aircraft, Car, or Boat crew firing rifles & RPGs to pin the wanted search area while you escape!"),
+        ]
+    }
+
+    fn build_diversion_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let avail = st.available_soldier_count();
+        let status = diversion::status_label(&st, st.last_wanted_level, 0);
+        vec![
+            Row::action("Status")
+                .detail(status)
+                .description(format!(
+                    "Available crew: {avail}/{} required | Counts as an Operation | Once per in-game day | Works on 1–5 stars (not enough for 6-star heat).",
+                    diversion::DIVERSION_CREW_REQUIRED
+                )),
+            Row::action("Launch Aircraft Diversion (Opposite Heli)")
+                .detail("3 crew | RPG")
+                .description("Spawns a Tactical Chopper if you are on a Sea Sparrow (or a Sea Sparrow if you are on a normal heli/car/foot), pulling right alongside the police chopper with rifle & RPG fire to pin the cops!"),
+            Row::action("Launch Car Diversion (Road Ambush)")
+                .detail("3 crew | RPG")
+                .description("Sends an armed gang SUV/muscle car roaring onto the road behind you to cut off patrol cars in a loud firefight & RPG ambush, freezing the wanted search area there!"),
+            Row::action("Launch Boat Diversion (Harbor Gunboat)")
+                .detail("3 crew | RPG")
+                .description("Deploys a Speeder 700 GT with armed crew & RPGs on nearby open water to draw police boats & choppers away (checks for water first so inland calls never waste your daily charge)."),
         ]
     }
 
@@ -7638,6 +7680,7 @@ impl SyndicateMenu {
             PAGE_PROPERTY_BUY_HERE => self.build_property_buy_here_rows(),
             PAGE_WARDROBE => self.build_wardrobe_rows(),
             PAGE_VAULT => self.build_vault_rows(),
+            PAGE_DIVERSION => self.build_diversion_rows(),
             _ => return,
         };
         if let Some(p) = m.page_mut() {
@@ -7781,6 +7824,10 @@ impl MenuHandler for SyndicateMenu {
                 }
                 ROW_ORDERS_FENCES => {
                     m.push(Page::new(PAGE_FENCES, "Fences (per loot)", self.build_fence_rows()));
+                    return Ok(());
+                }
+                ROW_ORDERS_DIVERSION => {
+                    m.push(Page::new(PAGE_DIVERSION, "Crew Diversion (1/day)", self.build_diversion_rows()));
                     return Ok(());
                 }
                 _ => {}
@@ -8274,6 +8321,12 @@ impl MenuHandler for SyndicateMenu {
                     }
                 }
             },
+            PAGE_DIVERSION => match row {
+                1 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Aircraft)?,
+                2 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Car)?,
+                3 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Boat)?,
+                _ => {}
+            },
             PAGE_BRIEFING => {
                 if row > 0 {
                     let _ = heist::choose_briefing_option(g, &self.state, row - 1)?;
@@ -8627,6 +8680,211 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                             } else {
                                 viper::log!("crime-syndicate: test_v065 step4 lazer_board not_spawned_yet");
                             }
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                    Ok(())
+                });
+                Ok(())
+            }
+            (Some("test_v069"), _, _) => {
+                // v0.6.9 live Mac headless verification of Crew Diversion / Police Distraction:
+                // Moves player onto the open Keys Highway, steps asynchronously so Wanted_Update ticks:
+                // 1) 6-star refusal preserves daily charge (w6 == 6)
+                // 2) 2-star Aircraft Diversion spawns opposite helicopter + armed crew, pins wanted
+                //    search zone (police_ignore_player=true + search_evading + pin_coord), fires
+                //    rifle + RPG projectiles, completes cleanly restoring police_ignore_player=false
+                //    & crediting total_ops + rep + daily cooldown!
+                // 3) Same-day cooldown blocks a second launch until next in-game day
+                // 4) Next day Car Diversion (w3 == 3) spawns on road cleanly & restores cleanly!
+                let Ok(me) = g.player() else { return };
+                let _ = me.set_position(Vec3::new(-2395.0, -5640.0, 4.5));
+                let _ = g.set_max_wanted_level(6);
+                let _ = natives::set_police_ignore_player(g, &me, false);
+                let _ = natives::set_wanted_ignore_crimes(g, &me, false);
+                {
+                    let mut st = state.borrow_mut();
+                    st.diversion = None;
+                    st.diversion_last_day = None;
+                    st.active_missions.clear();
+                    st.properties = properties::PropertiesState::default();
+                    st.clock.minutes = 14_400; // Day 10
+                    st.soldiers.clear();
+                    for i in 1..=6u32 {
+                        st.soldiers.push(Soldier {
+                            id: 700 + i,
+                            codename: format!("DivSol-{i}"),
+                            elite: i <= 2,
+                            combat: 8,
+                            stealth: 7,
+                            driving: 7,
+                            cut_pct: 12,
+                            model_hash: gang_model_hash(700 + i as u64),
+                            look: Vec::new(),
+                            missions_done: 1,
+                            status: SoldierStatus::Available,
+                            elite_ops: 0,
+                            pending_heist_cut: 0,
+                        });
+                    }
+                }
+                // Step 1: verify 6-star refusal cleanly (without burning daily charge).
+                // Note: GTA VI freeroam scripts periodically clamp g_WantedMaxLevel to 5, so
+                // check both live 6-star if engine accepts it AND direct eligibility guard for 6 stars.
+                let _ = g.set_max_wanted_level(6);
+                let _ = me.set_wanted_level(6);
+                let six_star_guard_ok = matches!(
+                    diversion::check_diversion_eligibility(false, 6, 14_400, None, 6),
+                    Err(diversion::DiversionBlocked::TooHotSixStars)
+                );
+                let st1 = Rc::clone(state);
+                g.after(250, move |g| {
+                    let Ok(me) = g.player() else { return Ok(()) };
+                    let w6 = me.wanted_level().unwrap_or(99);
+                    let six_star_blocked = if w6 >= 6 {
+                        let _ = diversion::action_launch_diversion(g, &st1, diversion::DiversionMode::Aircraft);
+                        let st = st1.borrow();
+                        st.diversion.is_none() && st.diversion_last_day.is_none()
+                    } else {
+                        six_star_guard_ok
+                    };
+
+                    // Step 2: drop straight to 2 stars (without clear_wanted_level racing on the next tick) and wait 350 ms!
+                    let _ = me.set_wanted_level(2);
+                    let st2 = Rc::clone(&st1);
+                    g.after(350, move |g| {
+                        let Ok(me) = g.player() else { return Ok(()) };
+                        let w2 = me.wanted_level().unwrap_or(99);
+                        let (ops_before, rep_before) = {
+                            let st = st2.borrow();
+                            (st.total_ops, st.rep)
+                        };
+                        let _ = diversion::action_launch_diversion(g, &st2, diversion::DiversionMode::Aircraft);
+                        let air_active = st2.borrow().diversion.is_some();
+                        let pinned_on = natives::get_police_ignore_player(g, &me) == Some(true);
+                        let locked_3 = st2
+                            .borrow()
+                            .soldiers
+                            .iter()
+                            .filter(|s| matches!(s.status, SoldierStatus::OnMission { .. }))
+                            .count()
+                            == diversion::DIVERSION_CREW_REQUIRED;
+                        viper::log!("crime-syndicate: test_v069 step1_2 w6={w6} w2={w2} six_blocked={six_star_blocked} air_active={air_active} pinned_on={pinned_on} locked_3={locked_3}");
+
+                        let st3 = Rc::clone(&st2);
+                        g.after(4_000, move |g| {
+                            let now = g.now_ms();
+                            let (spawned, crew_n, label, rpg_ok, bullets_ok) = {
+                                let mut st = st3.borrow_mut();
+                                if let Some(ref mut d) = st.diversion {
+                                    d.last_volley_ms = 0;
+                                    d.last_rpg_ms = 0;
+                                }
+                                diversion::tick_diversion(g, &mut st, now);
+                                let d = st.diversion.as_ref();
+                                (
+                                    d.is_some_and(|x| x.spawned && x.vehicle.is_some()),
+                                    d.map_or(0, |x| x.crew.len()),
+                                    d.map_or(String::new(), |x| x.veh_label.clone()),
+                                    d.is_some_and(|x| x.rpg_shots_fired > 0),
+                                    d.is_some_and(|x| x.bullet_shots_fired > 0),
+                                )
+                            };
+                            {
+                                let mut st = st3.borrow_mut();
+                                diversion::finish_diversion(g, &mut st, now, true, "test_v069 aircraft done");
+                            }
+                            let restored_off = g
+                                .player()
+                                .ok()
+                                .and_then(|p| natives::get_police_ignore_player(g, &p))
+                                == Some(false);
+                            let (ops_inc, rep_inc, crew_back, day_saved) = {
+                                let st = st3.borrow();
+                                save_store(g, &st);
+                                (
+                                    st.total_ops == ops_before + 1,
+                                    st.rep >= rep_before + diversion::DIVERSION_REP_REWARD,
+                                    st.available_soldier_count() == 6,
+                                    g.store().get(diversion::STORE_DIVERSION).as_deref() == Some("10"),
+                                )
+                            };
+
+                            // Step 3: Same-day cooldown on Day 10 (wait 350 ms after set_wanted_level(2))!
+                            if let Ok(me) = g.player() {
+                                let _ = me.set_wanted_level(2);
+                            }
+                            let st4 = Rc::clone(&st3);
+                            let label_s4 = label.clone();
+                            g.after(350, move |g| {
+                                let _ = diversion::action_launch_diversion(g, &st4, diversion::DiversionMode::Car);
+                                let cooldown_blocked = st4.borrow().diversion.is_none();
+
+                                // Step 4: Next day (Day 11) allows Car Diversion cleanly (wanted is already 2)!
+                                st4.borrow_mut().clock.minutes = 15_840;
+                                let _ = diversion::action_launch_diversion(g, &st4, diversion::DiversionMode::Car);
+                                let car_launched = st4.borrow().diversion.is_some();
+                                let st5 = Rc::clone(&st4);
+                                let label_s5 = label_s4.clone();
+                                g.after(3_500, move |g| {
+                                    let now2 = g.now_ms();
+                                    let (car_spawned, car_crew) = {
+                                        let mut st = st5.borrow_mut();
+                                        diversion::tick_diversion(g, &mut st, now2);
+                                        let ok = st.diversion.as_ref().is_some_and(|d| d.spawned && d.vehicle.is_some() && !d.crew.is_empty());
+                                        let cn = st.diversion.as_ref().map_or(0, |d| d.crew.len());
+                                        diversion::cleanup_diversion(g, &mut st);
+                                        (ok, cn)
+                                    };
+                                    let car_restored = g
+                                        .player()
+                                        .ok()
+                                        .and_then(|p| natives::get_police_ignore_player(g, &p))
+                                        == Some(false);
+
+                                    // Step 5: Day 12 allows Boat Diversion near Keys open water!
+                                    st5.borrow_mut().clock.minutes = 17_280;
+                                    if let Ok(me) = g.player() {
+                                        let _ = me.set_wanted_level(2);
+                                    }
+                                    let st6 = Rc::clone(&st5);
+                                    let label_s6 = label_s5.clone();
+                                    g.after(350, move |g| {
+                                        let _ = diversion::action_launch_diversion(g, &st6, diversion::DiversionMode::Boat);
+                                        let boat_launched = st6.borrow().diversion.is_some();
+                                        let st7 = Rc::clone(&st6);
+                                        let label_log = label_s6.clone();
+                                        g.after(3_500, move |g| {
+                                            let now3 = g.now_ms();
+                                            let (boat_spawned, boat_crew, boat_label) = {
+                                                let mut st = st7.borrow_mut();
+                                                diversion::tick_diversion(g, &mut st, now3);
+                                                let ok = st.diversion.as_ref().is_some_and(|d| d.spawned && d.vehicle.is_some() && !d.crew.is_empty());
+                                                let bn = st.diversion.as_ref().map_or(0, |d| d.crew.len());
+                                                let bl = st.diversion.as_ref().map_or(String::new(), |d| d.veh_label.clone());
+                                                diversion::cleanup_diversion(g, &mut st);
+                                                (ok, bn, bl)
+                                            };
+                                            if let Ok(me) = g.player() {
+                                                let _ = me.clear_wanted_level();
+                                            }
+                                            let boat_restored = g
+                                                .player()
+                                                .ok()
+                                                .and_then(|p| natives::get_police_ignore_player(g, &p))
+                                                == Some(false);
+                                            viper::log!(
+                                                "crime-syndicate: test_v069 DONE w6={w6} w2={w2} six_blocked={six_star_blocked} air_active={air_active} pinned_on={pinned_on} locked_3={locked_3} air_spawned={spawned} crew_n={crew_n} label={label_log:?} bullets={bullets_ok} rpg={rpg_ok} restored={restored_off} ops_inc={ops_inc} rep_inc={rep_inc} crew_back={crew_back} day_saved={day_saved} cd_blocked={cooldown_blocked} car_launched={car_launched} car_spawned={car_spawned} car_crew={car_crew} car_restored={car_restored} boat_launched={boat_launched} boat_spawned={boat_spawned} boat_crew={boat_crew} boat_label={boat_label:?} boat_restored={boat_restored}"
+                                            );
+                                            Ok(())
+                                        });
+                                        Ok(())
+                                    });
+                                    Ok(())
+                                });
+                                Ok(())
+                            });
                             Ok(())
                         });
                         Ok(())
@@ -10680,6 +10938,7 @@ fn register(m: &mut Mod) {
                 heist::cleanup_yacht_world(g, &mut s.yacht_world);
                 heist::cleanup_lazer_world(g, &mut s.lazer_world);
                 properties::cleanup_properties_world(g, &mut s.properties_world);
+                diversion::cleanup_diversion(g, &mut s);
                 for m in s.active_missions.iter_mut() {
                     if let Some(b) = m.target_blip.take() {
                         let _ = g.remove_blip(b);

@@ -71,6 +71,21 @@ const REQUEST_ANIM_DICT: u64 = 0xCDE0_6B4B_579D_5D52;
 const HAS_ANIM_DICT_LOADED: u64 = 0xFF64_BF35_D800_9017;
 const PLAY_ENTITY_SCRIPTED_ANIM: u64 = 0xB818_030E_885E_113A;
 const STOP_ANIM_TASK: u64 = 0x295A_1C60_37DA_7504;
+/// v0.6.9 (IDA 9.5 verified 1.0.2.1): `(ped, bool)` -> `Script_SetWantedFlag10` (`CWantedComp+0x10 bit 4`
+/// + clears active police-sighting record in `sub_140D01D50` without clearing wanted stars!).
+const SET_POLICE_IGNORE_PLAYER: u64 = 0xE34D_DDDE_B5DC_E9F9;
+/// v0.6.9 (IDA 9.5 verified 1.0.2.1): `(ped) -> bool` reads `CWantedComp+0x10 bit 4`.
+const GET_POLICE_IGNORE_PLAYER: u64 = 0x43D9_9B68_76AB_6B17;
+/// v0.6.9 (IDA 9.5 verified 1.0.2.1): `(ped, bool)` -> `Script_SetWantedIgnoreCrimes` (`CWantedComp+0x14 bit 5`).
+const SET_WANTED_IGNORE_CRIMES: u64 = 0xC6E0_04E4_798B_2EC7;
+/// v0.6.9 (IDA 9.5 verified 1.0.2.1): `(ped) -> void` -> `Wanted_SetSearchState(wanted, 0)` (evading/searching).
+const SET_WANTED_SEARCH_EVADING: u64 = 0x3CE0_E8AF_ED6E_86CE;
+/// v0.6.9 (IDA 9.5 verified 1.0.2.1): `(ped, vec3, i32, i32, i32, u32, bool) -> i32` -> `sub_143EB66F0`
+/// pins/updates the active wanted incident search zone coordinate to `vec3`.
+const PIN_WANTED_SEARCH_COORD: u64 = 0x5B81_B076_8A34_0DF4;
+/// v0.6.9 (verified 1.0.2.1): `MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY` (16 slots) + fallback.
+const SHOOT_BULLET_IGNORE_ENTITY: u64 = 0xF485_D074_1C58_8BD1;
+const SHOOT_BULLET_BASIC: u64 = 0x389F_90D3_7989_AB34;
 /// (ped, bool, -, bool immediately, bool secondary, bool).
 const CLEAR_PED_TASKS_EX: u64 = 0x73B0_8EDD_443F_0130;
 /// () -> bool.
@@ -564,4 +579,91 @@ pub(crate) fn stop_anim_task(g: &Game<'_>, p: &Ped<'_>, dict: u32, clip: u32) ->
     let mut a = Args::new();
     a.handle(h).u32(dict).u32(clip).f32(-4.0);
     call(g, STOP_ANIM_TASK, &a, 0).is_some()
+}
+
+/// v0.6.9: freezes/unfreezes police sighting updates for `p` without clearing wanted stars
+/// (`Script_SetWantedFlag10`, IDA 9.5 verified 1.0.2.1).
+pub(crate) fn set_police_ignore_player(g: &Game<'_>, p: &Ped<'_>, ignore: bool) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(ignore);
+    call(g, SET_POLICE_IGNORE_PLAYER, &a, 0).is_some()
+}
+
+/// v0.6.9: reads back whether police-ignore flag (`CWantedComp+0x10 bit 4`) is active on `p`.
+pub(crate) fn get_police_ignore_player(g: &Game<'_>, p: &Ped<'_>) -> Option<bool> {
+    let h = p.handle().ok()?;
+    let mut a = Args::new();
+    a.handle(h);
+    call(g, GET_POLICE_IGNORE_PLAYER, &a, 1).map(|r| r.bool())
+}
+
+/// v0.6.9: toggles `WANTED_IGNORE_CRIMES` so diversion gunfire/explosions don't raise player stars.
+pub(crate) fn set_wanted_ignore_crimes(g: &Game<'_>, p: &Ped<'_>, ignore: bool) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(ignore);
+    call(g, SET_WANTED_IGNORE_CRIMES, &a, 0).is_some()
+}
+
+/// v0.6.9: puts the player's wanted component into Searching/Evading (`searchState = 0`) so the
+/// wanted zone stops locking onto the player while the diversion crew keeps police busy!
+pub(crate) fn set_wanted_search_evading(g: &Game<'_>, p: &Ped<'_>) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h);
+    call(g, SET_WANTED_SEARCH_EVADING, &a, 0).is_some()
+}
+
+/// v0.6.9: pins the player's active wanted search zone coordinate to `at` (`sub_143EB66F0`).
+pub(crate) fn pin_wanted_search_coord(g: &Game<'_>, p: &Ped<'_>, at: Vec3) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h)
+        .vec3(at)
+        .i32(0)
+        .i32(0)
+        .i32(0)
+        .u32(0)
+        .bool(false);
+    call(g, PIN_WANTED_SEARCH_COORD, &a, 1).is_some()
+}
+
+/// v0.6.9: fires a real visible projectile (assault rifle round or `WEAPON_RPG` rocket!) from
+/// `from` toward `to`, ignoring `ignore_veh` so helicopter/car/boat gunners never hit their own ride.
+pub(crate) fn shoot_projectile(
+    g: &Game<'_>,
+    from: Vec3,
+    to: Vec3,
+    damage: i32,
+    weapon_hash: u32,
+    owner: ScriptHandle,
+    ignore_veh: ScriptHandle,
+) -> bool {
+    let mut a = Args::new();
+    a.vec3(from)
+        .vec3(to)
+        .i32(damage)
+        .bool(true)
+        .u32(weapon_hash)
+        .handle(owner)
+        .bool(true)
+        .f32(-1.0)
+        .bool(false)
+        .handle(ignore_veh)
+        .handle(ScriptHandle::NONE);
+    if call(g, SHOOT_BULLET_IGNORE_ENTITY, &a, 0).is_some() {
+        return true;
+    }
+    let mut b = Args::new();
+    b.vec3(from)
+        .vec3(to)
+        .i32(damage)
+        .bool(true)
+        .u32(weapon_hash)
+        .handle(owner)
+        .bool(true)
+        .f32(-1.0)
+        .bool(false);
+    call(g, SHOOT_BULLET_BASIC, &b, 0).is_some()
 }

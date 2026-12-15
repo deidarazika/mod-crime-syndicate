@@ -445,7 +445,7 @@ const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let crewInboxOpen = false;
 let state = {
-  version: "0.6.8",
+  version: "0.6.9",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -867,6 +867,7 @@ function renderHQ() {
   return `
     ${renderRidingBar()}
     ${renderBriefingCard()}
+    ${renderDiversionCard(true)}
     ${nearPropHtml}
     ${favHtml}
     ${dirtyHtml}
@@ -1038,6 +1039,30 @@ function renderCrew() {
   return out;
 }
 
+function renderDiversionCard(onlyWhenHot) {
+  const dv = state.diversion || {};
+  const w = dv.wanted || 0;
+  const hot = dv.active || (w >= 1 && w <= 5);
+  if (onlyWhenHot && !hot) return "";
+  return `
+    <div class="sec-title">Crew Diversion (1/day) <span class="sec-sub">${esc(dv.status || "Ready")}</span></div>
+    <div class="card ${dv.active ? "green" : (w >= 6 ? "crimson" : "gold")}">
+      <div class="btn-sub" style="margin-bottom:6px">${
+        dv.active
+          ? `LIVE (${esc(dv.mode)}): Crew firing rifles &amp; RPGs &mdash; wanted zone pinned! Pull away now!`
+          : w >= 6
+          ? "6-star heat is too massive for a distraction team (works on 1&ndash;5 stars)."
+          : "Send 3 idle soldiers to make a loud scene (rifles + RPG) &amp; freeze the wanted area while you escape (1&ndash;5 stars, counts as an Op)."
+      }</div>
+      <div class="grid3">
+        <button class="btn sm cyan" data-act="launch_diversion" data-idx="0"><span>Aircraft</span><span class="btn-sub">Opp. Heli</span></button>
+        <button class="btn sm gold" data-act="launch_diversion" data-idx="1"><span>Car</span><span class="btn-sub">Roadblock</span></button>
+        <button class="btn sm primary" data-act="launch_diversion" data-idx="2"><span>Boat</span><span class="btn-sub">Gunboat</span></button>
+      </div>
+    </div>
+  `;
+}
+
 function renderOps() {
   const d = state.dispatch;
   let running = "";
@@ -1054,6 +1079,7 @@ function renderOps() {
       `).join("");
   }
   return `
+    ${renderDiversionCard(false)}
     <div class="sec-title">Plan Squad Operation</div>
     <div class="card accent">
       <button class="btn rowbtn" data-act="cycle_mission">

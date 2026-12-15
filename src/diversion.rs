@@ -1,0 +1,1235 @@
+//! v0.6.9: Crew Diversion / Police Distraction Operation (`Aircraft`, `Car`, `Boat`).
+//!
+//! When the player has 1–5 wanted stars and at least 3 available soldiers, they can deploy a
+//! once-per-in-game-day visible diversion squad in an **Aircraft** (opposite helicopter type:
+//! Tactical Heli if player is in a Sea Sparrow, or Sea Sparrow if player is in a normal heli /
+//! car / boat / on foot), **Car** (armored SUV / muscle barricade), or **Boat** (Speeder 700 GT
+//! gunboat).
+//!
+//! While the scene is live, our crew visibly engages nearby police choppers, patrol cars, and
+//! boats with rifles and **RPG / bazooka** volleys, drawing police aggro onto themselves while
+//! pinning the player's wanted search zone at the diversion scene (via GTA VI 1.0.2.1 IDA-verified
+//! `Script_SetWantedFlag10` / `Wanted_SetSearchState(0)` / `PIN_WANTED_SEARCH_COORD` /
+//! `Script_SetWantedIgnoreCrimes`) so the wanted area stays frozen there while the player escapes!
+//! Not enough to clear 6-star federal heat (refuses cleanly without burning the daily charge).
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use viper::speech::{Mode, Priority};
+use viper::{Blip, BlipType, Game, Model, Ped, Relationship, RelationshipGroup, Result, Seat, Vec3, Weapon};
+use viper_rt::engine;
+use viper_rt::hash::joaat;
+
+use crate::{
+    cs_notify, empire, gang_model_hash, is_ped_living, mix64, natives, save_store, specialists,
+    sqrt_f32, talk, ModState, SoldierStatus,
+};
+
+/// Store key persisting the last in-game day index a Crew Diversion was launched (`-1` = never).
+pub(crate) const STORE_DIVERSION: &str = "syndicate.diversion";
+
+/// Number of available (idle) soldiers committed to run a Crew Diversion operation.
+pub(crate) const DIVERSION_CREW_REQUIRED: usize = 3;
+
+/// Maximum wanted level a Crew Diversion can handle (6-star federal heat is too massive!).
+pub(crate) const DIVERSION_MAX_WANTED: u32 = 5;
+
+/// How long the visible distraction scene stays active before the crew extracts (55 real seconds).
+pub(crate) const DIVERSION_DURATION_MS: u64 = 55_000;
+
+/// Distance from the pinned diversion scene + hold time after which the player cleanly loses 1–5 stars.
+pub(crate) const DIVERSION_ESCAPE_DIST_M: f32 = 220.0;
+pub(crate) const DIVERSION_ESCAPE_HOLD_MS: u64 = 18_000;
+
+/// Rep awarded when a Crew Diversion operation completes.
+pub(crate) const DIVERSION_REP_REWARD: u32 = 15;
+
+/// GTA VI verified weapon hashes for the diversion gunners (Carbine Rifle + RPG Bazooka).
+pub(crate) const WEAPON_CARBINE_HASH: u32 = 0x83BF_0278;
+pub(crate) const WEAPON_RPG_HASH: u32 = 0xB1CA_77B1;
+/// Game explosion kind for RPG / distraction flare impact (`EXP_TAG_ROCKET` = 4).
+const EXPLOSION_ROCKET: u32 = 4;
+
+/// Preferred models for each diversion vehicle mode (matched against the live GTA VI catalog).
+pub(crate) const DIVERSION_NORMAL_HELI_MODELS: &[&str] = &[
+    "SuperVolito",
+    "Volatus",
+    "Swift",
+    "Maverick",
+    "Buzzard",
+];
+pub(crate) const DIVERSION_SEA_HELI_MODELS: &[&str] = &["Sea Sparrow", "Buzzard", "Maverick"];
+pub(crate) const DIVERSION_CAR_MODELS: &[&str] = &[
+    "Granger 3600LX",
+    "Gauntlet Hellfire",
+    "Dominator GT",
+    "Baller",
+    "Cavalcade",
+    "Buffalo",
+];
+pub(crate) const DIVERSION_BOAT_MODELS: &[&str] = &[
+    "Speeder 700 GT",
+    "Speeder",
+    "Jetmax",
+    "Longfin",
+    "Dinghy",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiversionMode {
+    Aircraft,
+    Car,
+    Boat,
+}
+
+impl DiversionMode {
+    pub(crate) fn from_idx(idx: usize) -> Option<Self> {
+        match idx {
+            0 => Some(Self::Aircraft),
+            1 => Some(Self::Car),
+            2 => Some(Self::Boat),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Aircraft => "Aircraft",
+            Self::Car => "Car",
+            Self::Boat => "Boat",
+        }
+    }
+}
+
+/// Opposite-helicopter pairing for `DiversionMode::Aircraft`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiversionHeliKind {
+    NormalTactical,
+    SeaSparrow,
+}
+
+impl DiversionHeliKind {
+    pub(crate) fn models(self) -> &'static [&'static str] {
+        match self {
+            Self::NormalTactical => DIVERSION_NORMAL_HELI_MODELS,
+            Self::SeaSparrow => DIVERSION_SEA_HELI_MODELS,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::NormalTactical => "Tactical Chopper",
+            Self::SeaSparrow => "Sea Sparrow",
+        }
+    }
+}
+
+/// Pure opposite-helicopter selector matching `@deidarazika`'s spec:
+/// if the player is in a Sea Sparrow / sea heli, send a normal helicopter; otherwise send a Sea Sparrow!
+pub(crate) fn choose_diversion_heli_kind(player_in_sea_heli: bool) -> DiversionHeliKind {
+    if player_in_sea_heli {
+        DiversionHeliKind::NormalTactical
+    } else {
+        DiversionHeliKind::SeaSparrow
+    }
+}
+
+/// Pure helper checking whether a vehicle display/model name is a Sea Sparrow / amphibious sea heli.
+pub(crate) fn is_sea_heli_model_name(name: &str) -> bool {
+    let lo = name.to_ascii_lowercase();
+    lo.contains("seasparrow") || lo.contains("sea sparrow") || lo.contains("sea_sparrow")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiversionBlocked {
+    AlreadyActive,
+    NotWanted,
+    TooHotSixStars,
+    CooldownToday { hours_left: u32 },
+    NotEnoughCrew { have: usize, need: usize },
+}
+
+impl DiversionBlocked {
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::AlreadyActive => String::from("A Crew Diversion is already live!"),
+            Self::NotWanted => String::from("You are not wanted right now — save your daily diversion for a chase."),
+            Self::TooHotSixStars => String::from(
+                "6-star federal heat is too massive for a distraction crew! (Works on 1–5 stars; daily charge preserved.)",
+            ),
+            Self::CooldownToday { hours_left } => format!(
+                "Crew Diversion already used today — next diversion ready in ~{hours_left}h (in-game)."
+            ),
+            Self::NotEnoughCrew { have, need } => format!(
+                "Need {need} Available soldiers for a Crew Diversion (have {have})."
+            ),
+        }
+    }
+}
+
+/// Pure eligibility gate for Crew Diversion (once per in-game day, 1..=5 stars, >= 3 idle crew).
+pub(crate) fn check_diversion_eligibility(
+    active: bool,
+    wanted: u32,
+    clock_min: u64,
+    last_used_day: Option<u64>,
+    available_soldiers: usize,
+) -> core::result::Result<(), DiversionBlocked> {
+    if active {
+        return Err(DiversionBlocked::AlreadyActive);
+    }
+    if wanted == 0 {
+        return Err(DiversionBlocked::NotWanted);
+    }
+    if wanted > DIVERSION_MAX_WANTED {
+        return Err(DiversionBlocked::TooHotSixStars);
+    }
+    let cur_day = clock_min / specialists::GAME_DAY_MIN;
+    if last_used_day == Some(cur_day) {
+        let min_into_day = clock_min % specialists::GAME_DAY_MIN;
+        let rem_min = specialists::GAME_DAY_MIN.saturating_sub(min_into_day);
+        let hours_left = ((rem_min + 59) / 60).max(1) as u32;
+        return Err(DiversionBlocked::CooldownToday { hours_left });
+    }
+    if available_soldiers < DIVERSION_CREW_REQUIRED {
+        return Err(DiversionBlocked::NotEnoughCrew {
+            have: available_soldiers,
+            need: DIVERSION_CREW_REQUIRED,
+        });
+    }
+    Ok(())
+}
+
+/// Pure helper computing whether the player has escaped far enough from the pinned diversion zone
+/// for long enough to shake their 1–5 star wanted level.
+pub(crate) fn diversion_escape_cleared(
+    player_pos: Vec3,
+    pin_pos: Vec3,
+    wanted: u32,
+    escaped_since_ms: &mut Option<u64>,
+    now_ms: u64,
+) -> bool {
+    if wanted == 0 || wanted > DIVERSION_MAX_WANTED {
+        *escaped_since_ms = None;
+        return false;
+    }
+    let dx = player_pos.x - pin_pos.x;
+    let dy = player_pos.y - pin_pos.y;
+    let dist_xy = sqrt_f32(dx * dx + dy * dy);
+    if dist_xy >= DIVERSION_ESCAPE_DIST_M {
+        let since = *escaped_since_ms.get_or_insert(now_ms);
+        now_ms.saturating_sub(since) >= DIVERSION_ESCAPE_HOLD_MS
+    } else {
+        *escaped_since_ms = None;
+        false
+    }
+}
+
+/// Pure status summary for UI rendering (`SYNDICATE OS` + Classic Menu).
+pub(crate) fn status_label(st: &ModState, wanted: u32, now_ms: u64) -> String {
+    if let Some(ref d) = st.diversion {
+        let rem_s = d.ends_ms.saturating_sub(now_ms) / 1_000;
+        return format!("LIVE ({}, {}s left)", d.mode.label(), rem_s);
+    }
+    let cur_day = st.clock.minutes / specialists::GAME_DAY_MIN;
+    if st.diversion_last_day == Some(cur_day) {
+        let rem_min = specialists::GAME_DAY_MIN.saturating_sub(st.clock.minutes % specialists::GAME_DAY_MIN);
+        let h = ((rem_min + 59) / 60).max(1);
+        return format!("Used today ({h}h)");
+    }
+    if wanted > DIVERSION_MAX_WANTED {
+        return String::from("6 Stars — Too Hot");
+    }
+    let avail = st.available_soldier_count();
+    if avail < DIVERSION_CREW_REQUIRED {
+        return format!("Need {DIVERSION_CREW_REQUIRED} crew ({avail})");
+    }
+    if wanted == 0 {
+        return String::from("Ready (when wanted 1-5*)");
+    }
+    format!("READY ({wanted}* — 1/day)")
+}
+
+pub(crate) fn encode_diversion_day(last_day: Option<u64>) -> String {
+    match last_day {
+        Some(d) => format!("{d}"),
+        None => String::from("-1"),
+    }
+}
+
+pub(crate) fn decode_diversion_day(raw: &str) -> Option<u64> {
+    let v = raw.trim().parse::<i64>().ok()?;
+    if v >= 0 { Some(v as u64) } else { None }
+}
+
+/// Runtime state for a live visible Crew Diversion operation.
+pub(crate) struct DiversionRuntime {
+    pub(crate) mode: DiversionMode,
+    pub(crate) veh_label: String,
+    pub(crate) model: Model,
+    pub(crate) ped_models: Vec<Model>,
+    pub(crate) soldier_ids: Vec<u32>,
+    pub(crate) soldier_names: Vec<String>,
+    pub(crate) vehicle: Option<viper::ScriptHandle>,
+    pub(crate) crew: Vec<viper::ScriptHandle>,
+    pub(crate) blip: Option<Blip>,
+    pub(crate) spawn_pos: Vec3,
+    pub(crate) spawn_heading: f32,
+    /// Anchor coordinate where the player's wanted search zone is pinned while the scene runs.
+    pub(crate) pin_pos: Vec3,
+    pub(crate) started_ms: u64,
+    pub(crate) ends_ms: u64,
+    pub(crate) spawned: bool,
+    pub(crate) settled: bool,
+    pub(crate) car_dismounted: bool,
+    pub(crate) last_order_ms: u64,
+    pub(crate) last_volley_ms: u64,
+    pub(crate) last_rpg_ms: u64,
+    pub(crate) last_aggro_ms: u64,
+    pub(crate) escaped_since_ms: Option<u64>,
+    pub(crate) wanted_pinned_applied: bool,
+    pub(crate) rpg_shots_fired: u32,
+    pub(crate) bullet_shots_fired: u32,
+    pub(crate) cops_distracted: u32,
+}
+
+/// Resolves a vehicle model from GTA VI's live catalog matching preferred names in priority order.
+fn resolve_catalog_model(g: &Game<'_>, preferred: &[&str]) -> Option<(Model, String)> {
+    let catalog = g.vehicle_models();
+    for want in preferred {
+        let wlo = want.to_ascii_lowercase();
+        if let Some(vm) = catalog.iter().find(|vm| {
+            let l = vm.label().to_ascii_lowercase();
+            let n = vm.name.to_ascii_lowercase();
+            l == wlo || n == wlo || l.contains(&wlo) || n.contains(&wlo)
+        }) {
+            return Some((vm.model, String::from(vm.label())));
+        }
+    }
+    None
+}
+
+/// Detects whether the player is currently riding/flying a Sea Sparrow / amphibious sea helicopter.
+fn player_is_in_sea_heli(g: &Game<'_>, st: &ModState) -> bool {
+    let Ok(me) = g.player() else { return false };
+    let Ok(Some(v)) = me.vehicle() else { return false };
+    // Check tracked syndicate deliveries first (exact item match!).
+    let addr = v.address();
+    if st.deliveries.iter().any(|d| {
+        empire::is_sea_heli_item(d.item)
+            && d.vehicle.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|dv| dv.address() == addr)
+    }) {
+        return true;
+    }
+    if st.yacht_world.sea_heli.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|yv| yv.address() == addr) {
+        return true;
+    }
+    // Check GTA VI live vehicle catalog label/name for this vehicle's model hash.
+    if let Ok(m) = v.model() {
+        let h = m.hash();
+        if let Some(vm) = g.vehicle_models().iter().find(|vm| vm.model.hash() == h) {
+            return is_sea_heli_model_name(&vm.label()) || is_sea_heli_model_name(&vm.name);
+        }
+    }
+    false
+}
+
+/// Scans for the nearest living police helicopter (cop ped inside a flying helicopter) within `radius`.
+fn find_nearest_police_chopper(g: &Game<'_>, center: Vec3, radius: f32) -> Option<(viper::ScriptHandle, Vec3, viper::ScriptHandle)> {
+    let cop_grp = joaat("COP");
+    let army_grp = joaat("ARMY");
+    let mut best: Option<(f32, viper::ScriptHandle, Vec3, viper::ScriptHandle)> = None;
+    for p in g.peds_near(center, radius) {
+        if !is_ped_living(&p) {
+            continue;
+        }
+        let is_cop = natives::group_of(g, &p).is_some_and(|grp| grp == cop_grp || grp == army_grp);
+        if !is_cop {
+            continue;
+        }
+        let Ok(Some(v)) = p.vehicle() else { continue };
+        let Ok(vp) = v.position() else { continue };
+        let gz = engine::ground_z(Vec3::new(vp.x, vp.y, vp.z + 5.0)).unwrap_or(0.0);
+        // Airborne police vehicle (> 12 m AGL) -> police helicopter!
+        if vp.z - gz < 12.0 {
+            continue;
+        }
+        let d = vp.distance(center);
+        if best.as_ref().is_none_or(|b| d < b.0) {
+            if let (Ok(vh), Ok(ph)) = (v.handle(), p.handle()) {
+                best = Some((d, vh, vp, ph));
+            }
+        }
+    }
+    best.map(|(_, vh, vp, ph)| (vh, vp, ph))
+}
+
+/// Probes navigable open water within `45..=170 m` of `origin` for a Boat Diversion.
+fn find_diversion_water_spot(g: &Game<'_>, origin: Vec3) -> Option<Vec3> {
+    let radii = [55.0f32, 85.0, 120.0, 160.0];
+    let dirs: [(f32, f32); 8] = [
+        (1.0, 0.0),
+        (0.707, 0.707),
+        (0.0, 1.0),
+        (-0.707, 0.707),
+        (-1.0, 0.0),
+        (-0.707, -0.707),
+        (0.0, -1.0),
+        (0.707, -0.707),
+    ];
+    for &r in &radii {
+        for &(dx, dy) in &dirs {
+            let probe = Vec3::new(origin.x + dx * r, origin.y + dy * r, origin.z + 10.0);
+            if let Ok(Some(wz)) = g.water_height(probe) {
+                let gz = engine::ground_z(Vec3::new(probe.x, probe.y, wz + 20.0)).unwrap_or(wz - 10.0);
+                // Ensure genuine navigable water (water surface clearly above seabed/land, not a puddle).
+                if wz - gz >= 1.2 || gz < wz - 0.5 {
+                    return Some(Vec3::new(probe.x, probe.y, wz + 0.6));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Launches a visible Crew Diversion operation (`Aircraft`, `Car`, or `Boat`).
+pub(crate) fn action_launch_diversion(
+    g: &Game<'_>,
+    state: &RefCell<ModState>,
+    mode: DiversionMode,
+) -> Result<()> {
+    let me = g.player()?;
+    let me_pos = me.position()?;
+    let me_hdg = me.heading().unwrap_or(0.0);
+    let wanted = me.wanted_level().unwrap_or(0);
+    let now = g.now_ms();
+
+    // 1. Validate rules BEFORE burning daily charge or locking soldiers!
+    {
+        let st = state.borrow();
+        if let Err(blocked) = check_diversion_eligibility(
+            st.diversion.is_some(),
+            wanted,
+            st.clock.minutes,
+            st.diversion_last_day,
+            st.available_soldier_count(),
+        ) {
+            viper::log!(
+                "crime-syndicate: diversion {:?} refused: {:?} (wanted={} max_w={} avail={} day={} last={:?})",
+                mode,
+                blocked,
+                wanted,
+                g.max_wanted_level(),
+                st.available_soldier_count(),
+                st.clock.minutes / specialists::GAME_DAY_MIN,
+                st.diversion_last_day
+            );
+            drop(st);
+            return cs_notify(g, &blocked.message());
+        }
+    }
+
+    // 2. Pick vehicle model + verified spawn position BEFORE burning daily charge!
+    let (model, veh_label, spawn_pos, spawn_heading, pin_pos) = match mode {
+        DiversionMode::Aircraft => {
+            let in_sea = player_is_in_sea_heli(g, &state.borrow());
+            let heli_kind = choose_diversion_heli_kind(in_sea);
+            let Some((m, lbl)) = resolve_catalog_model(g, heli_kind.models())
+                .or_else(|| resolve_catalog_model(g, DIVERSION_NORMAL_HELI_MODELS))
+            else {
+                return cs_notify(g, "No diversion helicopter model available in catalog.");
+            };
+            // If a police helicopter is already tailing the player, spawn right near it visibly!
+            let (sp, pin) = if let Some((_, pol_pos, _)) = find_nearest_police_chopper(g, me_pos, 260.0) {
+                let off = Vec3::new(pol_pos.x + 48.0, pol_pos.y - 32.0, (pol_pos.z + 10.0).max(me_pos.z + 28.0));
+                (off, pol_pos)
+            } else {
+                let (s, c) = crate::heist::sin_cos(me_hdg.to_radians());
+                let back_x = me_pos.x + s * 65.0;
+                let back_y = me_pos.y - c * 65.0;
+                let gz = engine::ground_z(Vec3::new(back_x, back_y, me_pos.z + 120.0)).unwrap_or(me_pos.z);
+                let alt = (me_pos.z + 28.0).max(gz + 42.0);
+                let p = Vec3::new(back_x, back_y, alt);
+                (p, Vec3::new(back_x, back_y, gz.max(me_pos.z)))
+            };
+            let opp_hdg = if me_hdg >= 180.0 { me_hdg - 180.0 } else { me_hdg + 180.0 };
+            (m, format!("{} ({})", heli_kind.label(), lbl), sp, opp_hdg, pin)
+        }
+        DiversionMode::Car => {
+            let Some((m, lbl)) = resolve_catalog_model(g, DIVERSION_CAR_MODELS) else {
+                return cs_notify(g, "No diversion car model available in catalog.");
+            };
+            let (s, c) = crate::heist::sin_cos(me_hdg.to_radians());
+            let cand = Vec3::new(me_pos.x + s * 48.0, me_pos.y - c * 48.0, me_pos.z);
+            let (sp, hdg) = natives::road_node_near(g, cand).unwrap_or((cand, me_hdg));
+            (m, lbl, Vec3::new(sp.x, sp.y, sp.z + 0.5), hdg, sp)
+        }
+        DiversionMode::Boat => {
+            let Some(water_pos) = find_diversion_water_spot(g, me_pos) else {
+                return cs_notify(
+                    g,
+                    "No open water nearby for a Boat Diversion — switch to Car or Aircraft! (Daily charge preserved.)",
+                );
+            };
+            let Some((m, lbl)) = resolve_catalog_model(g, DIVERSION_BOAT_MODELS) else {
+                return cs_notify(g, "No diversion speedboat model available in catalog.");
+            };
+            let opp_hdg = if me_hdg >= 180.0 { me_hdg - 180.0 } else { me_hdg + 180.0 };
+            (m, lbl, water_pos, opp_hdg, water_pos)
+        }
+    };
+
+    // 3. Commit 3 available soldiers + record daily cooldown + request models!
+    let (soldier_ids, soldier_names, ped_models, msg) = {
+        let mut st = state.borrow_mut();
+        let mut idxs: Vec<usize> = st
+            .soldiers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s.status, SoldierStatus::Available))
+            .map(|(i, _)| i)
+            .collect();
+        // Best combat soldiers lead the diversion!
+        idxs.sort_by(|&a, &b| {
+            st.soldiers[b]
+                .elite
+                .cmp(&st.soldiers[a].elite)
+                .then_with(|| st.soldiers[b].combat.cmp(&st.soldiers[a].combat))
+        });
+        let chosen: Vec<usize> = idxs.into_iter().take(DIVERSION_CREW_REQUIRED).collect();
+        let return_at_min = st.clock.minutes + 15;
+        let mut s_ids = Vec::with_capacity(chosen.len());
+        let mut s_names = Vec::with_capacity(chosen.len());
+        let mut p_models = Vec::with_capacity(chosen.len());
+        for (slot, &i) in chosen.iter().enumerate() {
+            let s = &mut st.soldiers[i];
+            s.status = SoldierStatus::OnMission { return_at_min };
+            s_ids.push(s.id);
+            s_names.push(s.codename.clone());
+            let mh = if s.model_hash != 0 {
+                s.model_hash
+            } else {
+                gang_model_hash(mix64(now ^ ((s.id as u64) << 17) ^ (slot as u64)))
+            };
+            p_models.push(Model::from_hash(mh));
+        }
+        let cur_day = st.clock.minutes / specialists::GAME_DAY_MIN;
+        st.diversion_last_day = Some(cur_day);
+
+        let _ = g.request_model(model);
+        for &pm in &p_models {
+            let _ = g.request_model(pm);
+        }
+
+        let crew_list = s_names.join(", ");
+        let log_line = format!(
+            "[DIVERSION] {} ({}) deployed with {} — pinning {}* cops!",
+            mode.label(),
+            veh_label,
+            crew_list,
+            wanted
+        );
+        st.push_log(log_line);
+
+        st.diversion = Some(DiversionRuntime {
+            mode,
+            veh_label: veh_label.clone(),
+            model,
+            ped_models: p_models.clone(),
+            soldier_ids: s_ids.clone(),
+            soldier_names: s_names.clone(),
+            vehicle: None,
+            crew: Vec::new(),
+            blip: None,
+            spawn_pos,
+            spawn_heading,
+            pin_pos,
+            started_ms: now,
+            ends_ms: now + DIVERSION_DURATION_MS,
+            spawned: false,
+            settled: false,
+            car_dismounted: false,
+            last_order_ms: 0,
+            last_volley_ms: 0,
+            last_rpg_ms: 0,
+            last_aggro_ms: 0,
+            escaped_since_ms: None,
+            wanted_pinned_applied: false,
+            rpg_shots_fired: 0,
+            bullet_shots_fired: 0,
+            cops_distracted: 0,
+        });
+        save_store(g, &st);
+        (
+            s_ids,
+            s_names,
+            p_models,
+            format!(
+                "Diversion live ({} — {veh_label}): {crew_list} moving in to pin the cops! Pull away now!",
+                mode.label()
+            ),
+        )
+    };
+    let _ = (soldier_ids, soldier_names, ped_models);
+    // Immediately apply search-zone pin & evading state so cops don't keep updating on the player while models stream!
+    pin_player_wanted_at(g, &me, pin_pos);
+    if let Some(ref mut d) = state.borrow_mut().diversion {
+        d.wanted_pinned_applied = true;
+    }
+    cs_notify(g, &msg)
+}
+
+/// Pins the player's wanted search zone at `pin_pos` using GTA VI 1.0.2.1's verified LAW natives
+/// (freezes sighting updates + sets evading search state + pins search coord + ignores diversion crimes).
+fn pin_player_wanted_at(g: &Game<'_>, me: &Ped<'_>, pin_pos: Vec3) {
+    let _ = natives::set_police_ignore_player(g, me, true);
+    let _ = natives::set_wanted_ignore_crimes(g, me, true);
+    let _ = natives::set_wanted_search_evading(g, me);
+    let _ = natives::pin_wanted_search_coord(g, me, pin_pos);
+}
+
+/// Always restores normal police sighting & crime detection when the diversion ends or unloads.
+fn restore_player_wanted_flags(g: &Game<'_>) {
+    if let Ok(me) = g.player() {
+        let _ = natives::set_police_ignore_player(g, &me, false);
+        let _ = natives::set_wanted_ignore_crimes(g, &me, false);
+    }
+}
+
+/// Equips a diversion gunner with Carbine Rifle and RPG Bazooka and sets aggressive combat attributes
+/// against police while staying strictly companion/friendly to the player.
+fn arm_diversion_soldier(g: &Game<'_>, p: &Ped<'_>, is_rpg_gunner: bool) {
+    empire::make_friendly(g, p);
+    natives::fighter(g, p);
+    // Make sure this crew member's group hates COP & ARMY while remaining Companion with player!
+    if let Some(grp) = natives::group_of(g, p) {
+        let g_crew = RelationshipGroup::from_hash(grp);
+        let cop = RelationshipGroup::from_hash(joaat("COP"));
+        let army = RelationshipGroup::from_hash(joaat("ARMY"));
+        let _ = g.set_relationship_both(g_crew, cop, Relationship::Hate);
+        let _ = g.set_relationship_both(g_crew, army, Relationship::Hate);
+    }
+    let rifle = Weapon::from_hash(WEAPON_CARBINE_HASH);
+    let _ = g.give_weapon(p, rifle, 400);
+    if is_rpg_gunner {
+        let rpg = Weapon::from_hash(WEAPON_RPG_HASH);
+        let _ = g.give_weapon(p, rpg, 12);
+        let _ = p.select_weapon(rpg);
+    } else {
+        let _ = p.select_weapon(rifle);
+    }
+}
+
+/// Finds the best nearby police target `(ped_handle, target_pos, is_chopper)` near `origin`.
+fn find_best_police_target(g: &Game<'_>, origin: Vec3, radius: f32) -> Option<(viper::ScriptHandle, Vec3, bool)> {
+    // Prefer an airborne police helicopter first!
+    if let Some((_, pol_pos, pol_ped)) = find_nearest_police_chopper(g, origin, radius) {
+        return Some((pol_ped, pol_pos, true));
+    }
+    let cop_grp = joaat("COP");
+    let army_grp = joaat("ARMY");
+    let mut best: Option<(f32, viper::ScriptHandle, Vec3)> = None;
+    for p in g.peds_near(origin, radius) {
+        if !is_ped_living(&p) {
+            continue;
+        }
+        let is_cop = natives::group_of(g, &p).is_some_and(|grp| grp == cop_grp || grp == army_grp);
+        if !is_cop {
+            continue;
+        }
+        let Ok(pp) = p.position() else { continue };
+        let d = pp.distance(origin);
+        if best.as_ref().is_none_or(|b| d < b.0) {
+            if let Ok(ph) = p.handle() {
+                best = Some((d, ph, pp));
+            }
+        }
+    }
+    best.map(|(_, ph, pp)| (ph, pp, false))
+}
+
+/// Per-tick driver for an active Crew Diversion scene (call from the main 1 s timer + fast tick).
+pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
+    if st.diversion.is_none() {
+        return;
+    }
+    let Ok(me) = g.player() else { return };
+    let Ok(me_pos) = me.position() else { return };
+    let me_addr = me.address();
+    let wanted = me.wanted_level().unwrap_or(0);
+
+    // 1. Spawn vehicle & crew once models have loaded (or after 4 s fallback to fallback model).
+    let needs_spawn = st.diversion.as_ref().is_some_and(|d| !d.spawned);
+    if needs_spawn {
+        let (model, ped_models, spawn_pos, spawn_hdg, mode, waited_ms) = {
+            let d = st.diversion.as_ref().unwrap();
+            (d.model, d.ped_models.clone(), d.spawn_pos, d.spawn_heading, d.mode, now.saturating_sub(d.started_ms))
+        };
+        let veh_ready = g.is_model_loaded(model).unwrap_or(false);
+        let peds_ready = ped_models.iter().all(|&m| g.is_model_loaded(m).unwrap_or(false));
+        if !veh_ready && waited_ms < 5_000 {
+            let _ = g.request_model(model);
+            for &pm in &ped_models {
+                let _ = g.request_model(pm);
+            }
+            return;
+        }
+        if !peds_ready && waited_ms < 4_000 {
+            for &pm in &ped_models {
+                let _ = g.request_model(pm);
+            }
+            return;
+        }
+        let spawn_model = if veh_ready {
+            model
+        } else {
+            // Fallback to first loaded model or abort cleanly.
+            let _ = g.request_model(model);
+            return;
+        };
+        match g.spawn_vehicle(spawn_model, spawn_pos, spawn_hdg) {
+            Ok(v) => {
+                let vh = v.handle().ok();
+                let _ = v.set_engine_on(true, true, false);
+                empire::paint(st, &v);
+                empire::register_owned_vehicle(st, vh);
+                if mode == DiversionMode::Aircraft {
+                    let _ = v.set_velocity(Vec3::new(0.0, 0.0, 1.5));
+                }
+                // Sea Sparrow & Speeder 700 GT always have at least 1 passenger/gunner seat (Seat::Passenger(0))
+                // even if GET_VEHICLE_MAX_PASSENGERS reports 0 on the spawn frame.
+                let max_pass = (v.passenger_seats().unwrap_or(1) as usize).max(1);
+                let mut crew_handles = Vec::new();
+                for (i, &pm) in ped_models.iter().enumerate() {
+                    let use_pm = if g.is_model_loaded(pm).unwrap_or(false) {
+                        pm
+                    } else if let Some(&loaded) = ped_models.iter().find(|&&m| g.is_model_loaded(m).unwrap_or(false)) {
+                        loaded
+                    } else {
+                        continue;
+                    };
+                    let seat = if i == 0 {
+                        Some(Seat::Driver)
+                    } else if i - 1 < max_pass {
+                        Some(Seat::Passenger((i - 1) as u8))
+                    } else {
+                        None
+                    };
+                    // For 2-seat choppers (Sea Sparrow), only spawn the 2 visible crew in the cabin
+                    // (the 3rd soldier coordinates radio support off-screen) so nobody drops in mid-air!
+                    if seat.is_none() && mode == DiversionMode::Aircraft {
+                        continue;
+                    }
+                    let off = Vec3::new(spawn_pos.x + (i as f32) * 1.5, spawn_pos.y + 1.5, spawn_pos.z);
+                    if let Ok(p) = g.spawn_ped(use_pm, off, spawn_hdg) {
+                        if let Some(s) = seat {
+                            let _ = p.put_in_vehicle(&v, s);
+                        }
+                        arm_diversion_soldier(g, &p, i >= 1);
+                        if i == 0 {
+                            natives::keep_calm(g, &p);
+                            natives::good_driver(g, &p);
+                        }
+                        if let Ok(ph) = p.handle() {
+                            crew_handles.push(ph);
+                        }
+                    }
+                }
+                let blip_kind = match mode {
+                    DiversionMode::Aircraft => BlipType::OBJECTIVE,
+                    DiversionMode::Car => BlipType::CAR,
+                    DiversionMode::Boat => BlipType::FRIENDLY,
+                };
+                let blip = g.add_blip_on_vehicle(blip_kind, &v).ok();
+                if let Some(b) = blip {
+                    let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                    let _ = g.set_blip_name(b, "Crew Diversion");
+                }
+                if let Some(ref mut d) = st.diversion {
+                    d.vehicle = vh;
+                    d.crew = crew_handles;
+                    d.blip = blip;
+                    d.spawned = true;
+                    d.settled = true;
+                    d.last_order_ms = 0;
+                }
+                // Let the lead soldier shout a radio/speech line!
+                if st.speech {
+                    if let Some((first_h, first_name)) = st
+                        .diversion
+                        .as_ref()
+                        .and_then(|d| Some((*d.crew.first()?, d.soldier_names.first()?.clone())))
+                    {
+                        if let Some(p) = g.ped_from_handle(first_h) {
+                            let line = match mode {
+                                DiversionMode::Aircraft => "We're on the police chopper — get clear, boss!",
+                                DiversionMode::Car => "Cutting off the cruisers now — floor it, boss!",
+                                DiversionMode::Boat => "Drawing the harbor patrol onto us — go!",
+                            };
+                            let on = st.speech;
+                            talk::say_role(
+                                g,
+                                &mut st.talk,
+                                on,
+                                &p,
+                                &first_name,
+                                line,
+                                talk::SpeakerRole::Crew,
+                                Priority::High,
+                                Mode::Auto,
+                            );
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                if waited_ms >= 8_000 {
+                    finish_diversion(g, st, now, false, "Diversion vehicle failed to stream — crew stood down.");
+                }
+                return;
+            }
+        }
+    }
+
+    // 2. Keep wanted search zone pinned at diversion scene & check natural escape / timeout!
+    let (mode, veh_h, crew_hs, mut pin_pos, ends_ms, last_order_ms, last_volley_ms, last_rpg_ms, last_aggro_ms, car_dismounted) = {
+        let d = st.diversion.as_ref().unwrap();
+        (
+            d.mode,
+            d.vehicle,
+            d.crew.clone(),
+            d.pin_pos,
+            d.ends_ms,
+            d.last_order_ms,
+            d.last_volley_ms,
+            d.last_rpg_ms,
+            d.last_aggro_ms,
+            d.car_dismounted,
+        )
+    };
+
+    // Update pin_pos to the live diversion vehicle's position (never the escaping player!).
+    let veh_opt = veh_h.and_then(|h| g.vehicle_from_handle(h));
+    if let Some(ref v) = veh_opt {
+        if let Ok(vp) = v.position() {
+            pin_pos = vp;
+            if let Some(ref mut d) = st.diversion {
+                d.pin_pos = vp;
+            }
+        }
+    }
+
+    // If wanted somehow escalates to 6 stars mid-diversion, the military response overwhelms it!
+    if wanted > DIVERSION_MAX_WANTED {
+        finish_diversion(
+            g,
+            st,
+            now,
+            false,
+            "Six-star heat overwhelmed the diversion crew — they had to pull out!",
+        );
+        return;
+    }
+
+    // Continuously pin wanted search center while wanted 1..=5.
+    if wanted > 0 && wanted <= DIVERSION_MAX_WANTED {
+        pin_player_wanted_at(g, &me, pin_pos);
+        if let Some(ref mut d) = st.diversion {
+            d.wanted_pinned_applied = true;
+        }
+    }
+
+    // Check if the player escaped far enough outside the pinned search zone!
+    let escaped = {
+        let d = st.diversion.as_mut().unwrap();
+        diversion_escape_cleared(me_pos, pin_pos, wanted, &mut d.escaped_since_ms, now)
+    };
+    if escaped {
+        let _ = me.clear_wanted_level();
+        finish_diversion(
+            g,
+            st,
+            now,
+            true,
+            "Diversion succeeded — cops stayed pinned on your crew while you slipped away!",
+        );
+        return;
+    }
+    if wanted == 0 && now.saturating_sub(st.diversion.as_ref().unwrap().started_ms) >= 6_000 {
+        finish_diversion(
+            g,
+            st,
+            now,
+            true,
+            "Heat cleared — diversion squad is pulling out!",
+        );
+        return;
+    }
+
+    // Check living crew count and duration timeout.
+    let living_crew: Vec<viper::ScriptHandle> = crew_hs
+        .iter()
+        .copied()
+        .filter(|&h| g.ped_from_handle(h).is_some_and(|p| is_ped_living(&p)))
+        .collect();
+    if living_crew.is_empty() && now.saturating_sub(st.diversion.as_ref().unwrap().started_ms) >= 4_000 {
+        finish_diversion(g, st, now, false, "Diversion crew went down — police are resuming pursuit!");
+        return;
+    }
+    if now >= ends_ms {
+        finish_diversion(
+            g,
+            st,
+            now,
+            true,
+            "Diversion complete — crew drew the heat and extracted cleanly!",
+        );
+        return;
+    }
+
+    // Friendly-fire safety guard: never allow any diversion soldier to target the player!
+    for &ch in &living_crew {
+        if let Some(p) = g.ped_from_handle(ch) {
+            if natives::in_combat(g, &p, Some(&me)) {
+                let _ = natives::clear_tasks_in_seat(g, &p);
+            }
+        }
+    }
+
+    // 3. Drive/fly/steer the diversion vehicle visibly into action!
+    let target = find_best_police_target(g, pin_pos, 260.0);
+    if let (Some(ref v), Some(pilot_h)) = (&veh_opt, living_crew.first().copied()) {
+        if now.saturating_sub(last_order_ms) >= 2_500 {
+            if let Some(pilot) = g.ped_from_handle(pilot_h) {
+                let vp = v.position().unwrap_or(pin_pos);
+                match mode {
+                    DiversionMode::Aircraft => {
+                        // Pull right up next to the police helicopter (26 m lateral offset, matching altitude)!
+                        let dest = if let Some((_, tp, is_heli)) = target {
+                            let (sn, cs) = crate::heist::sin_cos(((now / 3_500) as f32) * 1.1);
+                            let rad_off = if is_heli { 26.0 } else { 38.0 };
+                            let gz = engine::ground_z(Vec3::new(tp.x, tp.y, tp.z + 80.0)).unwrap_or(tp.z);
+                            let alt = if is_heli {
+                                (tp.z + 4.0).max(gz + 35.0)
+                            } else {
+                                (gz + 38.0).max(tp.z + 25.0)
+                            };
+                            Vec3::new(tp.x + cs * rad_off, tp.y + sn * rad_off, alt)
+                        } else {
+                            let (sn, cs) = crate::heist::sin_cos(((now / 3_500) as f32) * 0.9);
+                            let gz = engine::ground_z(Vec3::new(pin_pos.x, pin_pos.y, pin_pos.z + 100.0)).unwrap_or(pin_pos.z);
+                            Vec3::new(
+                                pin_pos.x + cs * 45.0,
+                                pin_pos.y + sn * 45.0,
+                                (gz + 44.0).max(pin_pos.z),
+                            )
+                        };
+                        let _ = natives::heli_fly_alt(g, &pilot, v, dest, 34.0, 20);
+                    }
+                    DiversionMode::Car => {
+                        let elapsed = now.saturating_sub(st.diversion.as_ref().unwrap().started_ms);
+                        let near_cop = target.is_some_and(|(_, tp, _)| tp.distance(vp) <= 38.0);
+                        if !car_dismounted && (near_cop || elapsed >= 7_000) {
+                            // Screech into a roadside firefight: gunners jump out and engage cops!
+                            let _ = v.set_velocity(Vec3::ZERO);
+                            for &gh in living_crew.iter().skip(1) {
+                                if let Some(gp) = g.ped_from_handle(gh) {
+                                    let _ = gp.leave_vehicle(v);
+                                    if let Some((cop_h, _, _)) = target {
+                                        if let Some(cop) = g.ped_from_handle(cop_h) {
+                                            let _ = gp.fight(&cop);
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(ref mut d) = st.diversion {
+                                d.car_dismounted = true;
+                            }
+                        } else if !car_dismounted {
+                            let dest = target.map_or(pin_pos, |(_, tp, _)| tp);
+                            let _ = natives::drive_on_roads_flags(
+                                g,
+                                &pilot,
+                                v,
+                                dest,
+                                28.0,
+                                12.0,
+                                natives::ROAD_DRIVING_DIRECT,
+                            );
+                        }
+                    }
+                    DiversionMode::Boat => {
+                        let (sn, cs) = crate::heist::sin_cos(((now / 3_000) as f32) * 1.0);
+                        let base = target.map_or(pin_pos, |(_, tp, _)| tp);
+                        let dest = Vec3::new(base.x + cs * 35.0, base.y + sn * 35.0, pin_pos.z);
+                        let _ = natives::boat_to(g, &pilot, v, dest, 22.0, 12.0);
+                    }
+                }
+            }
+            if let Some(ref mut d) = st.diversion {
+                d.last_order_ms = now;
+            }
+        }
+    }
+
+    // 4. Visible Gunfire & RPG / Bazooka Volleys from our crew at police units (or dramatic sky/road scene)!
+    let ignore_vh = veh_h.unwrap_or(viper::ScriptHandle::NONE);
+    let gunner_h = living_crew.get(1).copied().or_else(|| living_crew.first().copied());
+    if let Some(gh) = gunner_h {
+        if let Some(gunner) = g.ped_from_handle(gh) {
+            if let Ok(gp) = gunner.position() {
+                let aim_to = if let Some((cop_h, tp, _)) = target {
+                    if let Some(cop) = g.ped_from_handle(cop_h) {
+                        if mode != DiversionMode::Aircraft || gunner.vehicle().ok().flatten().is_none() {
+                            let _ = gunner.fight(&cop);
+                        }
+                    }
+                    tp
+                } else {
+                    // Dramatic diversion fire outward from the scene to draw attention even before patrol arrives!
+                    let (sn, cs) = crate::heist::sin_cos(((now / 1_200) as f32) * 1.4);
+                    Vec3::new(gp.x + cs * 45.0, gp.y + sn * 45.0, (gp.z - 6.0).max(2.0))
+                };
+                // Offset muzzle slightly toward target so we never clip our own rotor/hull.
+                let dir = Vec3::new(aim_to.x - gp.x, aim_to.y - gp.y, aim_to.z - gp.z);
+                let len = sqrt_f32(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z).max(1.0);
+                let from = Vec3::new(
+                    gp.x + (dir.x / len) * 4.5,
+                    gp.y + (dir.y / len) * 4.5,
+                    gp.z + (dir.z / len) * 4.5 + 0.6,
+                );
+
+                // Rifle burst every 1.4 s!
+                if now.saturating_sub(last_volley_ms) >= 1_400 {
+                    if natives::shoot_projectile(g, from, aim_to, 30, WEAPON_CARBINE_HASH, gh, ignore_vh) {
+                        if let Some(ref mut d) = st.diversion {
+                            d.last_volley_ms = now;
+                            d.bullet_shots_fired = d.bullet_shots_fired.saturating_add(1);
+                        }
+                    }
+                }
+                // RPG / Bazooka rocket volley every 6.5 s (safely clear of the player > 30 m)!
+                if now.saturating_sub(last_rpg_ms) >= 6_500 && aim_to.distance(me_pos) >= 28.0 {
+                    let fired = natives::shoot_projectile(g, from, aim_to, 180, WEAPON_RPG_HASH, gh, ignore_vh);
+                    // Also fire a dramatic distraction blast near a police target if outside 35 m of player.
+                    if target.is_some() && aim_to.distance(me_pos) >= 35.0 && aim_to.distance(gp) >= 18.0 {
+                        let _ = g.add_explosion(aim_to, EXPLOSION_ROCKET, 0.75, true, false, 0.35);
+                    }
+                    if fired {
+                        if let Some(ref mut d) = st.diversion {
+                            d.last_rpg_ms = now;
+                            d.rpg_shots_fired = d.rpg_shots_fired.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Redirect nearby police units & police helicopters onto our diversion crew (away from player)!
+    if now.saturating_sub(last_aggro_ms) >= 2_500 {
+        let cop_grp = joaat("COP");
+        let army_grp = joaat("ARMY");
+        let bait_ped = living_crew.first().and_then(|&h| g.ped_from_handle(h));
+        let mut redirected = 0u32;
+        if let Some(ref bait) = bait_ped {
+            for p in g.peds_near(pin_pos, 190.0) {
+                if p.address() == me_addr || !is_ped_living(&p) {
+                    continue;
+                }
+                let is_cop = natives::group_of(g, &p).is_some_and(|grp| grp == cop_grp || grp == army_grp);
+                if !is_cop {
+                    continue;
+                }
+                // If this cop is flying a police helicopter, steer them right onto our diversion scene!
+                if let Ok(Some(cv)) = p.vehicle() {
+                    if let Ok(Some(drv)) = cv.driver() {
+                        if drv.address() == p.address() {
+                            let cp = cv.position().unwrap_or(pin_pos);
+                            let gz = engine::ground_z(Vec3::new(cp.x, cp.y, cp.z + 5.0)).unwrap_or(0.0);
+                            if cp.z - gz >= 10.0 {
+                                let hover = Vec3::new(pin_pos.x, pin_pos.y, (pin_pos.z + 18.0).max(gz + 35.0));
+                                let _ = natives::heli_fly_alt(g, &p, &cv, hover, 28.0, 18);
+                                redirected += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let _ = p.fight(bait);
+                redirected += 1;
+            }
+        }
+        if let Some(ref mut d) = st.diversion {
+            d.last_aggro_ms = now;
+            d.cops_distracted = d.cops_distracted.max(redirected);
+        }
+    }
+}
+
+/// Finishes an active diversion, restores wanted flags, releases soldiers back to Available,
+/// increments syndicate operation stats & rep, and lets the crew extract cleanly!
+pub(crate) fn finish_diversion(
+    g: &Game<'_>,
+    st: &mut ModState,
+    now: u64,
+    succeeded: bool,
+    banner: &str,
+) {
+    restore_player_wanted_flags(g);
+    let Some(d) = st.diversion.take() else { return };
+    if let Some(b) = d.blip {
+        let _ = g.remove_blip(b);
+    }
+    // Extract crew & hand off vehicle cleanly (friendly-fire guard stays active for 120 s!).
+    if let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) {
+        if d.mode == DiversionMode::Aircraft {
+            if let Some(pilot) = d.crew.first().and_then(|&h| g.ped_from_handle(h)) {
+                if let Ok(vp) = v.position() {
+                    let away = Vec3::new(vp.x + 600.0, vp.y + 600.0, vp.z + 140.0);
+                    let _ = natives::heli_fly_alt(g, &pilot, &v, away, 42.0, 80);
+                }
+            }
+        }
+    }
+    for ch in &d.crew {
+        st.recent_friendly_peds.push((*ch, now + 120_000));
+    }
+    // Release committed soldiers back to Available & credit the Operation!
+    for sid in &d.soldier_ids {
+        if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == *sid) {
+            if matches!(s.status, SoldierStatus::OnMission { .. }) {
+                s.status = SoldierStatus::Available;
+            }
+            if succeeded {
+                s.missions_done = s.missions_done.saturating_add(1);
+            }
+        }
+    }
+    st.total_ops = st.total_ops.saturating_add(1);
+    if succeeded {
+        st.successful_ops = st.successful_ops.saturating_add(1);
+        st.rep = st.rep.saturating_add(DIVERSION_REP_REWARD);
+    }
+    st.push_log(format!(
+        "[DIVERSION] {} {} ({}, {} RPG / {} shots, {} cops drawn){}",
+        d.mode.label(),
+        if succeeded { "COMPLETE" } else { "ENDED" },
+        d.veh_label,
+        d.rpg_shots_fired,
+        d.bullet_shots_fired,
+        d.cops_distracted,
+        if succeeded { format!(" +{DIVERSION_REP_REWARD} Rep") } else { String::new() }
+    ));
+    save_store(g, st);
+    let _ = cs_notify(g, banner);
+}
+
+/// Unload / shutdown cleanup: guarantees police-ignore flags & blip are ALWAYS restored!
+pub(crate) fn cleanup_diversion(g: &Game<'_>, st: &mut ModState) {
+    restore_player_wanted_flags(g);
+    if let Some(d) = st.diversion.take() {
+        if let Some(b) = d.blip {
+            let _ = g.remove_blip(b);
+        }
+        for sid in &d.soldier_ids {
+            if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == *sid) {
+                if matches!(s.status, SoldierStatus::OnMission { .. }) {
+                    s.status = SoldierStatus::Available;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eligibility_enforces_once_per_day_six_star_cap_and_three_soldiers() {
+        let day5 = 5 * specialists::GAME_DAY_MIN + 360; // Day 5, 06:00
+
+        // Not wanted -> refused
+        assert_eq!(
+            check_diversion_eligibility(false, 0, day5, None, 5),
+            Err(DiversionBlocked::NotWanted)
+        );
+        // 6 stars -> refused (too massive!)
+        assert_eq!(
+            check_diversion_eligibility(false, 6, day5, None, 10),
+            Err(DiversionBlocked::TooHotSixStars)
+        );
+        // 1..=5 stars with >= 3 crew -> allowed!
+        for w in 1..=5 {
+            assert_eq!(check_diversion_eligibility(false, w, day5, None, 3), Ok(()));
+        }
+        // Fewer than 3 idle soldiers -> refused
+        assert_eq!(
+            check_diversion_eligibility(false, 3, day5, None, 2),
+            Err(DiversionBlocked::NotEnoughCrew { have: 2, need: 3 })
+        );
+        // Already used on Day 5 -> refused until Day 6 (~18h left)
+        assert_eq!(
+            check_diversion_eligibility(false, 2, day5, Some(5), 6),
+            Err(DiversionBlocked::CooldownToday { hours_left: 18 })
+        );
+        // Next in-game day (Day 6) -> allowed again!
+        assert_eq!(
+            check_diversion_eligibility(false, 2, 6 * specialists::GAME_DAY_MIN, Some(5), 6),
+            Ok(())
+        );
+        // Already active -> refused
+        assert_eq!(
+            check_diversion_eligibility(true, 2, day5, None, 6),
+            Err(DiversionBlocked::AlreadyActive)
+        );
+    }
+
+    #[test]
+    fn opposite_helicopter_pairing_and_sea_heli_detection() {
+        // Riding Sea Sparrow -> crew brings Normal Tactical Helicopter
+        assert_eq!(choose_diversion_heli_kind(true), DiversionHeliKind::NormalTactical);
+        assert!(DIVERSION_NORMAL_HELI_MODELS.contains(&"SuperVolito"));
+        // Riding normal heli / car / boat / on foot -> crew brings Sea Sparrow
+        assert_eq!(choose_diversion_heli_kind(false), DiversionHeliKind::SeaSparrow);
+        assert_eq!(DIVERSION_SEA_HELI_MODELS[0], "Sea Sparrow");
+
+        assert!(is_sea_heli_model_name("Sea Sparrow"));
+        assert!(is_sea_heli_model_name("seasparrow"));
+        assert!(!is_sea_heli_model_name("SuperVolito"));
+        assert!(!is_sea_heli_model_name("Maverick"));
+    }
+
+    #[test]
+    fn escape_zone_pinning_clears_after_holding_outside_radius() {
+        let pin = Vec3::new(100.0, 200.0, 10.0);
+        let mut since = None;
+        // Close to pinned scene -> never clears
+        assert!(!diversion_escape_cleared(Vec3::new(150.0, 220.0, 10.0), pin, 3, &mut since, 1_000));
+        assert_eq!(since, None);
+        // Pull > 220 m away -> starts escape timer
+        assert!(!diversion_escape_cleared(Vec3::new(400.0, 200.0, 50.0), pin, 3, &mut since, 5_000));
+        assert_eq!(since, Some(5_000));
+        // Still holding at 17 s -> not cleared yet
+        assert!(!diversion_escape_cleared(Vec3::new(450.0, 200.0, 50.0), pin, 3, &mut since, 22_000));
+        // Held 18 s outside pinned search zone -> CLEARED!
+        assert!(diversion_escape_cleared(Vec3::new(500.0, 200.0, 50.0), pin, 3, &mut since, 23_000));
+        // 6 stars NEVER clears via diversion!
+        let mut since6 = None;
+        assert!(!diversion_escape_cleared(Vec3::new(900.0, 900.0, 50.0), pin, 6, &mut since6, 50_000));
+    }
+
+    #[test]
+    fn diversion_day_encode_decode_roundtrip() {
+        assert_eq!(encode_diversion_day(None), "-1");
+        assert_eq!(decode_diversion_day("-1"), None);
+        assert_eq!(encode_diversion_day(Some(0)), "0");
+        assert_eq!(decode_diversion_day("0"), Some(0));
+        assert_eq!(encode_diversion_day(Some(42)), "42");
+        assert_eq!(decode_diversion_day("42"), Some(42));
+    }
+}
