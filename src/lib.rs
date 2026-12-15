@@ -3446,6 +3446,10 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     }
     if let Some(raw) = store.get(STORE_MANAGERS) {
         st.managers = decode_managers(&raw);
+        let hard_cap = max_managers_for_rep(REP_MAX_TIER);
+        if st.managers.len() > hard_cap {
+            st.managers.truncate(hard_cap);
+        }
     }
     if let Some(raw) = store.get(STORE_OPS_LOG) {
         st.ops_log = decode_ops_log(&raw);
@@ -5647,6 +5651,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             st.heist.force_unlocked = true;
             st.heist.jet_accepted = true;
             st.heist.jet_owned = true;
+            st.heist.jet_unlock_notified = true;
             String::from("[Debug] Owned Military Jet (P-996 LAZER) unlocked! Call it from High-Risk Ops or Garage.")
         }
         ROW_DBG_DIRTY_COP => {
@@ -5726,8 +5731,19 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             format!("[Debug] Empire Properties & Fronts reset ({owned} owned cleared; custom pinned coords kept).")
         }
         ROW_DBG_RESET_HEISTS => {
+            if let Some(mut ab) = st.skyfall_airbase.take() {
+                skyfall::cleanup_airbase_scene(g, &mut ab);
+            }
+            if let Some(mut kj) = st.skyfall_kidnap.take() {
+                skyfall::cleanup_kidnap_scene(g, &mut kj);
+            }
+            heist::cleanup_prison_break_scene(g, &mut st.prison_break_scene);
+            if let Some(mut dc) = st.debt_ceiling_scene.take() {
+                debt_ceiling::cleanup_scene(g, &mut dc);
+            }
+            debt_ceiling::cleanup_stratosphere_fx(g, &mut st.strato_fx);
             st.reset_heists_and_ops();
-            String::from("[Debug] High-Risk Ops, Yacht, Military Jet, Skyfall & ops counters reset.")
+            String::from("[Debug] High-Risk Ops, Yacht, Military Jet, Skyfall, Debt Ceiling & active scenes reset.")
         }
         ROW_DBG_RESET_FULL => {
             for b in st.backup_members.drain(..) {
@@ -5735,6 +5751,13 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
                     let _ = g.remove_blip(bl);
                 }
             }
+            if let Some(mut ab) = st.skyfall_airbase.take() {
+                skyfall::cleanup_airbase_scene(g, &mut ab);
+            }
+            if let Some(mut kj) = st.skyfall_kidnap.take() {
+                skyfall::cleanup_kidnap_scene(g, &mut kj);
+            }
+            heist::cleanup_prison_break_scene(g, &mut st.prison_break_scene);
             if let Some(mut dc) = st.debt_ceiling_scene.take() {
                 debt_ceiling::cleanup_scene(g, &mut dc);
             }
@@ -6268,7 +6291,8 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                     g,
                     &mut st,
                     format!(
-                        "URGENT SMS in SYNDICATE OS > Crew > Messages! Marshals locked Elite {nm} in Leonida State Penitentiary — open Heists!"
+                        "URGENT SMS in SYNDICATE OS > Crew > Messages! Marshals locked {} in Leonida State Penitentiary — open Heists!",
+                        heist::format_elite_name(&nm)
                     ),
                 );
             }
@@ -6378,7 +6402,8 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
                     g,
                     &mut st,
                     format!(
-                        "URGENT SMS in SYNDICATE OS > Crew > Messages! Marshals locked Elite {nm} in Leonida State Penitentiary — open Heists!"
+                        "URGENT SMS in SYNDICATE OS > Crew > Messages! Marshals locked {} in Leonida State Penitentiary — open Heists!",
+                        heist::format_elite_name(&nm)
                     ),
                 );
             }
@@ -7509,7 +7534,7 @@ impl SyndicateMenu {
                 rows.push(
                     Row::action("Pay Kovacs Weekly Bribe (Clean)")
                         .detail(format!("$35K ({bribe_due})"))
-                        .description("Pays Sgt. Kovacs's hefty $35,000 weekly clean envelope. Miss the deadline and he flips + drops 6 stars on you!"),
+                        .description("Pays Sgt. Kovacs's hefty $35,000 weekly clean envelope. Miss the deadline and he flips + drops 5 stars on you!"),
                 );
                 rows.push(
                     Row::action("Kovacs Passive Dispatch Assist")
@@ -8874,7 +8899,9 @@ impl MenuHandler for SyndicateMenu {
                 ROW_BACKUP_CALL => call_backup(g, &self.state, None)?,
                 ROW_BACKUP_DISMISS => {
                     let n = dismiss_street_backup(g, &self.state, None, false);
-                    let _ = g.notify(&format!("Sent {} soldier(s) home.", n));
+                    if n > 0 {
+                        let _ = g.notify(&format!("Sent {n} soldier(s) home."));
+                    }
                 }
                 ROW_BACKUP_STANCE => {
                     let mut st = self.state.borrow_mut();
@@ -10364,7 +10391,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                                                     let mut st = st_b4.borrow_mut();
                                                     let (tn, bn) = if let Some(ref mut sc) = st.skyfall_airbase {
                                                         let t = sc.targets.len();
-                                                        let b = sc.targets.iter().filter(|(_, bl)| bl.is_some()).count();
+                                                        let b = sc.targets.iter().filter(|(_, bl, _)| bl.is_some()).count();
                                                         // Mark targets destroyed & verify Part 1 completion!
                                                         sc.destroyed_count = sc.target_count;
                                                         sc.stage = skyfall::AirbaseStage::EscapeAirspace;
@@ -11942,7 +11969,11 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             }
             (Some("dismiss"), _, _) => {
                 let n = dismiss_street_backup(g, state, None, false);
+                if n > 0 {
                 g.notify(&format!("Sent {n} soldier(s) home."))
+            } else {
+                Ok(())
+            }
             }
             (Some("dispatch"), Some(k), Some(t)) => {
                 // dispatch <kind 0-3> <target 0-5> [lead] [size]
@@ -13394,7 +13425,11 @@ fn register(m: &mut Mod) {
         let st = Rc::clone(&state);
         hotkeys::action_now(m, keys.as_ref(), "syndicate_dismiss", Chord::new(Key::U), move |g| {
             let n = dismiss_street_backup(g, &st, None, false);
-            g.notify(&format!("Sent {n} soldier(s) home."))
+            if n > 0 {
+                g.notify(&format!("Sent {n} soldier(s) home."))
+            } else {
+                Ok(())
+            }
         });
     }
 
@@ -14654,5 +14689,25 @@ mod tests {
         assert!(!st.heist_masks);
         assert!(!st.heli_outside_cam);
         assert_eq!(st.manager_reserve, 5);
+    }
+
+    #[test]
+    fn v092_showcase_qa_fixes_prison_fail_elite_name_and_safe_diversion_offset() {
+        // B1: Dying (`WASTED`), chopper destruction, or captive death MUST fail Prison Break!
+        assert!(heist::prison_break_fail_reason(false, heist::PrisonBreakStage::EscapeChopper, Some(true), Some(true)).is_some());
+        assert!(heist::prison_break_fail_reason(true, heist::PrisonBreakStage::EscapeChopper, Some(false), Some(true)).is_some());
+        assert!(heist::prison_break_fail_reason(true, heist::PrisonBreakStage::YardRescue, Some(true), Some(false)).is_some());
+        assert!(heist::prison_break_fail_reason(true, heist::PrisonBreakStage::EscapeChopper, Some(true), Some(true)).is_none());
+
+        // B11: Never duplicate "Elite " prefix!
+        assert_eq!(heist::format_elite_name("Elite Sable-77"), "Elite Sable-77");
+        assert_eq!(heist::format_elite_name("Sable-77"), "Elite Sable-77");
+
+        // B4: Sea Sparrow / Air Diversion ALWAYS spawns >= 135 m away from player!
+        let me = Vec3::new(0.0, 0.0, 80.0);
+        let (sp1, _, _) = diversion::diversion_heli_intercept_pose(me, 0.0, None);
+        assert!(sp1.distance(me) >= 135.0, "air diversion too close: {}", sp1.distance(me));
+        let (sp2, _, _) = diversion::diversion_heli_intercept_pose(me, 1.2, Some(Vec3::new(10.0, 10.0, 85.0)));
+        assert!(sp2.distance(me) >= 135.0, "police-anchored air diversion too close: {}", sp2.distance(me));
     }
 }

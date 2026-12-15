@@ -1045,7 +1045,7 @@ pub(crate) fn bribe_dirty_cop(g: &Game<'_>, state: &RefCell<ModState>) -> Result
 
     let inbox_msg = if is_second {
         format!(
-            "Second chance, no third. Pay my {} weekly bribe on time from Crew > Specialists or I drop 6 stars on your head again. Heat-clear calls escalate with use.",
+            "Second chance, no third. Pay my {} weekly bribe on time from Crew > Specialists or I drop 5 stars on your head again. Heat-clear calls escalate with use.",
             fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
         )
     } else {
@@ -2671,7 +2671,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
             DirtyCopBribeEvent::OverdueGrace => {
                 let body = format!(
-                    "OVERDUE! You've got 12 hours to wire my {} clean envelope or I burn your whole operation and drop 6 stars on you!",
+                    "OVERDUE! You've got 12 hours to wire my {} clean envelope or I burn your whole operation and drop 5 stars on you!",
                     fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
                 );
                 st.auto_open_inbox = true;
@@ -2686,10 +2686,9 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 st.push_log(String::from("[DIRTY COP BETRAYAL] Sgt. Kovacs flipped over unpaid weekly bribe — Clear Wanted revoked + 6-STAR APB!"));
                 natives::trigger_six_star_wanted(g, &me);
                 let _ = crate::cs_subtitle(g, &format!("Sgt. Kovacs: {body}"), 5_500);
-                crate::cs_notify_or_defer(
+                crate::cs_notify(
                     g,
-                    st,
-                    String::from("BETRAYAL! Sgt. Kovacs flipped over missed weekly bribe — Clear Wanted REVOKED + 6 STARS!"),
+                    "BETRAYAL! Sgt. Kovacs flipped over missed weekly bribe — Clear Wanted REVOKED + 5 STARS!",
                 );
             }
         }

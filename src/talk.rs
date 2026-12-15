@@ -600,9 +600,13 @@ fn say_raw(
     mode: Mode,
     also_subtitle: bool,
 ) -> bool {
-    if g.cutscene_active() {
+    if g.cutscene_active() || !g.player().is_ok_and(|p| p.is_alive()) {
         return false;
     }
+    // v0.9.2 [MAJOR B3]: Clear any previous active bubble for this exact speaker before emitting
+    // the new chunk so TWO simultaneous bubbles for the same speaker NEVER appear on screen, and
+    // bubble + subtitle stay strictly synchronized!
+    let _ = speech::clear(g, ped);
     let dur_ms = chunk_read_ms(text);
     let dur_secs = dur_ms as f32 / 1000.0;
     if also_subtitle {

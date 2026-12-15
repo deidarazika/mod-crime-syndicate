@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.9.2
+
+- **Prison Break Death / Chopper-Destroyed Fail Guard & Polish (`src/heist.rs`)**:
+  - **No False Victory After `WASTED` / Explosion**: Added per-tick `prison_break_fail_reason` checking player death (`!me.is_alive()`), extraction helicopter destruction (`!hv.is_alive()`), and captive death (`!cp.is_alive()`) — dying during escape immediately fails & cleans up the op instead of letting post-death `wanted == 0` trigger `"Clean extraction, boss."` + `+$495,000`!
+  - **Airborne Launch Guard & Yard Polish**: Blocks launching SUV + Chopper Prison Break while airborne (`AGL > 15 m`), adds brief 2.5 s ragdoll protection on yard touchdown so rotor-wash never slams the player near death, and seats any straggling strike crew before `"Everyone's aboard!"` liftoff.
+- **Operation Skyfall Kill Tracking & Tarmac Cleanup (`src/skyfall.rs`, `src/lib.rs`)**:
+  - **Zero Phantom Pre-Launch Kills & Reliable Tarmac Kill Registration**: Target jets now register destruction on `!is_alive() || health <= 0.0` (never on far-away stream-out!), and `cleanup_airbase_scene` deletes our spawned mission jets on reset/abort/re-launch so 15–20+ jets never pile up clipping on the Mile Zero apron.
+  - Debug resets (`Reset High-Risk Ops & Skyfall` and `FULL MOD RESET`) now immediately abort and clean up live `skyfall_airbase`, `skyfall_kidnap`, `prison_break_scene`, and `debt_ceiling_scene`.
+- **Single Active Speech Bubble Per Speaker & Safe Diversion Spawn (`src/talk.rs`, `src/diversion.rs`, `src/heist.rs`)**:
+  - Clears any active `viper::speech` bubble for a speaker before emitting a new chunk (and suppresses bubbles while player is `WASTED`), eliminating duplicate simultaneous speaker bubbles & subtitle desync.
+  - Enforced `>= 135 m` safe lateral clearance on both **Sea Sparrow Air Diversion** and **Prison Break Cover Chopper** spawns so friendly aircraft never clip or collide with your extraction helicopter.
+- **Showcase QA Polish Sweep (`src/heist.rs`, `src/lib.rs`, `src/phone.rs`, `src/specialists.rs`)**:
+  - Enforced Manager roster hard cap (`<= 7`) on save load.
+  - Blocked `$10,000` charge when calling/traveling to P-996 LAZER while already flying it (`$0` free notice).
+  - Synced Reserve Bank Heist SUV briefing prices & Elite count (`$60K` / `6` Elites / `$75K` / `$50K` / `$2M`) with live SYNDICATE OS launch costs.
+  - Suppressed `"stealing a Military Jet"` unlock invite when you already own the P-996 LAZER.
+  - Updated Sgt. Kovacs betrayal copy from `"6 stars"` to `"5 stars"` (GTA VI max) and fired the betrayal toast immediately alongside the subtitle.
+  - Suppressed `"Sent 0 soldier(s) home."` spam when 0 backup soldiers are active.
+  - Fixed duplicated `"Elite Elite <name>"` prefix via `format_elite_name(...)`.
+
 ## v0.9.1
 
 - **Prison Break Live-Playtest Overhaul (`src/heist.rs`, `src/empire.rs`)**:
