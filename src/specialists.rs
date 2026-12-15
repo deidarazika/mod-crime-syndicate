@@ -41,7 +41,12 @@ pub(crate) const MAX_INBOX: usize = 16;
 pub(crate) const COST_HIRE_HACKER: u32 = 250_000;
 pub(crate) const COST_HIRE_SOVIET: u32 = 350_000;
 pub(crate) const COST_BRIBE_DIRTY_COP: u32 = 150_000;
+/// v0.7.1: Base per-star Clear Wanted fee (escalates by stars & recent uses via `compute_clear_wanted_cost`).
 pub(crate) const COST_CLEAR_WANTED: u32 = 5_000;
+/// v0.7.1: Hefty weekly hush-money bribe required to keep Sgt. Kovacs loyal (every 7 in-game days).
+pub(crate) const DIRTY_COP_WEEKLY_BRIBE: u32 = 35_000;
+/// v0.7.1: Grace window (12 in-game hours = 720 min) after Day 7 before Kovacs flips & drops 6 stars!
+pub(crate) const DIRTY_COP_OVERDUE_GRACE_MIN: u64 = 720;
 /// v0.6.7: Affordable early retainer right after the early Leonida Reserve Bank Heist.
 pub(crate) const COST_HIRE_ACCOUNTANT: u32 = 85_000;
 pub(crate) const COST_HIRE_LAWYER: u32 = 200_000;
@@ -87,9 +92,74 @@ pub(crate) const POLICE_LOS_RADIUS_M: f32 = 85.0;
 /// Prison Break bonus granted by having the Dirty Cop on payroll (persisted for v0.6.1).
 pub(crate) const DIRTY_COP_PRISON_BREAK_BONUS_PCT: u8 = 15;
 
-/// Verified GTA VI 1.0.2.1 ped model hashes for the Dirty Cop roadside cruiser encounter.
+/// Verified GTA VI 1.0.2.1 ped model hashes for the Dirty Cop roadside cruiser encounter & ambush squad.
 pub(crate) const DIRTY_COP_MODEL: u64 = 0xDFD6_736E_AE43_BE37;    // cs_dirtycop_01
 pub(crate) const DIRTY_COP_FALLBACK: u64 = 0x38F7_2C47_5916_5F35; // s_m_m_dirtycops_00
+pub(crate) const DIRTY_COP_SQUAD_MODELS: [u64; 4] = [
+    0x38F7_2C47_5916_5F35, // s_m_m_dirtycops_00
+    0xA818_DEF9_0575_E389, // s_m_m_dirtycops_01
+    0x1790_F600_F07B_321B, // s_f_m_dirtycops_00
+    0xE309_3586_4A8F_DB5A, // s_m_x_aa_armoredswat_00
+];
+
+/// v0.7.1: Curated LAND-VERIFIED isolated rural / back-road spots across Leonida (far from busy
+/// Key Lento & Vice City avenues and clear of story safehouses!) where Sgt. Kovacs parks with 4
+/// hidden officers behind cover.
+pub(crate) const RURAL_DIRTY_COP_SPOTS: &[(&str, [f32; 3], f32)] = &[
+    ("Keys Outskirts Highway Pull-Off", [-2609.0, -6326.3, 4.5], 0.9),
+    ("West Coast Smuggler Dirt Spur", [-4536.2, -2379.9, 6.0], 2.1),
+    ("North Leonida Winery Back-Road", [-3867.0, 5318.9, 22.0], 1.4),
+    ("Lake Leonida Outpost Spur", [-2019.2, 7045.9, 18.0], 0.4),
+    ("Wild Hog Airfield Back-Road", [-7151.3, 3476.8, 14.0], 2.6),
+    ("Big Day Rural Highway Pull-Off", [-2787.2, 4520.0, 16.0], 1.1),
+];
+
+/// Pure selector picking an isolated rural back-road meeting spot (preferring the nearest spot
+/// that is >= 350 m from the player so Kovacs is never spawned on a busy strip right beside you!).
+pub(crate) fn pick_rural_dirty_cop_spot(player_pos: Vec3) -> (&'static str, Vec3, f32) {
+    let mut best: Option<(&'static str, Vec3, f32, f32)> = None;
+    for &(name, pos, hdg) in RURAL_DIRTY_COP_SPOTS {
+        let v = Vec3::new(pos[0], pos[1], pos[2]);
+        let d = v.distance(player_pos);
+        // Strongly prefer spots >= 350 m away (genuine out-of-the-way rural meet).
+        let score = if d >= 350.0 { d } else { d + 8_000.0 };
+        if best.map_or(true, |b| score < b.3) {
+            best = Some((name, v, hdg, score));
+        }
+    }
+    let (name, v, hdg, _) = best.unwrap_or(("West Keys Empty Cove Back-Road", Vec3::new(-2895.0, -3420.0, 5.2), 0.8, 0.0));
+    (name, v, hdg)
+}
+
+/// v0.7.1: Computes decayed recent Clear Wanted uses (decays by 1 per quiet in-game day).
+pub(crate) fn effective_clear_wanted_uses(uses: u32, last_day: u64, cur_day: u64) -> u32 {
+    if uses == 0 || last_day == 0 {
+        return uses;
+    }
+    let quiet_days = cur_day.saturating_sub(last_day) as u32;
+    uses.saturating_sub(quiet_days)
+}
+
+/// v0.7.1: Increasingly expensive Clear Wanted fee — scales with wanted stars (`$5K * stars`) AND
+/// escalates `+50%` per recent call (capped at `5.0x`) so abusing Kovacs gets sharply pricier!
+pub(crate) fn compute_clear_wanted_cost(wanted: u32, effective_uses: u32) -> u32 {
+    let stars = wanted.clamp(1, 6);
+    let base = COST_CLEAR_WANTED.saturating_mul(stars);
+    // Multiplier in halves: 2/2 (1.0x), 3/2 (1.5x), 4/2 (2.0x), ..., capped at 10/2 (5.0x).
+    let mult_halves = 2u32.saturating_add(effective_uses).min(10);
+    base.saturating_mul(mult_halves) / 2
+}
+
+/// Current live Clear Wanted price shown on SYNDICATE OS & Classic Menu buttons.
+pub(crate) fn next_clear_wanted_cost(st: &ModState, wanted_hint: u32) -> u32 {
+    let cur_day = st.clock.minutes / GAME_DAY_MIN;
+    let eff = effective_clear_wanted_uses(
+        st.specialists.clear_wanted_uses,
+        st.specialists.clear_wanted_last_day,
+        cur_day,
+    );
+    compute_clear_wanted_cost(wanted_hint.max(1), eff)
+}
 
 const POLICE_CRUISER_NAMES: &[&str] = &["Police", "Interceptor", "Cruiser", "Buffalo", "Scout"];
 
@@ -112,8 +182,19 @@ pub(crate) struct SpecialistsState {
     pub(crate) prison_break_bonus_pct: u8,
     pub(crate) last_launder_min: u64,
     pub(crate) last_passive_min: u64,
+    /// v0.7.1: Sgt. Kovacs weekly bribe deadline (in-game minutes), warning stage (`0..=3`),
+    /// flip flag & prior-hire counter (for second-deal dialogue!), plus escalating Clear Wanted counter.
+    pub(crate) dirty_cop_bribe_due_min: u64,
+    pub(crate) dirty_cop_warn_stage: u8,
+    pub(crate) dirty_cop_flipped: bool,
+    pub(crate) dirty_cop_times_hired: u8,
+    pub(crate) clear_wanted_uses: u32,
+    pub(crate) clear_wanted_last_day: u64,
     pub(crate) last_clear_wanted_ms: u64,
     pub(crate) last_misinfo_ms: u64,
+    /// v0.7.1: Caps Sgt. Kovacs's passive bogus-sighting dispatch assist to AT MOST ONCE per wanted
+    /// pursuit — only resets after the player's wanted level returns to 0!
+    pub(crate) misinfo_used_this_pursuit: bool,
 }
 
 impl SpecialistsState {
@@ -129,9 +210,17 @@ impl SpecialistsState {
         if self.accountant_hired { flags |= 1 << 7; }
         if self.lawyer_unlocked { flags |= 1 << 8; }
         if self.lawyer_hired { flags |= 1 << 9; }
+        if self.dirty_cop_flipped { flags |= 1 << 10; }
         format!(
-            "{flags}|{}|{}|{}",
-            self.prison_break_bonus_pct, self.last_launder_min, self.last_passive_min
+            "{flags}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.prison_break_bonus_pct,
+            self.last_launder_min,
+            self.last_passive_min,
+            self.dirty_cop_bribe_due_min,
+            self.dirty_cop_warn_stage,
+            self.dirty_cop_times_hired,
+            self.clear_wanted_uses,
+            self.clear_wanted_last_day,
         )
     }
 
@@ -145,6 +234,14 @@ impl SpecialistsState {
             .unwrap_or(if dirty_cop_hired { DIRTY_COP_PRISON_BREAK_BONUS_PCT } else { 0 });
         let last_launder_min = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let last_passive_min = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let dirty_cop_bribe_due_min = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let dirty_cop_warn_stage = it.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+        let dirty_cop_times_hired = it
+            .next()
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(if dirty_cop_hired { 1 } else { 0 });
+        let clear_wanted_uses = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        let clear_wanted_last_day = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         Self {
             hacker_unlocked: flags & (1 << 0) != 0,
             hacker_hired: flags & (1 << 1) != 0,
@@ -156,11 +253,18 @@ impl SpecialistsState {
             accountant_hired: flags & (1 << 7) != 0,
             lawyer_unlocked: flags & (1 << 8) != 0,
             lawyer_hired: flags & (1 << 9) != 0,
+            dirty_cop_flipped: flags & (1 << 10) != 0,
             prison_break_bonus_pct: if dirty_cop_hired { pbb.max(DIRTY_COP_PRISON_BREAK_BONUS_PCT) } else { pbb },
             last_launder_min,
             last_passive_min,
+            dirty_cop_bribe_due_min,
+            dirty_cop_warn_stage,
+            dirty_cop_times_hired,
+            clear_wanted_uses,
+            clear_wanted_last_day,
             last_clear_wanted_ms: 0,
             last_misinfo_ms: 0,
+            misinfo_used_this_pursuit: false,
         }
     }
 
@@ -224,6 +328,7 @@ pub(crate) enum MsgAction {
     OpenHeists,
     HireAccountant,
     HireLawyer,
+    PayKovacsBribe,
 }
 
 impl MsgAction {
@@ -238,6 +343,7 @@ impl MsgAction {
             Self::OpenHeists => 6,
             Self::HireAccountant => 7,
             Self::HireLawyer => 8,
+            Self::PayKovacsBribe => 9,
         }
     }
 
@@ -251,6 +357,7 @@ impl MsgAction {
             6 => Self::OpenHeists,
             7 => Self::HireAccountant,
             8 => Self::HireLawyer,
+            9 => Self::PayKovacsBribe,
             _ => Self::None,
         }
     }
@@ -266,6 +373,7 @@ impl MsgAction {
             Self::OpenHeists => "open_heists",
             Self::HireAccountant => "hire_accountant",
             Self::HireLawyer => "hire_lawyer",
+            Self::PayKovacsBribe => "pay_kovacs_bribe",
         }
     }
 
@@ -276,10 +384,11 @@ impl MsgAction {
             Self::HireSoviet => "Hire Viktor ($350K)",
             Self::TrackDirtyCop => "Set Waypoint",
             Self::BribeDirtyCop => "Pay Hush Money ($150K)",
-            Self::ClearWanted => "Call Clear Wanted ($5K)",
+            Self::ClearWanted => "Call Clear Wanted",
             Self::OpenHeists => "Open Heists",
-            Self::HireAccountant => "Hire Elena ($300K)",
+            Self::HireAccountant => "Hire Elena ($85K)",
             Self::HireLawyer => "Hire Mercer ($200K)",
+            Self::PayKovacsBribe => "Pay Weekly Bribe ($35K)",
         }
     }
 }
@@ -393,14 +502,24 @@ pub(crate) fn mark_all_read(st: &mut ModState) -> bool {
 // -------------------------------------------------------------------------------------------------
 
 pub(crate) struct DirtyCopEncounter {
+    pub(crate) spot_name: &'static str,
     pub(crate) at: Vec3,
     pub(crate) heading: f32,
     pub(crate) cruiser: Option<ScriptHandle>,
     pub(crate) officer: Option<ScriptHandle>,
+    /// v0.7.1: 4 hidden tactical backup officers crouching behind nearby trees/cover!
+    pub(crate) ambush_squad: Vec<ScriptHandle>,
+    pub(crate) ambush_hps: Vec<i32>,
     pub(crate) blip: Option<Blip>,
     pub(crate) spawned_ms: u64,
     pub(crate) settled: bool,
     pub(crate) confronted: bool,
+    pub(crate) is_second_deal: bool,
+    pub(crate) officer_start_hp: i32,
+    pub(crate) aimed_ms: u64,
+    pub(crate) aim_warned: bool,
+    pub(crate) ambush_triggered: bool,
+    pub(crate) ambush_triggered_ms: u64,
 }
 
 pub(crate) fn cleanup_dirty_cop(g: &Game<'_>, enc: &mut Option<DirtyCopEncounter>) {
@@ -410,6 +529,11 @@ pub(crate) fn cleanup_dirty_cop(g: &Game<'_>, enc: &mut Option<DirtyCopEncounter
         }
         if let Some(oh) = e.officer {
             if let Some(p) = g.ped_from_handle(oh) {
+                let _ = p.delete();
+            }
+        }
+        for sh in e.ambush_squad {
+            if let Some(p) = g.ped_from_handle(sh) {
                 let _ = p.delete();
             }
         }
@@ -579,7 +703,8 @@ pub(crate) fn should_trigger_dirty_cop_on_convoy(st: &SpecialistsState, active_e
     (mix64(seed ^ 0xC09_D177) % 100) < DIRTY_COP_CONVOY_CHANCE_PCT as u64
 }
 
-/// Starts the Dirty Cop roadside cruiser encounter (either from Convoy Hit 18% roll or Debug trigger).
+/// Starts the Dirty Cop isolated rural back-road encounter (from Convoy Hit 18% roll or Debug).
+/// Supports BOTH first-time deals AND second-time re-hire deals after Kovacs flipped!
 pub(crate) fn trigger_dirty_cop_incident(
     g: &Game<'_>,
     st: &mut ModState,
@@ -592,58 +717,88 @@ pub(crate) fn trigger_dirty_cop_incident(
     let Ok(me_pos) = me.position() else { return false };
     cleanup_dirty_cop(g, &mut st.dirty_cop_encounter);
 
-    // Pick a roadside spot 160–260 m away (fallback 90 m ahead if no road node found).
-    let mut spot = me_pos + Vec3::new(140.0, 60.0, 0.0);
-    let mut heading = 0.0f32;
-    for angle_i in 0..8 {
-        let ang = angle_i as f32 * (core::f32::consts::TAU / 8.0) + 0.35;
-        let (sa, ca) = crate::heist::sin_cos(ang);
-        let probe = Vec3::new(
-            me_pos.x + ca * 210.0,
-            me_pos.y + sa * 210.0,
-            me_pos.z,
-        );
-        if let Some((node, h)) = natives::road_node_near(g, probe) {
-            let d = node.distance(me_pos);
-            if (90.0..=360.0).contains(&d) {
-                spot = node;
-                heading = h;
-                break;
-            }
+    // v0.7.1: Pick an isolated rural back-road spot far from busy Key Lento / Vice City streets!
+    let (spot_name, rural_pos, mut heading) = pick_rural_dirty_cop_spot(me_pos);
+    let mut spot = rural_pos;
+    if let Some((node, h)) = natives::road_node_near(g, rural_pos) {
+        if node.distance(rural_pos) <= 120.0 {
+            spot = node;
+            heading = h;
         }
+    }
+    let is_second_deal = st.specialists.dirty_cop_flipped || st.specialists.dirty_cop_times_hired > 0;
+
+    // Pre-request cruiser, Sgt. Kovacs & all 4 hidden ambush officer models right away so they
+    // stream in cleanly before the player arrives at the isolated back-road!
+    if let Some(cm) = g
+        .vehicle_models()
+        .into_iter()
+        .find(|vm| {
+            let l = vm.label().to_ascii_lowercase();
+            POLICE_CRUISER_NAMES.iter().any(|w| l.contains(&w.to_ascii_lowercase()))
+        })
+        .map(|vm| vm.model)
+    {
+        let _ = g.request_model(cm);
+    }
+    let _ = g.request_model(Model::from_hash(DIRTY_COP_MODEL));
+    let _ = g.request_model(Model::from_hash(DIRTY_COP_FALLBACK));
+    for &mh in &DIRTY_COP_SQUAD_MODELS {
+        let _ = g.request_model(Model::from_hash(mh));
     }
 
     let blip = g.add_blip(BlipType::OBJECTIVE, spot).ok().map(|b| {
         let _ = g.set_blip_style(b, BlipType::YELLOW, true);
-        let _ = g.set_blip_name(b, "Dirty Cop (Convoy Incident)");
+        let _ = g.set_blip_name(
+            b,
+            if is_second_deal {
+                "Sgt. Kovacs (Second Deal — Rural Back-Road)"
+            } else {
+                "Dirty Cop (Isolated Back-Road)"
+            },
+        );
         b
     });
     st.specialists.dirty_cop_unlocked = true;
     st.auto_open_inbox = true;
     st.dirty_cop_encounter = Some(DirtyCopEncounter {
+        spot_name,
         at: spot,
         heading,
         cruiser: None,
         officer: None,
+        ambush_squad: Vec::new(),
+        ambush_hps: Vec::new(),
         blip,
         spawned_ms: 0,
         settled: false,
         confronted: false,
+        is_second_deal,
+        officer_start_hp: 0,
+        aimed_ms: 0,
+        aim_warned: false,
+        ambush_triggered: false,
+        ambush_triggered_ms: 0,
     });
 
-    push_inbox(
-        st,
-        soldier_name,
-        0,
+    let sms_body = if is_second_deal {
         format!(
-            "BOSS! Cops pulled over our convoy truck! One crooked sergeant (Sgt. Kovacs) has the manifest and says he won't file it if you bring {} to his cruiser right now!",
+            "BOSS! Sgt. Kovacs just hit our convoy truck again — says since you stiffed him last time, he's parked out on {spot_name} with armed backup. Wants {} to cut a second deal. Watch your back!",
             fmt_money(COST_BRIBE_DIRTY_COP as u64)
-        ),
-        MsgAction::TrackDirtyCop,
-    );
+        )
+    } else {
+        format!(
+            "BOSS! Cops pulled over our convoy truck! A crooked sergeant (Sgt. Kovacs) pocketed the manifest and told us to meet him alone on {spot_name} with {} — smells like a trap if you start shooting!",
+            fmt_money(COST_BRIBE_DIRTY_COP as u64)
+        )
+    };
+    push_inbox(st, soldier_name, 0, sms_body, MsgAction::TrackDirtyCop);
     st.push_log(format!(
-        "[SPECIALIST] Dirty Cop incident! {soldier_name} texted from ({:.0},{:.0}) — pay {} hush money",
-        spot.x, spot.y, fmt_money(COST_BRIBE_DIRTY_COP as u64)
+        "[SPECIALIST] Dirty Cop {} at {spot_name} ({:.0},{:.0}) — {} hush money",
+        if is_second_deal { "second-deal meet" } else { "back-road meet" },
+        spot.x,
+        spot.y,
+        fmt_money(COST_BRIBE_DIRTY_COP as u64)
     ));
     let _ = g.set_waypoint(spot);
     true
@@ -722,37 +877,53 @@ pub(crate) fn bribe_dirty_cop(g: &Game<'_>, state: &RefCell<ModState>) -> Result
     let mut st = state.borrow_mut();
     if st.specialists.dirty_cop_hired {
         drop(st);
-        return crate::cs_notify(g, "Sgt. Kovacs (Dirty Cop) is already permanently on your payroll.");
+        return crate::cs_notify(g, "Sgt. Kovacs (Dirty Cop) is already on your payroll.");
     }
     if !st.specialists.dirty_cop_unlocked && st.dirty_cop_encounter.is_none() && !st.heist.force_unlocked {
         drop(st);
         return crate::cs_notify(g, "The Dirty Cop appears during an Armored Convoy Hit incident (or via Debug).");
     }
-    // If the roadside encounter is active, require being nearby (<= 25 m) unless force-unlocked.
     if let Some(ref enc) = st.dirty_cop_encounter {
+        if enc.ambush_triggered {
+            drop(st);
+            return crate::cs_notify(g, "Too late — you blew the meet! Survive the ambush and wait for another convoy opening.");
+        }
         let near = g
             .player()
             .ok()
             .and_then(|p| p.position().ok())
-            .is_some_and(|p| p.distance(enc.at) <= 25.0);
+            .is_some_and(|p| p.distance(enc.at) <= 28.0);
         if !near && !st.heist.force_unlocked {
             let at = enc.at;
             drop(st);
             let _ = g.set_waypoint(at);
-            return crate::cs_notify(g, "Meet Sgt. Kovacs at the marked police cruiser first (waypoint set)!");
+            return crate::cs_notify(g, "Meet Sgt. Kovacs out on the marked rural back-road first (waypoint set)!");
         }
     }
     if let Err(msg) = empire::spend(g, &mut st, COST_BRIBE_DIRTY_COP) {
         drop(st);
         return crate::cs_notify(g, &msg);
     }
+    let is_second = st.specialists.dirty_cop_flipped
+        || st.specialists.dirty_cop_times_hired > 0
+        || st.dirty_cop_encounter.as_ref().is_some_and(|e| e.is_second_deal);
+    let now_min = st.clock.minutes;
     st.specialists.dirty_cop_unlocked = true;
     st.specialists.dirty_cop_hired = true;
+    st.specialists.dirty_cop_flipped = false;
+    st.specialists.dirty_cop_times_hired = st.specialists.dirty_cop_times_hired.saturating_add(1);
+    st.specialists.dirty_cop_bribe_due_min = now_min.saturating_add(WEEKLY_PAYROLL_MIN);
+    st.specialists.dirty_cop_warn_stage = 0;
     st.specialists.prison_break_bonus_pct = DIRTY_COP_PRISON_BREAK_BONUS_PCT;
 
-    // Have Sgt. Kovacs deliver his confirmation line in Specialist violet before clearing the scene!
+    // Have Sgt. Kovacs deliver his realistic confirmation line before clearing the scene!
     if let Some(ref enc) = st.dirty_cop_encounter {
         if let Some(op) = enc.officer.and_then(|h| g.ped_from_handle(h)) {
+            let line = if is_second {
+                "Alright, we're square — for now. Same terms: $35K every week, zero late checks. Cross me a second time and we're done talking."
+            } else {
+                "Smart choice. Manifest is shredded. Keep my $35K weekly envelope coming on time, and I'll bury your APBs when cops lose eyes on you. Miss a payment and I burn everything."
+            };
             let speech_on = st.speech;
             let mut talk = core::mem::take(&mut st.talk);
             talk::say_coordinated_role(
@@ -761,7 +932,7 @@ pub(crate) fn bribe_dirty_cop(g: &Game<'_>, state: &RefCell<ModState>) -> Result
                 speech_on,
                 &op,
                 "Sgt. Kovacs",
-                "Pleasure doing business, boss. Evidence is shredded. Break line of sight and call me anytime to wipe your wanted level.",
+                line,
                 SpeakerRole::Specialist,
                 Priority::High,
                 Mode::Auto,
@@ -772,20 +943,153 @@ pub(crate) fn bribe_dirty_cop(g: &Game<'_>, state: &RefCell<ModState>) -> Result
     }
     cleanup_dirty_cop(g, &mut st.dirty_cop_encounter);
 
-    push_inbox(
-        &mut st,
-        "Sgt. Kovacs",
-        2,
-        "I'm on payroll. Call me anytime to clear up to 6 stars ($5K — just break police line of sight first). I'll also feed dispatch bad leads and hold +15% inside help for prison breaks.",
-        MsgAction::ClearWanted,
-    );
+    let inbox_msg = if is_second {
+        format!(
+            "Second chance, no third. Pay my {} weekly bribe on time from Crew > Specialists or I drop 6 stars on your head again. Heat-clear calls escalate with use.",
+            fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
+        )
+    } else {
+        format!(
+            "We have an arrangement. Call me to wipe up to 6 stars once cops lose LOS (starts at $5K/star, rises with use), plus misinformation and +15% Prison Break help. Pay my {} weekly bribe on time — don't make me flip.",
+            fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
+        )
+    };
+    push_inbox(&mut st, "Sgt. Kovacs", 2, inbox_msg, MsgAction::ClearWanted);
+    let times_hired = st.specialists.dirty_cop_times_hired;
     st.push_log(format!(
-        "[SPECIALIST] Sgt. Kovacs (Dirty Cop) on permanent payroll ({})! Clear Wanted + Misinformation + +15% Prison Break",
-        fmt_money(COST_BRIBE_DIRTY_COP as u64)
+        "[SPECIALIST] Sgt. Kovacs on payroll ({}, deal #{}; weekly bribe {}/wk due in 7d)",
+        fmt_money(COST_BRIBE_DIRTY_COP as u64),
+        times_hired,
+        fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
     ));
     save_store(g, &st);
     drop(st);
-    crate::cs_notify(g, "Sgt. Kovacs is on payroll! Clear Wanted Call, Police Misinformation & +15% Prison Break unlocked.")
+    crate::cs_notify(
+        g,
+        &format!(
+            "Sgt. Kovacs is on payroll! Clear Wanted & Misinformation active — pay his {} weekly bribe on time or he flips!",
+            fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
+        ),
+    )
+}
+
+/// v0.7.1: Events emitted by Sgt. Kovacs's weekly bribe watchdog (`step_dirty_cop_weekly_bribe`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DirtyCopBribeEvent {
+    /// Day 5 (<= 2 days left): early heads-up.
+    WarnDay5 { hours_left: u32 },
+    /// Day 6 (<= 1 day left): stern final warning.
+    WarnDay6 { hours_left: u32 },
+    /// Day 7 (past due, inside 12h grace): urgent overdue notice.
+    OverdueGrace,
+    /// Past 12h grace: Kovacs FLIPS, revokes payroll, and calls instant 6-star heat!
+    BetrayalFlip,
+}
+
+/// Pure testable state machine for Sgt. Kovacs's weekly `$35,000` bribe schedule.
+pub(crate) fn step_dirty_cop_weekly_bribe(st: &mut ModState, now_min: u64) -> Option<DirtyCopBribeEvent> {
+    if !st.specialists.dirty_cop_hired {
+        return None;
+    }
+    // Backwards-compat for pre-v0.7.1 saves where Kovacs was already hired with due_min == 0:
+    // give a fresh 7-day runway from current game clock!
+    if st.specialists.dirty_cop_bribe_due_min == 0 {
+        st.specialists.dirty_cop_bribe_due_min = now_min.saturating_add(WEEKLY_PAYROLL_MIN);
+        st.specialists.dirty_cop_warn_stage = 0;
+        return None;
+    }
+    let due = st.specialists.dirty_cop_bribe_due_min;
+    if now_min >= due.saturating_add(DIRTY_COP_OVERDUE_GRACE_MIN) {
+        // BETRAYAL FLIP! Revoke clear-wanted & inside perks, mark flipped for second-deal lines!
+        st.specialists.dirty_cop_hired = false;
+        st.specialists.dirty_cop_flipped = true;
+        st.specialists.dirty_cop_warn_stage = 0;
+        st.specialists.dirty_cop_bribe_due_min = 0;
+        st.specialists.prison_break_bonus_pct = 0;
+        return Some(DirtyCopBribeEvent::BetrayalFlip);
+    }
+    if now_min >= due {
+        if st.specialists.dirty_cop_warn_stage < 3 {
+            st.specialists.dirty_cop_warn_stage = 3;
+            return Some(DirtyCopBribeEvent::OverdueGrace);
+        }
+        return None;
+    }
+    let rem = due.saturating_sub(now_min);
+    let hours_left = ((rem + 59) / 60).max(1) as u32;
+    if rem <= GAME_DAY_MIN && st.specialists.dirty_cop_warn_stage < 2 {
+        st.specialists.dirty_cop_warn_stage = 2;
+        return Some(DirtyCopBribeEvent::WarnDay6 { hours_left });
+    }
+    if rem <= 2 * GAME_DAY_MIN && st.specialists.dirty_cop_warn_stage < 1 {
+        st.specialists.dirty_cop_warn_stage = 1;
+        return Some(DirtyCopBribeEvent::WarnDay5 { hours_left });
+    }
+    None
+}
+
+/// Human-readable countdown for Sgt. Kovacs's next weekly bribe.
+pub(crate) fn kovacs_bribe_due_label(st: &ModState) -> String {
+    if !st.specialists.dirty_cop_hired {
+        return String::from("Not hired");
+    }
+    let due = st.specialists.dirty_cop_bribe_due_min;
+    if due == 0 {
+        return String::from("in 7d");
+    }
+    let now = st.clock.minutes;
+    if now >= due {
+        let left = due.saturating_add(DIRTY_COP_OVERDUE_GRACE_MIN).saturating_sub(now);
+        let h = ((left + 59) / 60).max(1);
+        format!("OVERDUE! ({h}h left)")
+    } else {
+        let rem = due.saturating_sub(now);
+        let d = rem / GAME_DAY_MIN;
+        let h = (rem % GAME_DAY_MIN) / 60;
+        if d > 0 {
+            format!("in {d}d {h}h")
+        } else {
+            format!("in {}h", h.max(1))
+        }
+    }
+}
+
+/// Manual action: pays Sgt. Kovacs's hefty `$35,000` weekly bribe (Clean Vault -> BuckMe -> Wallet)
+/// and resets his 7-day timer & warnings.
+pub(crate) fn action_pay_kovacs_bribe(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if !st.specialists.dirty_cop_hired {
+        drop(st);
+        return crate::cs_notify(g, "Sgt. Kovacs is not currently on payroll.");
+    }
+    if let Err(msg) = empire::spend_clean_only(g, &mut st, DIRTY_COP_WEEKLY_BRIBE) {
+        drop(st);
+        return crate::cs_notify(
+            g,
+            &format!("Sgt. Kovacs demands CLEAN money for his weekly envelope ({msg})"),
+        );
+    }
+    let now_min = st.clock.minutes;
+    st.specialists.dirty_cop_bribe_due_min = now_min.saturating_add(WEEKLY_PAYROLL_MIN);
+    st.specialists.dirty_cop_warn_stage = 0;
+    st.push_log(format!(
+        "[SPECIALIST] Paid Sgt. Kovacs weekly bribe ({} clean) — good for 7 more days",
+        fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
+    ));
+    save_store(g, &st);
+    drop(st);
+    let _ = crate::cs_subtitle(
+        g,
+        "Sgt. Kovacs: Envelope received. Your file stays buried for another week.",
+        3_800,
+    );
+    crate::cs_notify(
+        g,
+        &format!(
+            "Paid Sgt. Kovacs's {} weekly bribe! Next envelope due in 7 in-game days.",
+            fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
+        ),
+    )
 }
 
 pub(crate) fn hire_accountant(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
@@ -1745,7 +2049,7 @@ pub(crate) fn has_police_los(g: &Game<'_>, me: &Ped<'_>, me_pos: Vec3) -> bool {
     false
 }
 
-/// Manual Specialist call: clears up to 6 wanted stars for `$5,000` when NO cop has direct LOS!
+/// Manual Specialist call: clears up to 6 wanted stars for an ESCALATING fee when NO cop has direct LOS!
 pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     let me = g.player()?;
     let me_pos = me.position()?;
@@ -1764,26 +2068,69 @@ pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Resu
         drop(st);
         return crate::cs_notify(g, msg);
     }
-    if let Err(msg) = empire::spend(g, &mut st, COST_CLEAR_WANTED) {
+    let cur_day = st.clock.minutes / GAME_DAY_MIN;
+    let eff_uses = effective_clear_wanted_uses(
+        st.specialists.clear_wanted_uses,
+        st.specialists.clear_wanted_last_day,
+        cur_day,
+    );
+    let cost = compute_clear_wanted_cost(wanted, eff_uses);
+    if let Err(msg) = empire::spend(g, &mut st, cost) {
         drop(st);
         return crate::cs_notify(g, &msg);
     }
     st.specialists.last_clear_wanted_ms = now;
+    st.specialists.clear_wanted_uses = eff_uses.saturating_add(1);
+    st.specialists.clear_wanted_last_day = cur_day;
+    let next_est = compute_clear_wanted_cost(wanted, st.specialists.clear_wanted_uses);
     st.push_log(format!(
-        "[SPECIALIST] Sgt. Kovacs wiped {wanted}-star wanted level ({})",
-        fmt_money(COST_CLEAR_WANTED as u64)
+        "[SPECIALIST] Sgt. Kovacs wiped {wanted}-star wanted level ({}; next same-level call ~{})",
+        fmt_money(cost as u64),
+        fmt_money(next_est as u64)
     ));
     save_store(g, &st);
     drop(st);
 
     let _ = me.clear_wanted_level();
-    let _ = crate::cs_subtitle(g, "Sgt. Kovacs: APB killed and units rerouted across town. You're clean, boss.", 4_200);
-    crate::cs_notify(g, &format!("Sgt. Kovacs cleared your {wanted}-star wanted level ({}).", fmt_money(COST_CLEAR_WANTED as u64)))
+    let _ = crate::cs_subtitle(
+        g,
+        &format!(
+            "Sgt. Kovacs: APB buried ({} wired). Keep pushing your luck and my rate goes up again.",
+            fmt_money(cost as u64)
+        ),
+        4_500,
+    );
+    crate::cs_notify(
+        g,
+        &format!(
+            "Sgt. Kovacs cleared your {wanted}-star wanted level for {} (rate rises with repeat calls).",
+            fmt_money(cost as u64)
+        ),
+    )
 }
 
 // -------------------------------------------------------------------------------------------------
 // 1 Hz Tick: Roadside Dirty Cop Encounter + Passive Police Misinformation
 // -------------------------------------------------------------------------------------------------
+
+/// v0.7.1: Pure guard capping Sgt. Kovacs's passive bogus-sighting dispatch assist to AT MOST ONCE
+/// per wanted pursuit. Returns `(should_fire, reset_used_flag)`:
+/// - Whenever `wanted == 0`, resets `used_this_pursuit` so the next pursuit gets 1 assist.
+/// - While `wanted` is `1..=3`, fires only if hired, not yet used in this pursuit, cooldown ready,
+///   and player is out of police LOS.
+pub(crate) fn eval_dirty_cop_misinfo(
+    hired: bool,
+    wanted: u32,
+    used_this_pursuit: bool,
+    cooldown_ready: bool,
+    has_los: bool,
+) -> (bool, bool) {
+    if wanted == 0 {
+        return (false, used_this_pursuit);
+    }
+    let should_fire = hired && !used_this_pursuit && cooldown_ready && (1..=3).contains(&wanted) && !has_los;
+    (should_fire, false)
+}
 
 pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
@@ -1938,14 +2285,73 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
     st.last_wanted_level = cur_wanted;
     st.last_wallet_cash = Some(me.cash().unwrap_or(cur_cash));
 
-    // 1. Passive Police Misinformation: when Dirty Cop is on payroll & player has 1-3 stars out of LOS,
-    //    periodically shave 1 star by feeding dispatch bogus sightings!
-    if st.specialists.dirty_cop_hired
-        && now.saturating_sub(st.specialists.last_misinfo_ms) >= MISINFO_INTERVAL_MS
+    // 1a. v0.7.1: Sgt. Kovacs hefty weekly bribe schedule, escalating Day 5/6/7 warnings & 6-star betrayal flip!
+    if let Some(ev) = step_dirty_cop_weekly_bribe(st, st.clock.minutes) {
+        match ev {
+            DirtyCopBribeEvent::WarnDay5 { hours_left } => {
+                let body = format!(
+                    "Heads up: my {} weekly envelope is due in ~{hours_left}h. Don't make me chase you.",
+                    fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
+                );
+                push_inbox(st, "Sgt. Kovacs", 2, body.clone(), MsgAction::PayKovacsBribe);
+                st.push_log(format!("[DIRTY COP] {body}"));
+                crate::cs_notify_or_defer(g, st, format!("Sgt. Kovacs: {body}"));
+            }
+            DirtyCopBribeEvent::WarnDay6 { hours_left } => {
+                let body = format!(
+                    "FINAL WARNING — {} due in ~{hours_left}h. Pay up from SYNDICATE OS or I hand your entire file to Federal Dispatch.",
+                    fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
+                );
+                st.auto_open_inbox = true;
+                push_inbox(st, "Sgt. Kovacs", 2, body.clone(), MsgAction::PayKovacsBribe);
+                st.push_log(format!("[DIRTY COP] {body}"));
+                crate::cs_notify_or_defer(g, st, format!("Sgt. Kovacs: {body}"));
+            }
+            DirtyCopBribeEvent::OverdueGrace => {
+                let body = format!(
+                    "OVERDUE! You've got 12 hours to wire my {} clean envelope or I burn your whole operation and drop 6 stars on you!",
+                    fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
+                );
+                st.auto_open_inbox = true;
+                push_inbox(st, "Sgt. Kovacs", 2, body.clone(), MsgAction::PayKovacsBribe);
+                st.push_log(format!("[DIRTY COP] {body}"));
+                crate::cs_notify_or_defer(g, st, format!("Sgt. Kovacs: {body}"));
+            }
+            DirtyCopBribeEvent::BetrayalFlip => {
+                let body = "You stiffed me. Deal's off — I just dropped your name, plates, and safehouses straight to Federal Dispatch. Enjoy six stars.";
+                st.auto_open_inbox = true;
+                push_inbox(st, "Sgt. Kovacs", 2, body, MsgAction::None);
+                st.push_log(String::from("[DIRTY COP BETRAYAL] Sgt. Kovacs flipped over unpaid weekly bribe — Clear Wanted revoked + 6-STAR APB!"));
+                natives::trigger_six_star_wanted(g, &me);
+                let _ = crate::cs_subtitle(g, &format!("Sgt. Kovacs: {body}"), 5_500);
+                crate::cs_notify_or_defer(
+                    g,
+                    st,
+                    String::from("BETRAYAL! Sgt. Kovacs flipped over missed weekly bribe — Clear Wanted REVOKED + 6 STARS!"),
+                );
+            }
+        }
+        save_store(g, st);
+    }
+
+    // 1. Passive Police Misinformation (v0.7.1 balanced): when Dirty Cop is on payroll & player has
+    //    1-3 stars out of LOS, feed dispatch ONE bogus sighting per wanted pursuit (resets ONLY after
+    //    wanted level returns to 0 so he never drains a pursuit all the way down for free!).
     {
         let wanted = me.wanted_level().unwrap_or(0);
-        if (1..=3).contains(&wanted) && !has_police_los(g, &me, me_pos) {
+        let (should_fire, reset_flag) = eval_dirty_cop_misinfo(
+            st.specialists.dirty_cop_hired,
+            wanted,
+            st.specialists.misinfo_used_this_pursuit,
+            now.saturating_sub(st.specialists.last_misinfo_ms) >= MISINFO_INTERVAL_MS,
+            has_police_los(g, &me, me_pos),
+        );
+        if reset_flag {
+            st.specialists.misinfo_used_this_pursuit = false;
+        }
+        if should_fire {
             st.specialists.last_misinfo_ms = now;
+            st.specialists.misinfo_used_this_pursuit = true;
             let next_lvl = wanted.saturating_sub(1);
             if next_lvl == 0 {
                 let _ = me.clear_wanted_level();
@@ -1953,20 +2359,21 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let _ = me.set_wanted_level(next_lvl);
             }
             st.push_log(format!(
-                "[SPECIALIST] Police Misinformation: Sgt. Kovacs cut heat {wanted}* -> {next_lvl}*"
+                "[SPECIALIST] Police Misinformation (1x/pursuit): Sgt. Kovacs cut heat {wanted}* -> {next_lvl}*"
             ));
             let _ = crate::cs_subtitle(
                 g,
-                "Sgt. Kovacs: Fed dispatch a bogus sighting two districts over. Heat's dropping.",
-                3_600,
+                "Sgt. Kovacs: Fed dispatch one bogus sighting two districts over — that's all I can cover on this pursuit.",
+                3_800,
             );
         }
     }
 
-    // 2. Active Dirty Cop roadside cruiser encounter.
+    // 2. Active Dirty Cop isolated back-road cruiser encounter + 4 hidden crouched ambush officers!
     let Some(mut enc) = st.dirty_cop_encounter.take() else { return };
     let dist = me_pos.distance(enc.at);
-    if dist <= 160.0 {
+    let cop_grp = viper::RelationshipGroup::from_hash(joaat("COP"));
+    if dist <= 300.0 {
         // Spawn parked police cruiser once player approaches.
         if enc.cruiser.is_none() {
             let cruiser_model = g
@@ -1988,26 +2395,85 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
             }
         }
-        // Spawn lone Dirty Cop beside the cruiser.
+        // Spawn Sgt. Kovacs beside the cruiser in the COP relationship group (NOT player's companion group!)
+        // so attacking him triggers real combat & 6-star heat!
         if enc.officer.is_none() {
             let dm = Model::from_hash(DIRTY_COP_MODEL);
             let fb = Model::from_hash(DIRTY_COP_FALLBACK);
             let _ = g.request_model(dm);
             let _ = g.request_model(fb);
+            for &mh in &DIRTY_COP_SQUAD_MODELS {
+                let _ = g.request_model(Model::from_hash(mh));
+            }
             let chosen = if g.is_model_loaded(dm).unwrap_or(false) {
                 Some(dm)
             } else if g.is_model_loaded(fb).unwrap_or(false) {
                 Some(fb)
             } else {
-                None
+                DIRTY_COP_SQUAD_MODELS
+                    .iter()
+                    .map(|&mh| Model::from_hash(mh))
+                    .find(|&m| g.is_model_loaded(m).unwrap_or(false))
             };
             if let Some(pm) = chosen {
-                let off = enc.at + Vec3::new(2.8, 0.5, 0.2);
+                let gz = crate::resolve_ground_z(g, enc.at.x + 2.8, enc.at.y + 0.5, enc.at.z + 4.0);
+                let off = Vec3::new(enc.at.x + 2.8, enc.at.y + 0.5, gz + 0.15);
                 if let Ok(p) = g.spawn_ped(pm, off, enc.heading + 1.5) {
-                    crate::make_crew(g, &p);
+                    let _ = p.set_relationship_group(cop_grp);
+                    natives::set_default_group(g, &p, joaat("COP"));
+                    let rifle = viper::Weapon::from_hash(crate::diversion::WEAPON_CARBINE_HASH);
+                    let _ = g.give_weapon(&p, rifle, 240);
                     natives::keep_calm(g, &p);
+                    enc.officer_start_hp = p.health().unwrap_or(200);
                     enc.officer = p.handle().ok();
                 }
+            }
+        }
+        // Spawn 4 hidden ambush officers crouching behind nearby trees/brush 18–26 m around the meet!
+        if enc.ambush_squad.is_empty() && enc.officer.is_some() {
+            let mut ready_models = Vec::new();
+            for &mh in &DIRTY_COP_SQUAD_MODELS {
+                let m = Model::from_hash(mh);
+                let _ = g.request_model(m);
+                if g.is_model_loaded(m).unwrap_or(false) {
+                    ready_models.push(m);
+                }
+            }
+            if !ready_models.is_empty() {
+                // Flanking semicircle offsets (19..25 m away behind roadside brush/trees).
+                let offsets: [(f32, f32); 4] = [
+                    (-19.5, 13.0),
+                    (20.5, 14.5),
+                    (-22.0, -14.0),
+                    (18.5, -16.5),
+                ];
+                let rifle = viper::Weapon::from_hash(crate::diversion::WEAPON_CARBINE_HASH);
+                for (i, &(ox, oy)) in offsets.iter().enumerate() {
+                    let pm = ready_models[i % ready_models.len()];
+                    let sx = enc.at.x + ox;
+                    let sy = enc.at.y + oy;
+                    let sz = crate::resolve_ground_z(g, sx, sy, enc.at.z + 8.0);
+                    let pos = Vec3::new(sx, sy, sz + 0.15);
+                    let face_hdg = crate::heading_toward(pos, enc.at);
+                    if let Ok(sp) = g.spawn_ped(pm, pos, face_hdg) {
+                        let _ = sp.set_relationship_group(cop_grp);
+                        natives::set_default_group(g, &sp, joaat("COP"));
+                        let _ = g.give_weapon(&sp, rifle, 320);
+                        let _ = sp.select_weapon(rifle);
+                        natives::keep_calm(g, &sp);
+                        natives::task_crouch(g, &sp, 120_000);
+                        let hp = sp.health().unwrap_or(200);
+                        if let Ok(sh) = sp.handle() {
+                            enc.ambush_squad.push(sh);
+                            enc.ambush_hps.push(hp);
+                        }
+                    }
+                }
+                viper::log!(
+                    "crime-syndicate: dirty cop ambush squad crouched in cover ({} officers at {})",
+                    enc.ambush_squad.len(),
+                    enc.spot_name
+                );
             }
         }
         if !enc.settled && enc.cruiser.is_some() && now.saturating_sub(enc.spawned_ms) >= 1_500 {
@@ -2017,10 +2483,123 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 enc.settled = true;
             }
         }
-        // Confrontation when walking within 10 m of Sgt. Kovacs!
-        if !enc.confronted && dist <= 10.0 {
+
+        // Detect player betrayal / hostility (shooting/damaging Kovacs or any hidden officer, or aiming >= 2s)!
+        if !enc.ambush_triggered {
+            let officer_hurt_or_dead = match enc.officer {
+                Some(oh) => match g.ped_from_handle(oh) {
+                    Some(op) => {
+                        let hp = op.health().unwrap_or(0);
+                        !is_ped_living(&op) || (enc.officer_start_hp > 0 && hp < enc.officer_start_hp)
+                    }
+                    None => true,
+                },
+                None => false,
+            };
+            let squad_hurt = enc
+                .ambush_squad
+                .iter()
+                .zip(enc.ambush_hps.iter())
+                .any(|(&sh, &init_hp)| match g.ped_from_handle(sh) {
+                    Some(sp) => !is_ped_living(&sp) || (init_hp > 0 && sp.health().unwrap_or(0) < init_hp),
+                    None => false,
+                });
+            let mut aim_triggered = false;
+            if dist <= 24.0 && g.is_aiming() {
+                enc.aimed_ms = enc.aimed_ms.saturating_add(1_000);
+                if enc.aimed_ms >= 1_000 && !enc.aim_warned {
+                    enc.aim_warned = true;
+                    if let Some(op) = enc.officer.and_then(|h| g.ped_from_handle(h)) {
+                        let speech_on = st.speech;
+                        let mut talk = core::mem::take(&mut st.talk);
+                        talk::say_coordinated_role(
+                            g,
+                            &mut talk,
+                            speech_on,
+                            &op,
+                            "Sgt. Kovacs",
+                            "Drop that iron right now — I've got four rifles trained on your back from the treeline!",
+                            SpeakerRole::Specialist,
+                            Priority::High,
+                            Mode::Auto,
+                            true,
+                        );
+                        st.talk = talk;
+                    }
+                }
+                if enc.aimed_ms >= 2_000 {
+                    aim_triggered = true;
+                }
+            } else {
+                enc.aimed_ms = 0;
+            }
+
+            if officer_hurt_or_dead || squad_hurt || aim_triggered {
+                enc.ambush_triggered = true;
+                enc.ambush_triggered_ms = now;
+                natives::trigger_six_star_wanted(g, &me);
+                if let Some(op) = enc.officer.and_then(|h| g.ped_from_handle(h)) {
+                    if is_ped_living(&op) {
+                        let speech_on = st.speech;
+                        let mut talk = core::mem::take(&mut st.talk);
+                        talk::say_coordinated_role(
+                            g,
+                            &mut talk,
+                            speech_on,
+                            &op,
+                            "Sgt. Kovacs",
+                            "You stupid son of a bitch! Light 'em up — all units, Code 99, Officer under fire!",
+                            SpeakerRole::Specialist,
+                            Priority::High,
+                            Mode::Auto,
+                            true,
+                        );
+                        st.talk = talk;
+                        natives::stop_calm(g, &op);
+                        natives::fighter(g, &op);
+                        let _ = op.clear_tasks();
+                        let _ = op.fight(&me);
+                    }
+                }
+                for &sh in &enc.ambush_squad {
+                    if let Some(sp) = g.ped_from_handle(sh) {
+                        if is_ped_living(&sp) {
+                            natives::stop_calm(g, &sp);
+                            natives::fighter(g, &sp);
+                            let _ = sp.clear_tasks();
+                            let _ = sp.fight(&me);
+                        }
+                    }
+                }
+                st.push_log(format!(
+                    "[DIRTY COP AMBUSH] Meet at {} went hot! Hidden squad opened fire + instant 6-star wanted level!",
+                    enc.spot_name
+                ));
+                crate::cs_notify_or_defer(
+                    g,
+                    st,
+                    String::from("AMBUSH! Sgt. Kovacs's hidden squad popped out of cover — instant 6 STARS!"),
+                );
+            }
+        } else {
+            // Once blown, clean up the encounter after 45 s or if player escapes > 260 m.
+            if now.saturating_sub(enc.ambush_triggered_ms) >= 45_000 || dist >= 260.0 {
+                let mut tmp = Some(enc);
+                cleanup_dirty_cop(g, &mut tmp);
+                return;
+            }
+        }
+
+        // Guarded, realistic confrontation once Sgt. Kovacs is spawned and player walks within 12 m!
+        if !enc.confronted && !enc.ambush_triggered && enc.officer.is_some() && dist <= 12.0 {
             enc.confronted = true;
             if let Some(op) = enc.officer.and_then(|h| g.ped_from_handle(h)) {
+                let _ = op.face(&me.entity(), None);
+                let line = if enc.is_second_deal {
+                    "Look who came crawling back after stiffing me last time. You've got balls showing up out here. $150K up front — and this time my boys in the trees have rifles on your chest the whole talk."
+                } else {
+                    "Easy. Hands where I can see 'em. Your sloppy crew left a manifest in my cruiser. $150K buys my silence — and don't try anything cute out here, or every badge in Leonida will drop on your head in five seconds."
+                };
                 let speech_on = st.speech;
                 let mut talk = core::mem::take(&mut st.talk);
                 talk::say_coordinated_role(
@@ -2029,7 +2608,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                     speech_on,
                     &op,
                     "Sgt. Kovacs",
-                    "Your crew dropped the ball, boss. $150K puts me on your payroll for good — no report, clean heat, and I owe you inside help.",
+                    line,
                     SpeakerRole::Specialist,
                     Priority::High,
                     Mode::Auto,
@@ -2042,8 +2621,10 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 "Sgt. Kovacs",
                 2,
                 format!(
-                    "Standing right here by the cruiser. Tap below to wire {} hush money and put me on permanent payroll.",
-                    fmt_money(COST_BRIBE_DIRTY_COP as u64)
+                    "Wire {} hush money right now while my guys hold fire ({}). {} weekly envelope after that.",
+                    fmt_money(COST_BRIBE_DIRTY_COP as u64),
+                    enc.spot_name,
+                    fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
                 ),
                 MsgAction::BribeDirtyCop,
             );
@@ -2051,7 +2632,8 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 g,
                 st,
                 format!(
-                    "Met Sgt. Kovacs! Open SYNDICATE OS > Msgs (or Specialists menu) to pay {} hush money.",
+                    "Met Sgt. Kovacs ({})! Open SYNDICATE OS > Crew > Messages (or Specialists) to pay {} — don't draw a weapon!",
+                    enc.spot_name,
                     fmt_money(COST_BRIBE_DIRTY_COP as u64)
                 ),
             );
@@ -2080,8 +2662,15 @@ mod tests {
             prison_break_bonus_pct: 15,
             last_launder_min: 1440,
             last_passive_min: 2880,
+            dirty_cop_bribe_due_min: 14_400,
+            dirty_cop_warn_stage: 2,
+            dirty_cop_flipped: false,
+            dirty_cop_times_hired: 2,
+            clear_wanted_uses: 3,
+            clear_wanted_last_day: 9,
             last_clear_wanted_ms: 0,
             last_misinfo_ms: 0,
+            misinfo_used_this_pursuit: false,
         };
         let enc = s.encode();
         let dec = SpecialistsState::decode(&enc);
@@ -2117,6 +2706,56 @@ mod tests {
         assert!(can_clear_wanted(true, 6, false, 100_000, 0).is_ok(), "clears up to 6 stars out of LOS");
         assert!(can_clear_wanted(true, 3, false, 120_000, 100_000).is_err(), "respects cooldown");
         assert!(can_clear_wanted(true, 3, false, 150_000, 100_000).is_ok());
+    }
+
+    #[test]
+    fn dirty_cop_weekly_bribe_warnings_betrayal_flip_and_escalating_clear_cost() {
+        // 1. Rural back-road selector always chooses an isolated spot >= 350 m from busy Key Lento.
+        let key_lento = Vec3::new(-2214.5, -5454.2, 5.0);
+        let (spot_name, spot_pos, _) = pick_rural_dirty_cop_spot(key_lento);
+        assert!(spot_pos.distance(key_lento) >= 350.0, "must pick isolated spot far from Key Lento: {spot_name}");
+
+        // 2. Escalating Clear Wanted pricing scales with stars AND repeat uses, decaying over quiet days.
+        assert_eq!(compute_clear_wanted_cost(1, 0), 5_000);
+        assert_eq!(compute_clear_wanted_cost(2, 0), 10_000);
+        assert_eq!(compute_clear_wanted_cost(2, 1), 15_000);
+        assert_eq!(compute_clear_wanted_cost(2, 2), 20_000);
+        assert_eq!(compute_clear_wanted_cost(6, 0), 30_000);
+        assert_eq!(compute_clear_wanted_cost(6, 8), 150_000); // capped at 5x
+        assert_eq!(effective_clear_wanted_uses(4, 10, 12), 2); // 2 quiet days -> decays by 2
+        assert_eq!(effective_clear_wanted_uses(4, 10, 20), 0);
+
+        // 3. Weekly bribe schedule: Day 5 warning -> Day 6 final warning -> Day 7 grace -> Betrayal Flip!
+        let mut st = ModState::default();
+        st.specialists.dirty_cop_hired = true;
+        st.specialists.prison_break_bonus_pct = 15;
+        st.specialists.dirty_cop_bribe_due_min = 7 * GAME_DAY_MIN;
+        // Day 3: quiet.
+        assert_eq!(step_dirty_cop_weekly_bribe(&mut st, 3 * GAME_DAY_MIN), None);
+        // Day 5 (48h left): Warning 1.
+        assert!(matches!(
+            step_dirty_cop_weekly_bribe(&mut st, 5 * GAME_DAY_MIN),
+            Some(DirtyCopBribeEvent::WarnDay5 { .. })
+        ));
+        assert_eq!(step_dirty_cop_weekly_bribe(&mut st, 5 * GAME_DAY_MIN + 60), None);
+        // Day 6 (24h left): Final warning.
+        assert!(matches!(
+            step_dirty_cop_weekly_bribe(&mut st, 6 * GAME_DAY_MIN),
+            Some(DirtyCopBribeEvent::WarnDay6 { .. })
+        ));
+        // Day 7 (0h left): Overdue grace.
+        assert_eq!(
+            step_dirty_cop_weekly_bribe(&mut st, 7 * GAME_DAY_MIN),
+            Some(DirtyCopBribeEvent::OverdueGrace)
+        );
+        // 12h overdue: BETRAYAL FLIP! Revokes payroll & marks flipped for second-deal lines!
+        assert_eq!(
+            step_dirty_cop_weekly_bribe(&mut st, 7 * GAME_DAY_MIN + DIRTY_COP_OVERDUE_GRACE_MIN),
+            Some(DirtyCopBribeEvent::BetrayalFlip)
+        );
+        assert!(!st.specialists.dirty_cop_hired);
+        assert!(st.specialists.dirty_cop_flipped);
+        assert_eq!(st.specialists.prison_break_bonus_pct, 0);
     }
 
     #[test]
@@ -2455,5 +3094,23 @@ mod tests {
         // Encode/decode roundtrip
         let enc = encode_emergency_launder(11, 35_000);
         assert_eq!(decode_emergency_launder(&enc), (11, 35_000));
+    }
+
+    #[test]
+    fn dirty_cop_passive_misinfo_fires_at_most_once_per_wanted_pursuit() {
+        // 3-star pursuit out of LOS -> fires ONCE (3* -> 2*)
+        assert_eq!(eval_dirty_cop_misinfo(true, 3, false, true, false), (true, false));
+        // Still wanted (2*) after already firing -> MUST NOT fire a second time!
+        assert_eq!(eval_dirty_cop_misinfo(true, 2, true, true, false), (false, false));
+        // Still wanted (1*) -> MUST NOT fire again!
+        assert_eq!(eval_dirty_cop_misinfo(true, 1, true, true, false), (false, false));
+        // Escaped to 0 stars -> resets flag cleanly
+        assert_eq!(eval_dirty_cop_misinfo(true, 0, true, true, false), (false, true));
+        // New pursuit (2* out of LOS, flag reset) -> fires once again!
+        assert_eq!(eval_dirty_cop_misinfo(true, 2, false, true, false), (true, false));
+        // Never fires if in police LOS, not hired, or 4+ stars
+        assert_eq!(eval_dirty_cop_misinfo(true, 2, false, true, true), (false, false));
+        assert_eq!(eval_dirty_cop_misinfo(false, 2, false, true, false), (false, false));
+        assert_eq!(eval_dirty_cop_misinfo(true, 4, false, true, false), (false, false));
     }
 }

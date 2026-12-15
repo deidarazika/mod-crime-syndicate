@@ -447,7 +447,7 @@ let activeTab = "hq";
 let crewInboxOpen = false;
 let garageCat = "cars";
 let state = {
-  version: "0.7.0",
+  version: "0.7.1",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -1287,10 +1287,11 @@ function renderHeists() {
             <span class="btn-sub" style="color:rgba(255,255,255,0.88)">${h.prisonOdds}% &bull; 8 crew &bull; 6h</span>
           </button>
           <button class="btn gold center" data-act="prison_lead_live">
-            <span>${h.prisonLiveActive ? "LIVE IN PEN" : "Lead Chopper"}</span>
-            <span class="btn-sub">Drop into yard!</span>
+            <span>${h.prisonLiveActive ? esc(h.prisonStage || "LIVE") : "Lead Break"}</span>
+            <span class="btn-sub">${h.prisonLiveActive ? "5-phase extraction" : "SUV &rarr; Chopper"}</span>
           </button>
         </div>
+        ${h.prisonCanSkip ? `<button class="btn sm cyan rowbtn" style="margin-top:5px" data-act="prison_skip_flight"><div><div>Skip Chopper Cruise &rarr; Prison Yard</div><div class="btn-sub">Jump straight to final approach inside the pen</div></div><span class="btn-val cyan">SKIP</span></button>` : ""}
       </div>
     `;
   }
@@ -1484,13 +1485,17 @@ function renderSpecialistsSection() {
     specVisible++;
     if (sp.copHired) specHired++;
     specRows += `<button class="btn sm rowbtn ${sp.copHired ? "green" : ""}" data-act="bribe_dirty_cop">
-      <div><div>Dirty Cop (Sgt. Kovacs)</div><div class="btn-sub">Clear Wanted + Misinfo + +${sp.prisonBonus || 15}% Prison Break</div></div>
+      <div><div>Dirty Cop (Sgt. Kovacs)</div><div class="btn-sub">${sp.copHired ? `Weekly $35K bribe due ${esc(sp.copBribeDue || "in 7d")} &bull; +${sp.prisonBonus || 15}% Prison` : sp.copFlipped ? "Flipped on you! Re-hire on next Convoy incident" : "Back-road meet &bull; Clear Wanted &bull; +15% Prison Break"}</div></div>
       <span class="btn-val ${sp.copHired ? "green" : "gold"}">${sp.copHired ? "PAYROLL" : "BRIBE $150K"}</span>
     </button>`;
     if (sp.copHired) {
       specRows += `<button class="btn primary rowbtn" data-act="clear_wanted">
-        <div><div>Call Sgt. Kovacs: Clear Wanted</div><div class="btn-sub" style="color:rgba(255,255,255,0.88)">Up to 6 stars (requires zero police LOS)</div></div>
-        <span class="btn-val" style="color:#fff">$5,000</span>
+        <div><div>Call Sgt. Kovacs: Clear Wanted</div><div class="btn-sub" style="color:rgba(255,255,255,0.88)">Up to 6 stars (no LOS) &bull; rate escalates with use</div></div>
+        <span class="btn-val" style="color:#fff">${esc(sp.copClearCost || "$5,000")}</span>
+      </button>`;
+      specRows += `<button class="btn sm ${(sp.copWarn || 0) >= 2 ? "crimson" : "gold"} rowbtn" data-act="pay_kovacs_bribe">
+        <div><div>Pay Kovacs Weekly Bribe (Clean)</div><div class="btn-sub">Due ${esc(sp.copBribeDue || "in 7d")} &mdash; miss it and he flips + 6 stars!</div></div>
+        <span class="btn-val gold">$35,000</span>
       </button>`;
     }
     if (sp.copIncident && !sp.copHired) {

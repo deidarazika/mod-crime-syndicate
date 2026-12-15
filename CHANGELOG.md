@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.7.1
+
+- **Dirty Cop Event & Bribe Economy Overhaul (`src/specialists.rs`, `src/natives.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - **Isolated Rural Back-Road Meetings**: Sgt. Kovacs now meets you out on isolated rural/back-road pull-offs across Leonida (*Keys Outskirts Highway Pull-Off*, *West Coast Smuggler Dirt Spur*, *North Leonida Winery Back-Road*, *Lake Leonida Outpost Spur*, *Wild Hog Airfield Back-Road*, *Big Day Rural Highway Pull-Off*) far from busy city & Key Lento streets.
+  - **Guarded, Street-Real Dialogue + Second-Deal Lines**: Rewrote Kovacs's first-time greeting so he no longer calls you "boss" before you hire him; if he flips and you later re-hire him on another convoy incident, he delivers brand-new second-deal lines acknowledging the fallout.
+  - **4-Man Hidden Ambush Squad Behind Cover + Instant 6-Star Betrayal**: Four tactical officers crouch in cover (`TASK_CROUCH`) 18–26 m behind roadside brush/trees while holding fire. Shooting/damaging Kovacs or his squad — or aiming aggressively at him for 2 seconds — triggers a threat line, an **instant 6-star wanted level**, and all 4 hidden cops popping out of cover opening fire immediately!
+  - **Hefty Weekly Bribes (`$35K/wk`), Escalating Warnings & Betrayal Flip**: Keeping Kovacs loyal now requires paying a `$35,000` clean weekly envelope (from `Crew -> Specialists` or `Messages`), with escalating Day 5, Day 6, and Day 7 overdue warnings. Missing the deadline causes him to **flip on you** — revoking Clear Wanted immediately and dropping **instant 6-star heat** (re-hireable later via Convoy Hit with second-deal lines!).
+  - **Balanced Passive Dispatch Assist (1x per Pursuit)**: Capped Sgt. Kovacs's passive bogus-sighting dispatch assist to **at most once per wanted pursuit** (only resetting after your wanted level returns to 0) so he shaves 1 star to help you slip away without effortlessly zeroing out an entire chase.
+  - **Increasingly Expensive Clear Wanted Calls**: Clearing wanted stars now scales by star count (`$5K/star` base) AND escalates `+50%` per repeat call (up to `5x`, gently decaying by 1 step per quiet in-game day), with the exact live fee shown on the button before confirming.
+- **Full Cinematic 5-Phase Prison Break Extraction (`src/heist.rs`, `src/empire.rs`, `src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - **Zero Teleport — Real Multi-Phase Sequence**:
+    1. **SUV Strike Team Drop-Off**: A gang-painted Luxury SUV rolls up to your location and drops off your armed strike team (sized strictly to leave an open cabin seat for the freed prisoner!), with the lead soldier carrying **two heavy firearms** (Carbine + Shotgun).
+    2. **Automatic Extraction Chopper Arrival**: Pilot Vega automatically flies in and lands nearby; you and your strike squad board peacefully (`PED_CFG_NO_JACK`, zero pilot carjacking!).
+    3. **Chopper Insertion to Leonida State Penitentiary**: Vega navigates directly to the prison compound and lands inside the yard (with an optional *Skip Flight* button during cruise).
+    4. **Yard Rescue, Spare-Rifle Hand-Off & Fixed Prisoner Following**: Reaching your captive Elite triggers the strike soldier handing over their spare Carbine (equipping the freed prisoner immediately so they fight beside you!) and fixes the prisoner to actively sprint-follow you back to the chopper with fence-climb & gate-stuck recovery.
+    5. **Escape, Debrief Dialogue & SUV Crew Pickup**: Board the chopper with the reserved seat, lose the cops, land safely for triumphant debrief dialogue, and watch a Syndicate SUV pull up to load the freed soldier and strike squad and drive them home!
+- **Diversion Helicopter Forward-Aligned Pursuit & Anti-U-Turn Fix (`src/diversion.rs`, `src/natives.rs`)**:
+  - Fixed the Aircraft Crew Diversion helicopter spawning facing backwards (radians vs. degrees bug) AND fixed the follow-up flight orders that made it U-turn away after spawning: now spawns slightly ahead & abeam along your flight heading with forward cruise velocity (`24 m/s`), refreshes pursuit orders every `1.0 s`, leads moving police choppers by `2.4 s` at `56 m/s` (`24 m` abeam), and flies forward along your pursuit corridor (`54 m/s`) instead of turning back toward stale points or distant ground cops!
+
 ## v0.7.0
 
 - **Helicopter Diversion Mid-Air Spawn Fix (`src/diversion.rs` — Sea Sparrow & Tactical Chopper)**:

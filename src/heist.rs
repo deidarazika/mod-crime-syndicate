@@ -4799,32 +4799,102 @@ pub(crate) fn tick_lazer_world(g: &Game<'_>, st: &mut ModState, now: u64) {
 }
 
 // -------------------------------------------------------------------------------------------------
-// v0.6.4: Live Helicopter Prison Break Extraction (Leonida State Penitentiary Compound)
+// v0.6.4 / v0.7.1: Full Cinematic 5-Phase Live Prison Break Extraction
 // -------------------------------------------------------------------------------------------------
 
-pub(crate) const PRISON_HELI_MODELS: &[&str] = &["SuperVolito", "Volatus", "Swift", "Maverick", "Sea Sparrow"];
+pub(crate) const PRISON_HELI_MODELS: &[&str] = &["SuperVolito", "Volatus", "Swift", "Maverick"];
+pub(crate) const PRISON_YARD_LZ: Vec3 = Vec3::new(-5162.0, 1676.0, 24.5);
+/// Quiet rural exfil clearing ~1.1 km NE of Leonida State Penitentiary (outside restricted airspace).
+pub(crate) const PRISON_EXFIL_LZ: Vec3 = Vec3::new(-4390.0, 2480.0, 20.5);
+pub(crate) const PRISON_SPARE_RIFLE_HASH: u32 = crate::diversion::WEAPON_CARBINE_HASH;
+pub(crate) const PRISON_SHOTGUN_HASH: u32 = 0x1D07_3A89; // WEAPON_PUMPSHOTGUN
+
+/// Pure seat-reservation helper for the Prison Break extraction chopper.
+/// Reserves: Pilot (`Seat::Driver`) + Boss (`1` passenger seat) + **Freed Captive (`1` reserved seat)**.
+/// All remaining cabin passenger seats (capped to `1..=2` so 4-seat choppers stay 100% cabin-seated)
+/// carry armed strike soldiers, ensuring there is ALWAYS an open seat for the prisoner we break out!
+pub(crate) fn prison_break_strike_team_size(heli_cabin_passenger_seats: usize) -> usize {
+    // Always reserve 2 passenger seats: 1 for player + 1 for the freed captive.
+    heli_cabin_passenger_seats.saturating_sub(2).clamp(1, 2)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrisonBreakStage {
-    Inbound,
-    Extracting,
+    /// Phase 1: Syndicate SUV rolls up and drops off the strike team (1 carrying 2 heavy firearms).
+    SuvDropoff,
+    /// Phase 2: Extraction chopper automatically flies in, lands nearby, and loads boss + strike team.
+    ChopperPickup,
+    /// Phase 3: Pilot flies directly to Leonida State Penitentiary and inserts the team inside the yard.
+    FlightToPrison,
+    /// Phase 4: Fight guards, reach captive, strike soldier hands over spare heavy rifle, captive follows
+    /// reliably back to the waiting chopper!
+    YardRescue,
+    /// Phase 5a: Lift off from prison, lose the cops, and land safely outside the perimeter.
+    EscapeChopper,
+    /// Phase 5b: Safe landing debrief dialogue -> Syndicate SUV arrives, picks up captive + crew & departs!
+    DebriefAndSuvPickup,
+}
+
+impl PrisonBreakStage {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::SuvDropoff => "SUV Drop-Off",
+            Self::ChopperPickup => "Chopper Pickup",
+            Self::FlightToPrison => "Flying to Prison",
+            Self::YardRescue => "Yard Rescue",
+            Self::EscapeChopper => "Chopper Escape",
+            Self::DebriefAndSuvPickup => "Debrief & SUV Pickup",
+        }
+    }
 }
 
 pub(crate) struct PrisonBreakScene {
     pub(crate) stage: PrisonBreakStage,
+    pub(crate) stage_ms: u64,
+    pub(crate) last_order_ms: u64,
+    // Phase 1 / Phase 5b SUV transport
+    pub(crate) suv: Option<ScriptHandle>,
+    pub(crate) suv_driver: Option<ScriptHandle>,
+    pub(crate) suv_model: Model,
+    pub(crate) suv_settled: bool,
+    pub(crate) suv_spawned_ms: u64,
+    pub(crate) suv_departing: bool,
+    pub(crate) suv_pickup_boarded: bool,
+    pub(crate) suv_pickup_boarded_ms: u64,
+    // Phase 2..5 Extraction chopper + pilot
     pub(crate) heli: Option<ScriptHandle>,
+    pub(crate) pilot: Option<ScriptHandle>,
+    pub(crate) heli_model: Model,
+    pub(crate) heli_spawned_ms: u64,
+    pub(crate) heli_settled: bool,
+    pub(crate) heli_landed: bool,
+    pub(crate) heli_pickup_lz: Vec3,
+    pub(crate) heli_climbed: bool,
+    // Strike team + Freed captive
+    pub(crate) strike_crew: Vec<ScriptHandle>,
+    pub(crate) strike_names: Vec<String>,
+    pub(crate) strike_models: Vec<Model>,
+    pub(crate) strike_stuck: Vec<(Option<(Vec3, u64)>, u64)>,
+    pub(crate) strike_target_count: usize,
     pub(crate) captive: Option<ScriptHandle>,
-    pub(crate) guards_crew: Vec<ScriptHandle>,
-    pub(crate) blip: Option<Blip>,
-    pub(crate) started_ms: u64,
-    pub(crate) settled: bool,
     pub(crate) captive_name: String,
     pub(crate) captive_model: Model,
+    pub(crate) captive_rescued: bool,
+    pub(crate) captive_armed_by_crew: bool,
+    pub(crate) captive_stuck_anchor: Option<(Vec3, u64)>,
+    pub(crate) captive_last_climb_ms: u64,
+    pub(crate) escape_clear_since_ms: Option<u64>,
+    pub(crate) debrief_spoken: bool,
+    pub(crate) blip: Option<Blip>,
+    pub(crate) heli_blip: Option<Blip>,
 }
 
 pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<PrisonBreakScene>) {
     if let Some(sc) = scene.take() {
         if let Some(b) = sc.blip {
+            let _ = g.remove_blip(b);
+        }
+        if let Some(b) = sc.heli_blip {
             let _ = g.remove_blip(b);
         }
         let boss_veh = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
@@ -4833,13 +4903,32 @@ pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<Prison
                 let _ = p.delete();
             }
         }
-        for gh in sc.guards_crew {
+        for gh in sc.strike_crew {
             if let Some(p) = g.ped_from_handle(gh) {
                 let _ = p.delete();
             }
         }
+        if let Some(ph) = sc.pilot {
+            if let Some(p) = g.ped_from_handle(ph) {
+                let _ = p.delete();
+            }
+        }
+        if let Some(dh) = sc.suv_driver {
+            if let Some(p) = g.ped_from_handle(dh) {
+                let _ = p.delete();
+            }
+        }
+        if let Some(sh) = sc.suv {
+            if let Some(v) = g.vehicle_from_handle(sh) {
+                let _ = natives::freeze_entity(g, sh, false);
+                if Some(v.address()) != boss_veh {
+                    let _ = v.delete();
+                }
+            }
+        }
         if let Some(hh) = sc.heli {
             if let Some(v) = g.vehicle_from_handle(hh) {
+                let _ = natives::freeze_entity(g, hh, false);
                 if Some(v.address()) != boss_veh {
                     let _ = v.delete();
                 }
@@ -4848,175 +4937,1080 @@ pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<Prison
     }
 }
 
-/// Launches a playable live Helicopter Prison Break drop-in straight over Leonida State Penitentiary!
-/// Places a syndicate extraction chopper & captive Elite in the yard; link up with your Elite and
-/// clear 220 m from the penitentiary compound to extract them alive and unlock The Lawyer!
+/// Optional skip helper during `PrisonBreakStage::FlightToPrison` so players who want to jump straight
+/// to final approach over the prison yard can do so without losing the full cinematic flow.
+pub(crate) fn skip_prison_break_flight(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<bool> {
+    let mut st = state.borrow_mut();
+    let Some(ref mut sc) = st.prison_break_scene else { return Ok(false) };
+    if sc.stage != PrisonBreakStage::FlightToPrison {
+        return Ok(false);
+    }
+    let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) else { return Ok(false) };
+    let approach = Vec3::new(PRISON_YARD_LZ.x - 10.0, PRISON_YARD_LZ.y - 10.0, PRISON_YARD_LZ.z + 24.0);
+    let _ = hv.set_position(approach);
+    let _ = hv.set_velocity(Vec3::ZERO);
+    sc.heli_climbed = true;
+    sc.last_order_ms = 0;
+    drop(st);
+    let _ = crate::cs_notify(g, "Skipped cruise — extraction chopper descending into Leonida State Penitentiary yard!");
+    Ok(true)
+}
+
+/// Launches the full 5-phase playable cinematic Prison Break extraction RIGHT WHERE YOU STAND
+/// (zero teleport!): SUV strike team drop-off -> auto extraction chopper pickup -> flight & yard
+/// insertion -> rescue & spare-rifle hand-off + active following -> escape, debrief & SUV pickup!
 pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
     let mut st = state.borrow_mut();
     if !st.heist.prison_break_available {
         drop(st);
         return crate::cs_notify(g, "No Elite soldier is currently locked in Leonida State Penitentiary.");
     }
-    if st.prison_break_scene.is_some() {
+    if let Some(ref sc) = st.prison_break_scene {
+        let lbl = sc.stage.label();
         drop(st);
-        let _ = g.set_waypoint(PRISON_YARD_CAPTIVE);
-        return crate::cs_notify(g, "Live Prison Break already active — extract your Elite from Leonida State Penitentiary!");
+        return crate::cs_notify(g, &format!("Live Prison Break already active ({lbl})!"));
     }
+    let me = g.player()?;
+    let me_pos = me.position()?;
+
     let captive_name = if st.heist.prison_break_captive_name.is_empty() {
         String::from("Elite Captive")
     } else {
         st.heist.prison_break_captive_name.clone()
     };
-    let captive_hash = st
-        .heist
-        .prison_break_captive_id
+    let captive_id = st.heist.prison_break_captive_id;
+    let captive_hash = captive_id
         .and_then(|cid| st.soldiers.iter().find(|s| s.id == cid))
         .map(|s| if s.model_hash != 0 { s.model_hash } else { gang_model_hash(s.id as u64) })
         .unwrap_or_else(|| gang_model_hash(0x9121));
     let captive_model = Model::from_hash(captive_hash);
     let _ = g.request_model(captive_model);
 
-    let heli_model = find_model_by_names(g, PRISON_HELI_MODELS).map(|(m, _)| m);
-    if let Some(hm) = heli_model {
-        let _ = g.request_model(hm);
-    }
+    // Resolve Luxury SUV & 4-seat Extraction Chopper (preferring SuperVolito/Maverick/Swift with
+    // cabin space for Pilot + Boss + Strike Team + 1 STRICTLY RESERVED seat for the freed prisoner!).
+    let suv_model = empire::garage_model(g, &mut st, LUXURY_SUV_GARAGE_IDX)
+        .or_else(|| find_model_by_names(g, &["Baller ST-D", "Rebla GTS", "Dubsta", "Baller"]))
+        .map(|(m, _)| m)
+        .unwrap_or_else(|| Model::from_hash(viper_rt::hash::joaat("baller") as u64));
+    let heli_model = find_model_by_names(g, PRISON_HELI_MODELS)
+        .map(|(m, _)| m)
+        .unwrap_or_else(|| Model::from_hash(viper_rt::hash::joaat("supervolito") as u64));
+    let _ = g.request_model(suv_model);
+    let _ = g.request_model(heli_model);
+    let pilot_m = Model::from_hash(empire::SPECIALIST_PILOT.model_hash);
+    let drv_m = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
+    let _ = g.request_model(pilot_m);
+    let _ = g.request_model(drv_m);
 
-    let blip = g.add_blip(BlipType::OBJECTIVE, PRISON_YARD_CAPTIVE).ok().map(|b| {
-        let _ = g.set_blip_style(b, BlipType::YELLOW, true);
-        let _ = g.set_blip_name(b, &format!("Rescue {captive_name} (Prison)"));
-        b
-    });
-    let _ = g.set_waypoint(PRISON_YARD_CAPTIVE);
+    // Reserve 1 passenger seat for Boss + 1 passenger seat for the freed captive (default 3 cabin
+    // passenger seats -> 1 strike soldier; 4+ cabin passenger seats -> up to 2 strike soldiers).
+    let strike_target_count = prison_break_strike_team_size(4); // 2 soldiers (trimmed to heli capacity on spawn!)
+    let mut strike_names = Vec::new();
+    let mut strike_models = Vec::new();
+    for s in st
+        .soldiers
+        .iter()
+        .filter(|s| matches!(s.status, SoldierStatus::Available) && Some(s.id) != captive_id)
+        .take(strike_target_count)
+    {
+        let mh = if s.model_hash != 0 { s.model_hash } else { gang_model_hash(s.id as u64) };
+        let m = Model::from_hash(mh);
+        let _ = g.request_model(m);
+        strike_names.push(s.codename.clone());
+        strike_models.push(m);
+    }
+    while strike_models.len() < strike_target_count {
+        let idx = strike_models.len() as u64;
+        let m = Model::from_hash(gang_model_hash(0x57A1 + idx));
+        let _ = g.request_model(m);
+        strike_names.push(format!("Strike-{}", idx + 1));
+        strike_models.push(m);
+    }
 
     let now = g.now_ms();
     st.prison_break_scene = Some(PrisonBreakScene {
-        stage: PrisonBreakStage::Inbound,
+        stage: PrisonBreakStage::SuvDropoff,
+        stage_ms: now,
+        last_order_ms: 0,
+        suv: None,
+        suv_driver: None,
+        suv_model,
+        suv_settled: false,
+        suv_spawned_ms: 0,
+        suv_departing: false,
+        suv_pickup_boarded: false,
+        suv_pickup_boarded_ms: 0,
         heli: None,
+        pilot: None,
+        heli_model,
+        heli_spawned_ms: 0,
+        heli_settled: false,
+        heli_landed: false,
+        heli_pickup_lz: me_pos,
+        heli_climbed: false,
+        strike_crew: Vec::new(),
+        strike_names,
+        strike_models,
+        strike_stuck: Vec::new(),
+        strike_target_count,
         captive: None,
-        guards_crew: Vec::new(),
-        blip,
-        started_ms: now,
-        settled: false,
         captive_name: captive_name.clone(),
         captive_model,
+        captive_rescued: false,
+        captive_armed_by_crew: false,
+        captive_stuck_anchor: None,
+        captive_last_climb_ms: 0,
+        escape_clear_since_ms: None,
+        debrief_spoken: false,
+        blip: None,
+        heli_blip: None,
     });
     st.push_log(format!(
-        "[PRISON BREAK] Live chopper extraction launched for Elite {captive_name} at Leonida State Penitentiary!"
+        "[PRISON BREAK] Cinematic extraction launched for Elite {captive_name} — SUV strike team inbound!"
     ));
     drop(st);
 
-    // Move player to high approach over the penitentiary if far away, giving them a parachute & rifle!
-    if let Ok(me) = g.player() {
-        let me_pos = me.position().unwrap_or(PRISON_COMPOUND);
-        crate::chute::give(&me);
-        if let Some((w, _)) = find_weapon_by_candidates(g, BigArmCategory::AssaultRifle.weapon_candidates()) {
-            let _ = g.give_weapon(&me, w, 300);
-        }
-        if me_pos.distance(PRISON_COMPOUND) > 300.0 {
-            // Stage player right outside the compound fence with extraction chopper landing nearby!
-            let staging = Vec3::new(-5215.0, 1620.0, 26.0);
-            let _ = me.teleport(staging);
-        }
+    // Give the player a parachute & assault rifle cleanly without teleporting them!
+    crate::chute::give(&me);
+    if let Some((w, _)) = find_weapon_by_candidates(g, BigArmCategory::AssaultRifle.weapon_candidates()) {
+        let _ = g.give_weapon(&me, w, 300);
     }
     crate::cs_notify(
         g,
         &format!(
-            "PRISON BREAK LIVE! Extraction chopper staged at Leonida State Pen — reach {captive_name} in the yard and escape >220m!"
+            "PRISON BREAK LIVE! Syndicate SUV is rolling up with your strike team to rescue {captive_name} — extraction chopper follows right behind!"
         ),
     )
 }
 
-/// 1 Hz tick driving the live Prison Break extraction at Leonida State Penitentiary.
+/// Helper: maintains reliable sprint-following + fence-climb / gate-warp recovery for any on-foot
+/// Prison Break ally (freed captive or strike soldier) so nobody ever stalls behind prison gates!
+fn keep_prison_ally_following(
+    g: &Game<'_>,
+    me: &viper::Ped<'_>,
+    me_pos: Vec3,
+    ally: &viper::Ped<'_>,
+    offset: Vec3,
+    stuck_anchor: &mut Option<(Vec3, u64)>,
+    last_climb_ms: &mut u64,
+    now: u64,
+) {
+    let Ok(apos) = ally.position() else { return };
+    if ally.vehicle().ok().flatten().is_some() {
+        *stuck_anchor = None;
+        return;
+    }
+    let dist = apos.distance(me_pos);
+    // Keep friendly relationship & never target the boss.
+    if natives::in_combat(g, ally, Some(me)) {
+        let _ = natives::clear_tasks_in_seat(g, ally);
+    }
+    // Check fence/wall stuck recovery (2 s TASK_CLIMB, 6.5 s safe catch-up behind boss).
+    match crate::decide_stuck_follow_action(stuck_anchor, apos, dist, *last_climb_ms, now) {
+        crate::StuckFollowAction::Climb => {
+            *last_climb_ms = now;
+            let _ = natives::task_climb(g, ally);
+            return;
+        }
+        crate::StuckFollowAction::WarpBehindBoss => {
+            let hdg = me.heading().unwrap_or(0.0);
+            let (s, c) = sin_cos(hdg);
+            let bx = me_pos.x + s * 2.5 + offset.x * 0.5;
+            let by = me_pos.y - c * 2.5 + offset.y * 0.5;
+            let bz = crate::resolve_ground_z(g, bx, by, me_pos.z + 3.0);
+            let _ = ally.set_position(Vec3::new(bx, by, bz + 0.15));
+            let _ = ally.follow(&me.entity(), offset, viper::Gait::Sprint, None);
+            return;
+        }
+        crate::StuckFollowAction::None => {}
+    }
+    // If far (> 12 m) or follow task expired/inactive, immediately refresh follow!
+    let follow_active = ally
+        .task_of(viper::TaskKind::FOLLOW)
+        .map(|t| t.status(g).is_active())
+        .unwrap_or(false);
+    let fighting = natives::in_combat(g, ally, None);
+    if dist > 12.0 || (!follow_active && (!fighting || dist > 8.0)) {
+        let _ = ally.follow(&me.entity(), offset, viper::Gait::Sprint, None);
+    }
+}
+
+/// 1 Hz tick driving the full 5-phase cinematic Prison Break extraction sequence.
 pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
     let Some(mut sc) = st.prison_break_scene.take() else { return };
 
-    // 1. Spawn extraction chopper outside/inside compound & captive Elite in the yard once near.
-    let dist_prison = me_pos.distance(PRISON_COMPOUND);
-    if dist_prison <= 320.0 {
-        if sc.heli.is_none() {
-            if let Some((hm, _)) = find_model_by_names(g, PRISON_HELI_MODELS) {
-                let _ = g.request_model(hm);
-                if g.is_model_loaded(hm).unwrap_or(false) {
-                    let lz = Vec3::new(-5202.0, 1632.0, 25.5);
-                    if let Ok(hv) = g.spawn_vehicle(hm, lz, 0.5) {
-                        if let Ok(hh) = hv.handle() {
-                            sc.heli = Some(hh);
-                            crate::empire::register_owned_vehicle(st, Some(hh));
-                        }
+    // Clean up departed drop-off SUV once it's far away.
+    if sc.suv_departing && sc.stage != PrisonBreakStage::DebriefAndSuvPickup {
+        if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+            if sv.position().is_ok_and(|p| p.distance(me_pos) >= 115.0)
+                || now.saturating_sub(sc.stage_ms) >= 18_000
+            {
+                if let Some(dh) = sc.suv_driver.take() {
+                    if let Some(p) = g.ped_from_handle(dh) {
+                        let _ = p.delete();
                     }
                 }
-            }
-        }
-        if !sc.settled && sc.heli.is_some() && now.saturating_sub(sc.started_ms) >= 1_800 {
-            if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
-                secure_vehicle(g, &hv, "prison-break-heli");
-                let _ = hv.set_engine_on(true, true, false);
-                let _ = paint(st, &hv);
-                sc.settled = true;
-            }
-        }
-        if sc.captive.is_none() {
-            let _ = g.request_model(sc.captive_model);
-            if g.is_model_loaded(sc.captive_model).unwrap_or(false) {
-                if let Ok(cp) = g.spawn_ped(sc.captive_model, PRISON_YARD_CAPTIVE, 1.0) {
-                    crate::make_crew(g, &cp);
-                    natives::keep_calm(g, &cp);
-                    let _ = cp.set_proof(viper::DamageType::BULLET, true);
-                    let _ = cp.set_proof(viper::DamageType::MELEE, true);
-                    let _ = cp.set_proof(viper::DamageType::EXPLOSION, true);
-                    sc.captive = cp.handle().ok();
+                if let Some(sh) = sc.suv.take() {
+                    if let Some(v) = g.vehicle_from_handle(sh) {
+                        let _ = v.delete();
+                    }
                 }
+                sc.suv_departing = false;
             }
         }
     }
 
+    // Keep extraction chopper pilot protected from carjacking & peaceful boarding active.
+    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+        empire::protect_driver_from_jack(&pilot, true);
+    }
+
     match sc.stage {
-        PrisonBreakStage::Inbound => {
-            if let Some(cp) = sc.captive.and_then(|h| g.ped_from_handle(h)) {
-                if let Ok(cpos) = cp.position() {
-                    if me_pos.distance(cpos) <= 14.0 {
-                        sc.stage = PrisonBreakStage::Extracting;
-                        let _ = cp.follow(&me.entity(), Vec3::new(-1.5, -1.8, 0.0), viper::Gait::Sprint, None);
+        // -----------------------------------------------------------------------------------------
+        // PHASE 1: Syndicate SUV rolls up and drops off the armed strike team (1 carrying 2 rifles)
+        // -----------------------------------------------------------------------------------------
+        PrisonBreakStage::SuvDropoff => {
+            let elapsed = now.saturating_sub(sc.stage_ms);
+            if sc.suv.is_none() {
+                let _ = g.request_model(sc.suv_model);
+                let drv_m = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
+                let _ = g.request_model(drv_m);
+                if g.is_model_loaded(sc.suv_model).unwrap_or(false) {
+                    let hdg = me.heading().unwrap_or(0.0);
+                    let (s, c) = sin_cos(hdg);
+                    let probe = Vec3::new(me_pos.x - s * 68.0, me_pos.y + c * 68.0, me_pos.z);
+                    let (sp, shdg) = natives::road_node_near(g, probe)
+                        .filter(|(p, _)| (25.0..=140.0).contains(&p.distance(me_pos)))
+                        .unwrap_or_else(|| {
+                            let gz = crate::resolve_ground_z(g, probe.x, probe.y, me_pos.z + 8.0);
+                            (Vec3::new(probe.x, probe.y, gz + 0.5), crate::heading_toward(probe, me_pos))
+                        });
+                    if let Ok(v) = g.spawn_vehicle(sc.suv_model, sp, shdg) {
+                        if let Ok(vh) = v.handle() {
+                            sc.suv = Some(vh);
+                            sc.suv_spawned_ms = now;
+                            sc.suv_settled = false;
+                            empire::register_owned_vehicle(st, Some(vh));
+                            if let Ok(b) = g.add_blip_on_vehicle(BlipType::CAR, &v) {
+                                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                                let _ = g.set_blip_name(b, "Strike Team SUV");
+                                sc.blip = Some(b);
+                            }
+                        }
+                    }
+                }
+            } else if !sc.suv_settled && now.saturating_sub(sc.suv_spawned_ms) >= 350 {
+                if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+                    let _ = sv.repair();
+                    empire::apply_owned_tracker_strip_quiet(g, &sv);
+                    let _ = sv.set_engine_on(true, true, false);
+                    let _ = paint(st, &sv);
+                    let sv_pos = sv.position().unwrap_or(me_pos);
+                    let drv_m = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
+                    let use_drv = if g.is_model_loaded(drv_m).unwrap_or(false) {
+                        drv_m
+                    } else {
+                        sc.strike_models.first().copied().unwrap_or(drv_m)
+                    };
+                    if let Ok(drv) = g.spawn_ped(use_drv, sv_pos + Vec3::new(1.0, 0.0, 0.2), 0.0) {
+                        crate::make_crew(g, &drv);
+                        natives::keep_calm(g, &drv);
+                        natives::good_driver(g, &drv);
+                        empire::protect_driver_from_jack(&drv, true);
+                        let _ = drv.put_in_vehicle(&sv, Seat::Driver);
+                        sc.suv_driver = drv.handle().ok();
+                        let _ = natives::drive_on_roads_flags(
+                            g,
+                            &drv,
+                            &sv,
+                            me_pos,
+                            24.0,
+                            14.0,
+                            natives::ROAD_DRIVING_PICKUP,
+                        );
+                    }
+                    // Seat strike soldiers inside SUV cabin (Seat::Passenger(0..strike_target_count)).
+                    let rifle = viper::Weapon::from_hash(PRISON_SPARE_RIFLE_HASH);
+                    let shotgun = viper::Weapon::from_hash(PRISON_SHOTGUN_HASH);
+                    for i in 0..sc.strike_target_count {
+                        let pm = sc.strike_models.get(i).copied().unwrap_or(use_drv);
+                        let use_pm = if g.is_model_loaded(pm).unwrap_or(false) { pm } else { use_drv };
+                        if let Ok(sp) = g.spawn_ped(use_pm, sv_pos + Vec3::new(-1.0, i as f32, 0.2), 0.0) {
+                            crate::make_crew(g, &sp);
+                            natives::fighter(g, &sp);
+                            let _ = g.give_weapon(&sp, rifle, 360);
+                            if i == 0 {
+                                // Soldier #0 explicitly carries TWO big firearms (Carbine + Shotgun)
+                                // so they can hand over the spare Carbine to the freed prisoner!
+                                let _ = g.give_weapon(&sp, shotgun, 64);
+                            }
+                            let _ = sp.select_weapon(rifle);
+                            let _ = sp.put_in_vehicle(&sv, Seat::Passenger(i as u8));
+                            if let Ok(sh) = sp.handle() {
+                                sc.strike_crew.push(sh);
+                                sc.strike_stuck.push((None, 0));
+                            }
+                        }
+                    }
+                    sc.suv_settled = true;
+                    sc.last_order_ms = now;
+                }
+            } else if sc.suv_settled {
+                let arrived = sc
+                    .suv
+                    .and_then(|h| g.vehicle_from_handle(h))
+                    .and_then(|v| v.position().ok())
+                    .is_some_and(|p| p.distance(me_pos) <= 20.0);
+                if !arrived && elapsed < 15_000 {
+                    if now.saturating_sub(sc.last_order_ms) >= 3_500 {
+                        if let (Some(sv), Some(drv)) = (
+                            sc.suv.and_then(|h| g.vehicle_from_handle(h)),
+                            sc.suv_driver.and_then(|h| g.ped_from_handle(h)),
+                        ) {
+                            let _ = natives::drive_on_roads_flags(
+                                g,
+                                &drv,
+                                &sv,
+                                me_pos,
+                                24.0,
+                                14.0,
+                                natives::ROAD_DRIVING_PICKUP,
+                            );
+                            sc.last_order_ms = now;
+                        }
+                    }
+                } else {
+                    // SUV arrived (or 15 s failsafe): unload strike team beside boss, send SUV away,
+                    // and immediately launch Phase 2 (Automatic Extraction Chopper Arrival)!
+                    if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+                        let _ = sv.set_velocity(Vec3::ZERO);
+                        for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                            if let Some(sp) = g.ped_from_handle(sh) {
+                                let _ = sp.leave_vehicle_warp(&sv);
+                                let off = Vec3::new(-1.8 + (i as f32) * 2.2, -2.0, 0.0);
+                                let _ = sp.follow(&me.entity(), off, viper::Gait::Run, None);
+                            }
+                        }
+                        if let Some(drv) = sc.suv_driver.and_then(|h| g.ped_from_handle(h)) {
+                            let _ = drv.cruise(&sv, 20.0, viper::DrivingStyle(natives::ROAD_DRIVING_FAST));
+                        }
+                        sc.suv_departing = true;
+                    }
+                    if let Some(b) = sc.blip.take() {
+                        let _ = g.remove_blip(b);
+                    }
+                    if let Some(lead) = sc.strike_crew.first().and_then(|h| g.ped_from_handle(*h)) {
+                        let lead_name = sc.strike_names.first().map_or("Strike-1", |s| s.as_str());
                         let speech_on = st.speech;
                         let mut talk = core::mem::take(&mut st.talk);
                         talk::say_coordinated_role(
                             g,
                             &mut talk,
                             speech_on,
-                            &cp,
-                            &sc.captive_name,
-                            "Boss! Thank god you made it — grab the chopper and get us past the fence!",
+                            &lead,
+                            lead_name,
+                            &format!(
+                                "Strike team's on deck, boss. I packed a spare carbine for {}. Extraction chopper is inbound now!",
+                                sc.captive_name
+                            ),
                             SpeakerRole::Crew,
                             Priority::High,
                             Mode::Auto,
                             true,
                         );
                         st.talk = talk;
+                    }
+                    // Pick a safe landing zone nearby for the extraction chopper.
+                    sc.heli_pickup_lz = empire::landing_spot_for(g, me_pos, false)
+                        .unwrap_or_else(|| {
+                            let gz = crate::resolve_ground_z(g, me_pos.x + 14.0, me_pos.y + 14.0, me_pos.z + 10.0);
+                            Vec3::new(me_pos.x + 14.0, me_pos.y + 14.0, gz)
+                        });
+                    sc.stage = PrisonBreakStage::ChopperPickup;
+                    sc.stage_ms = now;
+                    sc.last_order_ms = 0;
+                    crate::cs_notify_or_defer(
+                        g,
+                        st,
+                        String::from("Strike team arrived! Extraction chopper is flying in to land now — board when it touches down."),
+                    );
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // PHASE 2: Extraction chopper automatically arrives, lands nearby & loads Boss + Strike Team
+        // -----------------------------------------------------------------------------------------
+        PrisonBreakStage::ChopperPickup => {
+            let elapsed = now.saturating_sub(sc.stage_ms);
+            // Keep strike team following boss while waiting for chopper.
+            for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                if let Some(sp) = g.ped_from_handle(sh) {
+                    if is_ped_living(&sp) && !sc.heli_landed {
+                        let off = Vec3::new(-1.8 + (i as f32) * 2.2, -2.0, 0.0);
+                        let (anc, lc) = &mut sc.strike_stuck[i];
+                        keep_prison_ally_following(g, &me, me_pos, &sp, off, anc, lc, now);
+                    }
+                }
+            }
+
+            if sc.heli.is_none() {
+                let _ = g.request_model(sc.heli_model);
+                let pm = Model::from_hash(empire::SPECIALIST_PILOT.model_hash);
+                let _ = g.request_model(pm);
+                if g.is_model_loaded(sc.heli_model).unwrap_or(false) {
+                    // Spawn airborne 135 m away using 2-stage freeze-settle!
+                    let lz = sc.heli_pickup_lz;
+                    let air_sp = Vec3::new(lz.x + 115.0, lz.y - 65.0, lz.z + 48.0);
+                    let hdg = crate::heading_toward(air_sp, lz);
+                    if let Ok(hv) = g.spawn_vehicle(sc.heli_model, air_sp, hdg) {
+                        if let Ok(hh) = hv.handle() {
+                            let _ = natives::freeze_entity(g, hh, true);
+                            let _ = hv.set_velocity(Vec3::ZERO);
+                            sc.heli = Some(hh);
+                            sc.heli_spawned_ms = now;
+                            sc.heli_settled = false;
+                            empire::register_owned_vehicle(st, Some(hh));
+                            if let Ok(b) = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &hv) {
+                                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                                let _ = g.set_blip_name(b, "Extraction Chopper");
+                                sc.heli_blip = Some(b);
+                            }
+                        }
+                    }
+                }
+            } else if !sc.heli_settled && now.saturating_sub(sc.heli_spawned_ms) >= 300 {
+                if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
+                    let _ = hv.repair();
+                    empire::apply_owned_tracker_strip_quiet(g, &hv);
+                    let _ = hv.set_engine_on(true, true, false);
+                    let _ = paint(st, &hv);
+                    // Trim strike team if chopper has fewer passenger seats so 1 seat ALWAYS stays
+                    // reserved for the freed prisoner!
+                    let pass_seats = hv.passenger_seats().unwrap_or(3) as usize;
+                    let allowed_strike = prison_break_strike_team_size(pass_seats);
+                    while sc.strike_crew.len() > allowed_strike {
+                        if let Some(extra_h) = sc.strike_crew.pop() {
+                            if let Some(p) = g.ped_from_handle(extra_h) {
+                                let _ = p.delete();
+                            }
+                        }
+                        let _ = sc.strike_stuck.pop();
+                    }
+                    let hv_pos = hv.position().unwrap_or(sc.heli_pickup_lz);
+                    let pm = Model::from_hash(empire::SPECIALIST_PILOT.model_hash);
+                    let use_pm = if g.is_model_loaded(pm).unwrap_or(false) {
+                        pm
+                    } else {
+                        sc.strike_models.first().copied().unwrap_or(pm)
+                    };
+                    if let Ok(pilot) = g.spawn_ped(use_pm, hv_pos, 0.0) {
+                        crate::make_crew(g, &pilot);
+                        natives::keep_calm(g, &pilot);
+                        empire::protect_driver_from_jack(&pilot, true);
+                        let _ = pilot.put_in_vehicle(&hv, Seat::Driver);
+                        let _ = natives::heli_to(g, &pilot, &hv, sc.heli_pickup_lz, 28.0);
+                        sc.pilot = pilot.handle().ok();
+                    }
+                    if let Some(hh) = sc.heli {
+                        let _ = natives::freeze_entity(g, hh, false);
+                    }
+                    let _ = hv.set_engine_on(true, true, false);
+                    let _ = hv.set_velocity(Vec3::new(0.0, 0.0, 2.0));
+                    sc.heli_settled = true;
+                    sc.last_order_ms = now;
+                }
+            } else if sc.heli_settled {
+                if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
+                    let hpos = hv.position().unwrap_or(sc.heli_pickup_lz);
+                    let gz = crate::resolve_ground_z(g, hpos.x, hpos.y, hpos.z + 5.0);
+                    let agl = hpos.z - gz;
+                    if !sc.heli_landed {
+                        let d_lz = hpos.distance(sc.heli_pickup_lz);
+                        if (d_lz <= 24.0 && agl <= 3.2) || elapsed >= 20_000 {
+                            if agl > 3.2 {
+                                // Smooth failsafe settle onto LZ if terrain obstacles delayed landing.
+                                let lz = sc.heli_pickup_lz;
+                                let lgz = crate::resolve_ground_z(g, lz.x, lz.y, lz.z + 8.0);
+                                let _ = hv.set_position(Vec3::new(lz.x, lz.y, lgz + 0.5));
+                            }
+                            let _ = hv.set_velocity(Vec3::ZERO);
+                            let _ = hv.set_engine_on(true, true, false);
+                            if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                                let _ = natives::clear_tasks_in_seat(g, &pilot);
+                                let speech_on = st.speech;
+                                let mut talk = core::mem::take(&mut st.talk);
+                                talk::say_coordinated_role(
+                                    g,
+                                    &mut talk,
+                                    speech_on,
+                                    &pilot,
+                                    "Vega",
+                                    &format!(
+                                        "Extraction bird is down! Climb aboard — keeping a seat open for {}.",
+                                        sc.captive_name
+                                    ),
+                                    SpeakerRole::Specialist,
+                                    Priority::High,
+                                    Mode::Auto,
+                                    true,
+                                );
+                                st.talk = talk;
+                            }
+                            sc.heli_landed = true;
+                            sc.stage_ms = now;
+                            // Task strike team to board Seats 2.. (leaving Seat 0 for Boss, Seat 1 for Captive!).
+                            for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                                if let Some(sp) = g.ped_from_handle(sh) {
+                                    let seat = Seat::Passenger((i + 2) as u8);
+                                    let _ = sp.enter_vehicle(&hv, seat, viper::Gait::Sprint, Some(8_000));
+                                }
+                            }
+                        } else if now.saturating_sub(sc.last_order_ms) >= 3_000 {
+                            if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                                let _ = natives::heli_to(g, &pilot, &hv, sc.heli_pickup_lz, 26.0);
+                                sc.last_order_ms = now;
+                            }
+                        }
+                    } else {
+                        // Landed & waiting for Boss + Strike Team to board!
+                        // Auto-seat assist for strike crew after 6 s so nobody stalls outside.
+                        if now.saturating_sub(sc.stage_ms) >= 6_000 {
+                            for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                                if let Some(sp) = g.ped_from_handle(sh) {
+                                    if is_ped_living(&sp) && sp.vehicle().ok().flatten().is_none() {
+                                        let seat = Seat::Passenger((i + 2) as u8);
+                                        if sp.put_in_vehicle(&hv, seat).is_err() {
+                                            let _ = sp.put_in_vehicle(&hv, Seat::Passenger(1));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let boss_in = me.vehicle().ok().flatten().is_some_and(|pv| pv.address() == hv.address());
+                        if boss_in {
+                            // Seat any remaining strike soldier cleanly before lift-off!
+                            for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                                if let Some(sp) = g.ped_from_handle(sh) {
+                                    if is_ped_living(&sp) && sp.vehicle().ok().flatten().is_none() {
+                                        let seat = Seat::Passenger((i + 2) as u8);
+                                        if sp.put_in_vehicle(&hv, seat).is_err() {
+                                            let _ = sp.put_in_vehicle(&hv, Seat::Passenger(1));
+                                        }
+                                    }
+                                }
+                            }
+                            sc.stage = PrisonBreakStage::FlightToPrison;
+                            sc.stage_ms = now;
+                            sc.heli_landed = false;
+                            sc.heli_climbed = false;
+                            sc.last_order_ms = 0;
+                            let _ = g.set_waypoint(PRISON_YARD_CAPTIVE);
+                            if let Ok(b) = g.add_blip(BlipType::OBJECTIVE, PRISON_YARD_CAPTIVE) {
+                                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                                let _ = g.set_blip_name(b, &format!("Rescue {} (Prison)", sc.captive_name));
+                                sc.blip = Some(b);
+                            }
+                            crate::cs_notify_or_defer(
+                                g,
+                                st,
+                                format!("Lifting off for Leonida State Penitentiary to rescue {}!", sc.captive_name),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // PHASE 3: Chopper navigates to Leonida State Penitentiary & inserts the squad in the yard
+        // -----------------------------------------------------------------------------------------
+        PrisonBreakStage::FlightToPrison => {
+            let elapsed = now.saturating_sub(sc.stage_ms);
+            if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
+                let hpos = hv.position().unwrap_or(me_pos);
+                let gz = crate::resolve_ground_z(g, hpos.x, hpos.y, hpos.z + 5.0);
+                let agl = hpos.z - gz;
+                let d_yard = hpos.distance(PRISON_YARD_LZ);
+                let pilot_driving = sc
+                    .pilot
+                    .and_then(|h| g.ped_from_handle(h))
+                    .is_some_and(|p| p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == hv.address()));
+
+                // Pre-spawn captive Elite once within 320 m of the prison compound!
+                if d_yard <= 320.0 && sc.captive.is_none() {
+                    let _ = g.request_model(sc.captive_model);
+                    if g.is_model_loaded(sc.captive_model).unwrap_or(false) {
+                        if let Ok(cp) = g.spawn_ped(sc.captive_model, PRISON_YARD_CAPTIVE, 1.0) {
+                            crate::make_crew(g, &cp);
+                            natives::keep_calm(g, &cp);
+                            let _ = cp.set_proof(viper::DamageType::BULLET, true);
+                            let _ = cp.set_proof(viper::DamageType::MELEE, true);
+                            let _ = cp.set_proof(viper::DamageType::EXPLOSION, true);
+                            sc.captive = cp.handle().ok();
+                        }
+                    }
+                }
+
+                if pilot_driving && now.saturating_sub(sc.last_order_ms) >= 2_500 {
+                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                        if !sc.heli_climbed && agl < 28.0 && d_yard > 90.0 {
+                            let climb_pt = Vec3::new(hpos.x, hpos.y, gz + 44.0);
+                            let _ = natives::heli_fly_alt(g, &pilot, &hv, climb_pt, 22.0, 20);
+                        } else {
+                            sc.heli_climbed = true;
+                            if d_yard > 65.0 {
+                                let cruise = Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, PRISON_YARD_LZ.z + 55.0);
+                                let _ = natives::heli_fly_alt(g, &pilot, &hv, cruise, 42.0, 25);
+                            } else {
+                                let _ = natives::heli_to(g, &pilot, &hv, PRISON_YARD_LZ, 16.0);
+                            }
+                        }
+                        sc.last_order_ms = now;
+                    }
+                }
+
+                // Touchdown inside prison yard (or player jumped out over prison)!
+                let boss_on_foot_in_prison = me.vehicle().ok().flatten().is_none() && me_pos.distance(PRISON_COMPOUND) <= 180.0;
+                if (d_yard <= 32.0 && agl <= 3.8) || boss_on_foot_in_prison || (d_yard <= 50.0 && elapsed >= 45_000) {
+                    let _ = hv.set_velocity(Vec3::ZERO);
+                    let _ = hv.set_engine_on(true, true, false);
+                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                        let _ = natives::clear_tasks_in_seat(g, &pilot);
+                        let speech_on = st.speech;
+                        let mut talk = core::mem::take(&mut st.talk);
+                        talk::say_coordinated_role(
+                            g,
+                            &mut talk,
+                            speech_on,
+                            &pilot,
+                            "Vega",
+                            &format!("Touchdown in the yard! Grab {} — I'll keep the rotors hot!", sc.captive_name),
+                            SpeakerRole::Specialist,
+                            Priority::High,
+                            Mode::Auto,
+                            true,
+                        );
+                        st.talk = talk;
+                    }
+                    // Strike team dismounts to fight guards & follow boss!
+                    for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                        if let Some(sp) = g.ped_from_handle(sh) {
+                            if sp.vehicle().ok().flatten().is_some() {
+                                let _ = sp.leave_vehicle_warp(&hv);
+                            }
+                            let off = Vec3::new(-2.0 + (i as f32) * 2.4, -2.0, 0.0);
+                            let _ = sp.follow(&me.entity(), off, viper::Gait::Sprint, None);
+                        }
+                    }
+                    sc.stage = PrisonBreakStage::YardRescue;
+                    sc.stage_ms = now;
+                    crate::cs_notify_or_defer(
+                        g,
+                        st,
+                        format!("Inserted in Leonida State Pen! Reach {} in the yard — your strike team will arm them!", sc.captive_name),
+                    );
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // PHASE 4: Rescue freed captive, spare heavy rifle hand-off, active following & fight out!
+        // -----------------------------------------------------------------------------------------
+        PrisonBreakStage::YardRescue => {
+            // Ensure captive Elite is spawned in the yard (fallback to any loaded strike model if
+            // captive's custom hash takes > 2.5 s to stream after a fast flight skip!).
+            if sc.captive.is_none() {
+                let _ = g.request_model(sc.captive_model);
+                let chosen = if g.is_model_loaded(sc.captive_model).unwrap_or(false) {
+                    Some(sc.captive_model)
+                } else if now.saturating_sub(sc.stage_ms) >= 2_500 {
+                    sc.strike_models
+                        .iter()
+                        .copied()
+                        .find(|&m| g.is_model_loaded(m).unwrap_or(false))
+                } else {
+                    None
+                };
+                if let Some(cm) = chosen {
+                    let cz = crate::resolve_ground_z(g, PRISON_YARD_CAPTIVE.x, PRISON_YARD_CAPTIVE.y, PRISON_YARD_CAPTIVE.z + 6.0);
+                    let cpos = Vec3::new(PRISON_YARD_CAPTIVE.x, PRISON_YARD_CAPTIVE.y, cz.max(PRISON_YARD_CAPTIVE.z - 2.0) + 0.15);
+                    if let Ok(cp) = g.spawn_ped(cm, cpos, 1.0) {
+                        crate::make_crew(g, &cp);
+                        natives::keep_calm(g, &cp);
+                        let _ = cp.set_proof(viper::DamageType::BULLET, true);
+                        let _ = cp.set_proof(viper::DamageType::MELEE, true);
+                        let _ = cp.set_proof(viper::DamageType::EXPLOSION, true);
+                        sc.captive = cp.handle().ok();
+                    }
+                }
+            }
+
+            // Keep strike team actively following boss on foot (and fighting guards).
+            for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                if let Some(sp) = g.ped_from_handle(sh) {
+                    if is_ped_living(&sp) {
+                        let off = Vec3::new(-2.0 + (i as f32) * 2.4, -2.0, 0.0);
+                        let (anc, lc) = &mut sc.strike_stuck[i];
+                        keep_prison_ally_following(g, &me, me_pos, &sp, off, anc, lc, now);
+                    }
+                }
+            }
+
+            if !sc.captive_rescued {
+                if let Some(cp) = sc.captive.and_then(|h| g.ped_from_handle(h)) {
+                    if cp.position().is_ok_and(|cpos| me_pos.distance(cpos) <= 14.0) {
+                        sc.captive_rescued = true;
+                        sc.captive_armed_by_crew = true;
+                        // Hand-off moment: strike soldier #0 (carrying 2 big firearms) gives spare Carbine to captive!
+                        natives::stop_calm(g, &cp);
+                        crate::make_crew(g, &cp);
+                        natives::fighter(g, &cp);
+                        let rifle = viper::Weapon::from_hash(PRISON_SPARE_RIFLE_HASH);
+                        let _ = g.give_weapon(&cp, rifle, 320);
+                        let _ = cp.select_weapon(rifle);
+                        let _ = cp.follow(&me.entity(), Vec3::new(-1.8, -2.0, 0.0), viper::Gait::Sprint, None);
+
+                        // Dialogue: strike soldier hands spare rifle -> captive thanks boss & follows!
+                        let speech_on = st.speech;
+                        let mut talk = core::mem::take(&mut st.talk);
+                        if let Some(donor) = sc.strike_crew.first().and_then(|h| g.ped_from_handle(*h)) {
+                            let dname = sc.strike_names.first().map_or("Strike-1", |s| s.as_str());
+                            // Switch donor to their second big firearm (Shotgun) after handing over the spare Carbine!
+                            let _ = donor.select_weapon(viper::Weapon::from_hash(PRISON_SHOTGUN_HASH));
+                            talk::say_coordinated_role(
+                                g,
+                                &mut talk,
+                                speech_on,
+                                &donor,
+                                dname,
+                                &format!("Here, {} — take my spare carbine! Stay on the boss's six!", sc.captive_name),
+                                SpeakerRole::Crew,
+                                Priority::High,
+                                Mode::Auto,
+                                true,
+                            );
+                        }
+                        talk::say_coordinated_role(
+                            g,
+                            &mut talk,
+                            speech_on,
+                            &cp,
+                            &sc.captive_name,
+                            "Feels good to hold iron again! Right behind you, boss — let's fight our way back to the chopper!",
+                            SpeakerRole::Crew,
+                            Priority::High,
+                            Mode::Auto,
+                            true,
+                        );
+                        st.talk = talk;
+
+                        if let Some(b) = sc.blip.take() {
+                            let _ = g.remove_blip(b);
+                        }
                         crate::cs_notify_or_defer(
                             g,
                             st,
-                            format!("{} is with you! Get >220m clear of Leonida State Penitentiary to finish the Prison Break!", sc.captive_name),
+                            format!(
+                                "{} is armed and following you! Fight back to the extraction chopper and lose the cops!",
+                                sc.captive_name
+                            ),
+                        );
+                    }
+                }
+            } else {
+                // Freed captive is actively following the player! Refresh follow + climb/warp every tick!
+                if let Some(cp) = sc.captive.and_then(|h| g.ped_from_handle(h)) {
+                    if is_ped_living(&cp) {
+                        keep_prison_ally_following(
+                            g,
+                            &me,
+                            me_pos,
+                            &cp,
+                            Vec3::new(-1.8, -2.0, 0.0),
+                            &mut sc.captive_stuck_anchor,
+                            &mut sc.captive_last_climb_ms,
+                            now,
+                        );
+                    }
+                }
+
+                // Check if Boss boarded the extraction chopper (or any helicopter/vehicle to extract)!
+                if let Ok(Some(pv)) = me.vehicle() {
+                    let is_heli = sc.heli.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|hv| hv.address() == pv.address());
+                    // Seat freed captive into their RESERVED seat (Seat::Passenger(1), fallback 0)!
+                    if let Some(cp) = sc.captive.and_then(|h| g.ped_from_handle(h)) {
+                        if cp.vehicle().ok().flatten().is_none() {
+                            if cp.put_in_vehicle(&pv, Seat::Passenger(1)).is_err() {
+                                let _ = cp.put_in_vehicle(&pv, Seat::Passenger(0));
+                            }
+                        }
+                    }
+                    // Seat surviving strike team into remaining seats cleanly!
+                    for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                        if let Some(sp) = g.ped_from_handle(sh) {
+                            if is_ped_living(&sp) && sp.vehicle().ok().flatten().is_none() {
+                                let _ = sp.put_in_vehicle(&pv, Seat::Passenger((i + 2) as u8));
+                            }
+                        }
+                    }
+                    if is_heli || me_pos.distance(PRISON_COMPOUND) >= 85.0 {
+                        sc.stage = PrisonBreakStage::EscapeChopper;
+                        sc.stage_ms = now;
+                        sc.heli_climbed = false;
+                        sc.heli_landed = false;
+                        sc.last_order_ms = 0;
+                        let _ = g.set_waypoint(PRISON_EXFIL_LZ);
+                        crate::cs_notify_or_defer(
+                            g,
+                            st,
+                            String::from("Everyone's aboard! Lifting off — lose the cops and touch down safely!"),
                         );
                     }
                 }
             }
         }
-        PrisonBreakStage::Extracting => {
-            // Keep captive Elite boarding player's extraction chopper or following tightly!
-            if let Some(cp) = sc.captive.and_then(|h| g.ped_from_handle(h)) {
-                if let Ok(Some(pv)) = me.vehicle() {
-                    if cp.vehicle().ok().flatten().is_none() {
-                        let _ = cp.put_in_vehicle(&pv, Seat::Passenger(0));
+
+        // -----------------------------------------------------------------------------------------
+        // PHASE 5a: Lift off vertically, shake the police pursuit, and land safely outside perimeter
+        // -----------------------------------------------------------------------------------------
+        PrisonBreakStage::EscapeChopper => {
+            let wanted = me.wanted_level().unwrap_or(0);
+            let dist_prison = me_pos.distance(PRISON_COMPOUND);
+
+            // Track out-of-LOS evasion once far clear of the prison (> 600 m) so the chopper flight
+            // reliably shakes remaining heat after 8 s clear of police LOS!
+            if wanted > 0 && dist_prison >= 600.0 && !crate::specialists::has_police_los(g, &me, me_pos) {
+                let since = *sc.escape_clear_since_ms.get_or_insert(now);
+                if now.saturating_sub(since) >= 8_000 {
+                    let _ = me.clear_wanted_level();
+                }
+            } else {
+                sc.escape_clear_since_ms = None;
+            }
+
+            if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
+                let hpos = hv.position().unwrap_or(me_pos);
+                let gz = crate::resolve_ground_z(g, hpos.x, hpos.y, hpos.z + 5.0);
+                let agl = hpos.z - gz;
+                let pilot_driving = sc
+                    .pilot
+                    .and_then(|h| g.ped_from_handle(h))
+                    .is_some_and(|p| p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == hv.address()));
+
+                if pilot_driving && now.saturating_sub(sc.last_order_ms) >= 2_500 {
+                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                        if !sc.heli_climbed && agl < 35.0 {
+                            let climb_pt = Vec3::new(hpos.x, hpos.y, gz + 50.0);
+                            let _ = natives::heli_fly_alt(g, &pilot, &hv, climb_pt, 24.0, 20);
+                        } else {
+                            sc.heli_climbed = true;
+                            let d_exfil = hpos.distance(PRISON_EXFIL_LZ);
+                            if wanted > 0 || d_exfil > 75.0 {
+                                let cruise = Vec3::new(PRISON_EXFIL_LZ.x, PRISON_EXFIL_LZ.y, PRISON_EXFIL_LZ.z + 65.0);
+                                let _ = natives::heli_fly_alt(g, &pilot, &hv, cruise, 46.0, 30);
+                            } else {
+                                let _ = natives::heli_to(g, &pilot, &hv, PRISON_EXFIL_LZ, 16.0);
+                            }
+                        }
+                        sc.last_order_ms = now;
                     }
                 }
+
+                // Transition to Debrief & SUV Pickup once safely landed with 0 stars far from prison!
+                let spd = hv.velocity().map(|v| crate::sqrt_f32(v.x * v.x + v.y * v.y + v.z * v.z)).unwrap_or(0.0);
+                let landed_clean = dist_prison >= PRISON_ESCAPE_RADIUS_M && wanted == 0 && agl <= 4.0 && spd <= 3.0;
+                let pilot_failsafe_land = dist_prison >= PRISON_ESCAPE_RADIUS_M
+                    && wanted == 0
+                    && pilot_driving
+                    && hpos.distance(PRISON_EXFIL_LZ) <= 90.0
+                    && now.saturating_sub(sc.stage_ms) >= 28_000;
+                if landed_clean || pilot_failsafe_land {
+                    if pilot_failsafe_land && agl > 3.5 {
+                        let lgz = crate::resolve_ground_z(g, PRISON_EXFIL_LZ.x, PRISON_EXFIL_LZ.y, PRISON_EXFIL_LZ.z + 8.0);
+                        let _ = hv.set_position(Vec3::new(PRISON_EXFIL_LZ.x, PRISON_EXFIL_LZ.y, lgz + 0.5));
+                    }
+                    let _ = hv.set_velocity(Vec3::ZERO);
+                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                        let _ = natives::clear_tasks_in_seat(g, &pilot);
+                    }
+                    // Crew & freed captive step out onto the LZ for debrief!
+                    if let Some(cp) = sc.captive.and_then(|h| g.ped_from_handle(h)) {
+                        if cp.vehicle().ok().flatten().is_some() {
+                            let _ = cp.leave_vehicle_warp(&hv);
+                        }
+                    }
+                    for &sh in &sc.strike_crew {
+                        if let Some(sp) = g.ped_from_handle(sh) {
+                            if sp.vehicle().ok().flatten().is_some() {
+                                let _ = sp.leave_vehicle_warp(&hv);
+                            }
+                        }
+                    }
+                    sc.suv = None;
+                    sc.suv_driver = None;
+                    sc.suv_settled = false;
+                    sc.suv_departing = false;
+                    sc.suv_pickup_boarded = false;
+                    sc.stage = PrisonBreakStage::DebriefAndSuvPickup;
+                    sc.stage_ms = now;
+                    sc.last_order_ms = 0;
+                }
+            } else if dist_prison >= PRISON_ESCAPE_RADIUS_M && wanted == 0 {
+                // Player extracted on foot / alternate vehicle & shook heat!
+                sc.stage = PrisonBreakStage::DebriefAndSuvPickup;
+                sc.stage_ms = now;
             }
-            if dist_prison >= PRISON_ESCAPE_RADIUS_M {
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // PHASE 5b: Triumphant Debrief Dialogue + Syndicate SUV rolls up to pick up captive & crew!
+        // -----------------------------------------------------------------------------------------
+        PrisonBreakStage::DebriefAndSuvPickup => {
+            let elapsed = now.saturating_sub(sc.stage_ms);
+            if !sc.debrief_spoken {
+                sc.debrief_spoken = true;
+                let speech_on = st.speech;
+                let mut talk = core::mem::take(&mut st.talk);
+                if let Some(cp) = sc.captive.and_then(|h| g.ped_from_handle(h)) {
+                    talk::say_coordinated_role(
+                        g,
+                        &mut talk,
+                        speech_on,
+                        &cp,
+                        &sc.captive_name,
+                        "Thought I was gonna rot in that yard, boss. I owe you and the squad my life!",
+                        SpeakerRole::Crew,
+                        Priority::High,
+                        Mode::Auto,
+                        true,
+                    );
+                }
+                if let Some(lead) = sc.strike_crew.first().and_then(|h| g.ped_from_handle(*h)) {
+                    let lname = sc.strike_names.first().map_or("Strike-1", |s| s.as_str());
+                    talk::say_coordinated_role(
+                        g,
+                        &mut talk,
+                        speech_on,
+                        &lead,
+                        lname,
+                        "That's how the syndicate rolls. SUV's pulling up now to get us all back to the safehouse.",
+                        SpeakerRole::Crew,
+                        Priority::High,
+                        Mode::Auto,
+                        true,
+                    );
+                }
+                if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                    talk::say_coordinated_role(
+                        g,
+                        &mut talk,
+                        speech_on,
+                        &pilot,
+                        "Vega",
+                        "Clean extraction, boss. Taking the bird back to the hangar.",
+                        SpeakerRole::Specialist,
+                        Priority::High,
+                        Mode::Auto,
+                        true,
+                    );
+                }
+                st.talk = talk;
+                crate::cs_notify_or_defer(
+                    g,
+                    st,
+                    format!(
+                        "{} is safe! Syndicate SUV is rolling up to take the crew home.",
+                        sc.captive_name
+                    ),
+                );
+            }
+
+            // Spawn Syndicate Pickup SUV to load freed captive + surviving strike team & drive off!
+            if sc.suv.is_none() {
+                let _ = g.request_model(sc.suv_model);
+                if g.is_model_loaded(sc.suv_model).unwrap_or(false) {
+                    let probe = me_pos + Vec3::new(55.0, -35.0, 0.0);
+                    let (sp, shdg) = natives::road_node_near(g, probe)
+                        .filter(|(p, _)| (20.0..=120.0).contains(&p.distance(me_pos)))
+                        .unwrap_or_else(|| {
+                            let gz = crate::resolve_ground_z(g, probe.x, probe.y, me_pos.z + 8.0);
+                            (Vec3::new(probe.x, probe.y, gz + 0.5), crate::heading_toward(probe, me_pos))
+                        });
+                    if let Ok(v) = g.spawn_vehicle(sc.suv_model, sp, shdg) {
+                        if let Ok(vh) = v.handle() {
+                            sc.suv = Some(vh);
+                            sc.suv_spawned_ms = now;
+                            sc.suv_settled = false;
+                            empire::register_owned_vehicle(st, Some(vh));
+                        }
+                    }
+                }
+            } else if !sc.suv_settled && now.saturating_sub(sc.suv_spawned_ms) >= 350 {
+                if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+                    let _ = sv.repair();
+                    empire::apply_owned_tracker_strip_quiet(g, &sv);
+                    let _ = sv.set_engine_on(true, true, false);
+                    let _ = paint(st, &sv);
+                    let sv_pos = sv.position().unwrap_or(me_pos);
+                    let drv_m = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
+                    let use_drv = if g.is_model_loaded(drv_m).unwrap_or(false) {
+                        drv_m
+                    } else {
+                        sc.captive_model
+                    };
+                    if let Ok(drv) = g.spawn_ped(use_drv, sv_pos, 0.0) {
+                        crate::make_crew(g, &drv);
+                        natives::keep_calm(g, &drv);
+                        natives::good_driver(g, &drv);
+                        let _ = drv.put_in_vehicle(&sv, Seat::Driver);
+                        let _ = natives::drive_on_roads_flags(
+                            g,
+                            &drv,
+                            &sv,
+                            me_pos,
+                            22.0,
+                            14.0,
+                            natives::ROAD_DRIVING_PICKUP,
+                        );
+                        sc.suv_driver = drv.handle().ok();
+                    }
+                    sc.suv_settled = true;
+                }
+            } else if sc.suv_settled && !sc.suv_pickup_boarded {
+                let suv_near = sc
+                    .suv
+                    .and_then(|h| g.vehicle_from_handle(h))
+                    .and_then(|v| v.position().ok())
+                    .is_some_and(|p| p.distance(me_pos) <= 22.0);
+                if suv_near || elapsed >= 12_000 {
+                    if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+                        let _ = sv.set_velocity(Vec3::ZERO);
+                        if let Some(cp) = sc.captive.and_then(|h| g.ped_from_handle(h)) {
+                            let _ = cp.put_in_vehicle(&sv, Seat::Passenger(0));
+                        }
+                        for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                            if let Some(sp) = g.ped_from_handle(sh) {
+                                if is_ped_living(&sp) {
+                                    let _ = sp.put_in_vehicle(&sv, Seat::Passenger((i + 1) as u8));
+                                }
+                            }
+                        }
+                        if let Some(drv) = sc.suv_driver.and_then(|h| g.ped_from_handle(h)) {
+                            let _ = drv.cruise(&sv, 22.0, viper::DrivingStyle(natives::ROAD_DRIVING_FAST));
+                        }
+                    }
+                    sc.suv_pickup_boarded = true;
+                    sc.suv_pickup_boarded_ms = now;
+                }
+            } else if sc.suv_pickup_boarded && now.saturating_sub(sc.suv_pickup_boarded_ms) >= 5_500 {
+                // Mission complete! Award full Prison Break reward & unlock Saul "Slick" Mercer!
                 let reward = st.specialists.apply_payout_bonus(PRISON_REWARD_CASH);
                 let (freed, bucket) = complete_prison_break_win(st, reward, PRISON_REWARD_REP);
                 st.push_log(format!(
-                    "[PRISON BREAK WIN] Live chopper extraction succeeded for Elite {freed}! +{} {bucket}, +{} Rep",
+                    "[PRISON BREAK WIN] Full 5-phase extraction succeeded for Elite {freed}! +{} {bucket}, +{} Rep",
                     fmt_money(reward as u64),
                     PRISON_REWARD_REP
                 ));
@@ -5027,7 +6021,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     g,
                     st,
                     format!(
-                        "PRISON BREAK COMPLETE! Elite {freed} is free (+{} {bucket}, +{} Rep)! Check SYNDICATE OS > Crew > Messages!",
+                        "PRISON BREAK COMPLETE! Elite {freed} is home safe (+{} {bucket}, +{} Rep)! Check SYNDICATE OS > Crew > Messages!",
                         fmt_money(reward as u64),
                         PRISON_REWARD_REP
                     ),
@@ -5101,6 +6095,20 @@ mod tests {
         assert_eq!(GARAGE[LUXURY_SUV_GARAGE_IDX].label, "Luxury SUV");
         assert!(!empire::catalog_matches("Granger 3600LX", "Declasse Coast Guard Granger 3600LX", "Granger 3600LX"));
         assert!(empire::catalog_matches("Baller ST-D", "Gallivanter Baller ST-D", "Baller ST-D"));
+    }
+
+    #[test]
+    fn prison_break_seat_reservation_always_leaves_open_seat_for_freed_captive() {
+        // 3 cabin passenger seats (4-seat chopper): 1 Boss + 1 Reserved Captive + 1 Strike Soldier = 3!
+        assert_eq!(prison_break_strike_team_size(3), 1);
+        assert!(prison_break_strike_team_size(3) + 2 <= 3);
+        // 4 cabin passenger seats (5-seat chopper): 1 Boss + 1 Reserved Captive + 2 Strike Soldiers = 4!
+        assert_eq!(prison_break_strike_team_size(4), 2);
+        assert!(prison_break_strike_team_size(4) + 2 <= 4);
+        // 5+ passenger seats: capped cleanly to 2 strike soldiers (always >= 1 spare seat!).
+        assert_eq!(prison_break_strike_team_size(5), 2);
+        assert_eq!(PrisonBreakStage::SuvDropoff.label(), "SUV Drop-Off");
+        assert_eq!(PrisonBreakStage::DebriefAndSuvPickup.label(), "Debrief & SUV Pickup");
     }
 
     #[test]

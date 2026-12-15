@@ -57,6 +57,8 @@ const TASK_USE_NEAREST_SCENARIO_TO_COORD: u64 = 0x818F_D74C_6025_E4C2;
 const TASK_PARACHUTE: u64 = 0x6811_7E54_2D0E_3AC3;
 /// v0.6.2 (IDA 9.5 verified 1.0.2.1): `(ped, bool) -> void`, starts `TaskT55` climb / fence vault.
 const TASK_CLIMB: u64 = 0x677C_E296_6F2D_EA9E;
+/// v0.7.1 (verified 1.0.2.1 `viper-layout`): `(ped, i32 ms) -> void`, crouches ped in cover/ambush.
+const TASK_CROUCH: u64 = 0x6794_53DC_5EB4_A040;
 /// v0.6.2 (verified 1.0.2.1 `game.rs:2860`): `(ped, u32 weapon, bool, i32 slot, bool instant, bool force, i32 mode)`.
 const SET_CURRENT_PED_WEAPON: u64 = 0xAB68_83F3_5209_6D4D;
 const WEAPON_UNARMED: u32 = 0xA271_9263;
@@ -234,6 +236,27 @@ pub(crate) fn heli_fly_alt(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at
         .i32(HELI_GOTO)
         .f32(speed)
         .f32(4.0)
+        .f32(-1.0)
+        .i32(min_height)
+        .f32(-1.0)
+        .i32(0)
+        .vec3(Vec3::new(0.0, 0.0, 0.0))
+        .vec3(Vec3::new(0.0, 0.0, 0.0));
+    call(g, TASK_HELI_MISSION, &a, 0).map(|_| ())
+}
+
+/// v0.7.1: high-speed forward intercept flight order for the Aircraft Diversion helicopter
+/// (wider arrival radius so the pilot never brakes or U-turns while pacing a moving police chopper).
+pub(crate) fn heli_fly_intercept(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec3, speed: f32, min_height: i32) -> Option<()> {
+    let mut a = Args::new();
+    a.handle(pilot.handle().ok()?)
+        .handle(heli.handle().ok()?)
+        .handle(ScriptHandle::NONE)
+        .handle(ScriptHandle::NONE)
+        .vec3(at)
+        .i32(HELI_GOTO)
+        .f32(speed)
+        .f32(14.0)
         .f32(-1.0)
         .i32(min_height)
         .f32(-1.0)
@@ -690,4 +713,38 @@ pub(crate) fn shoot_projectile(
         .f32(-1.0)
         .bool(false);
     call(g, SHOOT_BULLET_BASIC, &b, 0).is_some()
+}
+
+/// v0.7.1: puts a ped into crouched stance for `duration_ms` (used by the Dirty Cop's hidden
+/// ambush squad waiting behind cover along the rural back-road!).
+pub(crate) fn task_crouch(g: &Game<'_>, p: &Ped<'_>, duration_ms: i32) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).i32(duration_ms);
+    call(g, TASK_CROUCH, &a, 0).is_some()
+}
+
+/// v0.7.1: immediately raises federal 6-star heat (clearing any never-wanted patch, direct ECS
+/// `CWantedComp` ignore flags, and script-command police/crime-ignore flags first, unlocking max
+/// wanted level 6, and falling back to 5 stars if freeroam scripts clamp 6 so Sgt. Kovacs's
+/// ambush or betrayal ALWAYS hits instantaneously!).
+pub(crate) fn trigger_six_star_wanted(g: &Game<'_>, me: &viper::Player<'_>) {
+    let _ = me.never_wanted(false);
+    let _ = me.set_ignored_by_police(false);
+    let _ = me.set_ignored_by_everyone(false);
+    let _ = set_police_ignore_player(g, me, false);
+    let _ = set_wanted_ignore_crimes(g, me, false);
+    let _ = g.set_max_wanted_level(6);
+    let _ = me.set_wanted_level(6);
+    let after6 = me.wanted_level().unwrap_or(0);
+    if after6 < 5 {
+        let _ = g.set_max_wanted_level(6);
+        let _ = me.set_wanted_level(5);
+    }
+    let final_w = me.wanted_level().unwrap_or(0);
+    viper::log!(
+        "crime-syndicate: trigger_six_star_wanted after6={after6} final={final_w} maxw={} ign={:?}",
+        g.max_wanted_level(),
+        me.ignored_by_police().ok()
+    );
 }

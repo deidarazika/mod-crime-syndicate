@@ -6939,6 +6939,7 @@ impl SyndicateMenu {
             acts.push(2);
             if sp.dirty_cop_hired {
                 acts.push(3);
+                acts.push(8); // Pay Kovacs Weekly Bribe ($35K)
             }
             if st.dirty_cop_encounter.is_some() && !sp.dirty_cop_hired {
                 acts.push(4);
@@ -6988,26 +6989,35 @@ impl SyndicateMenu {
         if vis.dirty_cop {
             let det = if sp.dirty_cop_hired {
                 String::from("ON PAYROLL")
+            } else if sp.dirty_cop_flipped {
+                String::from("FLIPPED")
             } else {
                 format!("Bribe {}", fmt_money(specialists::COST_BRIBE_DIRTY_COP as u64))
             };
             rows.push(
                 Row::action("Dirty Cop (Sgt. Kovacs)")
                     .detail(det)
-                    .description("Pay hush money at the cruiser for Clear Wanted Call, Police Misinformation & +15% Prison Break."),
+                    .description("Meet on an isolated rural back-road (watch for his hidden squad!). Unlocks Clear Wanted, Misinformation & +15% Prison Break."),
             );
             if sp.dirty_cop_hired {
+                let clear_cost = specialists::next_clear_wanted_cost(&st, st.last_wanted_level.max(1));
+                let bribe_due = specialists::kovacs_bribe_due_label(&st);
                 rows.push(
                     Row::action("Call Clear Wanted (Sgt. Kovacs)")
-                        .detail(format!("{} (no LOS)", fmt_money(specialists::COST_CLEAR_WANTED as u64)))
-                        .description("Wipes up to 6 stars immediately — requires ZERO cops having direct line of sight to you!"),
+                        .detail(format!("{} (no LOS)", fmt_money(clear_cost as u64)))
+                        .description("Wipes up to 6 stars immediately (no police LOS) — fee scales with stars and rises with repeat calls!"),
+                );
+                rows.push(
+                    Row::action("Pay Kovacs Weekly Bribe (Clean)")
+                        .detail(format!("$35K ({bribe_due})"))
+                        .description("Pays Sgt. Kovacs's hefty $35,000 weekly clean envelope. Miss the deadline and he flips + drops 6 stars on you!"),
                 );
             }
             if st.dirty_cop_encounter.is_some() && !sp.dirty_cop_hired {
                 rows.push(
-                    Row::action("Track Dirty Cop Cruiser")
+                    Row::action("Track Dirty Cop Back-Road Meet")
                         .detail("Set GPS")
-                        .description("Sets GPS waypoint to Sgt. Kovacs's parked cruiser."),
+                        .description("Sets GPS waypoint to Sgt. Kovacs's isolated rural back-road meet."),
                 );
             }
         }
@@ -7486,7 +7496,7 @@ impl SyndicateMenu {
         } else {
             ""
         };
-        vec![
+        let mut rows = vec![
             Row::action(format!("Captive Elite: {}", st.heist.prison_break_captive_name))
                 .detail("Leonida State Pen")
                 .description(format!("Locked in max-security with no bail. Current extraction odds: {odds}%{cop_note}.")),
@@ -7499,10 +7509,18 @@ impl SyndicateMenu {
             Row::action(">> LAUNCH STRIKE CREW (8 CREW) <<")
                 .detail(format!("{odds}% | ~6h"))
                 .description(format!("Sends 8 Available soldiers to extract your captive Elite by helicopter ({odds}% odds{cop_note}).")),
-            Row::action(">> LEAD LIVE CHOPPER DROP-IN <<")
-                .detail(if st.prison_break_scene.is_some() { "LIVE NOW" } else { "Playable" })
-                .description("Deploy personally to Leonida State Penitentiary (-5155, 1690), link up with your captive Elite, and extract >220m!"),
-        ]
+            Row::action(">> LEAD LIVE PRISON BREAK <<")
+                .detail(st.prison_break_scene.as_ref().map_or("Playable", |s| s.stage.label()))
+                .description("Full 5-phase extraction right from where you stand: SUV drops off strike team -> auto chopper pickup -> prison yard insertion -> spare rifle hand-off & follow -> escape, debrief & SUV pickup!"),
+        ];
+        if st.prison_break_scene.as_ref().is_some_and(|s| s.stage == heist::PrisonBreakStage::FlightToPrison) {
+            rows.push(
+                Row::action(">> SKIP CHOPPER CRUISE -> PRISON YARD <<")
+                    .detail("Final Approach")
+                    .description("Skips straight to final approach descending into Leonida State Penitentiary yard."),
+            );
+        }
+        rows
     }
 
     fn build_briefing_rows(&self) -> Vec<Row> {
@@ -8432,6 +8450,7 @@ impl MenuHandler for SyndicateMenu {
                     Some(5) => specialists::hire_accountant(g, &self.state)?,
                     Some(6) => specialists::hire_lawyer(g, &self.state)?,
                     Some(7) => specialists::action_launder_dirty_cash(g, &self.state)?,
+                    Some(8) => specialists::action_pay_kovacs_bribe(g, &self.state)?,
                     _ => {}
                 }
             }
@@ -8611,6 +8630,9 @@ impl MenuHandler for SyndicateMenu {
                 2 => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::PrisonBreak, 2)?,
                 3 => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::PrisonBreak)?,
                 4 => heist::launch_live_prison_break(g, &self.state)?,
+                5 => {
+                    let _ = heist::skip_prison_break_flight(g, &self.state)?;
+                }
                 _ => {}
             },
             PAGE_PROPERTIES => match row {
@@ -9072,6 +9094,380 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         Ok(())
                     });
                     Ok(())
+                });
+                Ok(())
+            }
+            (Some("test_v071"), _, _) => {
+                // v0.7.1 live Mac headless verification of BOTH Part A (Dirty Cop Overhaul) &
+                // Part B (Full 5-Phase Cinematic Prison Break Extraction):
+                // A1) Isolated rural back-road meet >= 350 m from busy Key Lento strip
+                // A2) 4 hidden ambush officers spawn crouched behind cover (`TASK_CROUCH`)
+                // A3) Attacking Kovacs triggers ambush_triggered=true + instant high wanted + squad combat
+                // A4) Escalating Clear Wanted pricing + Weekly $35K bribe Day 5/6/7 -> Betrayal Flip
+                //     -> instant high wanted + dirty_cop_flipped=true -> re-hire triggers is_second_deal=true!
+                // B1) Prison Break launches WITHOUT teleporting player: SUV strike team spawns & drops off
+                // B2) Automatic Extraction Chopper spawns airborne, settles, lands -> Boss boards -> FlightToPrison
+                // B3) Skip cruise -> YardRescue -> Captive spawned -> Boss approaches -> Strike soldier hands
+                //     spare rifle (captive_armed_by_crew=true) + captive actively follows!
+                // B4) Boss boards extraction chopper -> EscapeChopper -> Exfil landed -> DebriefAndSuvPickup
+                //     -> Syndicate Pickup SUV loads captive + crew & completes Prison Break (Lawyer unlocked)!
+                let Ok(me) = g.player() else { return };
+                let key_lento = Vec3::new(-2214.5, -5454.2, 5.0);
+                let _ = me.set_position(key_lento);
+                {
+                    let mut st = state.borrow_mut();
+                    st.specialists = specialists::SpecialistsState::default();
+                    st.properties = properties::PropertiesState::default();
+                    st.dirty_cop_encounter = None;
+                    st.prison_break_scene = None;
+                    st.diversion = None;
+                    st.safe = 600_000;
+                    st.dirty_cash = 300_000;
+                    st.clock.minutes = 14_400; // Day 10
+                    st.soldiers.clear();
+                    for i in 1..=6u32 {
+                        st.soldiers.push(Soldier {
+                            id: 900 + i,
+                            codename: format!("PB-Sol-{i}"),
+                            elite: i <= 2,
+                            combat: 9,
+                            stealth: 7,
+                            driving: 8,
+                            cut_pct: 12,
+                            model_hash: gang_model_hash(900 + i as u64),
+                            look: Vec::new(),
+                            missions_done: 4,
+                            status: SoldierStatus::Available,
+                            elite_ops: 0,
+                            pending_heist_cut: 0,
+                        });
+                    }
+                    // A1: Trigger Dirty Cop from Key Lento -> MUST pick isolated rural spot >= 350 m away!
+                    specialists::trigger_dirty_cop_incident(g, &mut st, "PB-Sol-2");
+                }
+                let (dc_pos, dc_far_from_city) = {
+                    let st = state.borrow();
+                    let p = st.dirty_cop_encounter.as_ref().map_or(Vec3::ZERO, |e| e.at);
+                    (p, p.distance(key_lento) >= 350.0)
+                };
+                // Freeze player briefly while terrain + cruiser + Kovacs + 4 crouched ambush cops stream in
+                // at the isolated rural back-road (prevents falling through unstreamed road collision!).
+                let dc_stand = Vec3::new(dc_pos.x + 5.0, dc_pos.y + 3.0, dc_pos.z + 2.0);
+                let _ = me.set_position(dc_stand);
+                if let Ok(mh) = me.handle() {
+                    let _ = natives::freeze_entity(g, mh, true);
+                }
+                let st1 = Rc::clone(state);
+                g.after(3_200, move |g| {
+                    if let Ok(me) = g.player() {
+                        if let Ok(mh) = me.handle() {
+                            let _ = natives::freeze_entity(g, mh, false);
+                        }
+                        if let Some(gz) = viper_rt::engine::ground_z(Vec3::new(dc_stand.x, dc_stand.y, dc_stand.z + 30.0)) {
+                            let _ = me.set_position(Vec3::new(dc_stand.x, dc_stand.y, gz + 0.8));
+                        }
+                    }
+                    {
+                        let mut st = st1.borrow_mut();
+                        specialists::tick_specialists(g, &mut st, g.now_ms());
+                    }
+                    let cur_p = g.player().ok().and_then(|p| p.position().ok()).unwrap_or(Vec3::ZERO);
+                    let cur_d = cur_p.distance(dc_pos);
+                    viper::log!(
+                        "crime-syndicate: test_v071 PART_A_PRE me=({:.1},{:.1},{:.1}) dc=({:.1},{:.1},{:.1}) dist={:.1}",
+                        cur_p.x, cur_p.y, cur_p.z, dc_pos.x, dc_pos.y, dc_pos.z, cur_d
+                    );
+                    let (dc_cruiser, dc_officer, dc_squad_n, dc_confronted) = {
+                        let st = st1.borrow();
+                        let e = st.dirty_cop_encounter.as_ref();
+                        (
+                            e.is_some_and(|x| x.cruiser.is_some()),
+                            e.is_some_and(|x| x.officer.is_some()),
+                            e.map_or(0, |x| x.ambush_squad.len()),
+                            e.is_some_and(|x| x.confronted),
+                        )
+                    };
+                    // A3: Damage Kovacs -> tick_specialists MUST trigger ambush + instant high wanted!
+                    if let Some(op) = st1
+                        .borrow()
+                        .dirty_cop_encounter
+                        .as_ref()
+                        .and_then(|e| e.officer)
+                        .and_then(|h| g.ped_from_handle(h))
+                    {
+                        let _ = op.set_health(50);
+                    }
+                    {
+                        let mut st = st1.borrow_mut();
+                        specialists::tick_specialists(g, &mut st, g.now_ms());
+                    }
+                    let dc_ambush = st1.borrow().dirty_cop_encounter.as_ref().is_some_and(|e| e.ambush_triggered);
+                    let st2 = Rc::clone(&st1);
+                    g.after(500, move |g| {
+                        let (dc_wanted_attack, diag_maxw, diag_ign, diag_hp) = g
+                            .player()
+                            .ok()
+                            .map(|p| {
+                                (
+                                    p.wanted_level().unwrap_or(0),
+                                    g.max_wanted_level(),
+                                    p.ignored_by_police().unwrap_or(false),
+                                    p.health().unwrap_or(0),
+                                )
+                            })
+                            .unwrap_or((0, 0, false, 0));
+                        viper::log!(
+                            "crime-syndicate: test_v071 PART_A_ATK w_atk={dc_wanted_attack} maxw={diag_maxw} ign={diag_ign} hp={diag_hp}"
+                        );
+                        if let Ok(me) = g.player() {
+                            let _ = me.clear_wanted_level();
+                        }
+                        // Wait 350 ms after clear_wanted_level() so it NEVER races BetrayalFlip's trigger_six_star_wanted!
+                        let st2a = Rc::clone(&st2);
+                        g.after(350, move |g| {
+                            // A4: Test hiring -> escalating clear-wanted -> weekly bribe betrayal flip -> 2nd deal!
+                            let (dc_escalated_ok, dc_flipped_ok, dc_second_deal_ok) = {
+                                let mut st = st2a.borrow_mut();
+                                specialists::cleanup_dirty_cop(g, &mut st.dirty_cop_encounter);
+                                st.specialists.dirty_cop_unlocked = true;
+                                st.specialists.dirty_cop_hired = true;
+                                st.specialists.dirty_cop_times_hired = 1;
+                                st.specialists.dirty_cop_bribe_due_min = st.clock.minutes + specialists::WEEKLY_PAYROLL_MIN;
+                                let c1 = specialists::next_clear_wanted_cost(&st, 2);
+                                st.specialists.clear_wanted_uses = 2;
+                                st.specialists.clear_wanted_last_day = st.clock.minutes / specialists::GAME_DAY_MIN;
+                                let c2 = specialists::next_clear_wanted_cost(&st, 2);
+                                // Advance past Day 7 + 12h grace -> Betrayal Flip!
+                                let flip_min = st.specialists.dirty_cop_bribe_due_min + specialists::DIRTY_COP_OVERDUE_GRACE_MIN;
+                                st.clock.minutes = flip_min;
+                                specialists::tick_specialists(g, &mut st, g.now_ms());
+                                let flipped = !st.specialists.dirty_cop_hired && st.specialists.dirty_cop_flipped;
+                                // Re-trigger Convoy event -> MUST set is_second_deal = true!
+                                let re = specialists::trigger_dirty_cop_incident(g, &mut st, "PB-Sol-2");
+                                let second = re && st.dirty_cop_encounter.as_ref().is_some_and(|e| e.is_second_deal);
+                                specialists::cleanup_dirty_cop(g, &mut st.dirty_cop_encounter);
+                                (c2 > c1, flipped, second)
+                            };
+                            let st2b = Rc::clone(&st2a);
+                            // Wait 450 ms so Wanted_Update applies the betrayal flip 6-star wanted level!
+                            g.after(450, move |g| {
+                                let dc_wanted_flip = g.player().ok().and_then(|p| p.wanted_level().ok()).unwrap_or(0);
+                                viper::log!(
+                                    "crime-syndicate: test_v071 PART_A far={dc_far_from_city} cruiser={dc_cruiser} off={dc_officer} squad={dc_squad_n} conf={dc_confronted} ambush={dc_ambush} w_atk={dc_wanted_attack} esc={dc_escalated_ok} flip={dc_flipped_ok} w_flip={dc_wanted_flip} second={dc_second_deal_ok}"
+                                );
+
+                            // PART B: Full 5-Phase Prison Break live verification (zero teleport on launch!)
+                            let start_spot = Vec3::new(-2395.0, -5640.0, 4.5);
+                            if let Ok(me) = g.player() {
+                                let _ = me.clear_wanted_level();
+                                let _ = me.set_position(start_spot);
+                            }
+                            {
+                                let mut st = st2b.borrow_mut();
+                                st.heist.prison_break_available = true;
+                                st.heist.prison_break_captive_id = Some(901);
+                                st.heist.prison_break_captive_name = String::from("PB-Sol-1");
+                                st.heist.prison_break_done = false;
+                                st.specialists.lawyer_unlocked = false;
+                            }
+                            let _ = heist::launch_live_prison_break(g, &st2b);
+                            let pb_no_tp = g
+                                .player()
+                                .ok()
+                                .and_then(|p| p.position().ok())
+                                .is_some_and(|p| p.distance(start_spot) <= 8.0);
+                            let pb_stage1 = st2b
+                                .borrow()
+                                .prison_break_scene
+                                .as_ref()
+                                .is_some_and(|s| s.stage == heist::PrisonBreakStage::SuvDropoff);
+
+                            // Let SUV spawn & drop off strike team (tick quickly to verify Phase 1 -> Phase 2!)
+                            let st3 = Rc::clone(&st2b);
+                            g.after(5_000, move |g| {
+                                let pb_suv_ok = {
+                                    let mut st = st3.borrow_mut();
+                                    if let Some(ref mut sc) = st.prison_break_scene {
+                                        if sc.stage == heist::PrisonBreakStage::SuvDropoff && sc.suv_settled {
+                                            sc.stage_ms = 0;
+                                        }
+                                    }
+                                    heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                    st.prison_break_scene.as_ref().is_some_and(|s| {
+                                        s.stage == heist::PrisonBreakStage::ChopperPickup && !s.strike_crew.is_empty()
+                                    })
+                                };
+                                let st4 = Rc::clone(&st3);
+                                // Wait 4.5 s for Extraction Chopper to stream & settle in Phase 2!
+                                g.after(4_500, move |g| {
+                                    let pb_heli_ok = {
+                                        let mut st = st4.borrow_mut();
+                                        if let Some(ref mut sc) = st.prison_break_scene {
+                                            if sc.stage == heist::PrisonBreakStage::ChopperPickup && sc.heli_settled {
+                                                sc.stage_ms = 0;
+                                            }
+                                        }
+                                        heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                        if let Some(hv) = st
+                                            .prison_break_scene
+                                            .as_ref()
+                                            .and_then(|s| s.heli)
+                                            .and_then(|h| g.vehicle_from_handle(h))
+                                        {
+                                            if let Ok(me) = g.player() {
+                                                let _ = me.put_in_vehicle(&hv, Seat::Passenger(0));
+                                            }
+                                        }
+                                        heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                        st.prison_break_scene
+                                            .as_ref()
+                                            .is_some_and(|s| s.stage == heist::PrisonBreakStage::FlightToPrison && s.heli.is_some())
+                                    };
+                                    // Skip cruise -> touch down in Prison Yard -> YardRescue!
+                                    let _ = heist::skip_prison_break_flight(g, &st4);
+                                    {
+                                        let mut st = st4.borrow_mut();
+                                        if let Some(hv) = st
+                                            .prison_break_scene
+                                            .as_ref()
+                                            .and_then(|s| s.heli)
+                                            .and_then(|h| g.vehicle_from_handle(h))
+                                        {
+                                            let _ = hv.set_position(heist::PRISON_YARD_LZ);
+                                            let _ = hv.set_velocity(Vec3::ZERO);
+                                        }
+                                        heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                    }
+                                    // Wait 5.0 s for captive model (or fallback strike model) to spawn in Prison Yard!
+                                    let st5 = Rc::clone(&st4);
+                                    g.after(5_000, move |g| {
+                                        let (pb_yard_ok, pb_rescued, pb_armed, pb_follow_active) = {
+                                            let mut st = st5.borrow_mut();
+                                            heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                            // Step player next to captive Elite in the yard to trigger rescue & spare-rifle hand-off!
+                                            if let Some(cpos) = st
+                                                .prison_break_scene
+                                                .as_ref()
+                                                .and_then(|s| s.captive)
+                                                .and_then(|h| g.ped_from_handle(h))
+                                                .and_then(|p| p.position().ok())
+                                            {
+                                                if let Ok(me) = g.player() {
+                                                    let _ = me.leave_any_vehicle(0, true);
+                                                    let _ = me.set_position(Vec3::new(cpos.x + 2.5, cpos.y, cpos.z + 0.2));
+                                                }
+                                            }
+                                            heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                            let sc = st.prison_break_scene.as_ref();
+                                            let yard = sc.is_some_and(|s| s.stage == heist::PrisonBreakStage::YardRescue);
+                                            let rescued = sc.is_some_and(|s| s.captive_rescued);
+                                            let armed = sc.is_some_and(|s| s.captive_armed_by_crew);
+                                            let follow = sc
+                                                .and_then(|s| s.captive)
+                                                .and_then(|h| g.ped_from_handle(h))
+                                                .is_some_and(|cp| {
+                                                    cp.task_of(viper::TaskKind::FOLLOW)
+                                                        .map(|t| t.status(g).is_active())
+                                                        .unwrap_or(false)
+                                                });
+                                            // Board chopper -> EscapeChopper -> move to Exfil LZ with 0 stars -> DebriefAndSuvPickup!
+                                            if let Some(hv) = sc.and_then(|s| s.heli).and_then(|h| g.vehicle_from_handle(h)) {
+                                                if let Ok(me) = g.player() {
+                                                    let _ = me.put_in_vehicle(&hv, Seat::Passenger(0));
+                                                }
+                                            }
+                                            heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                            if let Some(hv) = st
+                                                .prison_break_scene
+                                                .as_ref()
+                                                .and_then(|s| s.heli)
+                                                .and_then(|h| g.vehicle_from_handle(h))
+                                            {
+                                                let _ = hv.set_position(heist::PRISON_EXFIL_LZ);
+                                                let _ = hv.set_velocity(Vec3::ZERO);
+                                            }
+                                            if let Ok(me) = g.player() {
+                                                let _ = me.clear_wanted_level();
+                                            }
+                                            (yard, rescued, armed, follow)
+                                        };
+                                        let st5b = Rc::clone(&st5);
+                                        // Wait 450 ms so Wanted_Update clears wanted -> 0 before EscapeChopper -> DebriefAndSuvPickup!
+                                        g.after(450, move |g| {
+                                            let pb_debrief = {
+                                                let mut st = st5b.borrow_mut();
+                                                if let Some(hv) = st
+                                                    .prison_break_scene
+                                                    .as_ref()
+                                                    .and_then(|s| s.heli)
+                                                    .and_then(|h| g.vehicle_from_handle(h))
+                                                {
+                                                    let ez = resolve_ground_z(g, heist::PRISON_EXFIL_LZ.x, heist::PRISON_EXFIL_LZ.y, heist::PRISON_EXFIL_LZ.z + 10.0);
+                                                    let _ = hv.set_position(Vec3::new(heist::PRISON_EXFIL_LZ.x, heist::PRISON_EXFIL_LZ.y, ez + 0.4));
+                                                    let _ = hv.set_velocity(Vec3::ZERO);
+                                                }
+                                                heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                                st.prison_break_scene
+                                                    .as_ref()
+                                                    .is_some_and(|s| s.stage == heist::PrisonBreakStage::DebriefAndSuvPickup)
+                                            };
+                                            let st6 = Rc::clone(&st5b);
+                                            // Wait 3.5 s for Pickup SUV to load crew & complete Prison Break!
+                                            g.after(3_500, move |g| {
+                                                let pb_done = {
+                                                    let mut st = st6.borrow_mut();
+                                                    if let Some(ref mut sc) = st.prison_break_scene {
+                                                        sc.stage_ms = 0;
+                                                    }
+                                                    heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                                    if let Some(ref mut sc) = st.prison_break_scene {
+                                                        sc.suv_pickup_boarded_ms = 0;
+                                                    }
+                                                    heist::tick_prison_break_scene(g, &mut st, g.now_ms());
+                                                    st.heist.prison_break_done && st.specialists.lawyer_unlocked && st.prison_break_scene.is_none()
+                                                };
+                                                let pass = dc_far_from_city
+                                                    && dc_cruiser
+                                                    && dc_officer
+                                                    && dc_squad_n == 4
+                                                    && dc_confronted
+                                                    && dc_ambush
+                                                    && dc_wanted_attack >= 5
+                                                    && dc_escalated_ok
+                                                    && dc_flipped_ok
+                                                    && dc_wanted_flip >= 5
+                                                    && dc_second_deal_ok
+                                                    && pb_no_tp
+                                                    && pb_stage1
+                                                    && pb_suv_ok
+                                                    && pb_heli_ok
+                                                    && pb_yard_ok
+                                                    && pb_rescued
+                                                    && pb_armed
+                                                    && pb_follow_active
+                                                    && pb_debrief
+                                                    && pb_done;
+                                                viper::log!(
+                                                    "crime-syndicate: test_v071 DONE PASS={} A=(far={dc_far_from_city},cruiser={dc_cruiser},off={dc_officer},squad={dc_squad_n}/4,conf={dc_confronted},ambush={dc_ambush},w_atk={dc_wanted_attack},esc={dc_escalated_ok},flip={dc_flipped_ok},w_flip={dc_wanted_flip},second={dc_second_deal_ok}) B=(no_tp={pb_no_tp},s1={pb_stage1},suv={pb_suv_ok},heli={pb_heli_ok},yard={pb_yard_ok},rescued={pb_rescued},armed={pb_armed},follow={pb_follow_active},debrief={pb_debrief},done={pb_done})",
+                                                    if pass { 1 } else { 0 }
+                                                );
+                                                Ok(())
+                                            });
+                                            Ok(())
+                                        });
+                                        Ok(())
+                                    });
+                                    Ok(())
+                                });
+                                Ok(())
+                            });
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                    Ok(())
+                });
+                Ok(())
                 });
                 Ok(())
             }

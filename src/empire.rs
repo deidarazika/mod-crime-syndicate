@@ -1606,7 +1606,7 @@ fn sea_water_landing_spot(g: &Game<'_>, center: Vec3, radii: &[f32], own: Option
 /// flat over the rotor's footprint, open sky, nothing at rotor height within `ROTOR_CLEAR_M`
 /// (trees, poles, walls), dry (or open water first for amphibious Sea Sparrow!), not on a road,
 /// and no vehicle within 25 m (traffic would hit it).
-fn landing_spot_for(g: &Game<'_>, me: Vec3, is_sea_heli: bool) -> Option<Vec3> {
+pub(crate) fn landing_spot_for(g: &Game<'_>, me: Vec3, is_sea_heli: bool) -> Option<Vec3> {
     if is_sea_heli {
         let water_spot = sea_water_landing_spot(g, me, &[30.0, 45.0, 65.0, 85.0, 110.0, 140.0], None);
         if choose_heli_landing_kind(true, water_spot.is_some()) {
@@ -5354,6 +5354,30 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
             let instant_passenger = is_sea_heli || n_seats <= 1;
             if best.map_or(true, |(bd, _, _, _)| dist < bd) {
                 best = Some((dist, vh, instant_passenger, GARAGE[d.item].label));
+            }
+        }
+    }
+    // v0.7.1: Also include the live Prison Break Extraction Chopper so Boss boards peacefully into
+    // Seat::Passenger(0) without ever shoving Pilot Vega out of the cockpit!
+    if let Some(ref sc) = st.prison_break_scene {
+        if let (Some(vh), Some(ph)) = (sc.heli, sc.pilot) {
+            if let Some(v) = g.vehicle_from_handle(vh) {
+                let drv_in = g
+                    .ped_from_handle(ph)
+                    .is_some_and(|p| is_ped_living(&p) && p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == v.address()));
+                if drv_in {
+                    if let Some(p) = g.ped_from_handle(ph) {
+                        protect_driver_from_jack(&p, true);
+                    }
+                    let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
+                    let spd = v.speed().unwrap_or(0.0);
+                    let free_seat = v.is_seat_free(Seat::Passenger(0)).unwrap_or(true);
+                    if should_lockout_enter(true, dist, 12.5, spd, true, free_seat) {
+                        if best.map_or(true, |(bd, _, _, _)| dist < bd) {
+                            best = Some((dist, vh, true, "Extraction Chopper"));
+                        }
+                    }
+                }
             }
         }
     }

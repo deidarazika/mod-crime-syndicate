@@ -343,10 +343,15 @@ fn player_is_in_sea_heli(g: &Game<'_>, st: &ModState) -> bool {
 }
 
 /// Scans for the nearest living police helicopter (cop ped inside a flying helicopter) within `radius`.
-fn find_nearest_police_chopper(g: &Game<'_>, center: Vec3, radius: f32) -> Option<(viper::ScriptHandle, Vec3, viper::ScriptHandle)> {
+/// Returns `(veh_handle, veh_pos, veh_vel, ped_handle)`.
+fn find_nearest_police_chopper(
+    g: &Game<'_>,
+    center: Vec3,
+    radius: f32,
+) -> Option<(viper::ScriptHandle, Vec3, Vec3, viper::ScriptHandle)> {
     let cop_grp = joaat("COP");
     let army_grp = joaat("ARMY");
-    let mut best: Option<(f32, viper::ScriptHandle, Vec3, viper::ScriptHandle)> = None;
+    let mut best: Option<(f32, viper::ScriptHandle, Vec3, Vec3, viper::ScriptHandle)> = None;
     for p in g.peds_near(center, radius) {
         if !is_ped_living(&p) {
             continue;
@@ -365,11 +370,12 @@ fn find_nearest_police_chopper(g: &Game<'_>, center: Vec3, radius: f32) -> Optio
         let d = vp.distance(center);
         if best.as_ref().is_none_or(|b| d < b.0) {
             if let (Ok(vh), Ok(ph)) = (v.handle(), p.handle()) {
-                best = Some((d, vh, vp, ph));
+                let vel = v.velocity().unwrap_or(Vec3::ZERO);
+                best = Some((d, vh, vp, vel, ph));
             }
         }
     }
-    best.map(|(_, vh, vp, ph)| (vh, vp, ph))
+    best.map(|(_, vh, vp, vel, ph)| (vh, vp, vel, ph))
 }
 
 /// Probes navigable open water within `45..=170 m` of `origin` for a Boat Diversion.
@@ -401,6 +407,43 @@ fn find_diversion_water_spot(g: &Game<'_>, origin: Vec3) -> Option<Vec3> {
 }
 
 /// Launches a visible Crew Diversion operation (`Aircraft`, `Car`, or `Boat`).
+/// v0.7.1: Pure forward-aligned helicopter diversion spawn & launch-velocity helper (heading in
+/// radians, RAGE convention: 0 = North +Y, forward = `(-sin(h), cos(h))`, right = `(cos(h), sin(h))`).
+/// Spawns slightly ahead & abeam the player's flight path facing the EXACT same heading so it never
+/// spawns backwards or gets left behind during high-speed airborne escapes!
+pub(crate) fn diversion_heli_intercept_pose(
+    me_pos: Vec3,
+    flight_hdg_rad: f32,
+    police_chopper_pos: Option<Vec3>,
+) -> (Vec3, f32, Vec3) {
+    let (s, c) = crate::heist::sin_cos(flight_hdg_rad);
+    let fwd = Vec3::new(-s, c, 0.0);
+    let right = Vec3::new(c, s, 0.0);
+    if let Some(pol_pos) = police_chopper_pos {
+        // Spawn abeam & slightly ahead of the pursuing police chopper, facing the exact pursuit heading!
+        let sp = Vec3::new(
+            pol_pos.x + right.x * 32.0 + fwd.x * 22.0,
+            pol_pos.y + right.y * 32.0 + fwd.y * 22.0,
+            (pol_pos.z + 8.0).max(me_pos.z + 24.0),
+        );
+        (sp, flight_hdg_rad, pol_pos)
+    } else {
+        // Spawn 35 m ahead + 36 m abeam along player's forward flight vector!
+        let sp = Vec3::new(
+            me_pos.x + fwd.x * 35.0 + right.x * 36.0,
+            me_pos.y + fwd.y * 35.0 + right.y * 36.0,
+            me_pos.z + 30.0,
+        );
+        (sp, flight_hdg_rad, Vec3::new(sp.x, sp.y, me_pos.z))
+    }
+}
+
+/// Forward launch velocity vector matching `spawn_hdg_rad` + upward lift so rotors catch at cruise speed!
+pub(crate) fn diversion_heli_launch_velocity(spawn_hdg_rad: f32, forward_mps: f32) -> Vec3 {
+    let (s, c) = crate::heist::sin_cos(spawn_hdg_rad);
+    Vec3::new(-s * forward_mps, c * forward_mps, 2.5)
+}
+
 pub(crate) fn action_launch_diversion(
     g: &Game<'_>,
     state: &RefCell<ModState>,
@@ -447,21 +490,20 @@ pub(crate) fn action_launch_diversion(
             else {
                 return cs_notify(g, "No diversion helicopter model available in catalog.");
             };
-            // If a police helicopter is already tailing the player, spawn right near it visibly!
-            let (sp, pin) = if let Some((_, pol_pos, _)) = find_nearest_police_chopper(g, me_pos, 260.0) {
-                let off = Vec3::new(pol_pos.x + 48.0, pol_pos.y - 32.0, (pol_pos.z + 10.0).max(me_pos.z + 28.0));
-                (off, pol_pos)
-            } else {
-                let (s, c) = crate::heist::sin_cos(me_hdg.to_radians());
-                let back_x = me_pos.x + s * 65.0;
-                let back_y = me_pos.y - c * 65.0;
-                let gz = engine::ground_z(Vec3::new(back_x, back_y, me_pos.z + 120.0)).unwrap_or(me_pos.z);
-                let alt = (me_pos.z + 28.0).max(gz + 42.0);
-                let p = Vec3::new(back_x, back_y, alt);
-                (p, Vec3::new(back_x, back_y, gz.max(me_pos.z)))
-            };
-            let opp_hdg = if me_hdg >= 180.0 { me_hdg - 180.0 } else { me_hdg + 180.0 };
-            (m, format!("{} ({})", heli_kind.label(), lbl), sp, opp_hdg, pin)
+            // v0.7.1: Use the player's actual vehicle/ped flight heading (in RADIANS!) and spawn
+            // slightly ahead & abeam facing the EXACT same direction so the chopper intercepts
+            // alongside pursuing police units instead of facing backwards and getting left behind!
+            let flight_hdg = me
+                .vehicle()
+                .ok()
+                .flatten()
+                .and_then(|v| v.heading().ok())
+                .unwrap_or(me_hdg);
+            let pol_pos = find_nearest_police_chopper(g, me_pos, 260.0).map(|(_, p, _, _)| p);
+            let (mut sp, hdg, pin) = diversion_heli_intercept_pose(me_pos, flight_hdg, pol_pos);
+            let gz = engine::ground_z(Vec3::new(sp.x, sp.y, sp.z + 100.0)).unwrap_or(me_pos.z);
+            sp.z = sp.z.max(gz + 42.0);
+            (m, format!("{} ({})", heli_kind.label(), lbl), sp, hdg, pin)
         }
         DiversionMode::Car => {
             let Some((m, lbl)) = resolve_catalog_model(g, DIVERSION_CAR_MODELS) else {
@@ -631,11 +673,90 @@ fn arm_diversion_soldier(g: &Game<'_>, p: &Ped<'_>, is_rpg_gunner: bool) {
     }
 }
 
-/// Finds the best nearby police target `(ped_handle, target_pos, is_chopper)` near `origin`.
-fn find_best_police_target(g: &Game<'_>, origin: Vec3, radius: f32) -> Option<(viper::ScriptHandle, Vec3, bool)> {
-    // Prefer an airborne police helicopter first!
-    if let Some((_, pol_pos, pol_ped)) = find_nearest_police_chopper(g, origin, radius) {
-        return Some((pol_ped, pol_pos, true));
+/// v0.7.1: Pure forward-intercept target selector for an Aircraft Diversion helicopter.
+/// Prevents the diversion chopper from EVER U-turning away or locking onto stale points behind
+/// the pursuit:
+/// 1. When a pursuing police helicopter `(tp, tp_vel)` is active, leads its flight path by 2.4 s
+///    with a 24 m abeam offset on the side closer to `vp`, flying at `56 m/s` to pace & engage it.
+/// 2. When no police chopper is in range yet and the player is moving (`>= 6 m/s` within 320 m),
+///    flies FORWARD along the player's pursuit corridor (`54 m/s`) screening their flank/tail
+///    instead of U-turning backwards toward distant ground cops!
+/// 3. When stationary near a ground cop, flies a smooth forward gun-run pass ahead of `v_hdg`
+///    (`42 m/s`); otherwise sweeps forward along `v_hdg` (`44 m/s`).
+pub(crate) fn diversion_heli_pursuit_dest(
+    vp: Vec3,
+    v_hdg_rad: f32,
+    me_pos: Vec3,
+    me_vel: Vec3,
+    police_heli: Option<(Vec3, Vec3)>,
+    ground_cop: Option<Vec3>,
+    gz_floor: f32,
+) -> (Vec3, f32) {
+    let (vs, vc) = crate::heist::sin_cos(v_hdg_rad);
+    let v_fwd = Vec3::new(-vs, vc, 0.0);
+    let v_right = Vec3::new(vc, vs, 0.0);
+
+    if let Some((tp, tp_vel)) = police_heli {
+        let lead = Vec3::new(tp.x + tp_vel.x * 2.4, tp.y + tp_vel.y * 2.4, tp.z);
+        let spd_xy = sqrt_f32(tp_vel.x * tp_vel.x + tp_vel.y * tp_vel.y);
+        let (rx, ry) = if spd_xy >= 2.0 {
+            (tp_vel.y / spd_xy, -tp_vel.x / spd_xy)
+        } else {
+            (v_right.x, v_right.y)
+        };
+        let to_vp_x = vp.x - tp.x;
+        let to_vp_y = vp.y - tp.y;
+        let side = if to_vp_x * rx + to_vp_y * ry >= 0.0 { 1.0 } else { -1.0 };
+        let alt = (tp.z + 3.0).max(gz_floor + 36.0);
+        return (Vec3::new(lead.x + rx * side * 24.0, lead.y + ry * side * 24.0, alt), 56.0);
+    }
+
+    let me_spd_xy = sqrt_f32(me_vel.x * me_vel.x + me_vel.y * me_vel.y);
+    if me_spd_xy >= 6.0 && vp.distance(me_pos) <= 320.0 {
+        let fx = me_vel.x / me_spd_xy;
+        let fy = me_vel.y / me_spd_xy;
+        let rx = fy;
+        let ry = -fx;
+        let side = if (vp.x - me_pos.x) * rx + (vp.y - me_pos.y) * ry >= 0.0 { 1.0 } else { -1.0 };
+        let alt = (me_pos.z + 8.0).max(gz_floor + 44.0).max(vp.z);
+        return (
+            Vec3::new(
+                me_pos.x + fx * 90.0 + rx * side * 34.0,
+                me_pos.y + fy * 90.0 + ry * side * 34.0,
+                alt,
+            ),
+            54.0,
+        );
+    }
+
+    if let Some(cp) = ground_cop {
+        if cp.distance(vp) <= 180.0 {
+            let alt = (gz_floor + 38.0).max(cp.z + 28.0);
+            return (
+                Vec3::new(cp.x + v_fwd.x * 28.0 + v_right.x * 28.0, cp.y + v_fwd.y * 28.0 + v_right.y * 28.0, alt),
+                42.0,
+            );
+        }
+    }
+
+    let alt = (gz_floor + 44.0).max(vp.z);
+    (Vec3::new(vp.x + v_fwd.x * 95.0, vp.y + v_fwd.y * 95.0, alt), 44.0)
+}
+
+/// Finds the best nearby police target `(ped_handle, target_pos, target_vel, is_chopper)`.
+/// Searches around `player_pos` first for pursuing police helicopters (`360 m`), then ground cops near `origin`.
+fn find_best_police_target(
+    g: &Game<'_>,
+    player_pos: Vec3,
+    origin: Vec3,
+    radius: f32,
+) -> Option<(viper::ScriptHandle, Vec3, Vec3, bool)> {
+    // Prefer an airborne police helicopter pursuing the player or near the diversion first!
+    if let Some((_, pol_pos, pol_vel, pol_ped)) = find_nearest_police_chopper(g, player_pos, radius.max(360.0)) {
+        return Some((pol_ped, pol_pos, pol_vel, true));
+    }
+    if let Some((_, pol_pos, pol_vel, pol_ped)) = find_nearest_police_chopper(g, origin, radius) {
+        return Some((pol_ped, pol_pos, pol_vel, true));
     }
     let cop_grp = joaat("COP");
     let army_grp = joaat("ARMY");
@@ -656,7 +777,7 @@ fn find_best_police_target(g: &Game<'_>, origin: Vec3, radius: f32) -> Option<(v
             }
         }
     }
-    best.map(|(_, ph, pp)| (ph, pp, false))
+    best.map(|(_, ph, pp)| (ph, pp, Vec3::ZERO, false))
 }
 
 /// Per-tick driver for an active Crew Diversion scene (call from the main 1 s timer + fast tick).
@@ -836,22 +957,28 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
         );
 
         // Issue active flight task BEFORE unfreezing an airborne helicopter, then unfreeze with
-        // engine forced ON and gentle upward lift so rotors catch immediately without plummeting!
+        // engine forced ON AND forward velocity aligned with `spawn_hdg` so it immediately keeps up!
         if mode == DiversionMode::Aircraft {
             let _ = v.set_engine_on(true, true, false);
+            let launch_vel = diversion_heli_launch_velocity(spawn_hdg, 24.0);
             if let Some(&pilot_h) = crew_handles.first() {
                 if let Some(pilot) = g.ped_from_handle(pilot_h) {
                     let gz = engine::ground_z(Vec3::new(pin_pos.x, pin_pos.y, v_pos.z + 80.0))
                         .unwrap_or(v_pos.z - 40.0);
-                    let init_air = Vec3::new(pin_pos.x + 25.0, pin_pos.y, (gz + 44.0).max(v_pos.z));
-                    let _ = natives::heli_fly_alt(g, &pilot, &v, init_air, 34.0, 25);
+                    let (s, c) = crate::heist::sin_cos(spawn_hdg);
+                    let init_air = Vec3::new(
+                        v_pos.x - s * 110.0,
+                        v_pos.y + c * 110.0,
+                        (gz + 44.0).max(v_pos.z),
+                    );
+                    let _ = natives::heli_fly_intercept(g, &pilot, &v, init_air, 54.0, 22);
                 }
             }
             if let Some(h) = veh_h {
                 let _ = natives::freeze_entity(g, h, false);
             }
             let _ = v.set_engine_on(true, true, false);
-            let _ = v.set_velocity(Vec3::new(0.0, 0.0, 2.5));
+            let _ = v.set_velocity(launch_vel);
         }
 
         let blip_kind = match mode {
@@ -1048,45 +1175,44 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
     }
 
     // 3. Drive/fly/steer the diversion vehicle visibly into action!
-    let target = find_best_police_target(g, pin_pos, 260.0);
+    let target = find_best_police_target(g, me_pos, pin_pos, 260.0);
+    let order_cadence_ms = if mode == DiversionMode::Aircraft { 1_000 } else { 2_500 };
     if let (Some(ref v), Some(pilot_h)) = (&veh_opt, living_crew.first().copied()) {
-        if now.saturating_sub(last_order_ms) >= 2_500 {
+        if now.saturating_sub(last_order_ms) >= order_cadence_ms {
             if let Some(pilot) = g.ped_from_handle(pilot_h) {
                 let vp = v.position().unwrap_or(pin_pos);
                 match mode {
                     DiversionMode::Aircraft => {
-                        // Pull right up next to the police helicopter (26 m lateral offset, matching altitude)!
-                        let dest = if let Some((_, tp, is_heli)) = target {
-                            let (sn, cs) = crate::heist::sin_cos(((now / 3_500) as f32) * 1.1);
-                            let rad_off = if is_heli { 26.0 } else { 38.0 };
-                            let gz = engine::ground_z(Vec3::new(tp.x, tp.y, tp.z + 80.0)).unwrap_or(tp.z);
-                            let alt = if is_heli {
-                                (tp.z + 4.0).max(gz + 35.0)
-                            } else {
-                                (gz + 38.0).max(tp.z + 25.0)
-                            };
-                            Vec3::new(tp.x + cs * rad_off, tp.y + sn * rad_off, alt)
-                        } else {
-                            let (sn, cs) = crate::heist::sin_cos(((now / 3_500) as f32) * 0.9);
-                            let gz = engine::ground_z(Vec3::new(pin_pos.x, pin_pos.y, pin_pos.z + 100.0)).unwrap_or(pin_pos.z);
-                            Vec3::new(
-                                pin_pos.x + cs * 45.0,
-                                pin_pos.y + sn * 45.0,
-                                (gz + 44.0).max(pin_pos.z),
-                            )
-                        };
-                        let _ = natives::heli_fly_alt(g, &pilot, v, dest, 34.0, 20);
+                        let v_hdg = v.heading().unwrap_or_else(|_| {
+                            st.diversion.as_ref().map_or(0.0, |d| d.spawn_heading)
+                        });
+                        let me_vel = me
+                            .vehicle()
+                            .ok()
+                            .flatten()
+                            .and_then(|mv| mv.velocity().ok())
+                            .or_else(|| me.velocity().ok())
+                            .unwrap_or(Vec3::ZERO);
+                        let pol_heli = target.and_then(|(_, tp, tvel, is_heli)| is_heli.then_some((tp, tvel)));
+                        let gnd_cop = target.and_then(|(_, tp, _, is_heli)| (!is_heli).then_some(tp));
+                        let probe_xy = pol_heli.map_or(me_pos, |(tp, _)| tp);
+                        let gz = engine::ground_z(Vec3::new(probe_xy.x, probe_xy.y, probe_xy.z + 90.0))
+                            .unwrap_or(vp.z - 40.0);
+                        let (dest, spd) = diversion_heli_pursuit_dest(
+                            vp, v_hdg, me_pos, me_vel, pol_heli, gnd_cop, gz,
+                        );
+                        let _ = natives::heli_fly_intercept(g, &pilot, v, dest, spd, 20);
                     }
                     DiversionMode::Car => {
                         let elapsed = now.saturating_sub(st.diversion.as_ref().unwrap().started_ms);
-                        let near_cop = target.is_some_and(|(_, tp, _)| tp.distance(vp) <= 38.0);
+                        let near_cop = target.is_some_and(|(_, tp, _, _)| tp.distance(vp) <= 38.0);
                         if !car_dismounted && (near_cop || elapsed >= 7_000) {
                             // Screech into a roadside firefight: gunners jump out and engage cops!
                             let _ = v.set_velocity(Vec3::ZERO);
                             for &gh in living_crew.iter().skip(1) {
                                 if let Some(gp) = g.ped_from_handle(gh) {
                                     let _ = gp.leave_vehicle(v);
-                                    if let Some((cop_h, _, _)) = target {
+                                    if let Some((cop_h, _, _, _)) = target {
                                         if let Some(cop) = g.ped_from_handle(cop_h) {
                                             let _ = gp.fight(&cop);
                                         }
@@ -1097,7 +1223,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                                 d.car_dismounted = true;
                             }
                         } else if !car_dismounted {
-                            let dest = target.map_or(pin_pos, |(_, tp, _)| tp);
+                            let dest = target.map_or(pin_pos, |(_, tp, _, _)| tp);
                             let _ = natives::drive_on_roads_flags(
                                 g,
                                 &pilot,
@@ -1111,7 +1237,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                     }
                     DiversionMode::Boat => {
                         let (sn, cs) = crate::heist::sin_cos(((now / 3_000) as f32) * 1.0);
-                        let base = target.map_or(pin_pos, |(_, tp, _)| tp);
+                        let base = target.map_or(pin_pos, |(_, tp, _, _)| tp);
                         let dest = Vec3::new(base.x + cs * 35.0, base.y + sn * 35.0, pin_pos.z);
                         let _ = natives::boat_to(g, &pilot, v, dest, 22.0, 12.0);
                     }
@@ -1129,7 +1255,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
     if let Some(gh) = gunner_h {
         if let Some(gunner) = g.ped_from_handle(gh) {
             if let Ok(gp) = gunner.position() {
-                let aim_to = if let Some((cop_h, tp, _)) = target {
+                let aim_to = if let Some((cop_h, tp, _, _)) = target {
                     if let Some(cop) = g.ped_from_handle(cop_h) {
                         if mode != DiversionMode::Aircraft || gunner.vehicle().ok().flatten().is_none() {
                             let _ = gunner.fight(&cop);
@@ -1385,5 +1511,45 @@ mod tests {
         assert_eq!(decode_diversion_day("0"), Some(0));
         assert_eq!(encode_diversion_day(Some(42)), "42");
         assert_eq!(decode_diversion_day("42"), Some(42));
+    }
+
+    #[test]
+    fn diversion_heli_intercept_aligns_heading_and_forward_velocity() {
+        // Heading 0 rad = North (+Y): forward is (0, +1), right is (+1, 0).
+        let me = Vec3::new(100.0, 200.0, 30.0);
+        let (sp, hdg, _) = diversion_heli_intercept_pose(me, 0.0, None);
+        assert!((hdg - 0.0).abs() < 1e-4, "must face same flight heading");
+        assert!(sp.y > me.y + 20.0, "must spawn ahead of player along +Y, got {}", sp.y);
+        assert!(sp.x > me.x + 20.0, "must spawn abeam starboard along +X, got {}", sp.x);
+        let vel = diversion_heli_launch_velocity(0.0, 24.0);
+        assert!(vel.y > 20.0 && vel.z > 0.0, "launch velocity must carry forward + lift: {vel:?}");
+
+        // Heading +PI/2 = West (-X): forward is (-1, 0).
+        let (sp_w, hdg_w, _) = diversion_heli_intercept_pose(me, core::f32::consts::FRAC_PI_2, None);
+        assert!((hdg_w - core::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        assert!(sp_w.x < me.x - 20.0, "must spawn ahead along -X when heading West");
+        let vel_w = diversion_heli_launch_velocity(core::f32::consts::FRAC_PI_2, 24.0);
+        assert!(vel_w.x < -20.0 && vel_w.z > 0.0);
+    }
+
+    #[test]
+    fn diversion_heli_pursuit_leads_moving_police_chopper_and_never_uturns() {
+        let me = Vec3::new(100.0, 200.0, 50.0);
+        let me_vel = Vec3::new(0.0, 32.0, 0.0); // Flying North (+Y) at 32 m/s
+        let vp = Vec3::new(135.0, 225.0, 54.0);
+
+        // Case 1: Pursuing police chopper flying North at 35 m/s -> must lead AHEAD (+Y) at 56 m/s!
+        let pol_pos = Vec3::new(90.0, 185.0, 52.0);
+        let pol_vel = Vec3::new(0.0, 35.0, 0.0);
+        let (dest1, spd1) = diversion_heli_pursuit_dest(vp, 0.0, me, me_vel, Some((pol_pos, pol_vel)), None, 5.0);
+        assert!(dest1.y > pol_pos.y + 70.0, "must lead moving police chopper ahead, got {}", dest1.y);
+        assert!(spd1 >= 55.0, "must fly fast enough to pace police chopper: {spd1}");
+
+        // Case 2: No police chopper yet, distant ground cop BEHIND player -> MUST fly forward along
+        // player's North pursuit corridor, NEVER U-turning back south!
+        let gnd_behind = Vec3::new(100.0, 20.0, 5.0);
+        let (dest2, spd2) = diversion_heli_pursuit_dest(vp, 0.0, me, me_vel, None, Some(gnd_behind), 5.0);
+        assert!(dest2.y > me.y + 70.0, "must NOT U-turn south toward behind ground cop, got {}", dest2.y);
+        assert!(spd2 >= 50.0);
     }
 }

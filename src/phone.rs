@@ -68,6 +68,7 @@ pub(crate) enum PhoneAction {
     HireSoviet,
     TrackDirtyCop,
     BribeDirtyCop,
+    PayKovacsBribe,
     ClearWanted,
     HireAccountant,
     HireLawyer,
@@ -85,6 +86,7 @@ pub(crate) enum PhoneAction {
     PrisonGuardIntel,
     PrisonLaunch,
     PrisonLeadLive,
+    PrisonSkipFlight,
     JetInside,
     JetElite,
     JetJammer,
@@ -185,6 +187,7 @@ impl PhoneAction {
             "hire_soviet" => Some(Self::HireSoviet),
             "track_dirty_cop" => Some(Self::TrackDirtyCop),
             "bribe_dirty_cop" => Some(Self::BribeDirtyCop),
+            "pay_kovacs_bribe" => Some(Self::PayKovacsBribe),
             "clear_wanted" => Some(Self::ClearWanted),
             "hire_accountant" => Some(Self::HireAccountant),
             "hire_lawyer" => Some(Self::HireLawyer),
@@ -202,6 +205,7 @@ impl PhoneAction {
             "prison_guard_intel" => Some(Self::PrisonGuardIntel),
             "prison_launch" => Some(Self::PrisonLaunch),
             "prison_lead_live" => Some(Self::PrisonLeadLive),
+            "prison_skip_flight" => Some(Self::PrisonSkipFlight),
             "jet_inside" => Some(Self::JetInside),
             "jet_elite" => Some(Self::JetElite),
             "jet_jammer" => Some(Self::JetJammer),
@@ -913,6 +917,14 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"prisonGuardTxt\":\"{}\"", json_escape(&p_gd_label)));
     j.push_str(&format!(",\"prisonOdds\":{}", p_odds));
     j.push_str(&format!(",\"prisonLiveActive\":{}", st.prison_break_scene.is_some()));
+    j.push_str(&format!(
+        ",\"prisonStage\":\"{}\"",
+        json_escape(st.prison_break_scene.as_ref().map_or("", |s| s.stage.label()))
+    ));
+    j.push_str(&format!(
+        ",\"prisonCanSkip\":{}",
+        st.prison_break_scene.as_ref().is_some_and(|s| s.stage == heist::PrisonBreakStage::FlightToPrison)
+    ));
     j.push_str(",\"activeOp\":");
     if let Some(ref act) = st.heist.active_op {
         j.push_str(&format!(
@@ -939,15 +951,21 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     let vis = specialists::visible_specialists_all(st);
     j.push_str(&format!(",\"unreadMsgs\":{}", specialists::unread_count(st)));
     j.push_str(&format!(",\"autoOpenInbox\":{}", st.auto_open_inbox));
+    let clear_cost = specialists::next_clear_wanted_cost(st, st.last_wanted_level.max(1));
+    let bribe_due = specialists::kovacs_bribe_due_label(st);
     j.push_str(&format!(
-        ",\"specialists\":{{\"hackerUnlocked\":{},\"hackerHired\":{},\"sovietUnlocked\":{},\"sovietHired\":{},\"copUnlocked\":{},\"copHired\":{},\"copIncident\":{},\"prisonBonus\":{},\"accountantUnlocked\":{},\"accountantHired\":{},\"lawyerUnlocked\":{},\"lawyerHired\":{}}}",
+        ",\"specialists\":{{\"hackerUnlocked\":{},\"hackerHired\":{},\"sovietUnlocked\":{},\"sovietHired\":{},\"copUnlocked\":{},\"copHired\":{},\"copFlipped\":{},\"copIncident\":{},\"copClearCost\":\"{}\",\"copBribeDue\":\"{}\",\"copWarn\":{},\"prisonBonus\":{},\"accountantUnlocked\":{},\"accountantHired\":{},\"lawyerUnlocked\":{},\"lawyerHired\":{}}}",
         vis.hacker,
         sp.hacker_hired,
         vis.soviet,
         sp.soviet_hired,
         vis.dirty_cop,
         sp.dirty_cop_hired,
+        sp.dirty_cop_flipped,
         st.dirty_cop_encounter.is_some(),
+        json_escape(&fmt_money(clear_cost as u64)),
+        json_escape(&bribe_due),
+        sp.dirty_cop_warn_stage,
         sp.prison_break_bonus_pct,
         vis.accountant,
         sp.accountant_hired,
@@ -1424,6 +1442,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::HireSoviet => specialists::hire_soviet(g, &self.state),
             PhoneAction::TrackDirtyCop => specialists::track_dirty_cop(g, &self.state),
             PhoneAction::BribeDirtyCop => specialists::bribe_dirty_cop(g, &self.state),
+            PhoneAction::PayKovacsBribe => specialists::action_pay_kovacs_bribe(g, &self.state),
             PhoneAction::ClearWanted => specialists::call_clear_wanted(g, &self.state),
             PhoneAction::HireAccountant => specialists::hire_accountant(g, &self.state),
             PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
@@ -1441,6 +1460,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::PrisonGuardIntel => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::PrisonBreak, 2),
             PhoneAction::PrisonLaunch => heist::launch_high_risk_op(g, &self.state, heist::HighRiskOp::PrisonBreak),
             PhoneAction::PrisonLeadLive => heist::launch_live_prison_break(g, &self.state),
+            PhoneAction::PrisonSkipFlight => heist::skip_prison_break_flight(g, &self.state).map(|_| ()),
             PhoneAction::JetInside => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::MilitaryJet, 1),
             PhoneAction::JetElite => heist::train_elite_squad(g, &self.state, heist::HighRiskOp::MilitaryJet),
             PhoneAction::JetJammer => heist::buy_prep_step(g, &self.state, heist::HighRiskOp::MilitaryJet, 3),
@@ -1818,7 +1838,9 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_hacker"}"#), Some(PhoneAction::HireHacker));
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_soviet"}"#), Some(PhoneAction::HireSoviet));
         assert_eq!(PhoneAction::parse(r#"{"action":"bribe_dirty_cop"}"#), Some(PhoneAction::BribeDirtyCop));
+        assert_eq!(PhoneAction::parse(r#"{"action":"pay_kovacs_bribe"}"#), Some(PhoneAction::PayKovacsBribe));
         assert_eq!(PhoneAction::parse(r#"{"action":"clear_wanted"}"#), Some(PhoneAction::ClearWanted));
+        assert_eq!(PhoneAction::parse(r#"{"action":"prison_skip_flight"}"#), Some(PhoneAction::PrisonSkipFlight));
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_accountant"}"#), Some(PhoneAction::HireAccountant));
         assert_eq!(PhoneAction::parse(r#"{"action":"hire_lawyer"}"#), Some(PhoneAction::HireLawyer));
         assert_eq!(PhoneAction::parse(r#"{"action":"launder_dirty_cash"}"#), Some(PhoneAction::LaunderDirtyCash));
