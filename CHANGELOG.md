@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.5
+
+- **Operation Skyfall Part 2 — Wild Hog Airstrip Spawn & Engines Off (`src/skyfall.rs`)**:
+  - The Part 2 Private Jet now **ALWAYS** spawns at **Wild Hog Airstrip** (`AIRSTRIP`, with GPS waypoint + yellow objective blip set immediately on launch and clean tarmac streaming within `450 m`) — NEVER in front of the player!
+  - Spawns 100% stationary with **engines OFF** (`set_engine_on(false, true, true)` + `Vec3::ZERO` velocity held until you board) so it never rolls forward or runs over the player.
+- **Operation Skyfall Part 2 — Fix Endless Parachute Spawning (`src/skyfall.rs`)**:
+  - Removed the unconditional per-tick `chute::give(&me)` call in `tick_kidnap_jet_scene` and gated parachute equipping behind a one-shot `player_chute_given` + `!chute::has_pack(&me)` check so your parachute is equipped at most once.
+
 ## v0.9.4
 
 - **Prison Break Extraction Landing Spot -> Wild Hog Airstrip (`src/heist.rs`)**:

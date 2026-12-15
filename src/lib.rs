@@ -14813,6 +14813,21 @@ mod tests {
     }
 
     #[test]
+    fn v095_skyfall_part2_wild_hog_spawn_and_one_shot_parachute() {
+        // 1. Part 2 Private Jet ALWAYS spawns at Wild Hog Airstrip (never in front of player).
+        let (pos, hdg) = skyfall::part2_jet_spawn_pose();
+        let airstrip = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
+        assert!(pos.distance(airstrip) < 0.01);
+        assert!((hdg - empire::AIRSTRIP_HEADING).abs() < 0.001);
+
+        // 2. Parachute is given AT MOST ONCE (never endlessly every tick!).
+        assert!(skyfall::should_give_part2_parachute(false, false));
+        assert!(!skyfall::should_give_part2_parachute(true, false));
+        assert!(!skyfall::should_give_part2_parachute(false, true));
+        assert!(!skyfall::should_give_part2_parachute(true, true));
+    }
+
+    #[test]
     fn v093_prison_enroute_dialogue_and_smooth_descent_nudge() {
         for beat in 0..4u8 {
             let (is_pilot, line) = heist::prison_enroute_dialogue_line(beat, "Elite Sable-77")
