@@ -84,6 +84,7 @@ const GET_POLICE_IGNORE_PLAYER: u64 = 0x43D9_9B68_76AB_6B17;
 /// v0.6.9 (IDA 9.5 verified 1.0.2.1): `(ped, bool)` -> `Script_SetWantedIgnoreCrimes` (`CWantedComp+0x14 bit 5`).
 const SET_WANTED_IGNORE_CRIMES: u64 = 0xC6E0_04E4_798B_2EC7;
 /// v0.6.9 (IDA 9.5 verified 1.0.2.1): `(ped) -> void` -> `Wanted_SetSearchState(wanted, 0)` (evading/searching).
+#[allow(dead_code)]
 const SET_WANTED_SEARCH_EVADING: u64 = 0x3CE0_E8AF_ED6E_86CE;
 /// v0.6.9 (IDA 9.5 verified 1.0.2.1): `(ped, vec3, i32, i32, i32, u32, bool) -> i32` -> `sub_143EB66F0`
 /// pins/updates the active wanted incident search zone coordinate to `vec3`.
@@ -119,19 +120,28 @@ pub(crate) const ROAD_DRIVING_DIRECT: u32 = 0x0000_002F | 0x200 | 0x40_0000;
 /// (`0x80000`), takes shortest path (`0x40000`), allows wrong-way passing (`0x200`), does not
 /// freeze at red lights (drops `0x80`).
 pub(crate) const ROAD_DRIVING_FAST: u32 = (ROAD_DRIVING & !0x80) | 0x4 | 0x200 | 0x4_0000;
-/// v0.7.0: Sports / Hypercar / Race Car flags — high-speed overtaking & racing line (`0x4 | 0x8 |
-/// 0x20 | 0x200 | 0x40000 | 0x80000`): strips `0x1` (StopBeforeVehicles), `0x2` (StopBeforePeds),
-/// `0x10` (AvoidPeds), and `0x80` (StopAtTrafficLights) so Rico drives like a real wheelman!
-pub(crate) const ROAD_DRIVING_RACE: u32 = 0x0000_0004 | 0x0000_0008 | 0x0000_0020 | 0x0000_0200 | 0x0004_0000 | 0x0008_0000;
-/// v0.7.0: Police Escape flags (`wanted > 0`) — strips ALL pedestrian/cop stopping & avoidance
-/// (`0x1`, `0x2`, `0x10`, `0x80`) while keeping vehicle/object weaving (`0x4 | 0x20`), wrong-way
-/// escape (`0x200`), shortest path (`0x40000`), and aggressive lane-change (`0x80000`) so the
-/// driver punches straight through police roadblocks & pursuing officers instead of backing up!
-pub(crate) const ROAD_DRIVING_ESCAPE: u32 = 0x0000_0004 | 0x0000_0020 | 0x0000_0200 | 0x0004_0000 | 0x0008_0000;
-/// v0.3.15: a boat keeps 0.3.14's flags and swerves around other vehicles (0x4).
-pub(crate) const BOAT_DRIVING: u32 = 0x0010_4083 | 0x4;
+/// v0.8.0: Sports / Hypercar / Race Car flags — crisp GTA V / FiveM wheelman overtaking (`0x1 |
+/// 0x4 | 0x8 | 0x20 | 0x200 | 0x400 | 0x80000`): avoids vehicles/empty cars/objects, overtakes
+/// through open lanes & oncoming lanes when clear, reverses if boxed in, skips red lights, and
+/// REMOVES `0x40000` (TakeShortestPath) so Rico stays cleanly on the GPS route instead of cutting
+/// off-road or blindly ramming straight into slower cars!
+pub(crate) const ROAD_DRIVING_RACE: u32 =
+    0x0000_0001 | 0x0000_0004 | 0x0000_0008 | 0x0000_0020 | 0x0000_0200 | 0x0000_0400 | 0x0008_0000;
+/// v0.8.0: Police Escape flags (`wanted > 0`) — keeps vehicle/empty-vehicle/object avoidance
+/// (`0x4 | 0x8 | 0x20`), oncoming-lane overtaking (`0x200`), emergency reverse (`0x400`), and
+/// aggressive traffic weaving (`0x80000`) while stripping pedestrian/light stops (`0x1 | 0x2 | 0x10
+/// | 0x80`) and removing `0x40000` (TakeShortestPath) so the driver threads clean gaps instead of
+/// smashing straight into cars when a clear lane is open!
+pub(crate) const ROAD_DRIVING_ESCAPE: u32 =
+    0x0000_0004 | 0x0000_0008 | 0x0000_0020 | 0x0000_0200 | 0x0000_0400 | 0x0008_0000;
+/// v0.8.0: GTA V / RAGE `TASK_BOAT_MISSION` driving style (`AvoidVehicles | AvoidObjects |
+/// AvoidEmptyVehicles | AvoidTrafficExtremely`, 786469) + `boatFlags = 7` (`BCF_StopAtEnd |
+/// BCF_StopAtShore | BCF_AvoidShore`) so the Speedboat captain tracks GPS waypoints reliably!
+pub(crate) const BOAT_DRIVING: u32 = 0x000C_0025;
 /// The boat mission "go to the coordinate".
 const BOAT_MISSION_GOTO: i32 = 4;
+/// Boat behaviour flags: `BCF_StopAtEnd(1) | BCF_StopAtShore(2) | BCF_AvoidShore(4)`.
+const BOAT_FLAGS_GOTO: i32 = 7;
 
 fn call(g: &Game<'_>, hash: u64, a: &Args, results: u32) -> Option<viper::commands::Results> {
     if hash == 0 {
@@ -172,8 +182,9 @@ pub(crate) fn drive_on_roads_flags(g: &Game<'_>, drv: &Ped<'_>, v: &Vehicle<'_>,
     call(g, TASK_VEHICLE_DRIVE_TO_COORD, &a, 0).map(|_| ())
 }
 
-/// The boat's driver steers it to `at` over the water.
+/// The boat's driver steers it to `at` over the water (`TASK_BOAT_MISSION` with `BOAT_FLAGS_GOTO`).
 pub(crate) fn boat_to(g: &Game<'_>, drv: &Ped<'_>, boat: &Vehicle<'_>, at: Vec3, speed: f32, reached: f32) -> Option<()> {
+    let _ = boat.set_engine_on(true, true, false);
     let mut a = Args::new();
     a.handle(drv.handle().ok()?)
         .handle(boat.handle().ok()?)
@@ -184,7 +195,7 @@ pub(crate) fn boat_to(g: &Game<'_>, drv: &Ped<'_>, boat: &Vehicle<'_>, at: Vec3,
         .f32(speed)
         .u32(BOAT_DRIVING)
         .f32(reached)
-        .i32(0);
+        .i32(BOAT_FLAGS_GOTO);
     call(g, TASK_BOAT_MISSION, &a, 0).map(|_| ())
 }
 
@@ -198,6 +209,18 @@ const HELI_LAND_ON_ARRIVAL: i32 = 32;
 /// v0.3.18: `minHeightAboveTerrain = 0` (was 15, which kept the heli hovering/swaying ~15 m off
 /// the ground instead of settling cleanly onto its skids).
 pub(crate) fn heli_to(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec3, speed: f32) -> Option<()> {
+    heli_to_heading(g, pilot, heli, at, speed, -1.0)
+}
+
+/// Like [`heli_to`], with an explicit touchdown heading in degrees (`-1.0` = auto, `180.0` = South).
+pub(crate) fn heli_to_heading(
+    g: &Game<'_>,
+    pilot: &Ped<'_>,
+    heli: &Vehicle<'_>,
+    at: Vec3,
+    speed: f32,
+    heading_deg: f32,
+) -> Option<()> {
     let mission = HELI_GOTO;
     let mut a = Args::new();
     a.handle(pilot.handle().ok()?)
@@ -208,7 +231,7 @@ pub(crate) fn heli_to(g: &Game<'_>, pilot: &Ped<'_>, heli: &Vehicle<'_>, at: Vec
         .i32(mission)
         .f32(speed)
         .f32(4.0)
-        .f32(-1.0)
+        .f32(heading_deg)
         .i32(0)
         .f32(-1.0)
         .i32(HELI_LAND_ON_ARRIVAL)
@@ -655,6 +678,7 @@ pub(crate) fn set_wanted_ignore_crimes(g: &Game<'_>, p: &Ped<'_>, ignore: bool) 
 
 /// v0.6.9: puts the player's wanted component into Searching/Evading (`searchState = 0`) so the
 /// wanted zone stops locking onto the player while the diversion crew keeps police busy!
+#[allow(dead_code)]
 pub(crate) fn set_wanted_search_evading(g: &Game<'_>, p: &Ped<'_>) -> bool {
     let Ok(h) = p.handle() else { return false };
     let mut a = Args::new();

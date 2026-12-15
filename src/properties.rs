@@ -932,7 +932,8 @@ pub(crate) fn step_properties_economy(
     let accountant = st.specialists.accountant_hired;
     let batch_cap = st.properties.effective_launder_batch(accountant);
     let rev_12h = st.properties.total_passive_revenue_12h();
-    let cut_pct = st.properties.effective_launder_cut_pct(accountant);
+    let base_cut = st.properties.effective_launder_cut_pct(accountant);
+    let cut_pct = st.specialists.apply_treasury_fee_cut(base_cut);
     if batch_cap == 0 && rev_12h == 0 {
         return (crate::specialists::LaunderOutcome::default(), cut_pct, 0);
     }
@@ -1488,9 +1489,9 @@ pub(crate) fn action_trigger_owner_perk(g: &Game<'_>, state: &RefCell<ModState>)
                 // Bonus VIP night-drop launder sweep (up to $25K boss net clean into Clean Vault!).
                 let mut s_msg = String::new();
                 if st.dirty_cash > 0 {
-                    let cut = st
-                        .properties
-                        .effective_launder_cut_pct(st.specialists.accountant_hired);
+                    let cut = st.specialists.apply_treasury_fee_cut(
+                        st.properties.effective_launder_cut_pct(st.specialists.accountant_hired),
+                    );
                     let out = {
                         let s = &mut *st;
                         crate::specialists::launder_with_crew_settlement(
@@ -1802,6 +1803,7 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
     if kind.is_safehouse_like()
         && now.saturating_sub(st.properties_world.last_sanctuary_ms) >= SANCTUARY_COOLDOWN_MS
         && me.wanted_level().unwrap_or(0) > 0
+        && !crate::specialists::has_police_los(g, &me, me_pos)
     {
         st.properties_world.last_sanctuary_ms = now;
         let _ = me.clear_wanted_level();

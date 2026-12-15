@@ -81,14 +81,27 @@ pub(crate) const UNPAID_CREW_WALKOUT_DAYS: u32 = 5;
 pub(crate) const LAWYER_BAIL_DISCOUNT_PCT: u32 = 50;
 pub(crate) const LAWYER_BUSTED_REFUND_PCT: u32 = 60;
 
+/// v0.8.0: Politician Skilled Associate ("Senator Armstrong") — unlocked by Operation Skyfall Part 2.
+/// Paid recurring clean money ($50K / 7 in-game days); missing payroll past the 12h grace window
+/// triggers an instant 6-star federal betrayal and revokes perks until you pay & re-threaten him!
+pub(crate) const POLITICIAN_WEEKLY_PAYROLL: u32 = 50_000;
+pub(crate) const POLITICIAN_OVERDUE_GRACE_MIN: u64 = 720; // 12 in-game hours
+pub(crate) const POLITICIAN_OP_PAYOUT_BONUS_PCT: u64 = 25;
+pub(crate) const POLITICIAN_OP_ODDS_BONUS: i32 = 12;
+pub(crate) const POLITICIAN_HEIST_ODDS_BONUS: i32 = 10;
+pub(crate) const POLITICIAN_LAUNDER_FEE_CUT_PCT: u8 = 3;
+pub(crate) const POLITICIAN_CASUALTY_CUT_PCT: u32 = 35;
+
 /// Dirty Cop trigger probability (%) on Armored Convoy Hit resolution.
 pub(crate) const DIRTY_COP_CONVOY_CHANCE_PCT: u32 = 18;
 /// Cooldown between manual Clear Wanted calls (ms).
 pub(crate) const CLEAR_WANTED_COOLDOWN_MS: u64 = 45_000;
 /// Passive Police Misinformation interval (ms).
 pub(crate) const MISINFO_INTERVAL_MS: u64 = 35_000;
-/// Radius within which living police officers are checked for direct line-of-sight.
-pub(crate) const POLICE_LOS_RADIUS_M: f32 = 85.0;
+/// v0.8.0: Maximum autonomous Dirty Cop dispatch assists per in-game day (in addition to 1x/pursuit).
+pub(crate) const MAX_MISINFO_PER_DAY: u8 = 2;
+/// Radius within which living police officers AND overhead police helicopters are checked for LOS.
+pub(crate) const POLICE_LOS_RADIUS_M: f32 = 240.0;
 /// Prison Break bonus granted by having the Dirty Cop on payroll (persisted for v0.6.1).
 pub(crate) const DIRTY_COP_PRISON_BREAK_BONUS_PCT: u8 = 15;
 
@@ -192,9 +205,19 @@ pub(crate) struct SpecialistsState {
     pub(crate) clear_wanted_last_day: u64,
     pub(crate) last_clear_wanted_ms: u64,
     pub(crate) last_misinfo_ms: u64,
-    /// v0.7.1: Caps Sgt. Kovacs's passive bogus-sighting dispatch assist to AT MOST ONCE per wanted
-    /// pursuit — only resets after the player's wanted level returns to 0!
+    /// v0.7.1 / v0.8.0: Caps Sgt. Kovacs's passive bogus-sighting dispatch assist to AT MOST ONCE
+    /// per wanted pursuit AND AT MOST `MAX_MISINFO_PER_DAY` (2) times per in-game day (and can be
+    /// toggled completely off via `dirty_cop_passive_disabled` for manual-only calls!).
     pub(crate) misinfo_used_this_pursuit: bool,
+    pub(crate) dirty_cop_passive_disabled: bool,
+    pub(crate) misinfo_day: u64,
+    pub(crate) misinfo_today: u8,
+    /// v0.8.0: Politician Skilled Associate ("Senator Armstrong") — unlocked via Operation Skyfall!
+    pub(crate) politician_unlocked: bool,
+    pub(crate) politician_hired: bool,
+    pub(crate) politician_flipped: bool,
+    pub(crate) politician_payroll_due_min: u64,
+    pub(crate) politician_warn_stage: u8,
 }
 
 impl SpecialistsState {
@@ -211,8 +234,12 @@ impl SpecialistsState {
         if self.lawyer_unlocked { flags |= 1 << 8; }
         if self.lawyer_hired { flags |= 1 << 9; }
         if self.dirty_cop_flipped { flags |= 1 << 10; }
+        if self.politician_unlocked { flags |= 1 << 11; }
+        if self.politician_hired { flags |= 1 << 12; }
+        if self.politician_flipped { flags |= 1 << 13; }
+        if self.dirty_cop_passive_disabled { flags |= 1 << 14; }
         format!(
-            "{flags}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{flags}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.prison_break_bonus_pct,
             self.last_launder_min,
             self.last_passive_min,
@@ -221,6 +248,10 @@ impl SpecialistsState {
             self.dirty_cop_times_hired,
             self.clear_wanted_uses,
             self.clear_wanted_last_day,
+            self.politician_payroll_due_min,
+            self.politician_warn_stage,
+            self.misinfo_day,
+            self.misinfo_today,
         )
     }
 
@@ -242,6 +273,10 @@ impl SpecialistsState {
             .unwrap_or(if dirty_cop_hired { 1 } else { 0 });
         let clear_wanted_uses = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
         let clear_wanted_last_day = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let politician_payroll_due_min = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let politician_warn_stage = it.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+        let misinfo_day = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let misinfo_today = it.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
         Self {
             hacker_unlocked: flags & (1 << 0) != 0,
             hacker_hired: flags & (1 << 1) != 0,
@@ -265,6 +300,14 @@ impl SpecialistsState {
             last_clear_wanted_ms: 0,
             last_misinfo_ms: 0,
             misinfo_used_this_pursuit: false,
+            dirty_cop_passive_disabled: flags & (1 << 14) != 0,
+            misinfo_day,
+            misinfo_today,
+            politician_unlocked: flags & (1 << 11) != 0,
+            politician_hired: flags & (1 << 12) != 0,
+            politician_flipped: flags & (1 << 13) != 0,
+            politician_payroll_due_min,
+            politician_warn_stage,
         }
     }
 
@@ -274,6 +317,12 @@ impl SpecialistsState {
             + self.dirty_cop_hired as usize
             + self.accountant_hired as usize
             + self.lawyer_hired as usize
+            + self.politician_hired as usize
+    }
+
+    /// True while Senator Armstrong is paid on clean-money payroll (all 4 Politician perks active!).
+    pub(crate) fn politician_perks_active(&self) -> bool {
+        self.politician_unlocked && self.politician_hired && !self.politician_flipped
     }
 
     /// The Hacker cuts heist prep durations by 35% (floor 360 game min = 6 h).
@@ -285,12 +334,33 @@ impl SpecialistsState {
         }
     }
 
-    /// The Hacker boosts mission & heist payouts by +10%.
+    /// The Hacker boosts payouts by +10%; Senator Armstrong (Politician) adds +25% International/Syndicate boost!
     pub(crate) fn apply_payout_bonus(&self, base_cash: u32) -> u32 {
+        let mut pct: u64 = 100;
         if self.hacker_hired {
-            ((base_cash as u64 * 110) / 100) as u32
+            pct += 10;
+        }
+        if self.politician_perks_active() {
+            pct += POLITICIAN_OP_PAYOUT_BONUS_PCT;
+        }
+        ((base_cash as u64 * pct) / 100) as u32
+    }
+
+    /// Treasury & Customs Shield (Senator Armstrong): slashes laundering fees by -3% (floor 1%).
+    pub(crate) fn apply_treasury_fee_cut(&self, cut_pct: u8) -> u8 {
+        if self.politician_perks_active() {
+            cut_pct.saturating_sub(POLITICIAN_LAUNDER_FEE_CUT_PCT).max(1)
         } else {
-            base_cash
+            cut_pct
+        }
+    }
+
+    /// No-Fly Interference (Senator Armstrong): cuts High-Risk Op casualties by 35%.
+    pub(crate) fn apply_no_fly_casualty_cut(&self, losses: usize) -> usize {
+        if self.politician_perks_active() && losses > 0 {
+            ((losses * (100 - POLITICIAN_CASUALTY_CUT_PCT as usize)) / 100).max(0)
+        } else {
+            losses
         }
     }
 
@@ -304,14 +374,16 @@ impl SpecialistsState {
         (disc_cost, fast_dur)
     }
 
-    /// Odds bonus for High-Risk Ops (+8% with The Soviet Connection).
+    /// Odds bonus for High-Risk Ops (+8% Soviet Connection, +10% Senator Armstrong No-Fly Interference).
     pub(crate) fn heist_odds_bonus(&self) -> i32 {
-        if self.soviet_hired { 8 } else { 0 }
+        (if self.soviet_hired { 8 } else { 0 })
+            + (if self.politician_perks_active() { POLITICIAN_HEIST_ODDS_BONUS } else { 0 })
     }
 
-    /// Odds bonus for regular operations (+5% with The Soviet Connection).
+    /// Odds bonus for regular operations (+5% Soviet Connection, +12% Senator Armstrong International Ops).
     pub(crate) fn regular_op_odds_bonus(&self) -> i32 {
-        if self.soviet_hired { 5 } else { 0 }
+        (if self.soviet_hired { 5 } else { 0 })
+            + (if self.politician_perks_active() { POLITICIAN_OP_ODDS_BONUS } else { 0 })
     }
 }
 
@@ -329,6 +401,7 @@ pub(crate) enum MsgAction {
     HireAccountant,
     HireLawyer,
     PayKovacsBribe,
+    PaySenatorPayroll,
 }
 
 impl MsgAction {
@@ -344,6 +417,7 @@ impl MsgAction {
             Self::HireAccountant => 7,
             Self::HireLawyer => 8,
             Self::PayKovacsBribe => 9,
+            Self::PaySenatorPayroll => 10,
         }
     }
 
@@ -358,6 +432,7 @@ impl MsgAction {
             7 => Self::HireAccountant,
             8 => Self::HireLawyer,
             9 => Self::PayKovacsBribe,
+            10 => Self::PaySenatorPayroll,
             _ => Self::None,
         }
     }
@@ -374,6 +449,7 @@ impl MsgAction {
             Self::HireAccountant => "hire_accountant",
             Self::HireLawyer => "hire_lawyer",
             Self::PayKovacsBribe => "pay_kovacs_bribe",
+            Self::PaySenatorPayroll => "pay_senator_payroll",
         }
     }
 
@@ -389,6 +465,7 @@ impl MsgAction {
             Self::HireAccountant => "Hire Elena ($85K)",
             Self::HireLawyer => "Hire Mercer ($200K)",
             Self::PayKovacsBribe => "Pay Weekly Bribe ($35K)",
+            Self::PaySenatorPayroll => "Pay / Threaten Senator ($50K)",
         }
     }
 }
@@ -560,6 +637,7 @@ pub(crate) struct VisibleSpecialists {
     pub(crate) dirty_cop: bool,
     pub(crate) accountant: bool,
     pub(crate) lawyer: bool,
+    pub(crate) politician: bool,
 }
 
 impl VisibleSpecialists {
@@ -569,6 +647,7 @@ impl VisibleSpecialists {
             + self.dirty_cop as usize
             + self.accountant as usize
             + self.lawyer as usize
+            + self.politician as usize
     }
 }
 
@@ -580,6 +659,24 @@ pub(crate) fn visible_specialists_all(st: &ModState) -> VisibleSpecialists {
         dirty_cop: sp.dirty_cop_unlocked || sp.dirty_cop_hired || st.dirty_cop_encounter.is_some(),
         accountant: sp.accountant_unlocked || sp.accountant_hired || st.heist.bank_heist_done,
         lawyer: sp.lawyer_unlocked || sp.lawyer_hired || st.heist.prison_break_done,
+        politician: sp.politician_unlocked || sp.politician_hired || st.skyfall.part2_done,
+    }
+}
+
+pub(crate) fn senator_payroll_due_label(st: &ModState) -> String {
+    if st.specialists.politician_flipped || !st.specialists.politician_hired {
+        return String::from("FLIPPED — Pay & Re-Threaten!");
+    }
+    let due = st.specialists.politician_payroll_due_min;
+    if due == 0 || st.clock.minutes >= due {
+        String::from("DUE NOW")
+    } else {
+        let rem_h = (due.saturating_sub(st.clock.minutes) / 60).max(1);
+        if rem_h >= 24 {
+            format!("{}d {}h", rem_h / 24, rem_h % 24)
+        } else {
+            format!("{rem_h}h")
+        }
     }
 }
 
@@ -607,6 +704,9 @@ pub(crate) fn reconcile_unlocked_specialists(st: &mut ModState) {
     }
     if st.heist.prison_break_done && !st.specialists.lawyer_unlocked {
         on_prison_break_won(st);
+    }
+    if st.skyfall.part2_done && !st.specialists.politician_unlocked {
+        unlock_and_hire_politician(st, st.clock.minutes);
     }
 }
 
@@ -1827,9 +1927,10 @@ pub(crate) fn action_launder_dirty_cash(g: &Game<'_>, state: &RefCell<ModState>)
             ),
         );
     }
-    let cut_pct = st
-        .properties
-        .effective_launder_cut_pct(st.specialists.accountant_hired);
+    let cut_pct = st.specialists.apply_treasury_fee_cut(
+        st.properties
+            .effective_launder_cut_pct(st.specialists.accountant_hired),
+    );
     let out = {
         let s = &mut *st;
         launder_with_crew_settlement(&mut s.dirty_cash, &mut s.owed_crew_cuts, rem_cap, cut_pct)
@@ -1872,7 +1973,8 @@ pub(crate) fn action_launder_dirty_cash(g: &Game<'_>, state: &RefCell<ModState>)
 /// Pure tick step for The Accountant's scheduled 3-hour auto-laundering & 12-hour passive Front income.
 /// Returns `(outcome, cut_pct, passive_added)` — testable on host without a live Game!
 pub(crate) fn step_accountant_schedule(st: &mut ModState, now_min: u64) -> (LaunderOutcome, u8, u64) {
-    let cut_pct = st.properties.effective_launder_cut_pct(true);
+    let base_cut = st.properties.effective_launder_cut_pct(true);
+    let cut_pct = st.specialists.apply_treasury_fee_cut(base_cut);
     if !st.specialists.accountant_hired {
         return (LaunderOutcome::default(), cut_pct, 0);
     }
@@ -2018,14 +2120,18 @@ pub(crate) fn can_clear_wanted(
     Ok(())
 }
 
-/// Checks if ANY living cop/SWAT/army ped within `POLICE_LOS_RADIUS_M` has unobstructed line of sight
-/// to the player (`g.peds_near` + `g.raycast`).
+/// Checks if ANY living cop/SWAT/army ped OR pursuing police helicopter within `POLICE_LOS_RADIUS_M`
+/// (240 m) has unobstructed `Hits::MAP | Hits::OBJECTS` line of sight to the player.
+///
+/// v0.8.0: Excludes `Hits::VEHICLES` so a police helicopter's own fuselage/windshield NEVER falsely
+/// blocks its sightline down to the player, AND checks nearby police helicopters directly!
 pub(crate) fn has_police_los(g: &Game<'_>, me: &Ped<'_>, me_pos: Vec3) -> bool {
     let cop_grp = joaat("COP");
     let army_grp = joaat("ARMY");
     let me_h = me.handle().ok();
     let me_eye = me_pos + Vec3::new(0.0, 0.0, 1.35);
-    let hits = Hits::MAP | Hits::VEHICLES | Hits::OBJECTS;
+    // Exclude Hits::VEHICLES so police choppers / cruisers never self-occlude their own sightline!
+    let hits = Hits::MAP | Hits::OBJECTS;
     for p in g.peds_near(me_pos, POLICE_LOS_RADIUS_M) {
         if !is_ped_living(&p) || p.handle().ok() == me_h {
             continue;
@@ -2036,12 +2142,40 @@ pub(crate) fn has_police_los(g: &Game<'_>, me: &Ped<'_>, me_pos: Vec3) -> bool {
         }
         let Ok(cp) = p.position() else { continue };
         let d = cp.distance(me_pos);
-        if d <= 12.0 {
+        if d <= 18.0 {
             return true;
         }
         let cop_eye = cp + Vec3::new(0.0, 0.0, 1.45);
-        // If raycast returns None (nothing solid blocking between cop eye and player eye), cop sees us!
+        // If raycast returns None (no terrain/building/object between cop and player), cop sees us!
         let blocked = g.raycast(cop_eye, me_eye, hits, Some(&p.entity())).ok().flatten().is_some();
+        if !blocked {
+            return true;
+        }
+    }
+    // Also check airborne/nearby police helicopters explicitly (up to 240 m) in case their pilot ped
+    // wasn't returned by `peds_near` or is high overhead with a clear sightline!
+    for v in g.nearby_vehicles(POLICE_LOS_RADIUS_M).unwrap_or_default() {
+        if !v.is_alive() {
+            continue;
+        }
+        let Ok(vp) = v.position() else { continue };
+        let is_pol_heli = v.model().ok().is_some_and(|m| {
+            g.vehicle_models().iter().any(|vm| {
+                vm.model.hash() == m.hash() && {
+                    let lbl = vm.label().to_ascii_lowercase();
+                    lbl.contains("polmav") || lbl.contains("police") && (lbl.contains("heli") || lbl.contains("mav"))
+                }
+            })
+        });
+        if !is_pol_heli {
+            continue;
+        }
+        let has_pilot = v.driver().ok().flatten().is_some_and(|p| is_ped_living(&p));
+        if !has_pilot {
+            continue;
+        }
+        let heli_eye = vp + Vec3::new(0.0, 0.0, -1.5);
+        let blocked = g.raycast(heli_eye, me_eye, hits, None).ok().flatten().is_some();
         if !blocked {
             return true;
         }
@@ -2110,25 +2244,246 @@ pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Resu
 }
 
 // -------------------------------------------------------------------------------------------------
+// v0.8.0: Politician Skilled Associate ("Senator Armstrong") — Clean-Money Payroll, Perks,
+//         6-Star Immunity, Betrayal Flip & Re-Threaten Loop (Flight Recording + Terabyte Hard Drive)
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PoliticianPayrollEvent {
+    WarnDay5 { hours_left: u64 },
+    WarnDay6 { hours_left: u64 },
+    OverdueGrace,
+    BetrayalFlip,
+}
+
+/// Pure helper unlocking & immediately placing Senator Armstrong on clean-money payroll after
+/// Operation Skyfall Part 2 succeeds (also starts his first 7-day clean-money payroll window).
+pub(crate) fn unlock_and_hire_politician(st: &mut ModState, now_min: u64) {
+    st.specialists.politician_unlocked = true;
+    st.specialists.politician_hired = true;
+    st.specialists.politician_flipped = false;
+    st.specialists.politician_payroll_due_min = now_min.saturating_add(WEEKLY_PAYROLL_MIN);
+    st.specialists.politician_warn_stage = 0;
+    st.auto_open_inbox = true;
+    push_inbox(
+        st,
+        "Senator Armstrong",
+        2,
+        "Alright — I signed the federal directives. Your heat ceiling stays locked below 6 stars, my international channels & customs shield are open, and NOOSE air units will drag their feet. Just wire my $50,000 clean weekly retainer on time... and KEEP THAT RECORDING AND HARD DRIVE LOCKED AWAY.",
+        MsgAction::PaySenatorPayroll,
+    );
+}
+
+/// Pure weekly payroll timer for Senator Armstrong (7-day cycle, Day 5/6/7 warnings, 12h grace ->
+/// BetrayalFlip revoking perks and dropping 6 stars!).
+pub(crate) fn step_politician_weekly_payroll(st: &mut ModState, now_min: u64) -> Option<PoliticianPayrollEvent> {
+    if !st.specialists.politician_unlocked || !st.specialists.politician_hired {
+        return None;
+    }
+    if st.specialists.politician_payroll_due_min == 0 {
+        st.specialists.politician_payroll_due_min = now_min.saturating_add(WEEKLY_PAYROLL_MIN);
+        st.specialists.politician_warn_stage = 0;
+        return None;
+    }
+    let due = st.specialists.politician_payroll_due_min;
+    if now_min >= due.saturating_add(POLITICIAN_OVERDUE_GRACE_MIN) {
+        st.specialists.politician_hired = false;
+        st.specialists.politician_flipped = true;
+        st.specialists.politician_warn_stage = 3;
+        return Some(PoliticianPayrollEvent::BetrayalFlip);
+    }
+    if now_min >= due && st.specialists.politician_warn_stage < 3 {
+        st.specialists.politician_warn_stage = 3;
+        return Some(PoliticianPayrollEvent::OverdueGrace);
+    }
+    let rem = due.saturating_sub(now_min);
+    if rem <= GAME_DAY_MIN && st.specialists.politician_warn_stage < 2 {
+        st.specialists.politician_warn_stage = 2;
+        return Some(PoliticianPayrollEvent::WarnDay6 { hours_left: (rem / 60).max(1) });
+    }
+    if rem <= 2 * GAME_DAY_MIN && st.specialists.politician_warn_stage < 1 {
+        st.specialists.politician_warn_stage = 1;
+        return Some(PoliticianPayrollEvent::WarnDay5 { hours_left: (rem / 60).max(1) });
+    }
+    None
+}
+
+/// Pure clean-money payroll payment OR Post-Betrayal Pay & Re-Threaten restore (no heist redo!).
+/// Returns `Ok(was_flipped)` on success or `Err(msg)` if insufficient clean funds.
+pub(crate) fn pay_or_threaten_senator_pure(st: &mut ModState, now_min: u64) -> core::result::Result<bool, String> {
+    if !st.specialists.politician_unlocked {
+        return Err(String::from("Senator Armstrong isn't on your roster yet — complete Operation Skyfall first."));
+    }
+    let cost = POLITICIAN_WEEKLY_PAYROLL as u64;
+    if st.safe < cost {
+        return Err(format!(
+            "Senator Armstrong ONLY takes clean money! Need {} in Clean Vault (have {}). Launder Dirty Cash first.",
+            fmt_money(cost),
+            fmt_money(st.safe)
+        ));
+    }
+    let was_flipped = st.specialists.politician_flipped || !st.specialists.politician_hired;
+    st.safe = st.safe.saturating_sub(cost);
+    st.specialists.politician_hired = true;
+    st.specialists.politician_flipped = false;
+    st.specialists.politician_warn_stage = 0;
+    st.specialists.politician_payroll_due_min = now_min.saturating_add(WEEKLY_PAYROLL_MIN);
+    Ok(was_flipped)
+}
+
+/// Live action: pays Senator Armstrong's clean-money retainer — or if he flipped over a missed
+/// payment, pays him AND delivers the re-threaten confrontation explicitly referencing the midair
+/// flight recording and C. Leek's terabyte hard drive of dirt on him and his family!
+pub(crate) fn action_pay_or_threaten_senator(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    let now_min = st.clock.minutes;
+    let was_flipped = match pay_or_threaten_senator_pure(&mut st, now_min) {
+        Ok(f) => f,
+        Err(msg) => {
+            drop(st);
+            return crate::cs_notify(g, &msg);
+        }
+    };
+    if was_flipped {
+        push_inbox(
+            &mut st,
+            "Senator Armstrong",
+            2,
+            "Jesus — alright, stop playing the cabin audio! Put C. Leek's terabyte drive back in the vault! I'm calling off the federal task force right now and reopening every channel. Just keep the $50K clean wires coming.",
+            MsgAction::PaySenatorPayroll,
+        );
+        st.push_log(format!(
+            "[POLITICIAN] Paid {} clean & re-threatened Senator Armstrong (flight recording + terabyte drive) — all 4 perks RESTORED!",
+            fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
+        ));
+    } else {
+        st.push_log(format!(
+            "[POLITICIAN] Wired {} clean weekly payroll to Senator Armstrong (good for 7 in-game days)",
+            fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
+        ));
+    }
+    save_store(g, &st);
+    drop(st);
+
+    if let Ok(me) = g.player() {
+        // Restore 5-star max ceiling immediately once he's back under your thumb!
+        let _ = g.set_max_wanted_level(5);
+        if me.wanted_level().unwrap_or(0) >= 6 {
+            let _ = me.set_wanted_level(5);
+        }
+    }
+
+    if was_flipped {
+        let _ = crate::cs_subtitle(
+            g,
+            "You: Nice stunt, Senator. One tap sends the private-jet flight recording AND Leek's terabyte hard drive of dirt on you and your family to every network in America. Take the $50K and fall back in line.",
+            6_200,
+        );
+        crate::cs_notify(
+            g,
+            "Senator Armstrong folded! Paid $50K clean & threatened him with the flight recording + terabyte hard drive — ALL 4 Politician perks restored!",
+        )
+    } else {
+        let _ = crate::cs_subtitle(
+            g,
+            "Senator Armstrong: Clean transfer cleared. 6-star federal ceiling, international routes & customs shield locked in for another 7 days.",
+            4_500,
+        );
+        crate::cs_notify(
+            g,
+            &format!(
+                "Paid Senator Armstrong's {} clean weekly retainer — perks active for 7 in-game days.",
+                fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
+            ),
+        )
+    }
+}
+
+/// Active 6-Star Immunity enforcer: while Senator Armstrong is paid on payroll, caps GTA VI's
+/// maximum wanted level at 5 and immediately steps any 6-star heat back down to 5!
+pub(crate) fn enforce_politician_six_star_immunity(g: &Game<'_>, st: &ModState) {
+    if !st.specialists.politician_perks_active() {
+        return;
+    }
+    if g.max_wanted_level() > 5 {
+        let _ = g.set_max_wanted_level(5);
+    }
+    if let Ok(me) = g.player() {
+        if me.wanted_level().unwrap_or(0) >= 6 {
+            let _ = me.set_wanted_level(5);
+        }
+    }
+}
+
+/// Pure helper evaluating whether Senator Armstrong's 6-Star Immunity caps `wanted` to 5.
+pub(crate) fn cap_wanted_with_politician(sp: &SpecialistsState, wanted: u32) -> u32 {
+    if sp.politician_perks_active() && wanted >= 6 {
+        5
+    } else {
+        wanted
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
 // 1 Hz Tick: Roadside Dirty Cop Encounter + Passive Police Misinformation
 // -------------------------------------------------------------------------------------------------
 
-/// v0.7.1: Pure guard capping Sgt. Kovacs's passive bogus-sighting dispatch assist to AT MOST ONCE
-/// per wanted pursuit. Returns `(should_fire, reset_used_flag)`:
+/// Toggles Sgt. Kovacs's passive autonomous dispatch assist On/Off (manual Clear Wanted always works!).
+pub(crate) fn action_toggle_dirty_cop_passive(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let enabled = {
+        let mut st = state.borrow_mut();
+        st.specialists.dirty_cop_passive_disabled = !st.specialists.dirty_cop_passive_disabled;
+        let on = !st.specialists.dirty_cop_passive_disabled;
+        save_store(g, &st);
+        on
+    };
+    crate::cs_notify(
+        g,
+        if enabled {
+            "Sgt. Kovacs Passive Dispatch Assist: ON (out of police LOS only, 3-4*, max 1/pursuit & 2/day)."
+        } else {
+            "Sgt. Kovacs Passive Dispatch Assist: OFF (manual Clear Wanted calls only)."
+        },
+    )
+}
+
+/// Returns how many autonomous Kovacs assists have been used today (`0..=MAX_MISINFO_PER_DAY`).
+pub(crate) fn misinfo_uses_today(st: &ModState) -> u8 {
+    let cur_day = st.clock.minutes / GAME_DAY_MIN;
+    if st.specialists.misinfo_day == cur_day {
+        st.specialists.misinfo_today
+    } else {
+        0
+    }
+}
+
+/// v0.7.1 / v0.8.0: Pure guard capping Sgt. Kovacs's passive bogus-sighting dispatch assist to AT
+/// MOST ONCE per wanted pursuit AND AT MOST `MAX_MISINFO_PER_DAY` (2) times per in-game day.
+/// Returns `(should_fire, reset_used_flag)`:
 /// - Whenever `wanted == 0`, resets `used_this_pursuit` so the next pursuit gets 1 assist.
-/// - While `wanted` is `1..=3`, fires only if hired, not yet used in this pursuit, cooldown ready,
-///   and player is out of police LOS.
+/// - While `wanted` is `3..=4`, fires ONLY if hired (not flipped), passive assist enabled, not yet
+///   used in this pursuit, daily count `< MAX_MISINFO_PER_DAY`, cooldown ready, and NO cop or
+///   overhead police helicopter has direct line of sight!
+/// - NEVER fires on 1–2 stars (let the player enjoy normal chases!) and NEVER fires on 5–6 stars!
 pub(crate) fn eval_dirty_cop_misinfo(
     hired: bool,
+    passive_on: bool,
     wanted: u32,
     used_this_pursuit: bool,
+    used_today: u8,
     cooldown_ready: bool,
     has_los: bool,
 ) -> (bool, bool) {
     if wanted == 0 {
         return (false, used_this_pursuit);
     }
-    let should_fire = hired && !used_this_pursuit && cooldown_ready && (1..=3).contains(&wanted) && !has_los;
+    let should_fire = hired
+        && passive_on
+        && !used_this_pursuit
+        && used_today < MAX_MISINFO_PER_DAY
+        && cooldown_ready
+        && (3..=4).contains(&wanted)
+        && !has_los;
     (should_fire, false)
 }
 
@@ -2334,15 +2689,69 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
         save_store(g, st);
     }
 
+    // 1b. v0.8.0: Senator Armstrong (Politician) weekly clean-money payroll, betrayal flip & 6-star immunity!
+    if let Some(ev) = step_politician_weekly_payroll(st, st.clock.minutes) {
+        match ev {
+            PoliticianPayrollEvent::WarnDay5 { hours_left } => {
+                let body = format!(
+                    "Reminder from my chief of staff: my {} clean weekly retainer is due in ~{hours_left}h. Keep the transfers clean.",
+                    fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
+                );
+                push_inbox(st, "Senator Armstrong", 2, body.clone(), MsgAction::PaySenatorPayroll);
+                st.push_log(format!("[POLITICIAN] {body}"));
+                crate::cs_notify_or_defer(g, st, format!("Senator Armstrong: {body}"));
+            }
+            PoliticianPayrollEvent::WarnDay6 { hours_left } => {
+                let body = format!(
+                    "FINAL NOTICE — {} clean due in ~{hours_left}h. Miss my wire and I pull federal protection and put every agency in Leonida on your neck!",
+                    fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
+                );
+                st.auto_open_inbox = true;
+                push_inbox(st, "Senator Armstrong", 2, body.clone(), MsgAction::PaySenatorPayroll);
+                st.push_log(format!("[POLITICIAN] {body}"));
+                crate::cs_notify_or_defer(g, st, format!("Senator Armstrong: {body}"));
+            }
+            PoliticianPayrollEvent::OverdueGrace => {
+                let body = format!(
+                    "OVERDUE! Wire my {} clean retainer within 12 hours or I cut the leash and call in a 6-star federal crackdown!",
+                    fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
+                );
+                st.auto_open_inbox = true;
+                push_inbox(st, "Senator Armstrong", 2, body.clone(), MsgAction::PaySenatorPayroll);
+                st.push_log(format!("[POLITICIAN] {body}"));
+                crate::cs_notify_or_defer(g, st, format!("Senator Armstrong: {body}"));
+            }
+            PoliticianPayrollEvent::BetrayalFlip => {
+                let body = "You missed my clean wire — big mistake! I just authorized a 6-star federal task force on your head and revoked every favor. Pay up AND remind me why I should play ball if you want protection back.";
+                st.auto_open_inbox = true;
+                push_inbox(st, "Senator Armstrong", 2, body, MsgAction::PaySenatorPayroll);
+                st.push_log(String::from("[POLITICIAN BETRAYAL] Senator Armstrong flipped over missed clean payroll — perks REVOKED + instant 6 STARS!"));
+                natives::trigger_six_star_wanted(g, &me);
+                let _ = crate::cs_subtitle(g, &format!("Senator Armstrong: {body}"), 6_000);
+                crate::cs_notify_or_defer(
+                    g,
+                    st,
+                    String::from("BETRAYAL! Senator Armstrong revoked perks & dropped 6 STARS! Pay $50K clean & re-threaten him from Specialists/Inbox!"),
+                );
+            }
+        }
+        save_store(g, st);
+    }
+    enforce_politician_six_star_immunity(g, st);
+
     // 1. Passive Police Misinformation (v0.7.1 balanced): when Dirty Cop is on payroll & player has
     //    1-3 stars out of LOS, feed dispatch ONE bogus sighting per wanted pursuit (resets ONLY after
     //    wanted level returns to 0 so he never drains a pursuit all the way down for free!).
     {
         let wanted = me.wanted_level().unwrap_or(0);
+        let cur_day = st.clock.minutes / GAME_DAY_MIN;
+        let used_today = misinfo_uses_today(st);
         let (should_fire, reset_flag) = eval_dirty_cop_misinfo(
-            st.specialists.dirty_cop_hired,
+            st.specialists.dirty_cop_hired && !st.specialists.dirty_cop_flipped,
+            !st.specialists.dirty_cop_passive_disabled,
             wanted,
             st.specialists.misinfo_used_this_pursuit,
+            used_today,
             now.saturating_sub(st.specialists.last_misinfo_ms) >= MISINFO_INTERVAL_MS,
             has_police_los(g, &me, me_pos),
         );
@@ -2352,12 +2761,12 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
         if should_fire {
             st.specialists.last_misinfo_ms = now;
             st.specialists.misinfo_used_this_pursuit = true;
-            let next_lvl = wanted.saturating_sub(1);
-            if next_lvl == 0 {
-                let _ = me.clear_wanted_level();
-            } else {
-                let _ = me.set_wanted_level(next_lvl);
-            }
+            st.specialists.misinfo_day = cur_day;
+            st.specialists.misinfo_today = used_today.saturating_add(1);
+            // Shaves at most 1 star (floor 1 — NEVER auto-zeros a pursuit to 0!).
+            let next_lvl = wanted.saturating_sub(1).max(1);
+            let _ = me.set_wanted_level(next_lvl);
+            save_store(g, st);
             st.push_log(format!(
                 "[SPECIALIST] Police Misinformation (1x/pursuit): Sgt. Kovacs cut heat {wanted}* -> {next_lvl}*"
             ));
@@ -2671,6 +3080,7 @@ mod tests {
             last_clear_wanted_ms: 0,
             last_misinfo_ms: 0,
             misinfo_used_this_pursuit: false,
+            ..SpecialistsState::default()
         };
         let enc = s.encode();
         let dec = SpecialistsState::decode(&enc);
@@ -3099,18 +3509,88 @@ mod tests {
     #[test]
     fn dirty_cop_passive_misinfo_fires_at_most_once_per_wanted_pursuit() {
         // 3-star pursuit out of LOS -> fires ONCE (3* -> 2*)
-        assert_eq!(eval_dirty_cop_misinfo(true, 3, false, true, false), (true, false));
-        // Still wanted (2*) after already firing -> MUST NOT fire a second time!
-        assert_eq!(eval_dirty_cop_misinfo(true, 2, true, true, false), (false, false));
-        // Still wanted (1*) -> MUST NOT fire again!
-        assert_eq!(eval_dirty_cop_misinfo(true, 1, true, true, false), (false, false));
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 3, false, 0, true, false), (true, false));
+        // Still wanted (3*) after already firing -> MUST NOT fire a second time!
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 3, true, 1, true, false), (false, false));
         // Escaped to 0 stars -> resets flag cleanly
-        assert_eq!(eval_dirty_cop_misinfo(true, 0, true, true, false), (false, true));
-        // New pursuit (2* out of LOS, flag reset) -> fires once again!
-        assert_eq!(eval_dirty_cop_misinfo(true, 2, false, true, false), (true, false));
-        // Never fires if in police LOS, not hired, or 4+ stars
-        assert_eq!(eval_dirty_cop_misinfo(true, 2, false, true, true), (false, false));
-        assert_eq!(eval_dirty_cop_misinfo(false, 2, false, true, false), (false, false));
-        assert_eq!(eval_dirty_cop_misinfo(true, 4, false, true, false), (false, false));
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 0, true, 1, true, false), (false, true));
+        // New pursuit (4* out of LOS, 1/2 used today) -> fires once again (4* -> 3*)!
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 4, false, 1, true, false), (true, false));
+        // Hit daily cap (2/2 today) -> MUST NOT fire again until next day!
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 3, false, MAX_MISINFO_PER_DAY, true, false), (false, false));
+        // Passive assist toggled OFF -> MUST NOT fire!
+        assert_eq!(eval_dirty_cop_misinfo(true, false, 3, false, 0, true, false), (false, false));
+        // Never fires on 1-2* (let the player have a chase!), never fires if in police/heli LOS, not hired, or 5-6 stars!
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 1, false, 0, true, false), (false, false));
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 2, false, 0, true, false), (false, false));
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 3, false, 0, true, true), (false, false));
+        assert_eq!(eval_dirty_cop_misinfo(false, true, 3, false, 0, true, false), (false, false));
+        assert_eq!(eval_dirty_cop_misinfo(true, true, 5, false, 0, true, false), (false, false));
+    }
+
+    #[test]
+    fn politician_senator_armstrong_perks_6star_immunity_betrayal_and_rethreaten() {
+        let mut st = ModState::default();
+        let t0 = 10 * GAME_DAY_MIN;
+        st.safe = 120_000;
+        st.dirty_cash = 500_000;
+
+        // Hidden & inactive before Operation Skyfall Part 2
+        assert!(!st.specialists.politician_unlocked);
+        assert!(!st.specialists.politician_perks_active());
+        assert_eq!(cap_wanted_with_politician(&st.specialists, 6), 6);
+
+        // Unlock & hire after Part 2 -> all 4 perks active!
+        unlock_and_hire_politician(&mut st, t0);
+        assert!(st.specialists.politician_perks_active());
+        assert_eq!(cap_wanted_with_politician(&st.specialists, 6), 5); // 6-star immunity
+        assert_eq!(st.specialists.apply_payout_bonus(100_000), 125_000); // +25% International/Syndicate payout
+        assert_eq!(st.specialists.regular_op_odds_bonus(), 12); // +12% op odds
+        assert_eq!(st.specialists.heist_odds_bonus(), 10); // +10% heist odds
+        assert_eq!(st.specialists.apply_treasury_fee_cut(10), 7); // -3% Treasury & Customs Shield
+        assert_eq!(st.specialists.apply_no_fly_casualty_cut(10), 6); // -35% No-Fly Interference casualties
+
+        // Encode/decode persistence roundtrip
+        let enc = st.specialists.encode();
+        let dec = SpecialistsState::decode(&enc);
+        assert_eq!(dec.politician_unlocked, true);
+        assert_eq!(dec.politician_hired, true);
+        assert_eq!(dec.politician_flipped, false);
+        assert_eq!(dec.politician_payroll_due_min, t0 + WEEKLY_PAYROLL_MIN);
+
+        // Day 5 / Day 6 / Day 7 warnings -> overdue Betrayal Flip!
+        assert!(matches!(
+            step_politician_weekly_payroll(&mut st, t0 + 5 * GAME_DAY_MIN + 60),
+            Some(PoliticianPayrollEvent::WarnDay5 { .. })
+        ));
+        assert!(matches!(
+            step_politician_weekly_payroll(&mut st, t0 + 6 * GAME_DAY_MIN + 60),
+            Some(PoliticianPayrollEvent::WarnDay6 { .. })
+        ));
+        assert_eq!(
+            step_politician_weekly_payroll(&mut st, t0 + 7 * GAME_DAY_MIN),
+            Some(PoliticianPayrollEvent::OverdueGrace)
+        );
+        assert_eq!(
+            step_politician_weekly_payroll(&mut st, t0 + 7 * GAME_DAY_MIN + POLITICIAN_OVERDUE_GRACE_MIN),
+            Some(PoliticianPayrollEvent::BetrayalFlip)
+        );
+        // Perks revoked + 6-star immunity dropped!
+        assert!(!st.specialists.politician_perks_active());
+        assert!(st.specialists.politician_flipped);
+        assert_eq!(cap_wanted_with_politician(&st.specialists, 6), 6);
+
+        // Clean-money ONLY gate: dirty cash cannot pay Senator Armstrong
+        st.safe = 10_000;
+        assert!(pay_or_threaten_senator_pure(&mut st, t0 + 8 * GAME_DAY_MIN).is_err());
+
+        // Pay $50K clean & Re-Threaten -> immediately restores ALL 4 perks without redoing heist!
+        st.safe = 75_000;
+        let was_flipped = pay_or_threaten_senator_pure(&mut st, t0 + 8 * GAME_DAY_MIN).expect("re-threaten should succeed");
+        assert!(was_flipped);
+        assert!(st.specialists.politician_perks_active());
+        assert!(!st.specialists.politician_flipped);
+        assert_eq!(st.safe, 25_000);
+        assert_eq!(cap_wanted_with_politician(&st.specialists, 6), 5);
     }
 }

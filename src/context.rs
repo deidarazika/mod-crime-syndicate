@@ -190,7 +190,7 @@ impl MissionTarget {
             MissionTarget::MapWaypoint => true,
             MissionTarget::ViceBeachStrip => matches!(kind, JewelryHeist | VipRansomOp),
             MissionTarget::PortGellhorn => matches!(kind, ArmoredConvoyHit | GangBaseRaid),
-            MissionTarget::StarfishIsland => matches!(kind, JewelryHeist | VipRansomOp),
+            MissionTarget::StarfishIsland => matches!(kind, JewelryHeist | VipRansomOp | InternationalOp),
             MissionTarget::LeonidaKeys => matches!(kind, ArmoredConvoyHit),
             MissionTarget::LittleCubaWarehouse => matches!(kind, GangBaseRaid | ArmoredConvoyHit),
         }
@@ -411,6 +411,7 @@ pub(crate) fn site_check(
                 None => Err(format!("Your crew can't find a mark there. Pick {}.", district_list(kind))),
             }
         }
+        MissionKind::InternationalOp => Ok(()),
     }
 }
 

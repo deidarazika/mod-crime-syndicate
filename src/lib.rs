@@ -104,8 +104,10 @@ mod scuba;
 mod properties;
 /// v0.3.15: Jason or Lucia answer in speech bubbles too.
 mod boss;
-/// v0.6.9: Crew Diversion / Police Distraction Operation (Aircraft opposite heli, Car, Boat + wanted search-zone pinning).
+/// v0.6.9: Crew Diversion / Police Distraction Operation (Aircraft opposite heli, Car, Boat, Jet + wanted search-zone pinning).
 mod diversion;
+/// v0.8.0: Operation Skyfall (P-996 LAZER Airbase Strike + Standing Jet Crew + Senator Armstrong Midair Kidnapping).
+mod skyfall;
 use context::*;
 mod natives;
 
@@ -425,6 +427,7 @@ const PAGE_GARAGE_CARS: u32 = 33;
 const PAGE_GARAGE_BIKES: u32 = 34;
 const PAGE_GARAGE_BOATS: u32 = 35;
 const PAGE_GARAGE_AIR: u32 = 36;
+const PAGE_SKYFALL: u32 = 37;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -498,6 +501,7 @@ const ROW_DBG_DIRTY_CASH: usize = 22;
 const ROW_DBG_RESET_DIVERSION: usize = 23;
 const ROW_DBG_RESET_DAILY_CAPS: usize = 24;
 const ROW_DBG_EXPORT_LOCATIONS: usize = 25;
+const ROW_DBG_UNLOCK_SKYFALL: usize = 26;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -887,6 +891,7 @@ impl LethalityDirective {
         }
     }
 
+    #[allow(dead_code)]
     fn cycle(self) -> Self {
         match self {
             Self::LowNonLethal => Self::Balanced,
@@ -1143,15 +1148,28 @@ enum MissionKind {
     JewelryHeist,
     ArmoredConvoyHit,
     VipRansomOp,
+    /// v0.8.0: High-tier International Syndicate Op unlocked while Senator Armstrong is on clean payroll!
+    InternationalOp,
 }
 
 impl MissionKind {
+    #[allow(dead_code)]
     fn cycle(self) -> Self {
         match self {
             Self::GangBaseRaid => Self::JewelryHeist,
             Self::JewelryHeist => Self::ArmoredConvoyHit,
             Self::ArmoredConvoyHit => Self::VipRansomOp,
-            Self::VipRansomOp => Self::GangBaseRaid,
+            Self::VipRansomOp | Self::InternationalOp => Self::GangBaseRaid,
+        }
+    }
+
+    fn cycle_with_international(self, intl_unlocked: bool) -> Self {
+        match self {
+            Self::GangBaseRaid => Self::JewelryHeist,
+            Self::JewelryHeist => Self::ArmoredConvoyHit,
+            Self::ArmoredConvoyHit => Self::VipRansomOp,
+            Self::VipRansomOp => if intl_unlocked { Self::InternationalOp } else { Self::GangBaseRaid },
+            Self::InternationalOp => Self::GangBaseRaid,
         }
     }
 
@@ -1161,6 +1179,7 @@ impl MissionKind {
             Self::JewelryHeist => "Jewelry Heist",
             Self::ArmoredConvoyHit => "Armored Convoy Hit",
             Self::VipRansomOp => "VIP Ransom Op",
+            Self::InternationalOp => "International Syndicate Op",
         }
     }
 
@@ -1169,7 +1188,7 @@ impl MissionKind {
             Self::GangBaseRaid => LootKind::Drugs,
             Self::JewelryHeist => LootKind::Jewelry,
             Self::ArmoredConvoyHit => LootKind::MarkedBills,
-            Self::VipRansomOp => LootKind::Ransom,
+            Self::VipRansomOp | Self::InternationalOp => LootKind::Ransom,
         }
     }
 
@@ -1179,6 +1198,7 @@ impl MissionKind {
             Self::JewelryHeist => "High-value jewelry",
             Self::ArmoredConvoyHit => "Marked bills",
             Self::VipRansomOp => "VIP ransom",
+            Self::InternationalOp => "Offshore contraband & wires",
         }
     }
 
@@ -1188,6 +1208,7 @@ impl MissionKind {
             Self::JewelryHeist => 1,
             Self::ArmoredConvoyHit => 2,
             Self::VipRansomOp => 3,
+            Self::InternationalOp => 4,
         }
     }
 
@@ -1196,6 +1217,7 @@ impl MissionKind {
             1 => Self::JewelryHeist,
             2 => Self::ArmoredConvoyHit,
             3 => Self::VipRansomOp,
+            4 => Self::InternationalOp,
             _ => Self::GangBaseRaid,
         }
     }
@@ -1207,6 +1229,7 @@ impl MissionKind {
             Self::JewelryHeist => (18_000, 45_000),
             Self::ArmoredConvoyHit => (25_000, 60_000),
             Self::VipRansomOp => (20_000, 50_000),
+            Self::InternationalOp => (95_000, 150_000),
         }
     }
 
@@ -1216,6 +1239,7 @@ impl MissionKind {
             Self::JewelryHeist => 45,
             Self::ArmoredConvoyHit => 55,
             Self::VipRansomOp => 50,
+            Self::InternationalOp => 110,
         }
     }
 
@@ -1223,6 +1247,7 @@ impl MissionKind {
     fn alignment_extra(self) -> i32 {
         match self {
             Self::VipRansomOp => 8,
+            Self::InternationalOp => 4,
             _ => 0,
         }
     }
@@ -1234,6 +1259,7 @@ impl MissionKind {
             Self::JewelryHeist => 180,
             Self::ArmoredConvoyHit => 240,
             Self::VipRansomOp => 300,
+            Self::InternationalOp => 360,
         }
     }
 
@@ -1244,6 +1270,7 @@ impl MissionKind {
             Self::JewelryHeist => 30,
             Self::ArmoredConvoyHit => 36,
             Self::VipRansomOp => 32,
+            Self::InternationalOp => 42,
         }
     }
 
@@ -1255,6 +1282,7 @@ impl MissionKind {
             Self::JewelryHeist => (st * 2 + d * 2 + c) / 2,
             Self::ArmoredConvoyHit => (c * 2 + d * 2 + st) / 2,
             Self::VipRansomOp => (st * 2 + c * 2 + d) / 2,
+            Self::InternationalOp => (c * 2 + st * 2 + d * 2) / 2,
         }
     }
 }
@@ -1270,6 +1298,7 @@ enum MissionTarget {
 }
 
 impl MissionTarget {
+    #[allow(dead_code)]
     fn cycle(self) -> Self {
         match self {
             Self::MapWaypoint => Self::ViceBeachStrip,
@@ -2478,6 +2507,7 @@ impl NotifyMode {
             Self::Quiet => 2,
         }
     }
+    #[allow(dead_code)]
     fn cycle(self) -> Self {
         match self {
             Self::Everything => Self::Digest,
@@ -2795,6 +2825,10 @@ struct ModState {
     pub(crate) vault_launder_used: u64,
     /// v0.6.4: Live Helicopter Prison Break extraction scene at Leonida State Penitentiary.
     pub(crate) prison_break_scene: Option<heist::PrisonBreakScene>,
+    /// v0.8.0: Operation Skyfall (P-996 LAZER Airbase Strike + Standing Jet Crew + Senator Armstrong).
+    pub(crate) skyfall: skyfall::SkyfallState,
+    pub(crate) skyfall_airbase: Option<skyfall::AirbaseStrikeScene>,
+    pub(crate) skyfall_kidnap: Option<skyfall::KidnapJetScene>,
     /// v0.6.4: Player wallet & wanted trackers for The Lawyer's 60% busted cash-loss refund.
     pub(crate) last_wallet_cash: Option<u32>,
     pub(crate) last_wanted_level: u32,
@@ -2956,6 +2990,9 @@ impl Default for ModState {
             vault_launder_day: 0,
             vault_launder_used: 0,
             prison_break_scene: None,
+            skyfall: skyfall::SkyfallState::default(),
+            skyfall_airbase: None,
+            skyfall_kidnap: None,
             last_wallet_cash: None,
             last_wanted_level: 0,
             wanted_seen_ms: 0,
@@ -3390,6 +3427,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(properties::STORE_PROP_PINS) {
         st.properties.load_pins_from(&s);
     }
+    if let Some(s) = store.get(skyfall::STORE_SKYFALL) {
+        st.skyfall = skyfall::SkyfallState::decode(&s);
+    }
     // v0.6.2 / v0.6.4: auto-unlock earned heist specialists for veteran saves (zero spoilers!).
     specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
@@ -3469,6 +3509,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
         specialists::encode_emergency_launder(st.emergency_launder_day, st.emergency_launder_used),
     );
     let _ = store.set(properties::STORE_PROP_PINS, st.properties.encode_pins());
+    let _ = store.set(skyfall::STORE_SKYFALL, st.skyfall.encode());
     let _ = store.save();
 }
 
@@ -5341,6 +5382,10 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             drop(st);
             return properties::action_export_locations(g, state);
         }
+        ROW_DBG_UNLOCK_SKYFALL => {
+            drop(st);
+            return skyfall::action_toggle_debug_unlock(g, state);
+        }
         _ => return Ok(()),
     };
     st.push_log(msg.clone());
@@ -5349,26 +5394,50 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
     g.notify(&msg)
 }
 
-/// v0.3.19: keep the outside third-person follow camera active while the player rides as a
-/// backseat passenger in a gang helicopter (and restore the game default immediately on exit,
-/// driver takeover, bail-out, or when toggled off in Settings).
+/// v0.3.19 / v0.8.0: keep the outside third-person orbit follow camera active while the player
+/// rides as a passenger in ANY NPC-piloted Syndicate helicopter or aircraft (Garage deliveries,
+/// Prison Break extraction chopper, Yacht Sea Sparrow, and Operation Skyfall Private Jet when
+/// outside cam is toggled on — restoring game default immediately on exit, driver takeover, or
+/// bail-out!).
 fn update_heli_passenger_cam(g: &Game<'_>, st: &ModState) {
     let Ok(me) = g.player() else { return };
-    let (in_gang_heli, is_driver, bailing_out) = match me.vehicle().ok().flatten() {
+    let (in_npc_aircraft, is_driver, bailing_out) = match me.vehicle().ok().flatten() {
         Some(v) => {
             let vh = v.handle().ok();
-            let deliv = vh.and_then(|h| {
-                st.deliveries.iter().find(|d| d.vehicle == Some(h) && GARAGE[d.item].class == VehicleClass::Heli)
-            });
             let is_drv = v.driver().ok().flatten().is_some_and(|p| p.address() == me.address());
-            match deliv {
-                Some(d) => (true, is_drv, matches!(d.bail, Bail::Follow | Bail::Regroup)),
-                None => (false, is_drv, false),
+            let deliv = vh.and_then(|h| {
+                st.deliveries.iter().find(|d| {
+                    d.vehicle == Some(h)
+                        && matches!(
+                            GARAGE[d.item].class,
+                            VehicleClass::Heli | VehicleClass::Plane | VehicleClass::Seaplane
+                        )
+                })
+            });
+            if let Some(d) = deliv {
+                (true, is_drv, matches!(d.bail, Bail::Follow | Bail::Regroup))
+            } else if vh.is_some()
+                && st
+                    .prison_break_scene
+                    .as_ref()
+                    .is_some_and(|sc| sc.heli == vh)
+            {
+                (true, is_drv, false)
+            } else if vh.is_some() && st.yacht_world.sea_heli == vh {
+                (true, is_drv, false)
+            } else if let Some(ref sc) = st.skyfall_kidnap {
+                if vh.is_some() && sc.jet == vh {
+                    (sc.outside_cam_enabled, is_drv, sc.boss_bailed || sc.jet_detonated)
+                } else {
+                    (false, is_drv, false)
+                }
+            } else {
+                (false, is_drv, false)
             }
         }
         None => (false, false, false),
     };
-    let enable = helicam::should_enable_outside_cam(st.heli_outside_cam, in_gang_heli, is_driver, bailing_out);
+    let enable = helicam::should_enable_outside_cam(st.heli_outside_cam, in_npc_aircraft, is_driver, bailing_out);
     helicam::set_outside_cam(&me, enable);
 }
 
@@ -5455,6 +5524,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         specialists::tick_specialists(g, &mut st, now);
         properties::tick_properties(g, &mut st, now);
         diversion::tick_diversion(g, &mut st, now);
+        skyfall::tick_skyfall(g, &mut st, now);
     }
 
     // 1b2. v0.3.12: crew morale's daily drift and unanswered requests.
@@ -6390,6 +6460,12 @@ impl SyndicateMenu {
         let st = self.state.borrow();
         let avail = st.available_soldier_count();
         let status = diversion::status_label(&st, st.last_wanted_level, 0);
+        let jet_pilots = skyfall::count_jet_pilots(&st.soldiers);
+        let jet_det = if jet_pilots > 0 {
+            format!("{jet_pilots} Jet Crew | LAZER")
+        } else {
+            String::from("Train Jet Crew first")
+        };
         vec![
             Row::action("Status")
                 .detail(status)
@@ -6397,15 +6473,21 @@ impl SyndicateMenu {
                     "Available crew: {avail}/{} required | Counts as an Operation | Once per in-game day | Works on 1–5 stars (not enough for 6-star heat).",
                     diversion::DIVERSION_CREW_REQUIRED
                 )),
-            Row::action("Launch Aircraft Diversion (Opposite Heli)")
+            Row::action("Quick Diversion (Auto — Matches Vehicle)")
+                .detail("AUTO | 3 crew")
+                .description("Automatically matches your current vehicle/medium: Aircraft/Jet in the air, Harbor Gunboat on water, or Same-Lane Road Ambush on land! Or pick a specific override below."),
+            Row::action("Override: Aircraft Diversion (Opposite Heli)")
                 .detail("3 crew | RPG")
-                .description("Spawns a Tactical Chopper if you are on a Sea Sparrow (or a Sea Sparrow if you are on a normal heli/car/foot), pulling right alongside the police chopper with rifle & RPG fire to pin the cops!"),
-            Row::action("Launch Car Diversion (Road Ambush)")
+                .description("Spawns a Tactical Chopper if you are on a Sea Sparrow (or a Sea Sparrow otherwise), pulling right alongside pursuing police choppers with rifle & RPG fire!"),
+            Row::action("Override: Car Diversion (Same-Lane Ambush)")
                 .detail("3 crew | RPG")
-                .description("Sends an armed gang SUV/muscle car roaring onto the road behind you to cut off patrol cars in a loud firefight & RPG ambush, freezing the wanted search area there!"),
-            Row::action("Launch Boat Diversion (Harbor Gunboat)")
+                .description("Spawns an armed gang car 30 m behind you on the SAME lane facing your travel direction at pursuit speed to cut off pursuing cruisers!"),
+            Row::action("Override: Boat Diversion (Open-Water Gunboat)")
                 .detail("3 crew | RPG")
-                .description("Deploys a Speeder 700 GT with armed crew & RPGs on nearby open water to draw police boats & choppers away (checks for water first so inland calls never waste your daily charge)."),
+                .description("Deploys a Speeder 700 GT with armed crew & RPGs in clear open water moving along your heading (checks open-water clearance away from docks)."),
+            Row::action("Override: Jet Diversion (P-996 LAZER)")
+                .detail(jet_det)
+                .description("Scrambles your Viktor-trained Standing Jet Crew in a P-996 LAZER overhead to roar past police units! Permanently unlocked after training Jet Crew for Operation Skyfall."),
         ]
     }
 
@@ -6564,6 +6646,9 @@ impl SyndicateMenu {
             Row::action("Export Locations -> syndicate_locations.txt")
                 .detail(format!("{} pinned", st.properties.catalog_overrides.len()))
                 .description("Writes every pinned, custom & default Safehouse / HQ / Front Business coordinate to mods\\viper-crime-syndicate\\syndicate_locations.txt."),
+            Row::action("Debug: Unlock Operation Skyfall")
+                .detail(if st.skyfall.force_unlocked { "Unlocked" } else { "Normal" })
+                .description("Force-unlocks Operation Skyfall (grants P-996 LAZER, Private Jet, Soviet Connection & Hacker prerequisites for testing)."),
         ]
     }
 
@@ -6940,6 +7025,7 @@ impl SyndicateMenu {
             if sp.dirty_cop_hired {
                 acts.push(3);
                 acts.push(8); // Pay Kovacs Weekly Bribe ($35K)
+                acts.push(10); // Toggle Passive Dispatch Assist On/Off
             }
             if st.dirty_cop_encounter.is_some() && !sp.dirty_cop_hired {
                 acts.push(4);
@@ -6950,6 +7036,9 @@ impl SyndicateMenu {
         }
         if vis.lawyer {
             acts.push(6);
+        }
+        if vis.politician {
+            acts.push(9);
         }
         if st.dirty_cash > 0 {
             acts.push(7);
@@ -7002,6 +7091,8 @@ impl SyndicateMenu {
             if sp.dirty_cop_hired {
                 let clear_cost = specialists::next_clear_wanted_cost(&st, st.last_wanted_level.max(1));
                 let bribe_due = specialists::kovacs_bribe_due_label(&st);
+                let passive_used = specialists::misinfo_uses_today(&st);
+                let passive_on = !sp.dirty_cop_passive_disabled;
                 rows.push(
                     Row::action("Call Clear Wanted (Sgt. Kovacs)")
                         .detail(format!("{} (no LOS)", fmt_money(clear_cost as u64)))
@@ -7011,6 +7102,15 @@ impl SyndicateMenu {
                     Row::action("Pay Kovacs Weekly Bribe (Clean)")
                         .detail(format!("$35K ({bribe_due})"))
                         .description("Pays Sgt. Kovacs's hefty $35,000 weekly clean envelope. Miss the deadline and he flips + drops 6 stars on you!"),
+                );
+                rows.push(
+                    Row::action("Kovacs Passive Dispatch Assist")
+                        .detail(if passive_on {
+                            format!("ON ({passive_used}/{}/day)", specialists::MAX_MISINFO_PER_DAY)
+                        } else {
+                            String::from("OFF")
+                        })
+                        .description("Toggle autonomous dispatch misinformation On/Off. When ON, shaves 1 star on 3-4* ONLY out of police/chopper LOS (max 1/pursuit, 2/day, never on 1-2* or 5-6*)."),
                 );
             }
             if st.dirty_cop_encounter.is_some() && !sp.dirty_cop_hired {
@@ -7043,6 +7143,21 @@ impl SyndicateMenu {
                 Row::action("The Lawyer (Saul 'Slick' Mercer)")
                     .detail(det)
                     .description("Auto-bails jailed soldiers immediately, slashes bail bills 50%, and cuts player busted cash losses by 60%!"),
+            );
+        }
+        if vis.politician {
+            let due = specialists::senator_payroll_due_label(&st);
+            let det = if sp.politician_flipped {
+                format!("FLIPPED — Re-Threaten ($50K)")
+            } else if sp.politician_hired {
+                format!("ON PAYROLL ($50K | {due})")
+            } else {
+                String::from("Pay $50K")
+            };
+            rows.push(
+                Row::action("Politician (Senator Armstrong)")
+                    .detail(det)
+                    .description("Weekly $50K clean payroll: 6-Star Immunity (caps heat at 5), International Syndicate Ops (+25% pay / +12% odds), -3% laundering fees & +10% heist odds / -35% casualties! Miss payroll -> instant 6-star betrayal; Pay & Re-Threaten restores him without redoing Skyfall."),
             );
         }
         if st.dirty_cash > 0 {
@@ -7381,10 +7496,31 @@ impl SyndicateMenu {
                 .detail(b_det)
                 .description("Hit Leonida Reserve Bank downtown ($2M Dirty Cash haul + unlocks The Accountant to launder it right away). Unlocks at 12 crew & 5 wins."),
         );
+        let sf_pr = skyfall::evaluate_skyfall_prereqs(&st);
+        let sf_det = if st.skyfall.part2_done {
+            String::from("Complete (Senator)")
+        } else if let Some(ref sc) = st.skyfall_kidnap {
+            format!("Part 2: {}", sc.stage.label())
+        } else if let Some(ref sc) = st.skyfall_airbase {
+            format!("Part 1: {}", sc.stage.label())
+        } else if st.skyfall.part1_done {
+            format!("Part 2 Prep {}/3", st.skyfall.part2_preps_done())
+        } else if !sf_pr.all_met() {
+            format!("Locked ({}/4 reqs)", sf_pr.met_count())
+        } else if !st.skyfall.briefed {
+            String::from("Meet managers")
+        } else {
+            format!("Part 1 ({})", st.skyfall.part1_route.label())
+        };
         rows.push(
             Row::submenu("Op 3: Military Jet Heist")
                 .detail(j_det)
                 .description("Raid Mile Zero Air Station for a P-996 LAZER ($2.5M + owned fighter jet at Wild Hog Airfield). Extreme casualty risk! Unlocks at 50 crew & 30 wins."),
+        );
+        rows.push(
+            Row::submenu("Op 4: Operation Skyfall (2-Part Finale)")
+                .detail(sf_det)
+                .description("Part 1: Wipe Mile Zero's fighter wing (train standing Jet Crew with Viktor OR fly P-996 LAZER yourself — high-stakes Lazer loss!). Part 2: Midair Senator Armstrong Private-Jet Kidnapping -> unlocks Politician Skilled Associate! Requires Lazer + Soviet + Hacker + Private Jet."),
         );
         rows.push(
             Row::action("Meet Managers: Yacht Briefing")
@@ -7401,7 +7537,114 @@ impl SyndicateMenu {
                 .detail(if j_open { "Call SUV" } else { "Locked" })
                 .description("Summon the Manager SUV to cruise and discuss the Military Jet Heist (always repeatable)."),
         );
+        rows.push(
+            Row::action("Meet Managers: Skyfall Briefing")
+                .detail(if sf_pr.all_met() { "Call SUV" } else { "Locked" })
+                .description("Summon the Manager SUV to cruise and plan Operation Skyfall (Airbase Strike + Midair Senator Kidnapping)."),
+        );
         rows
+    }
+
+    fn build_skyfall_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let sf = &st.skyfall;
+        let pr = skyfall::evaluate_skyfall_prereqs(&st);
+        let pilots = skyfall::count_jet_pilots(&st.soldiers);
+        let odds = skyfall::jet_crew_strike_odds(pilots, sf.jet_crew_sorties, st.specialists.soviet_hired);
+        let train_cost = if pilots == 0 { skyfall::COST_JET_CREW_INIT } else { skyfall::COST_JET_CREW_EXTRA };
+        let train_det = if sf.jet_training_end_min > 0 {
+            format!("{} left", remaining_label(sf.jet_training_end_min, st.clock.minutes))
+        } else {
+            format!("{pilots} pilots | {}", fmt_money(train_cost as u64))
+        };
+        let p1_det = if sf.part1_done {
+            String::from("Done")
+        } else if let Some(ref sc) = st.skyfall_airbase {
+            format!("{} ({}/{})", sc.stage.label(), sc.destroyed_count, sc.target_count)
+        } else if sf.jet_sortie_end_min > 0 {
+            format!("{} left ({odds}%)", remaining_label(sf.jet_sortie_end_min, st.clock.minutes))
+        } else if sf.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
+            format!("Crew ({odds}%)")
+        } else {
+            String::from("Fly LAZER Solo")
+        };
+        let prep_det = |done: bool, idx: u8, cost: u32| -> String {
+            if done {
+                String::from("Done")
+            } else if sf.active_prep_step == idx && sf.active_prep_end_min > 0 {
+                format!("{} left", remaining_label(sf.active_prep_end_min, st.clock.minutes))
+            } else {
+                fmt_money(cost as u64)
+            }
+        };
+        let p2_det = if sf.part2_done {
+            String::from("Done (Senator)")
+        } else if let Some(ref sc) = st.skyfall_kidnap {
+            String::from(sc.stage.label())
+        } else if !sf.part1_done {
+            String::from("Finish Part 1")
+        } else if !sf.part2_preps_ready() {
+            format!("Prep {}/3", sf.part2_preps_done())
+        } else {
+            String::from("LAUNCH")
+        };
+        let detonate_det = match st.skyfall_kidnap.as_ref() {
+            Some(sc) if sc.jet_detonated => String::from("DETONATED"),
+            Some(sc) if sc.bomb_armed_ms > 0 => String::from("ARMED — PRESS!"),
+            Some(_) => String::from("Wait for bailout"),
+            None => String::from("—"),
+        };
+        vec![
+            Row::action("Prerequisites (Late-Game Finale)")
+                .detail(if pr.all_met() { String::from("4/4 Ready") } else { format!("{}/4 Met", pr.met_count()) })
+                .description(if pr.all_met() {
+                    String::from("All 4 prerequisites satisfied: P-996 LAZER, Soviet Connection, Hacker & Garage Private Jet!")
+                } else {
+                    format!("Missing: {}.", pr.missing_summary())
+                }),
+            Row::action("Meet Managers: Skyfall Briefing")
+                .detail(if st.meeting.as_ref().is_some_and(|m| m.op == heist::HighRiskOp::Skyfall) { "Open Reply" } else if sf.briefed { "Accepted" } else { "Call SUV" })
+                .description("Cruise with your managers to lay out Part 1 (Mile Zero Airbase Strike) & Part 2 (Senator Armstrong Midair Kidnapping)."),
+            Row::action("Part 1 Route")
+                .detail(sf.part1_route.label())
+                .description("Switch between Viktor training a permanent Standing Jet Crew (also unlocks Jet Diversion!) or flying your P-996 LAZER yourself for a bigger cut."),
+            Row::action("Part 1 Base Fighter Targets")
+                .detail(sf.target_count_label())
+                .description("Cycle how many Mile Zero jets must be destroyed in Part 1: 3, 5, 8, or All Base Jets."),
+            Row::action("Train Jet Crew (Viktor — Former MiG Pilot)")
+                .detail(train_det)
+                .description("Trains soldiers in jet flight (ELITE_OP_JET_PILOT). Unlocks Standing Jet Crew + permanent Jet Diversion (P-996 LAZER) and repeatable extra pilot training!"),
+            Row::action("Launch Part 1: Destroy Mile Zero's Jets")
+                .detail(p1_det)
+                .description("WARNING — HIGH STAKES: Losing your P-996 LAZER during Part 1 revokes ownership and requires redoing the Military Jet Heist!"),
+            Row::action("Part 2 Prep 1: VCIA Apron Clearance")
+                .detail(prep_det(sf.prep_clearance, 1, skyfall::COST_PART2_VCIA_CLEARANCE))
+                .description("C. Leek & bribes secure private charter apron clearance at Vice City International Airport."),
+            Row::action("Part 2 Prep 2: Cabin Sticky Bomb & Chutes")
+                .detail(prep_det(sf.prep_explosives, 2, skyfall::COST_PART2_EXPLOSIVES))
+                .description("Rigs remote cabin C4 with audible beeper + forced parachute rigs for the midair bailout."),
+            Row::action("Part 2 Prep 3: Schedule & Terabyte Dirt Dossier")
+                .detail(prep_det(sf.prep_schedule, 3, skyfall::COST_PART2_SCHEDULE))
+                .description("C. Leek pulls Senator Armstrong's flight manifest & compiles a terabyte hard drive of blackmail."),
+            Row::action("Pin VCIA Boarding Apron Here (Scout)")
+                .detail(if sf.vcia_spot.is_some() { "Custom" } else { "Default" })
+                .description("Optional: move the VCIA private-jet pickup spot to your current standing position & heading."),
+            Row::action("Pin Kidnap Drop Zone Here (Scout)")
+                .detail(if sf.drop_zone.is_some() { "Custom" } else { "Default" })
+                .description("Optional: move the midair bailout & surrender Drop Zone to your current standing position."),
+            Row::action("Launch Part 2: Midair Senator Kidnapping")
+                .detail(p2_det)
+                .description("Non-delegatable live midair op: board your Private Jet with Pilot Vega -> pick up Senator Armstrong at VCIA -> climb to 420 m -> midair confrontation -> arm sticky bomb, bail out & detonate the jet midair!"),
+            Row::action("Live Jet: Skip Flight to Next Stage")
+                .detail(if st.skyfall_kidnap.is_some() { "Skip" } else { "—" })
+                .description("Optional skip during cruise to VCIA or climb to 420 m altitude over the Drop Zone."),
+            Row::action("Live Jet: Cabin / Outside Camera")
+                .detail(if st.skyfall_kidnap.as_ref().is_some_and(|s| !s.outside_cam_enabled) { "Cabin" } else { "Outside" })
+                .description("Toggle between interior cabin view and exterior 3rd-person orbit camera during the private jet flight."),
+            Row::action("Live Jet: DETONATE Sticky Bomb!")
+                .detail(detonate_det)
+                .description("Blows the empty private jet midair once you and your crew bail out (auto-detonates after 16 s backup timer)."),
+        ]
     }
 
     fn build_bank_rows(&self) -> Vec<Row> {
@@ -8024,6 +8267,7 @@ impl SyndicateMenu {
             PAGE_JET => self.build_jet_rows(),
             PAGE_BANK => self.build_bank_rows(),
             PAGE_PRISON_BREAK => self.build_prison_break_rows(),
+            PAGE_SKYFALL => self.build_skyfall_rows(),
             PAGE_GANG_BASES => self.build_gang_bases_rows(),
             PAGE_YACHT_ARMORY => self.build_yacht_armory_rows(),
             PAGE_SPECIALISTS => self.build_specialists_rows(),
@@ -8370,7 +8614,8 @@ impl MenuHandler for SyndicateMenu {
             PAGE_DISPATCH => match row {
                 ROW_DISP_MISSION => {
                     let mut st = self.state.borrow_mut();
-                    st.selected_mission = st.selected_mission.cycle();
+                    let intl = st.specialists.politician_perks_active();
+                    st.selected_mission = st.selected_mission.cycle_with_international(intl);
                 }
                 ROW_DISP_TARGET => {
                     let mut st = self.state.borrow_mut();
@@ -8451,6 +8696,8 @@ impl MenuHandler for SyndicateMenu {
                     Some(6) => specialists::hire_lawyer(g, &self.state)?,
                     Some(7) => specialists::action_launder_dirty_cash(g, &self.state)?,
                     Some(8) => specialists::action_pay_kovacs_bribe(g, &self.state)?,
+                    Some(9) => specialists::action_pay_or_threaten_senator(g, &self.state)?,
+                    Some(10) => specialists::action_toggle_dirty_cop_passive(g, &self.state)?,
                     _ => {}
                 }
             }
@@ -8604,12 +8851,48 @@ impl MenuHandler for SyndicateMenu {
                         m.push(Page::new(PAGE_JET, title, self.build_jet_rows()));
                         return Ok(());
                     }
-                    3 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Yacht)?,
-                    4 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Bank)?,
-                    5 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
+                    3 => {
+                        m.push(Page::new(PAGE_SKYFALL, "Operation Skyfall", self.build_skyfall_rows()));
+                        return Ok(());
+                    }
+                    4 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Yacht)?,
+                    5 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Bank)?,
+                    6 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
+                    7 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Skyfall)?,
                     _ => {}
                 }
             }
+            PAGE_SKYFALL => match row {
+                1 => {
+                    let cruising = self.state.borrow().meeting.as_ref().is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
+                    if cruising {
+                        m.push(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
+                        return Ok(());
+                    }
+                    heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Skyfall)?;
+                }
+                2 => {
+                    let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
+                        skyfall::AirbaseRoute::FlyYourself
+                    } else {
+                        skyfall::AirbaseRoute::TrainJetCrew
+                    };
+                    skyfall::action_select_airbase_route(g, &self.state, next)?;
+                }
+                3 => skyfall::action_cycle_target_count(g, &self.state)?,
+                4 => skyfall::action_train_jet_crew(g, &self.state)?,
+                5 => skyfall::action_launch_part1(g, &self.state)?,
+                6 => skyfall::action_start_part2_prep(g, &self.state, 1)?,
+                7 => skyfall::action_start_part2_prep(g, &self.state, 2)?,
+                8 => skyfall::action_start_part2_prep(g, &self.state, 3)?,
+                9 => skyfall::action_pin_vcia_spot(g, &self.state)?,
+                10 => skyfall::action_pin_drop_zone(g, &self.state)?,
+                11 => skyfall::action_launch_part2(g, &self.state)?,
+                12 => skyfall::action_skip_kidnap_flight(g, &self.state)?,
+                13 => skyfall::action_toggle_kidnap_cam(g, &self.state)?,
+                14 => skyfall::action_detonate_kidnap_jet(g, &self.state)?,
+                _ => {}
+            },
             PAGE_BANK => match row {
                 0 => {
                     let cruising = self.state.borrow().meeting.as_ref().is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
@@ -8731,9 +9014,11 @@ impl MenuHandler for SyndicateMenu {
                 }
             },
             PAGE_DIVERSION => match row {
-                1 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Aircraft)?,
-                2 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Car)?,
-                3 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Boat)?,
+                1 => diversion::action_launch_auto_diversion(g, &self.state)?,
+                2 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Aircraft)?,
+                3 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Car)?,
+                4 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Boat)?,
+                5 => diversion::action_launch_diversion(g, &self.state, diversion::DiversionMode::Jet)?,
                 _ => {}
             },
             PAGE_BRIEFING => {
@@ -9097,6 +9382,469 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 });
                 Ok(())
             }
+            (Some("test_v080"), _, _) => {
+                // v0.8.0 comprehensive live Mac headless verification:
+                // Part A: Prison Break Phase 1 SUV + crew arrival, heli 3rd-person orbit cam, VCIA no-fly detour,
+                //         exact scouted PRISON_YARD_LZ (-5200.1, 1649.4, 22.7) facing South + captive map blip.
+                // Part B: Operation Skyfall Part 1 (4-prereq gate, Viktor Jet Crew training, permanent Jet Diversion
+                //         P-996 LAZER live spawn, Mile Zero airbase targets + red blips, high-stakes Lazer loss rule).
+                // Part C: Operation Skyfall Part 2 (live midair Private Jet Nimbus -> VCIA Senator Armstrong boarding
+                //         -> 420 m climb -> Midair Pitch -> Sticky Bomb armed + forced chute bailout -> manual midair
+                //         jet detonation -> Drop Zone surrender -> Politician Skilled Associate 6-star immunity,
+                //         International Ops, missed payroll 6-star betrayal & Pay & Re-Threaten restore).
+                let Ok(me) = g.player() else { return };
+                let lz_ok = (heist::PRISON_YARD_LZ.x + 5200.1).abs() < 0.2
+                    && (heist::PRISON_YARD_LZ.y - 1649.4).abs() < 0.2
+                    && (heist::PRISON_YARD_LZ.z - 22.7).abs() < 0.2;
+                let detour_ok = empire::heli_plan_no_fly_detours(
+                    Vec3::new(-1800.0, -1400.0, 50.0),
+                    heist::PRISON_YARD_LZ,
+                    0,
+                )
+                .is_some();
+
+                let start_pos = Vec3::new(-2214.5, -5454.2, 6.0);
+                let _ = me.never_wanted(false);
+                let _ = me.set_position(start_pos);
+                // Pre-request LAZER fighter model so Mile Zero targets stream immediately in Part B!
+                if let Some(lm) = g.vehicle_models().iter().find(|vm| vm.label().eq_ignore_ascii_case("P-996 LAZER")) {
+                    let _ = g.request_model(lm.model);
+                }
+                {
+                    let mut st = state.borrow_mut();
+                    st.safe = 10_000_000;
+                    st.dirty_cash = 5_000_000;
+                    st.rep = REP_MAX_TIER;
+                    st.successful_ops = 40;
+                    st.heli_outside_cam = true;
+                    while st.soldiers.len() < 12 {
+                        let id = st.next_id;
+                        st.next_id = st.next_id.saturating_add(1);
+                        let s = Soldier {
+                            id,
+                            codename: format!("SkyfallCrew{id}"),
+                            combat: 88,
+                            stealth: 80,
+                            driving: 84,
+                            cut_pct: 6,
+                            status: SoldierStatus::Available,
+                            missions_done: 10,
+                            elite: true,
+                            elite_ops: heist::ELITE_OP_YACHT,
+                            model_hash: 0,
+                            look: Vec::new(),
+                            pending_heist_cut: 0,
+                        };
+                        st.soldiers.push(s);
+                    }
+                    // Pre-check 4-prereq gate before unlock:
+                    st.heist.jet_owned = false;
+                    st.specialists.soviet_hired = false;
+                    st.specialists.hacker_hired = false;
+                    st.garage &= !(1u32 << skyfall::GARAGE_PRIVATE_JET_IDX);
+                    st.skyfall.force_unlocked = false;
+                    let gate_locked = !skyfall::evaluate_skyfall_prereqs(&st).all_met();
+                    viper::log!("crime-syndicate: test_v080 STEP0 lz={lz_ok} detour={detour_ok} gate_locked={gate_locked}");
+                    st.heist.prison_break_available = true;
+                    st.heist.prison_break_captive_name = String::from("Viper80");
+                    st.heist.prison_break_done = false;
+                    st.heist.prison_break_heli_rig = true;
+                    st.heist.prison_break_guard_intel = true;
+                }
+                let _ = heist::launch_live_prison_break(g, &state);
+                let st_a = Rc::clone(&state);
+                g.after(4_500, move |g| {
+                    let (pb_suv, pb_crew_n, pb_stage_ok) = {
+                        let mut st = st_a.borrow_mut();
+                        let res = if let Some(ref sc) = st.prison_break_scene {
+                            (
+                                sc.suv.is_some() && sc.suv_settled,
+                                sc.strike_crew.len(),
+                                sc.stage == heist::PrisonBreakStage::SuvDropoff
+                                    || sc.stage == heist::PrisonBreakStage::ChopperPickup,
+                            )
+                        } else {
+                            (false, 0, false)
+                        };
+                        // Fast-forward SUV arrival right beside Boss so crew unloads & chopper spawns!
+                        if let Some(ref mut sc) = st.prison_break_scene {
+                            if sc.stage == heist::PrisonBreakStage::SuvDropoff {
+                                if let (Ok(m), Some(sv)) = (g.player(), sc.suv.and_then(|h| g.vehicle_from_handle(h))) {
+                                    if let Ok(mp) = m.position() {
+                                        let _ = sv.set_position(mp + Vec3::new(6.0, 0.0, 0.5));
+                                        let _ = sv.set_velocity(Vec3::ZERO);
+                                    }
+                                }
+                            }
+                        }
+                        res
+                    };
+                    viper::log!(
+                        "crime-syndicate: test_v080 PART_A1 pb_suv={pb_suv} pb_crew={pb_crew_n} pb_stage_ok={pb_stage_ok}"
+                    );
+                    let st_a2 = Rc::clone(&st_a);
+                    g.after(9_500, move |g| {
+                        // Board Pilot Vega's extraction chopper with strike crew so FlightToPrison starts cleanly!
+                        let pb_heli_ready = {
+                            let mut st = st_a2.borrow_mut();
+                            if let Some(ref mut sc) = st.prison_break_scene {
+                                if sc.stage == heist::PrisonBreakStage::ChopperPickup && sc.heli_settled {
+                                    sc.heli_landed = true;
+                                    if let (Ok(m), Some(hv)) = (g.player(), sc.heli.and_then(|h| g.vehicle_from_handle(h))) {
+                                        let _ = hv.set_position(sc.heli_pickup_lz + Vec3::new(0.0, 0.0, 1.0));
+                                        let _ = hv.set_velocity(Vec3::ZERO);
+                                        let _ = m.put_in_vehicle(&hv, Seat::Passenger(1));
+                                        for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                                            if let Some(sp) = g.ped_from_handle(sh) {
+                                                let seat = if i == 0 { Seat::Passenger(0) } else { Seat::Passenger(2) };
+                                                let _ = sp.put_in_vehicle(&hv, seat);
+                                            }
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    sc.heli_settled
+                                }
+                            } else {
+                                false
+                            }
+                        };
+                        let st_a3 = Rc::clone(&st_a2);
+                        g.after(2_600, move |g| {
+                            let cam_ok = g.player().ok().is_some_and(|m| helicam::is_set(&m));
+                            let _ = heist::skip_prison_break_flight(g, &st_a3);
+                            let st_a4 = Rc::clone(&st_a3);
+                            g.after(2_500, move |g| {
+                                let (pb_yard_ok, pb_blip_ok) = {
+                                    let mut st = st_a4.borrow_mut();
+                                    let r = if let Some(ref mut sc) = st.prison_break_scene {
+                                        if sc.stage == heist::PrisonBreakStage::FlightToPrison {
+                                            if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
+                                                let _ = hv.set_position(heist::PRISON_YARD_LZ + Vec3::new(0.0, 0.0, 1.0));
+                                                let _ = hv.set_heading(heist::PRISON_YARD_HEADING_RAD);
+                                                let _ = hv.set_velocity(Vec3::ZERO);
+                                            }
+                                        }
+                                        (
+                                            sc.stage == heist::PrisonBreakStage::FlightToPrison
+                                                || sc.stage == heist::PrisonBreakStage::YardRescue,
+                                            sc.captive_blip.is_some(),
+                                        )
+                                    } else {
+                                        (false, false)
+                                    };
+                                    r
+                                };
+                                let st_b = Rc::clone(&st_a4);
+                                g.after(2_500, move |g| {
+                                    let pb_blip_after = {
+                                        let mut st = st_b.borrow_mut();
+                                        let has_blip = st.prison_break_scene.as_ref().is_some_and(|s| s.captive_blip.is_some());
+                                        // Clean up Prison Break scene cleanly before Part B!
+                                        heist::cleanup_prison_break_scene(g, &mut st.prison_break_scene);
+                                        if let Ok(m) = g.player() {
+                                            helicam::set_outside_cam(&m, false);
+                                        }
+                                        has_blip || pb_blip_ok
+                                    };
+                                    viper::log!(
+                                        "crime-syndicate: test_v080 PART_A2 heli={pb_heli_ready} cam={cam_ok} yard={pb_yard_ok} blip={pb_blip_after}"
+                                    );
+
+                                    // === PART B: Operation Skyfall Part 1 + Viktor Jet Crew + Jet Diversion ===
+                                    let _ = skyfall::action_toggle_debug_unlock(g, &st_b);
+                                    let prereqs_4_ok = skyfall::evaluate_skyfall_prereqs(&st_b.borrow()).all_met();
+                                    let _ = skyfall::action_train_jet_crew(g, &st_b);
+                                    {
+                                        let mut st = st_b.borrow_mut();
+                                        if st.skyfall.jet_training_end_min > 0 {
+                                            st.skyfall.jet_training_end_min = st.clock.minutes;
+                                        }
+                                    }
+                                    let st_b2 = Rc::clone(&st_b);
+                                    g.after(1_800, move |g| {
+                                        let jet_pilots = skyfall::count_jet_pilots(&st_b2.borrow().soldiers);
+                                        // Test permanent Jet Diversion (P-996 LAZER) with 3-star wanted level!
+                                        // Place player safely on streamed rural road (Keys Outskirts) + heal first!
+                                        let safe_road = Vec3::new(-2609.0, -6326.3, 6.0);
+                                        if let Ok(m) = g.player() {
+                                            let _ = m.heal();
+                                            let _ = m.set_position(safe_road);
+                                            if let Ok(mh) = m.handle() {
+                                                let _ = natives::freeze_entity(g, mh, true);
+                                            }
+                                        }
+                                        let st_b2b = Rc::clone(&st_b2);
+                                        g.after(2_200, move |g| {
+                                            let _ = g.set_max_wanted_level(6);
+                                            if let Ok(m) = g.player() {
+                                                if let Ok(mh) = m.handle() {
+                                                    let _ = natives::freeze_entity(g, mh, false);
+                                                }
+                                                let gz = resolve_ground_z(g, safe_road.x, safe_road.y, 35.0);
+                                                let _ = m.set_position(Vec3::new(safe_road.x, safe_road.y, gz + 0.8));
+                                                let _ = m.heal();
+                                                let _ = m.never_wanted(false);
+                                                let _ = natives::set_police_ignore_player(g, &m, false);
+                                                let _ = natives::set_wanted_ignore_crimes(g, &m, false);
+                                                let _ = m.set_wanted_level(3);
+                                            }
+                                            {
+                                                let mut st = st_b2b.borrow_mut();
+                                                st.diversion_last_day = None;
+                                                st.last_wanted_level = 3;
+                                            }
+                                            let st_b2c = Rc::clone(&st_b2b);
+                                            g.after(600, move |g| {
+                                                let _ = diversion::action_launch_diversion(g, &st_b2c, diversion::DiversionMode::Jet);
+                                                let st_b3 = Rc::clone(&st_b2c);
+                                                g.after(3_000, move |g| {
+                                                    let div_jet_ok = {
+                                                        let mut st = st_b3.borrow_mut();
+                                                        let ok = st.diversion.as_ref().is_some_and(|d| {
+                                                            d.mode == diversion::DiversionMode::Jet
+                                                                && d.settled
+                                                                && d.vehicle.is_some()
+                                                        });
+                                                        diversion::cleanup_diversion(g, &mut st);
+                                                        if let Ok(m) = g.player() {
+                                                            let _ = m.set_wanted_level(0);
+                                                        }
+                                                        ok
+                                                    };
+
+                                                    // Launch Part 1 Solo Airbase Strike at Mile Zero!
+                                                    let _ = skyfall::action_select_airbase_route(g, &st_b3, skyfall::AirbaseRoute::FlyYourself);
+                                                    {
+                                                        let mut st = st_b3.borrow_mut();
+                                                        st.skyfall.part1_target_count = 3;
+                                                        st.skyfall.part1_done = false;
+                                                    }
+                                                    let _ = skyfall::action_launch_part1(g, &st_b3);
+                                                    // Move near Mile Zero (frozen briefly aloft so we stay within 400 m while LAZER targets seed!)
+                                                    if let Ok(m) = g.player() {
+                                                        let _ = m.heal();
+                                                        let _ = m.set_position(skyfall::MILE_ZERO_BASE + Vec3::new(0.0, 260.0, 120.0));
+                                                        if let Ok(mh) = m.handle() {
+                                                            let _ = natives::freeze_entity(g, mh, true);
+                                                        }
+                                                    }
+                                                    let st_b4 = Rc::clone(&st_b3);
+                                                    g.after(5_800, move |g| {
+                                                        if let Ok(m) = g.player() {
+                                                            if let Ok(mh) = m.handle() {
+                                                                let _ = natives::freeze_entity(g, mh, false);
+                                                            }
+                                                        }
+                                                let (p1_targets_n, p1_blips_n, p1_lazer_loss_ok) = {
+                                                    let mut st = st_b4.borrow_mut();
+                                                    let (tn, bn) = if let Some(ref mut sc) = st.skyfall_airbase {
+                                                        let t = sc.targets.len();
+                                                        let b = sc.targets.iter().filter(|(_, bl)| bl.is_some()).count();
+                                                        // Mark targets destroyed & verify Part 1 completion!
+                                                        sc.destroyed_count = sc.target_count;
+                                                        sc.stage = skyfall::AirbaseStage::EscapeAirspace;
+                                                        (t, b)
+                                                    } else {
+                                                        (0, 0)
+                                                    };
+                                                    // Test high-stakes Lazer loss rule in isolation then restore!
+                                                    let prev_jet = st.heist.jet_owned;
+                                                    st.heist.jet_owned = true;
+                                                    let lost = skyfall::apply_high_stakes_lazer_loss(&mut st, true);
+                                                    let revoked = lost && !st.heist.jet_owned;
+                                                    st.heist.jet_owned = prev_jet.max(true);
+                                                    (tn, bn, revoked)
+                                                };
+                                                if let Ok(m) = g.player() {
+                                                    let _ = m.set_position(skyfall::MILE_ZERO_BASE + Vec3::new(0.0, 820.0, 160.0));
+                                                }
+                                                let st_c = Rc::clone(&st_b4);
+                                                g.after(2_200, move |g| {
+                                                    let p1_done = st_c.borrow().skyfall.part1_done;
+                                                    viper::log!(
+                                                        "crime-syndicate: test_v080 PART_B prereqs={prereqs_4_ok} pilots={jet_pilots} div_jet={div_jet_ok} p1_t={p1_targets_n} p1_b={p1_blips_n} loss_rule={p1_lazer_loss_ok} p1_done={p1_done}"
+                                                    );
+
+                                                    // === PART C: Operation Skyfall Part 2 (Midair Senator Kidnapping + Politician) ===
+                                                    {
+                                                        let mut st = st_c.borrow_mut();
+                                                        st.skyfall.part1_done = true;
+                                                        st.skyfall.prep_clearance = true;
+                                                        st.skyfall.prep_explosives = true;
+                                                        st.skyfall.prep_schedule = true;
+                                                        st.skyfall.part2_done = false;
+                                                    }
+                                                    let _ = skyfall::action_launch_part2(g, &st_c);
+                                                    let st_c2 = Rc::clone(&st_c);
+                                                    g.after(3_000, move |g| {
+                                                        let p2_jet_ok = {
+                                                            let st = st_c2.borrow();
+                                                            st.skyfall_kidnap.as_ref().is_some_and(|sc| {
+                                                                sc.jet_settled && sc.jet.is_some() && sc.pilot.is_some()
+                                                            })
+                                                        };
+                                                        let _ = skyfall::action_skip_kidnap_flight(g, &st_c2);
+                                                        let st_c3 = Rc::clone(&st_c2);
+                                                        g.after(3_200, move |g| {
+                                                            let p2_sen_ok = {
+                                                                let st = st_c3.borrow();
+                                                                st.skyfall_kidnap.as_ref().is_some_and(|sc| sc.senator.is_some())
+                                                            };
+                                                            // Advance to ClimbToDropZone then skip climb -> MidairPitch!
+                                                            {
+                                                                let mut st = st_c3.borrow_mut();
+                                                                if let Some(ref mut sc) = st.skyfall_kidnap {
+                                                                    if sc.stage == skyfall::KidnapStage::VciaSenatorBoarding {
+                                                                        sc.stage = skyfall::KidnapStage::ClimbToDropZone;
+                                                                    }
+                                                                }
+                                                            }
+                                                            let _ = skyfall::action_skip_kidnap_flight(g, &st_c3);
+                                                            let st_c4 = Rc::clone(&st_c3);
+                                                            g.after(2_200, move |g| {
+                                                                // Trigger StickyBombAndBailout -> arm bomb -> bail -> manual Detonate!
+                                                                {
+                                                                    let mut st = st_c4.borrow_mut();
+                                                                    if let Some(ref mut sc) = st.skyfall_kidnap {
+                                                                        let t = g.now_ms();
+                                                                        sc.stage = skyfall::KidnapStage::StickyBombAndBailout;
+                                                                        sc.stage_ms = t.saturating_sub(5_000);
+                                                                        sc.bomb_armed_ms = t.saturating_sub(3_000);
+                                                                        sc.bailout_pushed = true;
+                                                                        sc.bailout_pushed_ms = t.saturating_sub(2_000);
+                                                                        sc.boss_bailed = true;
+                                                                    }
+                                                                }
+                                                                let _ = skyfall::action_detonate_kidnap_jet(g, &st_c4);
+                                                                let p2_boom_ok = st_c4
+                                                                    .borrow()
+                                                                    .skyfall_kidnap
+                                                                    .as_ref()
+                                                                    .is_some_and(|sc| sc.jet_detonated);
+                                                                // Touch down at Drop Zone -> Senator surrenders!
+                                                                {
+                                                                    let mut st = st_c4.borrow_mut();
+                                                                    if let Some(ref mut sc) = st.skyfall_kidnap {
+                                                                        sc.stage = skyfall::KidnapStage::ParachuteAndSurrender;
+                                                                        sc.stage_ms = g.now_ms().saturating_sub(32_000);
+                                                                        sc.senator_landed = true;
+                                                                        let dz = sc.drop_zone;
+                                                                        let gz = resolve_ground_z(g, dz.x, dz.y, dz.z + 30.0);
+                                                                        if let Ok(m) = g.player() {
+                                                                            let _ = m.set_position(Vec3::new(dz.x, dz.y, gz + 0.5));
+                                                                        }
+                                                                        if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+                                                                            let _ = sen.set_position(Vec3::new(dz.x + 2.0, dz.y, gz + 0.5));
+                                                                        }
+                                                                    }
+                                                                }
+                                                                let st_c5 = Rc::clone(&st_c4);
+                                                                g.after(2_400, move |g| {
+                                                                    let (pol_active, intl_ok, six_star_cap_ok) = {
+                                                                        let st = st_c5.borrow();
+                                                                        let active = st.specialists.politician_perks_active();
+                                                                        let intl = MissionKind::VipRansomOp.cycle_with_international(active)
+                                                                            == MissionKind::InternationalOp;
+                                                                        specialists::enforce_politician_six_star_immunity(g, &st);
+                                                                        let cap = specialists::cap_wanted_with_politician(&st.specialists, 6) == 5;
+                                                                        (active, intl, cap)
+                                                                    };
+                                                                    // Test missed payroll betrayal -> 6-star flip -> Pay & Re-Threaten ($50K clean) restore!
+                                                                    let pol_flip_ok = {
+                                                                        let mut st = st_c5.borrow_mut();
+                                                                        let due = st.specialists.politician_payroll_due_min;
+                                                                        let cm = due + specialists::POLITICIAN_OVERDUE_GRACE_MIN + 5;
+                                                                        st.clock.minutes = cm;
+                                                                        let ev = specialists::step_politician_weekly_payroll(&mut st, cm);
+                                                                        ev == Some(specialists::PoliticianPayrollEvent::BetrayalFlip)
+                                                                            && st.specialists.politician_flipped
+                                                                            && !st.specialists.politician_perks_active()
+                                                                    };
+                                                                    if let Ok(m) = g.player() {
+                                                                        let _ = m.heal();
+                                                                        let _ = m.set_position(safe_road + Vec3::new(0.0, 0.0, 1.0));
+                                                                        natives::trigger_six_star_wanted(g, &m);
+                                                                    }
+                                                                    let st_c6 = Rc::clone(&st_c5);
+                                                                    g.after(600, move |g| {
+                                                                        let w_flip = if let Ok(m) = g.player() {
+                                                                            let w = m.wanted_level().unwrap_or(0);
+                                                                            let _ = m.set_wanted_level(0);
+                                                                            w
+                                                                        } else {
+                                                                            0
+                                                                        };
+                                                                        let _ = specialists::action_pay_or_threaten_senator(g, &st_c6);
+                                                                        let pol_restore_ok = {
+                                                                            let st = st_c6.borrow();
+                                                                            st.specialists.politician_perks_active()
+                                                                                && !st.specialists.politician_flipped
+                                                                        };
+                                                                        let pass = lz_ok
+                                                                            && detour_ok
+                                                                            && pb_suv
+                                                                            && pb_crew_n >= 2
+                                                                            && pb_heli_ready
+                                                                            && cam_ok
+                                                                            && pb_yard_ok
+                                                                            && pb_blip_after
+                                                                            && prereqs_4_ok
+                                                                            && jet_pilots >= 2
+                                                                            && div_jet_ok
+                                                                            && p1_targets_n >= 3
+                                                                            && p1_blips_n >= 3
+                                                                            && p1_lazer_loss_ok
+                                                                            && p1_done
+                                                                            && p2_jet_ok
+                                                                            && p2_sen_ok
+                                                                            && p2_boom_ok
+                                                                            && pol_active
+                                                                            && intl_ok
+                                                                            && six_star_cap_ok
+                                                                            && pol_flip_ok
+                                                                            && w_flip >= 5
+                                                                            && pol_restore_ok;
+                                                                        viper::log!(
+                                                                            "crime-syndicate: test_v080 DONE PASS={} A=(lz={lz_ok},detour={detour_ok},suv={pb_suv},crew={pb_crew_n},heli={pb_heli_ready},cam={cam_ok},yard={pb_yard_ok},blip={pb_blip_after}) B=(req={prereqs_4_ok},pilots={jet_pilots},div_jet={div_jet_ok},t={p1_targets_n},b={p1_blips_n},loss={p1_lazer_loss_ok},p1={p1_done}) C=(jet={p2_jet_ok},sen={p2_sen_ok},boom={p2_boom_ok},pol={pol_active},intl={intl_ok},cap6={six_star_cap_ok},flip={pol_flip_ok},w={w_flip},rest={pol_restore_ok})",
+                                                                            if pass { 1 } else { 0 }
+                                                                        );
+                                                                        Ok(())
+                                                                    });
+                                                                    Ok(())
+                                                                });
+                                                                Ok(())
+                                                            });
+                                                            Ok(())
+                                                        });
+                                                        Ok(())
+                                                    });
+                                                    Ok(())
+                                                });
+                                                Ok(())
+                                            });
+                                            Ok(())
+                                        });
+                                        Ok(())
+                                    });
+                                    Ok(())
+                                });
+                                Ok(())
+                            });
+                            Ok(())
+                        });
+                        Ok(())
+                    });
+                    Ok(())
+                });
+                Ok(())
+            });
+            Ok(())
+            });
+            Ok(())
+        }
             (Some("test_v071"), _, _) => {
                 // v0.7.1 live Mac headless verification of BOTH Part A (Dirty Cop Overhaul) &
                 // Part B (Full 5-Phase Cinematic Prison Break Extraction):
@@ -11962,6 +12710,8 @@ fn register(m: &mut Mod) {
                 let mut st_ref = board_st.borrow_mut();
                 keep_crew_loyal(g, &mut st_ref);
                 update_heli_passenger_cam(g, &st_ref);
+                specialists::enforce_politician_six_star_immunity(g, &st_ref);
+                skyfall::tick_kidnap_jet_fast(g, &mut st_ref);
                 empire::tick_heli_landing_stabilizer(g, &st_ref);
                 empire::tick_pickup_braking(g, &mut st_ref);
                 empire::tick_owned_vehicle_theft_guard(g, &mut st_ref);
@@ -12044,6 +12794,12 @@ fn register(m: &mut Mod) {
                 }
                 if let Some(mt) = s.meeting.take() {
                     heist::cleanup_meeting(g, &mt);
+                }
+                if let Some(mut ab) = s.skyfall_airbase.take() {
+                    skyfall::cleanup_airbase_scene(g, &mut ab);
+                }
+                if let Some(mut kj) = s.skyfall_kidnap.take() {
+                    skyfall::cleanup_kidnap_scene(g, &mut kj);
                 }
                 empire::set_passenger_shuffle_lock(g, &mut s, false);
                 specialists::cleanup_dirty_cop(g, &mut s.dirty_cop_encounter);

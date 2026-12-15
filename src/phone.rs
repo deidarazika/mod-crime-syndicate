@@ -69,6 +69,8 @@ pub(crate) enum PhoneAction {
     TrackDirtyCop,
     BribeDirtyCop,
     PayKovacsBribe,
+    ToggleKovacsPassive,
+    PaySenatorPayroll,
     ClearWanted,
     HireAccountant,
     HireLawyer,
@@ -122,13 +124,26 @@ pub(crate) enum PhoneAction {
     PropToggleGuards,
     PropWardSave(usize),
     PropWardWear(usize),
+    LaunchDiversionAuto,
     LaunchDiversion(usize),
     CycleManagerReserve,
     BailAll,
     PinPropertyHere(usize),
     ResetPropertyPin(usize),
     ExportLocations,
+    SkyfallRoute,
+    SkyfallTargetCount,
+    SkyfallTrainJet,
+    SkyfallLaunchPart1,
+    SkyfallPrep(u8),
+    SkyfallPinVcia,
+    SkyfallPinDrop,
+    SkyfallLaunchPart2,
+    SkyfallSkipFlight,
+    SkyfallToggleCam,
+    SkyfallDetonate,
     DebugResetDiversion,
+    DebugUnlockSkyfall,
     DebugAction(usize),
 }
 
@@ -188,6 +203,8 @@ impl PhoneAction {
             "track_dirty_cop" => Some(Self::TrackDirtyCop),
             "bribe_dirty_cop" => Some(Self::BribeDirtyCop),
             "pay_kovacs_bribe" => Some(Self::PayKovacsBribe),
+            "toggle_kovacs_passive" => Some(Self::ToggleKovacsPassive),
+            "pay_senator_payroll" => Some(Self::PaySenatorPayroll),
             "clear_wanted" => Some(Self::ClearWanted),
             "hire_accountant" => Some(Self::HireAccountant),
             "hire_lawyer" => Some(Self::HireLawyer),
@@ -241,13 +258,26 @@ impl PhoneAction {
             "prop_guards" => Some(Self::PropToggleGuards),
             "prop_ward_save" => Some(Self::PropWardSave(idx()?)),
             "prop_ward_wear" => Some(Self::PropWardWear(idx()?)),
+            "launch_diversion_auto" => Some(Self::LaunchDiversionAuto),
             "launch_diversion" => Some(Self::LaunchDiversion(idx()?)),
             "cycle_mgr_reserve" => Some(Self::CycleManagerReserve),
             "bail_all" => Some(Self::BailAll),
             "pin_prop" => Some(Self::PinPropertyHere(idx()?)),
             "reset_prop_pin" => Some(Self::ResetPropertyPin(idx()?)),
             "export_locs" => Some(Self::ExportLocations),
+            "skyfall_route" => Some(Self::SkyfallRoute),
+            "skyfall_targets" => Some(Self::SkyfallTargetCount),
+            "skyfall_train_jet" => Some(Self::SkyfallTrainJet),
+            "skyfall_launch_p1" => Some(Self::SkyfallLaunchPart1),
+            "skyfall_prep" => Some(Self::SkyfallPrep(idx()? as u8)),
+            "skyfall_pin_vcia" => Some(Self::SkyfallPinVcia),
+            "skyfall_pin_drop" => Some(Self::SkyfallPinDrop),
+            "skyfall_launch_p2" => Some(Self::SkyfallLaunchPart2),
+            "skyfall_skip" => Some(Self::SkyfallSkipFlight),
+            "skyfall_cam" => Some(Self::SkyfallToggleCam),
+            "skyfall_detonate" => Some(Self::SkyfallDetonate),
             "debug_reset_diversion" => Some(Self::DebugResetDiversion),
+            "debug_unlock_skyfall" => Some(Self::DebugUnlockSkyfall),
             "dbg" => Some(Self::DebugAction(idx()?)),
             _ => None,
         }
@@ -317,9 +347,10 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"safeLabel\":\"{}\"", json_escape(&fmt_money(st.safe))));
     j.push_str(&format!(",\"dirtyCash\":{}", st.dirty_cash));
     j.push_str(&format!(",\"dirtyCashLabel\":\"{}\"", json_escape(&fmt_money(st.dirty_cash))));
-    let launder_cut = st
-        .properties
-        .effective_launder_cut_pct(st.specialists.accountant_hired);
+    let launder_cut = st.specialists.apply_treasury_fee_cut(
+        st.properties
+            .effective_launder_cut_pct(st.specialists.accountant_hired),
+    );
     j.push_str(&format!(",\"launderCutPct\":{launder_cut}"));
     let rem_today = specialists::vault_daily_remaining_ro(st);
     let emg_rem = specialists::emergency_launder_remaining(st);
@@ -946,15 +977,18 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str("null");
     }
 
-    // v0.6.0 / v0.6.4: All 5 High-Profile Specialists (100% spoiler-free visibility) & SYNDICATE OS Inbox.
+    // v0.6.0 / v0.8.0: All 6 High-Profile Specialists (100% spoiler-free visibility) & SYNDICATE OS Inbox.
     let sp = &st.specialists;
     let vis = specialists::visible_specialists_all(st);
     j.push_str(&format!(",\"unreadMsgs\":{}", specialists::unread_count(st)));
     j.push_str(&format!(",\"autoOpenInbox\":{}", st.auto_open_inbox));
     let clear_cost = specialists::next_clear_wanted_cost(st, st.last_wanted_level.max(1));
     let bribe_due = specialists::kovacs_bribe_due_label(st);
+    let cop_passive_on = !sp.dirty_cop_passive_disabled;
+    let cop_passive_used = specialists::misinfo_uses_today(st);
+    let sen_due = specialists::senator_payroll_due_label(st);
     j.push_str(&format!(
-        ",\"specialists\":{{\"hackerUnlocked\":{},\"hackerHired\":{},\"sovietUnlocked\":{},\"sovietHired\":{},\"copUnlocked\":{},\"copHired\":{},\"copFlipped\":{},\"copIncident\":{},\"copClearCost\":\"{}\",\"copBribeDue\":\"{}\",\"copWarn\":{},\"prisonBonus\":{},\"accountantUnlocked\":{},\"accountantHired\":{},\"lawyerUnlocked\":{},\"lawyerHired\":{}}}",
+        ",\"specialists\":{{\"hackerUnlocked\":{},\"hackerHired\":{},\"sovietUnlocked\":{},\"sovietHired\":{},\"copUnlocked\":{},\"copHired\":{},\"copFlipped\":{},\"copIncident\":{},\"copClearCost\":\"{}\",\"copBribeDue\":\"{}\",\"copWarn\":{},\"copPassiveOn\":{},\"copPassiveUsed\":{},\"prisonBonus\":{},\"accountantUnlocked\":{},\"accountantHired\":{},\"lawyerUnlocked\":{},\"lawyerHired\":{},\"polUnlocked\":{},\"polHired\":{},\"polFlipped\":{},\"polDue\":\"{}\",\"polWarn\":{}}}",
         vis.hacker,
         sp.hacker_hired,
         vis.soviet,
@@ -966,11 +1000,18 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         json_escape(&fmt_money(clear_cost as u64)),
         json_escape(&bribe_due),
         sp.dirty_cop_warn_stage,
+        cop_passive_on,
+        cop_passive_used,
         sp.prison_break_bonus_pct,
         vis.accountant,
         sp.accountant_hired,
         vis.lawyer,
         sp.lawyer_hired,
+        vis.politician,
+        sp.politician_hired,
+        sp.politician_flipped,
+        json_escape(&sen_due),
+        sp.politician_warn_stage,
     ));
     j.push_str(",\"messages\":[");
     for (i, msg) in st.inbox.iter().take(12).enumerate() {
@@ -1114,18 +1155,74 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str("]}");
     }
 
-    // v0.6.9: Crew Diversion / Police Distraction status (1/day, 1-5 stars, 3 crew, Aircraft/Car/Boat).
+    // v0.6.9 / v0.8.0: Crew Diversion / Police Distraction status (1/day, 1-5 stars, Aircraft/Car/Boat + Standing Jet Crew!).
     {
         let div_active = st.diversion.is_some();
         let div_mode = st.diversion.as_ref().map_or("", |d| d.mode.label());
         let div_status = diversion::status_label(st, st.last_wanted_level, 0);
+        let jet_pilots = skyfall::count_jet_pilots(&st.soldiers);
         j.push_str(&format!(
-            ",\"diversion\":{{\"active\":{},\"mode\":\"{}\",\"status\":\"{}\",\"wanted\":{},\"avail\":{}}}",
+            ",\"diversion\":{{\"active\":{},\"mode\":\"{}\",\"status\":\"{}\",\"wanted\":{},\"avail\":{},\"jetPilots\":{}}}",
             div_active,
             json_escape(div_mode),
             json_escape(&div_status),
             st.last_wanted_level,
             st.available_soldier_count(),
+            jet_pilots,
+        ));
+    }
+
+    // v0.8.0: Operation Skyfall (Two-Part Finale: Mile Zero Airbase Strike + Senator Armstrong Midair Kidnapping).
+    {
+        let sf = &st.skyfall;
+        let pr = skyfall::evaluate_skyfall_prereqs(st);
+        let pilots = skyfall::count_jet_pilots(&st.soldiers);
+        let odds = skyfall::jet_crew_strike_odds(pilots, sf.jet_crew_sorties, st.specialists.soviet_hired);
+        let train_txt = if sf.jet_training_end_min > 0 {
+            format!("Training ({})", remaining_label(sf.jet_training_end_min, now_min))
+        } else {
+            let cost = if pilots == 0 { skyfall::COST_JET_CREW_INIT } else { skyfall::COST_JET_CREW_EXTRA };
+            format!("{pilots} pilots | {}", fmt_money(cost as u64))
+        };
+        let p1_stage = st.skyfall_airbase.as_ref().map(|s| format!("{} ({}/{})", s.stage.label(), s.destroyed_count, s.target_count)).unwrap_or_default();
+        let p2_stage = st.skyfall_kidnap.as_ref().map(|s| s.stage.label()).unwrap_or("");
+        let p2_armed = st.skyfall_kidnap.as_ref().is_some_and(|s| s.bomb_armed_ms > 0 && !s.jet_detonated);
+        let p2_cabin = st.skyfall_kidnap.as_ref().is_some_and(|s| !s.outside_cam_enabled);
+        let prep_lbl = |done: bool, step: u8, cost: u32| -> String {
+            if done {
+                String::from("DONE")
+            } else if sf.active_prep_step == step && sf.active_prep_end_min > 0 {
+                remaining_label(sf.active_prep_end_min, now_min)
+            } else {
+                fmt_money(cost as u64)
+            }
+        };
+        j.push_str(&format!(
+            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{}}}",
+            pr.all_met(),
+            pr.met_count(),
+            json_escape(&pr.missing_summary()),
+            sf.briefed,
+            json_escape(sf.part1_route.label()),
+            json_escape(sf.target_count_label()),
+            pilots,
+            odds,
+            json_escape(&train_txt),
+            sf.part1_done,
+            st.skyfall_airbase.is_some() || sf.jet_sortie_end_min > 0,
+            json_escape(&p1_stage),
+            sf.part2_done,
+            st.skyfall_kidnap.is_some(),
+            json_escape(p2_stage),
+            p2_armed,
+            p2_cabin,
+            sf.part2_preps_done(),
+            json_escape(&prep_lbl(sf.prep_clearance, 1, skyfall::COST_PART2_VCIA_CLEARANCE)),
+            json_escape(&prep_lbl(sf.prep_explosives, 2, skyfall::COST_PART2_EXPLOSIVES)),
+            json_escape(&prep_lbl(sf.prep_schedule, 3, skyfall::COST_PART2_SCHEDULE)),
+            sf.vcia_spot.is_some(),
+            sf.drop_zone.is_some(),
+            sf.force_unlocked,
         ));
     }
 
@@ -1298,7 +1395,8 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::ThrowParty => favours::action_party(g, &self.state),
             PhoneAction::CycleMission => {
                 let mut st = self.state.borrow_mut();
-                st.selected_mission = st.selected_mission.cycle();
+                let intl = st.specialists.politician_perks_active();
+                st.selected_mission = st.selected_mission.cycle_with_international(intl);
                 Ok(())
             }
             PhoneAction::CycleTarget => {
@@ -1334,6 +1432,8 @@ impl PhoneApp for SyndicatePhone {
                     heist::HighRiskOp::MilitaryJet
                 } else if idx == 2 {
                     heist::HighRiskOp::Bank
+                } else if idx == 3 {
+                    heist::HighRiskOp::Skyfall
                 } else {
                     let st = self.state.borrow();
                     if st.heist.yacht_owned
@@ -1346,6 +1446,8 @@ impl PhoneApp for SyndicatePhone {
                         && heist::is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked)
                     {
                         heist::HighRiskOp::MilitaryJet
+                    } else if skyfall::evaluate_skyfall_prereqs(&st).all_met() && !st.skyfall.part2_done {
+                        heist::HighRiskOp::Skyfall
                     } else {
                         heist::HighRiskOp::Yacht
                     }
@@ -1443,6 +1545,8 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::TrackDirtyCop => specialists::track_dirty_cop(g, &self.state),
             PhoneAction::BribeDirtyCop => specialists::bribe_dirty_cop(g, &self.state),
             PhoneAction::PayKovacsBribe => specialists::action_pay_kovacs_bribe(g, &self.state),
+            PhoneAction::ToggleKovacsPassive => specialists::action_toggle_dirty_cop_passive(g, &self.state),
+            PhoneAction::PaySenatorPayroll => specialists::action_pay_or_threaten_senator(g, &self.state),
             PhoneAction::ClearWanted => specialists::call_clear_wanted(g, &self.state),
             PhoneAction::HireAccountant => specialists::hire_accountant(g, &self.state),
             PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
@@ -1611,6 +1715,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::PropToggleGuards => properties::action_toggle_house_guards(g, &self.state),
             PhoneAction::PropWardSave(slot) => properties::action_wardrobe_save(g, &self.state, slot),
             PhoneAction::PropWardWear(slot) => properties::action_wardrobe_wear(g, &self.state, slot),
+            PhoneAction::LaunchDiversionAuto => diversion::action_launch_auto_diversion(g, &self.state),
             PhoneAction::LaunchDiversion(idx) => {
                 if let Some(mode) = diversion::DiversionMode::from_idx(idx) {
                     diversion::action_launch_diversion(g, &self.state, mode)
@@ -1623,7 +1728,26 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::PinPropertyHere(idx) => properties::action_pin_property_here(g, &self.state, idx),
             PhoneAction::ResetPropertyPin(idx) => properties::action_reset_property_pin(g, &self.state, idx),
             PhoneAction::ExportLocations => properties::action_export_locations(g, &self.state),
+            PhoneAction::SkyfallRoute => {
+                let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
+                    skyfall::AirbaseRoute::FlyYourself
+                } else {
+                    skyfall::AirbaseRoute::TrainJetCrew
+                };
+                skyfall::action_select_airbase_route(g, &self.state, next)
+            }
+            PhoneAction::SkyfallTargetCount => skyfall::action_cycle_target_count(g, &self.state),
+            PhoneAction::SkyfallTrainJet => skyfall::action_train_jet_crew(g, &self.state),
+            PhoneAction::SkyfallLaunchPart1 => skyfall::action_launch_part1(g, &self.state),
+            PhoneAction::SkyfallPrep(step) => skyfall::action_start_part2_prep(g, &self.state, step),
+            PhoneAction::SkyfallPinVcia => skyfall::action_pin_vcia_spot(g, &self.state),
+            PhoneAction::SkyfallPinDrop => skyfall::action_pin_drop_zone(g, &self.state),
+            PhoneAction::SkyfallLaunchPart2 => skyfall::action_launch_part2(g, &self.state),
+            PhoneAction::SkyfallSkipFlight => skyfall::action_skip_kidnap_flight(g, &self.state),
+            PhoneAction::SkyfallToggleCam => skyfall::action_toggle_kidnap_cam(g, &self.state),
+            PhoneAction::SkyfallDetonate => skyfall::action_detonate_kidnap_jet(g, &self.state),
             PhoneAction::DebugResetDiversion => debug_action(g, &self.state, ROW_DBG_RESET_DIVERSION),
+            PhoneAction::DebugUnlockSkyfall => debug_action(g, &self.state, ROW_DBG_UNLOCK_SKYFALL),
             PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
         };
         self.push_state(g, phone, true);

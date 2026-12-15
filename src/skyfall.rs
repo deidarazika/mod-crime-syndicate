@@ -1,0 +1,2282 @@
+//! v0.8.0: **Operation Skyfall** — Two-Part Blockbuster Late-Game Heist & Standing Jet Crew:
+//!
+//! - **Strict 4-Prerequisite Late-Game Gate**:
+//!   1. Own the **P-996 LAZER** (`st.heist.jet_owned`)
+//!   2. Have **The Soviet Connection** (`st.specialists.soviet_hired`, former MiG pilot)
+//!   3. Have **The Hacker** (`st.specialists.hacker_hired`, C. Leek)
+//!   4. Own the **Private Jet** in the Syndicate Garage (`empire::garage_owned(st.garage, 6)`)
+//! - **Part 1 — Destroy the Base's Jets (Mile Zero Air Station)**:
+//!   - Choose between **Train Your Soldiers in Jet Flight** (Viktor trains a permanent **Standing Jet
+//!     Crew** that unlocks **Jet Diversion** forever and can be expanded anytime after!) or **Fly the
+//!     P-996 LAZER Yourself** (cheaper, bigger cut, personal risk).
+//!   - Tunable target count (`3`, `5`, `8`, or `All Base Jets`), live scanning of Mile Zero's native
+//!     parked/scrambling fighters plus guaranteed red-blipped base targets, and **High-Stakes Lazer
+//!     Ownership Rule** (losing the Lazer *during* Part 1 revokes `jet_owned` so you must redo the
+//!     Military Jet Heist!).
+//! - **Part 2 — "Senator Armstrong" Midair Private-Jet Kidnapping (Non-Delegatable)**:
+//!   - Multi-day preps (VCIA clearance, cabin sticky-bomb rig & chutes, schedule/terabyte dossier)
+//!     plus scoutable/pinnable **VCIA Apron** & **Parachute Drop Zone** (with verified defaults!).
+//!   - Full live midair execution: Pilot Vega flies your Garage Private Jet (`Nimbus`) to VCIA while
+//!     you & crew sit in the cabin -> Senator Armstrong boards thinking it's his chartered jet ->
+//!     smooth climb to 420 m over Drop Zone -> midair confrontation referencing the flight recording
+//!     & C. Leek's terabyte hard drive -> cabin sticky-bomb escalation & panic -> midair parachute
+//!     bailout (Boss, crew, AND forced-chute Senator!) -> manual or timed backup midair jet
+//!     detonation fireball -> safe guided parachute landing at Drop Zone -> Senator caves in and
+//!     joins your **Skilled Associates** on clean-money payroll!
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use viper::speech::{Mode, Priority};
+use viper::{Blip, BlipType, Game, Model, Result, ScriptHandle, Seat, Vec3, Vehicle};
+use viper_rt::engine;
+
+use crate::chute;
+use crate::empire::{self, paint};
+use crate::heist::{sin_cos, GAME_DAY_MIN, LAZER_MODELS};
+use crate::natives;
+use crate::specialists;
+use crate::talk::{self, SpeakerRole};
+use crate::{fmt_game_span, fmt_money, gang_model_hash, mix64, save_store, sqrt_f32, ModState, Soldier, SoldierStatus};
+
+// -------------------------------------------------------------------------------------------------
+// Constants, Coordinates & Verified Models
+// -------------------------------------------------------------------------------------------------
+
+pub(crate) const STORE_SKYFALL: &str = "syndicate.skyfall";
+
+/// Bit 4 on `Soldier::elite_ops`: permanently marks a soldier as a Viktor-trained **Jet Crew** pilot
+/// (enables permanent **Jet Diversion** + Part 1 airbase strikes + repeatable expansion!).
+pub(crate) const ELITE_OP_JET_PILOT: u8 = 1 << 4;
+
+/// Garage index 6 = Plane (`Nimbus` Private Jet / Mammatus / Dodo).
+pub(crate) const GARAGE_PRIVATE_JET_IDX: usize = 6;
+
+/// Verified Mile Zero Air Station (military base) coordinates (`encrypted-trainer` / `brainrot-scene`).
+pub(crate) const MILE_ZERO_BASE: Vec3 = Vec3::new(-6954.1, -6655.7, 24.0);
+pub(crate) const MILE_ZERO_ESCAPE_M: f32 = 650.0;
+pub(crate) const MILE_ZERO_SCAN_RADIUS_M: f32 = 1_400.0;
+
+/// Verified default Vice City International Airport (VCIA) apron parking spot (customizable via Pin!).
+pub(crate) const DEFAULT_VCIA_SPOT: (f32, f32, f32, f32) = (-2481.7, -702.6, 12.0, 1.57);
+/// Verified default open Vice Beach parachute drop zone (customizable via Pin!).
+pub(crate) const DEFAULT_DROP_ZONE: (f32, f32, f32) = (1353.6, 888.8, 8.0);
+
+/// Private Jet models prioritized for Part 2 (cabin seats for Boss + 2 crew + Senator Armstrong!).
+pub(crate) const PRIVATE_JET_MODELS: &[&str] = &["Nimbus", "Shamal", "Luxor", "Miljet", "Mammatus"];
+
+/// Verified GTA VI 1.0.2.1 suited executive / VIP ped hashes for **Senator Armstrong** (tried in order
+/// with runtime `GetModelHashFromString` probe + guaranteed verified suited fallback!).
+pub(crate) const SENATOR_PED_FALLBACKS: [u64; 3] = [
+    0xAADE_160E_72B2_19A9, // s_m_x_aa_driverprivate_00 (tailored suit)
+    0x7220_3D01_DECD_2655, // s_m_x_aa_valet_00 (formal jacket)
+    0xCE2C_08B1_3D84_309F, // cs_parole_officer (older formal male)
+];
+const SENATOR_PED_NAMES: &[&str] = &[
+    "a_m_o_aa_business_formal_mixed_high_00",
+    "a_m_m_aa_business_formal_mixed_high_00",
+    "a_m_o_business_01",
+    "a_m_m_business_01",
+    "s_m_x_aa_driverprivate_00",
+];
+
+/// Costs & multi-day prep durations (in-game minutes; Hacker cuts prep times by 35%!).
+pub(crate) const COST_JET_CREW_INIT: u32 = 220_000;
+pub(crate) const DUR_JET_CREW_INIT_MIN: u64 = 2 * GAME_DAY_MIN; // 2 in-game days for initial 2 pilots
+pub(crate) const COST_JET_CREW_EXTRA: u32 = 75_000;
+pub(crate) const DUR_JET_CREW_EXTRA_MIN: u64 = GAME_DAY_MIN; // 1 in-game day per extra pilot
+
+pub(crate) const COST_PART2_VCIA_CLEARANCE: u32 = 140_000;
+pub(crate) const DUR_PART2_VCIA_CLEARANCE_MIN: u64 = GAME_DAY_MIN + 720; // 1.5 in-game days
+pub(crate) const COST_PART2_EXPLOSIVES: u32 = 90_000;
+pub(crate) const DUR_PART2_EXPLOSIVES_MIN: u64 = GAME_DAY_MIN; // 1 in-game day
+pub(crate) const COST_PART2_SCHEDULE: u32 = 110_000;
+pub(crate) const DUR_PART2_SCHEDULE_MIN: u64 = GAME_DAY_MIN + 720; // 1.5 in-game days
+
+pub(crate) const SKYFALL_PART1_SOLO_BONUS: u32 = 450_000;
+pub(crate) const SKYFALL_PART1_CREW_BONUS: u32 = 200_000;
+pub(crate) const SKYFALL_PART2_REWARD_CASH: u32 = 3_000_000;
+pub(crate) const SKYFALL_PART2_REWARD_REP: u32 = 1_500;
+
+/// Military fighter / jet model name substrings recognized when scanning Mile Zero Air Station.
+const BASE_JET_SUBSTRINGS: &[&str] = &[
+    "lazer", "hydra", "besra", "strikeforce", "pyro", "molotok", "rogue", "starling", "nokota",
+];
+
+/// Explosion types for midair sticky-bomb & fuel-tank jet destruction.
+const EXPLOSION_STICKY_BOMB: u32 = 2;
+const EXPLOSION_PLANE: u32 = 8;
+
+/// Parked/scrambling base jet offsets around Mile Zero Air Station's runway & aprons.
+const MILE_ZERO_JET_OFFSETS: [(f32, f32, f32); 8] = [
+    (-75.0, 20.0, 1.57),
+    (-15.0, 45.0, 1.57),
+    (55.0, 25.0, 1.57),
+    (115.0, -15.0, 4.71),
+    (-95.0, -55.0, 0.2),
+    (20.0, -70.0, 3.14),
+    (145.0, 60.0, 2.2),
+    (-140.0, 75.0, 0.8),
+];
+
+// -------------------------------------------------------------------------------------------------
+// Persisted Operation Skyfall State
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AirbaseRoute {
+    #[default]
+    Unset = 0,
+    TrainJetCrew = 1,
+    FlyYourself = 2,
+}
+
+impl AirbaseRoute {
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::TrainJetCrew,
+            2 => Self::FlyYourself,
+            _ => Self::Unset,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Unset => "Choose Route",
+            Self::TrainJetCrew => "Soviet Jet Crew",
+            Self::FlyYourself => "Fly Lazer Yourself",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SkyfallState {
+    pub(crate) force_unlocked: bool,
+    pub(crate) unlock_notified: bool,
+    pub(crate) briefed: bool,
+    pub(crate) part1_route: AirbaseRoute,
+    /// Tunable Mile Zero target jet count: `3`, `5`, `8`, or `0` = All Base Jets (guaranteed >= 6).
+    pub(crate) part1_target_count: u8,
+    pub(crate) part1_done: bool,
+    /// Permanent counter of Viktor-trained Jet Crew graduates (synced with `ELITE_OP_JET_PILOT`!).
+    pub(crate) jet_crew_trained_count: u8,
+    pub(crate) jet_crew_sorties: u8,
+    /// Active Viktor MiG flight training: `(end_min, soldier_ids)`.
+    pub(crate) jet_training_end_min: u64,
+    pub(crate) jet_training_ids: Vec<u32>,
+    /// Active Jet Crew timed Part 1 sortie: `end_min` (0 when none running).
+    pub(crate) jet_sortie_end_min: u64,
+    pub(crate) jet_sortie_pilot_ids: Vec<u32>,
+    /// Part 2 multi-day preps.
+    pub(crate) prep_clearance: bool,
+    pub(crate) prep_explosives: bool,
+    pub(crate) prep_schedule: bool,
+    /// Active Part 2 timed prep: `(step 1..=3, end_min)`.
+    pub(crate) active_prep_step: u8,
+    pub(crate) active_prep_end_min: u64,
+    /// Player-pinned VCIA apron spot `(x, y, z, heading_rad)` (`None` = verified default VCIA apron).
+    pub(crate) vcia_spot: Option<(f32, f32, f32, f32)>,
+    /// Player-pinned parachute drop zone `(x, y, z)` (`None` = verified default Vice Beach clearing).
+    pub(crate) drop_zone: Option<(f32, f32, f32)>,
+    pub(crate) part2_done: bool,
+}
+
+impl Default for SkyfallState {
+    fn default() -> Self {
+        Self {
+            force_unlocked: false,
+            unlock_notified: false,
+            briefed: false,
+            part1_route: AirbaseRoute::Unset,
+            part1_target_count: 5,
+            part1_done: false,
+            jet_crew_trained_count: 0,
+            jet_crew_sorties: 0,
+            jet_training_end_min: 0,
+            jet_training_ids: Vec::new(),
+            jet_sortie_end_min: 0,
+            jet_sortie_pilot_ids: Vec::new(),
+            prep_clearance: false,
+            prep_explosives: false,
+            prep_schedule: false,
+            active_prep_step: 0,
+            active_prep_end_min: 0,
+            vcia_spot: None,
+            drop_zone: None,
+            part2_done: false,
+        }
+    }
+}
+
+impl SkyfallState {
+    pub(crate) fn effective_vcia_spot(&self) -> (Vec3, f32) {
+        let (x, y, z, h) = self.vcia_spot.unwrap_or(DEFAULT_VCIA_SPOT);
+        (Vec3::new(x, y, z), h)
+    }
+
+    pub(crate) fn effective_drop_zone(&self) -> Vec3 {
+        let (x, y, z) = self.drop_zone.unwrap_or(DEFAULT_DROP_ZONE);
+        Vec3::new(x, y, z)
+    }
+
+    pub(crate) fn effective_target_count(&self) -> usize {
+        match self.part1_target_count {
+            0 => 6, // "All Base Jets" scans every live base fighter and guarantees at least 6 targets
+            n => (n as usize).clamp(3, 8),
+        }
+    }
+
+    pub(crate) fn target_count_label(&self) -> &'static str {
+        match self.part1_target_count {
+            3 => "3 Jets",
+            5 => "5 Jets",
+            8 => "8 Jets",
+            _ => "All Base Jets (6+)",
+        }
+    }
+
+    pub(crate) fn cycle_target_count(&mut self) {
+        self.part1_target_count = match self.part1_target_count {
+            3 => 5,
+            5 => 8,
+            8 => 0,
+            _ => 3,
+        };
+    }
+
+    pub(crate) fn part2_preps_done(&self) -> usize {
+        self.prep_clearance as usize + self.prep_explosives as usize + self.prep_schedule as usize
+    }
+
+    pub(crate) fn part2_preps_ready(&self) -> bool {
+        self.prep_clearance && self.prep_explosives && self.prep_schedule
+    }
+
+    pub(crate) fn encode(&self) -> String {
+        let mut flags: u32 = 0;
+        if self.force_unlocked { flags |= 1 << 0; }
+        if self.unlock_notified { flags |= 1 << 1; }
+        if self.briefed { flags |= 1 << 2; }
+        if self.part1_done { flags |= 1 << 3; }
+        if self.prep_clearance { flags |= 1 << 4; }
+        if self.prep_explosives { flags |= 1 << 5; }
+        if self.prep_schedule { flags |= 1 << 6; }
+        if self.part2_done { flags |= 1 << 7; }
+        let tids: Vec<String> = self.jet_training_ids.iter().map(|id| format!("{id}")).collect();
+        let sids: Vec<String> = self.jet_sortie_pilot_ids.iter().map(|id| format!("{id}")).collect();
+        let vcia_s = match self.vcia_spot {
+            Some((x, y, z, h)) => format!("{:.1},{:.1},{:.1},{:.3}", x, y, z, h),
+            None => String::new(),
+        };
+        let drop_s = match self.drop_zone {
+            Some((x, y, z)) => format!("{:.1},{:.1},{:.1}", x, y, z),
+            None => String::new(),
+        };
+        format!(
+            "{flags}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.part1_route as u8,
+            self.part1_target_count,
+            self.jet_crew_trained_count,
+            self.jet_crew_sorties,
+            self.jet_training_end_min,
+            tids.join(","),
+            self.jet_sortie_end_min,
+            sids.join(","),
+            self.active_prep_step,
+            self.active_prep_end_min,
+            vcia_s,
+            drop_s,
+        )
+    }
+
+    pub(crate) fn decode(s: &str) -> Self {
+        let mut out = Self::default();
+        let parts: Vec<&str> = s.split('|').collect();
+        if parts.is_empty() || parts[0].is_empty() {
+            return out;
+        }
+        let flags = parts[0].parse::<u32>().unwrap_or(0);
+        out.force_unlocked = flags & (1 << 0) != 0;
+        out.unlock_notified = flags & (1 << 1) != 0;
+        out.briefed = flags & (1 << 2) != 0;
+        out.part1_done = flags & (1 << 3) != 0;
+        out.prep_clearance = flags & (1 << 4) != 0;
+        out.prep_explosives = flags & (1 << 5) != 0;
+        out.prep_schedule = flags & (1 << 6) != 0;
+        out.part2_done = flags & (1 << 7) != 0;
+        if let Some(v) = parts.get(1).and_then(|x| x.parse::<u8>().ok()) {
+            out.part1_route = AirbaseRoute::from_u8(v);
+        }
+        if let Some(v) = parts.get(2).and_then(|x| x.parse::<u8>().ok()) {
+            out.part1_target_count = v;
+        }
+        if let Some(v) = parts.get(3).and_then(|x| x.parse::<u8>().ok()) {
+            out.jet_crew_trained_count = v;
+        }
+        if let Some(v) = parts.get(4).and_then(|x| x.parse::<u8>().ok()) {
+            out.jet_crew_sorties = v;
+        }
+        if let Some(v) = parts.get(5).and_then(|x| x.parse::<u64>().ok()) {
+            out.jet_training_end_min = v;
+        }
+        if let Some(v) = parts.get(6) {
+            out.jet_training_ids = v.split(',').filter_map(|x| x.parse::<u32>().ok()).collect();
+        }
+        if let Some(v) = parts.get(7).and_then(|x| x.parse::<u64>().ok()) {
+            out.jet_sortie_end_min = v;
+        }
+        if let Some(v) = parts.get(8) {
+            out.jet_sortie_pilot_ids = v.split(',').filter_map(|x| x.parse::<u32>().ok()).collect();
+        }
+        if let Some(v) = parts.get(9).and_then(|x| x.parse::<u8>().ok()) {
+            out.active_prep_step = v;
+        }
+        if let Some(v) = parts.get(10).and_then(|x| x.parse::<u64>().ok()) {
+            out.active_prep_end_min = v;
+        }
+        if let Some(v) = parts.get(11) {
+            let nums: Vec<f32> = v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+            if nums.len() == 4 {
+                out.vcia_spot = Some((nums[0], nums[1], nums[2], nums[3]));
+            }
+        }
+        if let Some(v) = parts.get(12) {
+            let nums: Vec<f32> = v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+            if nums.len() == 3 {
+                out.drop_zone = Some((nums[0], nums[1], nums[2]));
+            }
+        }
+        out
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Pure Prerequisite, Standing Jet Crew, Odds & High-Stakes Lazer Rules (Host Unit-Tested)
+// -------------------------------------------------------------------------------------------------
+
+/// Breakdown of the 4 strict late-game prerequisites for Operation Skyfall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SkyfallPrereqs {
+    pub(crate) has_lazer: bool,
+    pub(crate) has_soviet: bool,
+    pub(crate) has_hacker: bool,
+    pub(crate) has_private_jet: bool,
+    pub(crate) force_unlocked: bool,
+}
+
+impl SkyfallPrereqs {
+    pub(crate) fn all_met(self) -> bool {
+        self.force_unlocked || (self.has_lazer && self.has_soviet && self.has_hacker && self.has_private_jet)
+    }
+
+    pub(crate) fn met_count(self) -> usize {
+        self.has_lazer as usize
+            + self.has_soviet as usize
+            + self.has_hacker as usize
+            + self.has_private_jet as usize
+    }
+
+    pub(crate) fn missing_summary(self) -> String {
+        let mut miss = Vec::new();
+        if !self.has_lazer { miss.push("Own P-996 LAZER"); }
+        if !self.has_soviet { miss.push("Hire Soviet Connection (Viktor)"); }
+        if !self.has_hacker { miss.push("Hire The Hacker (C. Leek)"); }
+        if !self.has_private_jet { miss.push("Own Private Jet in Garage"); }
+        if miss.is_empty() {
+            String::from("All 4 prerequisites met!")
+        } else {
+            format!("Missing: {}", miss.join(", "))
+        }
+    }
+}
+
+pub(crate) fn evaluate_skyfall_prereqs(st: &ModState) -> SkyfallPrereqs {
+    SkyfallPrereqs {
+        has_lazer: st.heist.jet_owned,
+        has_soviet: st.specialists.soviet_hired,
+        has_hacker: st.specialists.hacker_hired,
+        has_private_jet: empire::garage_owned(st.garage, GARAGE_PRIVATE_JET_IDX),
+        force_unlocked: st.skyfall.force_unlocked,
+    }
+}
+
+/// Counts live Jet-Trained soldiers (`ELITE_OP_JET_PILOT`) across the roster.
+pub(crate) fn count_jet_pilots(soldiers: &[Soldier]) -> usize {
+    soldiers.iter().filter(|s| s.elite_ops & ELITE_OP_JET_PILOT != 0).count()
+}
+
+/// True if the player has a permanent standing Jet Crew (unlocks **Jet Diversion** forever!).
+pub(crate) fn has_jet_crew(st: &ModState) -> bool {
+    count_jet_pilots(&st.soldiers) > 0 || st.skyfall.jet_crew_trained_count > 0
+}
+
+/// Pure success odds (%) for deploying Viktor's Jet Crew on Part 1 Airbase Strike:
+/// Rookie pilots have genuine failure risk (55% for 1 rookie, 68% for 2 rookies) and scale up to
+/// 90% as you train more pilots & log real combat sorties!
+pub(crate) fn jet_crew_strike_odds(trained_pilots: usize, prior_sorties: u8, soviet_hired: bool) -> u32 {
+    if trained_pilots == 0 {
+        return 0;
+    }
+    let base: u32 = 42;
+    let pilot_bonus = (trained_pilots.min(4) as u32) * 13; // 1 -> +13 (55%), 2 -> +26 (68%), 3 -> +39 (81%)
+    let exp_bonus = (prior_sorties.min(3) as u32) * 7;
+    let soviet_bonus = if soviet_hired { 5 } else { 0 };
+    (base + pilot_bonus + exp_bonus + soviet_bonus).min(92)
+}
+
+/// High-Stakes Lazer Rule: losing the P-996 LAZER *during* Part 1 revokes `st.heist.jet_owned`
+/// so you must redo the Military Jet Heist to get another! Outside Part 1, returns `false` (normal
+/// Garage respawn behavior stays untouched).
+pub(crate) fn apply_high_stakes_lazer_loss(st: &mut ModState, during_part1: bool) -> bool {
+    if !during_part1 || !st.heist.jet_owned {
+        return false;
+    }
+    st.heist.jet_owned = false;
+    st.heist.jet_accepted = true;
+    true
+}
+
+/// Pure check for whether a vehicle catalog name/label is a military fighter jet at Mile Zero.
+pub(crate) fn is_base_fighter_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    BASE_JET_SUBSTRINGS.iter().any(|k| low.contains(k))
+}
+
+// -------------------------------------------------------------------------------------------------
+// Live World Scenes: Part 1 (Airbase Strike) & Part 2 (Senator Armstrong Midair Kidnapping)
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AirbaseStage {
+    ApproachBase,
+    DestroyJets,
+    EscapeAirspace,
+}
+
+impl AirbaseStage {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::ApproachBase => "Fly to Mile Zero",
+            Self::DestroyJets => "Destroy Base Jets",
+            Self::EscapeAirspace => "Escape Airspace",
+        }
+    }
+}
+
+pub(crate) struct AirbaseStrikeScene {
+    pub(crate) stage: AirbaseStage,
+    #[allow(dead_code)]
+    pub(crate) started_ms: u64,
+    pub(crate) target_count: usize,
+    pub(crate) destroyed_count: usize,
+    pub(crate) all_mode: bool,
+    /// Player's active P-996 LAZER handle (monitored for the High-Stakes Lazer Loss Rule!).
+    pub(crate) active_lazer: Option<ScriptHandle>,
+    pub(crate) lazer_seen_alive: bool,
+    /// Tracked enemy base fighter handles + their individual red blips.
+    pub(crate) targets: Vec<(ScriptHandle, Option<Blip>)>,
+    pub(crate) targets_seeded: bool,
+    pub(crate) base_blip: Option<Blip>,
+    pub(crate) escape_clear_since_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KidnapStage {
+    /// Spawn Private Jet (`Nimbus`) with Vega + 2 crew; Boss boards cabin -> fly to VCIA apron.
+    BoardAndFlyToVcia,
+    /// Parked at VCIA with clearance; Senator Armstrong walks over thinking it's his jet & boards!
+    VciaSenatorBoarding,
+    /// Smooth climb from VCIA to 420 m AGL directly toward the chosen Drop Zone.
+    ClimbToDropZone,
+    /// Multi-line midair confrontation (flight recording + C. Leek's terabyte hard drive of dirt!).
+    MidairPitch,
+    /// Cabin sticky bomb armed with audible/visual beeps; Senator panics -> crew pushes Senator out
+    /// with forced chute & bails; Boss can manually detonate jet midair (or 16 s backup timer!).
+    StickyBombAndBailout,
+    /// Parachute descent to Drop Zone -> Senator lands alive & terrified -> caves in & joins payroll!
+    ParachuteAndSurrender,
+}
+
+impl KidnapStage {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::BoardAndFlyToVcia => "Board Jet -> VCIA",
+            Self::VciaSenatorBoarding => "VCIA Boarding",
+            Self::ClimbToDropZone => "Climb to Drop Zone",
+            Self::MidairPitch => "Midair Confrontation",
+            Self::StickyBombAndBailout => "Sticky Bomb & Bailout",
+            Self::ParachuteAndSurrender => "Parachute & Surrender",
+        }
+    }
+}
+
+pub(crate) struct KidnapJetScene {
+    pub(crate) stage: KidnapStage,
+    pub(crate) stage_ms: u64,
+    pub(crate) jet_model: Model,
+    pub(crate) jet: Option<ScriptHandle>,
+    pub(crate) jet_spawned_ms: u64,
+    pub(crate) jet_settled: bool,
+    pub(crate) pilot: Option<ScriptHandle>,
+    pub(crate) crew: Vec<ScriptHandle>,
+    pub(crate) senator: Option<ScriptHandle>,
+    pub(crate) senator_boarded: bool,
+    pub(crate) vcia_pos: Vec3,
+    pub(crate) vcia_hdg: f32,
+    pub(crate) drop_zone: Vec3,
+    pub(crate) pitch_step: u8,
+    pub(crate) bomb_armed_ms: u64,
+    pub(crate) last_beep_ms: u64,
+    pub(crate) bailout_pushed: bool,
+    pub(crate) bailout_pushed_ms: u64,
+    pub(crate) jet_detonated: bool,
+    pub(crate) boss_bailed: bool,
+    pub(crate) senator_chute_deployed: bool,
+    pub(crate) senator_landed: bool,
+    pub(crate) outside_cam_enabled: bool,
+    pub(crate) blip: Option<Blip>,
+    pub(crate) senator_blip: Option<Blip>,
+    pub(crate) drop_blip: Option<Blip>,
+}
+
+/// Pure helper deciding whether the midair sticky bomb should detonate right now (either manual
+/// trigger once armed & clear, or automatic 16-second backup timer after bailout push!).
+pub(crate) fn should_detonate_kidnap_jet(
+    bomb_armed: bool,
+    already_detonated: bool,
+    manual_trigger: bool,
+    bailout_pushed_ms: u64,
+    now_ms: u64,
+) -> bool {
+    if !bomb_armed || already_detonated {
+        return false;
+    }
+    if manual_trigger {
+        return true;
+    }
+    bailout_pushed_ms > 0 && now_ms.saturating_sub(bailout_pushed_ms) >= 16_000
+}
+
+// -------------------------------------------------------------------------------------------------
+// Actions: Scouting Pins, Route Selection, Jet Crew Training, Preps, Launch & Live Controls
+// -------------------------------------------------------------------------------------------------
+
+pub(crate) fn action_toggle_debug_unlock(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    st.skyfall.force_unlocked = !st.skyfall.force_unlocked;
+    let on = st.skyfall.force_unlocked;
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(
+        g,
+        if on {
+            "[Debug] Operation Skyfall force-unlocked! Check High-Risk Ops -> Op 5: Operation Skyfall."
+        } else {
+            "[Debug] Operation Skyfall force-unlock cleared (restored 4-prerequisite gate)."
+        },
+    )
+}
+
+pub(crate) fn action_select_airbase_route(
+    g: &Game<'_>,
+    state: &RefCell<ModState>,
+    route: AirbaseRoute,
+) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if !evaluate_skyfall_prereqs(&st).all_met() {
+        let miss = evaluate_skyfall_prereqs(&st).missing_summary();
+        drop(st);
+        return crate::cs_notify(g, &format!("Operation Skyfall locked! {miss}"));
+    }
+    st.skyfall.briefed = true;
+    st.skyfall.part1_route = route;
+    save_store(g, &st);
+    drop(st);
+    match route {
+        AirbaseRoute::TrainJetCrew => crate::cs_notify(
+            g,
+            "Part 1 route set: Train Standing Jet Crew with Viktor (Soviet Connection). Unlocks permanent Jet Diversion!",
+        ),
+        AirbaseRoute::FlyYourself => crate::cs_notify(
+            g,
+            "Part 1 route set: Fly your P-996 LAZER to Mile Zero yourself (cheaper + $450K bonus, High-Stakes Lazer risk!).",
+        ),
+        AirbaseRoute::Unset => Ok(()),
+    }
+}
+
+pub(crate) fn action_cycle_target_count(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    st.skyfall.cycle_target_count();
+    let lbl = st.skyfall.target_count_label();
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(g, &format!("Mile Zero airbase strike target count set to: {lbl}"))
+}
+
+/// Viktor (Soviet Connection) trains available soldiers in jet flight! Initial batch trains 2 pilots
+/// (`$220K`, 2 in-game days); subsequent calls train 1 additional pilot (`$75K`, 1 in-game day)
+/// anytime after! Graduates gain `ELITE_OP_JET_PILOT` permanently -> unlocks Jet Diversion forever.
+pub(crate) fn action_train_jet_crew(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if !evaluate_skyfall_prereqs(&st).all_met() && !has_jet_crew(&st) {
+        let miss = evaluate_skyfall_prereqs(&st).missing_summary();
+        drop(st);
+        return crate::cs_notify(g, &format!("Operation Skyfall locked! {miss}"));
+    }
+    if st.skyfall.jet_training_end_min > 0 {
+        let rem = st.skyfall.jet_training_end_min.saturating_sub(st.clock.minutes);
+        drop(st);
+        return crate::cs_notify(
+            g,
+            &format!("Viktor is already training Jet Crew pilots ({} left).", fmt_game_span(rem)),
+        );
+    }
+    let already = count_jet_pilots(&st.soldiers);
+    let batch_size = if already == 0 { 2 } else { 1 };
+    let base_cost = if already == 0 { COST_JET_CREW_INIT } else { COST_JET_CREW_EXTRA };
+    let base_dur = if already == 0 { DUR_JET_CREW_INIT_MIN } else { DUR_JET_CREW_EXTRA_MIN };
+    let (cost, dur) = st.specialists.apply_soviet_elite_training(base_cost, base_dur);
+
+    let candidates: Vec<usize> = st
+        .soldiers
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| matches!(s.status, SoldierStatus::Available) && (s.elite_ops & ELITE_OP_JET_PILOT == 0))
+        .map(|(i, _)| i)
+        .take(batch_size)
+        .collect();
+    if candidates.is_empty() {
+        drop(st);
+        return crate::cs_notify(g, "No Available untrained soldiers right now — recruit or wait for soldiers to return.");
+    }
+    if let Err(msg) = empire::spend(g, &mut st, cost) {
+        drop(st);
+        return crate::cs_notify(g, &msg);
+    }
+    let end_min = st.clock.minutes.saturating_add(dur);
+    let mut ids = Vec::new();
+    let mut names = Vec::new();
+    for idx in candidates {
+        let s = &mut st.soldiers[idx];
+        s.status = SoldierStatus::OnMission { return_at_min: end_min };
+        ids.push(s.id);
+        names.push(s.codename.clone());
+    }
+    st.skyfall.jet_training_end_min = end_min;
+    st.skyfall.jet_training_ids = ids;
+    st.skyfall.part1_route = AirbaseRoute::TrainJetCrew;
+    st.skyfall.briefed = true;
+    st.push_log(format!(
+        "[SKYFALL] Viktor began MiG/Lazer flight training for {} ({}, {})",
+        names.join(", "),
+        fmt_money(cost as u64),
+        fmt_game_span(dur)
+    ));
+    save_store(g, &st);
+    drop(st);
+    let _ = crate::cs_subtitle(
+        g,
+        "Viktor: Two days on the stick and they'll fly a Lazer like a MiG-29. Don't expect miracles on their first sortie.",
+        4_800,
+    );
+    crate::cs_notify(
+        g,
+        &format!(
+            "Jet Crew training started for {} ({} — ready in {}).",
+            names.join(", "),
+            fmt_money(cost as u64),
+            fmt_game_span(dur)
+        ),
+    )
+}
+
+/// Pin current player position as VCIA Landing/Parking Apron (works even before Part 2 launch!).
+pub(crate) fn action_pin_vcia_spot(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let me = g.player()?;
+    let pos = me.position()?;
+    let hdg = me.heading().unwrap_or(1.57);
+    let mut st = state.borrow_mut();
+    st.skyfall.vcia_spot = Some((pos.x, pos.y, pos.z, hdg));
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(
+        g,
+        &format!("Pinned VCIA Private Jet parking spot to ({:.0}, {:.0}, {:.1})!", pos.x, pos.y, pos.z),
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn action_reset_vcia_spot(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    st.skyfall.vcia_spot = None;
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(g, "Reset VCIA parking spot to default Vice City International Airport apron.")
+}
+
+/// Pin current player position as Parachute Drop Zone for Senator Armstrong's midair bailout!
+pub(crate) fn action_pin_drop_zone(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let me = g.player()?;
+    let pos = me.position()?;
+    let mut st = state.borrow_mut();
+    st.skyfall.drop_zone = Some((pos.x, pos.y, pos.z));
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(
+        g,
+        &format!("Pinned Senator Armstrong parachute drop zone to ({:.0}, {:.0}, {:.1})!", pos.x, pos.y, pos.z),
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn action_reset_drop_zone(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    st.skyfall.drop_zone = None;
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(g, "Reset parachute drop zone to default open Vice Beach clearing.")
+}
+
+/// Start one of Part 2's three multi-day preps (`1` = VCIA Clearance, `2` = Sticky-Bomb Rig,
+/// `3` = Senator Schedule & Terabyte Dossier).
+pub(crate) fn action_start_part2_prep(g: &Game<'_>, state: &RefCell<ModState>, step: u8) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if !st.skyfall.part1_done && !st.skyfall.force_unlocked {
+        drop(st);
+        return crate::cs_notify(g, "Complete Part 1 (Destroy Mile Zero's Jets) before prepping Part 2!");
+    }
+    let already_done = match step {
+        1 => st.skyfall.prep_clearance,
+        2 => st.skyfall.prep_explosives,
+        3 => st.skyfall.prep_schedule,
+        _ => true,
+    };
+    if already_done {
+        drop(st);
+        return crate::cs_notify(g, "That Part 2 prep step is already complete.");
+    }
+    if st.skyfall.active_prep_step != 0 {
+        let rem = st.skyfall.active_prep_end_min.saturating_sub(st.clock.minutes);
+        drop(st);
+        return crate::cs_notify(
+            g,
+            &format!("A Part 2 prep is already underway ({} left).", fmt_game_span(rem)),
+        );
+    }
+    let (label, cost, base_dur) = match step {
+        1 => ("VCIA Apron Clearance (C. Leek)", COST_PART2_VCIA_CLEARANCE, DUR_PART2_VCIA_CLEARANCE_MIN),
+        2 => ("Cabin Sticky-Bomb Rig & Chutes", COST_PART2_EXPLOSIVES, DUR_PART2_EXPLOSIVES_MIN),
+        _ => ("Senator Schedule & Terabyte Dirt Dossier", COST_PART2_SCHEDULE, DUR_PART2_SCHEDULE_MIN),
+    };
+    let dur = st.specialists.apply_prep_duration(base_dur);
+    if let Err(msg) = empire::spend(g, &mut st, cost) {
+        drop(st);
+        return crate::cs_notify(g, &msg);
+    }
+    st.skyfall.active_prep_step = step;
+    st.skyfall.active_prep_end_min = st.clock.minutes.saturating_add(dur);
+    st.push_log(format!(
+        "[SKYFALL] Started Part 2 prep: {label} ({}, {})",
+        fmt_money(cost as u64),
+        fmt_game_span(dur)
+    ));
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(
+        g,
+        &format!("Started {label} ({} — ready in {}).", fmt_money(cost as u64), fmt_game_span(dur)),
+    )
+}
+
+/// Launch Part 1 (Mile Zero Airbase Strike) — either Solo in your P-996 LAZER or via Jet Crew!
+pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    let prereqs = evaluate_skyfall_prereqs(&st);
+    if !prereqs.all_met() {
+        let miss = prereqs.missing_summary();
+        drop(st);
+        return crate::cs_notify(g, &format!("Operation Skyfall locked! {miss}"));
+    }
+    if st.skyfall.part1_done {
+        drop(st);
+        return crate::cs_notify(g, "Part 1 (Mile Zero Airbase Strike) is already complete! Move on to Part 2.");
+    }
+    if !st.heist.jet_owned && !st.skyfall.force_unlocked {
+        drop(st);
+        return crate::cs_notify(
+            g,
+            "You need an owned P-996 LAZER for Part 1! Complete the Military Jet Heist to acquire one.",
+        );
+    }
+    let route = match st.skyfall.part1_route {
+        AirbaseRoute::Unset => AirbaseRoute::FlyYourself,
+        r => r,
+    };
+
+    if route == AirbaseRoute::TrainJetCrew {
+        if st.skyfall.jet_sortie_end_min > 0 {
+            let rem = st.skyfall.jet_sortie_end_min.saturating_sub(st.clock.minutes);
+            drop(st);
+            return crate::cs_notify(
+                g,
+                &format!("Jet Crew airbase strike is already airborne ({} remaining).", fmt_game_span(rem)),
+            );
+        }
+        let pilots: Vec<usize> = st
+            .soldiers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s.status, SoldierStatus::Available) && (s.elite_ops & ELITE_OP_JET_PILOT != 0))
+            .map(|(i, _)| i)
+            .take(2)
+            .collect();
+        if pilots.is_empty() {
+            drop(st);
+            return crate::cs_notify(
+                g,
+                "No Available Jet-Trained pilots! Train soldiers with Viktor first or switch route to Fly Lazer Yourself.",
+            );
+        }
+        let odds = jet_crew_strike_odds(pilots.len(), st.skyfall.jet_crew_sorties, st.specialists.soviet_hired);
+        let dur = 180u64; // 3 in-game hours
+        let end_min = st.clock.minutes.saturating_add(dur);
+        let mut ids = Vec::new();
+        let mut names = Vec::new();
+        for idx in pilots {
+            let s = &mut st.soldiers[idx];
+            s.status = SoldierStatus::OnMission { return_at_min: end_min };
+            ids.push(s.id);
+            names.push(s.codename.clone());
+        }
+        st.skyfall.jet_sortie_end_min = end_min;
+        st.skyfall.jet_sortie_pilot_ids = ids;
+        st.push_log(format!(
+            "[SKYFALL] Deployed Jet Crew ({}) on Mile Zero Airbase Strike ({odds}% odds; HIGH-STAKES Lazer risk!)",
+            names.join(", ")
+        ));
+        save_store(g, &st);
+        drop(st);
+        return crate::cs_notify(
+            g,
+            &format!(
+                "Jet Crew ({}) scrambled to Mile Zero ({odds}% odds, 3h)! WARNING: Losing your Lazer on this sortie revokes ownership!",
+                names.join(", ")
+            ),
+        );
+    }
+
+    // Route: Fly the P-996 LAZER Yourself!
+    if st.skyfall_airbase.is_some() {
+        drop(st);
+        return crate::cs_notify(g, "Part 1 Airbase Strike is already live — destroy the red-blipped Mile Zero jets!");
+    }
+    let target_count = st.skyfall.effective_target_count();
+    let all_mode = st.skyfall.part1_target_count == 0;
+    let lazer_h = st.lazer_world.vehicle;
+    let base_blip = g.add_blip(BlipType::ENEMY, MILE_ZERO_BASE).ok();
+    if let Some(b) = base_blip {
+        let _ = g.set_blip_style(b, BlipType::RED, true);
+        let _ = g.set_blip_name(b, "Mile Zero Airbase Targets");
+    }
+    let _ = g.set_waypoint(MILE_ZERO_BASE);
+    // Request P-996 LAZER model so Mile Zero target fighters stream cleanly.
+    if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
+        let _ = g.request_model(lm);
+    }
+    st.skyfall_airbase = Some(AirbaseStrikeScene {
+        stage: AirbaseStage::ApproachBase,
+        started_ms: g.now_ms(),
+        target_count,
+        destroyed_count: 0,
+        all_mode,
+        active_lazer: lazer_h,
+        lazer_seen_alive: lazer_h.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.is_alive()),
+        targets: Vec::new(),
+        targets_seeded: false,
+        base_blip,
+        escape_clear_since_ms: None,
+    });
+    st.skyfall.part1_route = AirbaseRoute::FlyYourself;
+    st.push_log(format!(
+        "[SKYFALL] Part 1 SOLO Airbase Strike launched — destroy {target_count} fighter jets at Mile Zero (HIGH-STAKES Lazer active!)"
+    ));
+    save_store(g, &st);
+    drop(st);
+
+    let _ = crate::cs_subtitle(
+        g,
+        &format!(
+            "Manager: Mile Zero Air Station is marked. Take your P-996 LAZER, wipe out {target_count} fighters, and get out alive — lose your Lazer here and it's gone for good!"
+        ),
+        5_800,
+    );
+    crate::cs_notify(
+        g,
+        &format!(
+            "Part 1 LIVE: Fly your P-996 LAZER to Mile Zero Air Station & destroy {target_count} base jets! (High-Stakes: losing your Lazer revokes ownership!)"
+        ),
+    )
+}
+
+/// Launch Part 2: **Senator Armstrong Midair Private-Jet Kidnapping** (strictly non-delegatable —
+/// full live midair sequence with ZERO remote-strip fallback!).
+pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let me = g.player()?;
+    let me_pos = me.position()?;
+    let mut st = state.borrow_mut();
+    if st.skyfall_kidnap.is_some() {
+        drop(st);
+        return crate::cs_notify(g, "Operation Skyfall Part 2 is already live!");
+    }
+    if st.skyfall.part2_done && !st.skyfall.force_unlocked {
+        drop(st);
+        return crate::cs_notify(g, "Senator Armstrong is already under your thumb! Manage him in Crew -> Specialists.");
+    }
+    if (!st.skyfall.part1_done || !st.skyfall.part2_preps_ready()) && !st.skyfall.force_unlocked {
+        drop(st);
+        return crate::cs_notify(
+            g,
+            "Finish Part 1 (Mile Zero Airbase Strike) AND all 3 Part 2 preps before launching the Senator Armstrong kidnapping!",
+        );
+    }
+    let Some(jet_model) = resolve_vehicle_model(g, PRIVATE_JET_MODELS) else {
+        drop(st);
+        return crate::cs_notify(g, "Private Jet model (Nimbus) unavailable in vehicle catalog.");
+    };
+    let _ = g.request_model(jet_model);
+    let _ = g.request_model(Model::from_hash(empire::SPECIALIST_PILOT.model_hash));
+    let _ = g.request_model(Model::from_hash(empire::SPECIALIST_PILOT.fallback_model_hash));
+    for &mh in &SENATOR_PED_FALLBACKS {
+        let _ = g.request_model(Model::from_hash(mh));
+    }
+    for &name in SENATOR_PED_NAMES {
+        if let Some(h) = viper::native_vehicle::model_hash_from_name(name) {
+            let _ = g.request_model(Model::from_hash(h));
+        }
+    }
+    let (vcia_pos, vcia_hdg) = st.skyfall.effective_vcia_spot();
+    let drop_zone = st.skyfall.effective_drop_zone();
+    let now = g.now_ms();
+
+    st.skyfall_kidnap = Some(KidnapJetScene {
+        stage: KidnapStage::BoardAndFlyToVcia,
+        stage_ms: now,
+        jet_model,
+        jet: None,
+        jet_spawned_ms: 0,
+        jet_settled: false,
+        pilot: None,
+        crew: Vec::new(),
+        senator: None,
+        senator_boarded: false,
+        vcia_pos,
+        vcia_hdg,
+        drop_zone,
+        pitch_step: 0,
+        bomb_armed_ms: 0,
+        last_beep_ms: 0,
+        bailout_pushed: false,
+        bailout_pushed_ms: 0,
+        jet_detonated: false,
+        boss_bailed: false,
+        senator_chute_deployed: false,
+        senator_landed: false,
+        outside_cam_enabled: true,
+        blip: None,
+        senator_blip: None,
+        drop_blip: None,
+    });
+    st.push_log(format!(
+        "[SKYFALL] Part 2 LIVE (Player Required): Private Jet boarding -> VCIA ({:.0},{:.0}) -> midair bailout over Drop Zone ({:.0},{:.0})!",
+        vcia_pos.x, vcia_pos.y, drop_zone.x, drop_zone.y
+    ));
+    save_store(g, &st);
+    drop(st);
+
+    // Proactively equip player parachute right on launch!
+    chute::give(&me);
+    let _ = crate::cs_subtitle(
+        g,
+        &format!(
+            "Vega: Private Jet's prepped with two crew in the cabin, boss (distance {:.0} m to VCIA). Board the cabin seat and I'll fly us straight into VCIA clearance!",
+            me_pos.distance(vcia_pos)
+        ),
+        5_500,
+    );
+    crate::cs_notify(
+        g,
+        "Part 2 LIVE: Board your Syndicate Private Jet cabin seat! Pilot Vega will fly you & crew to VCIA for Senator Armstrong.",
+    )
+}
+
+/// Optional Skip Flight convenience button (matches Prison Break's Skip Chopper Cruise!).
+pub(crate) fn action_skip_kidnap_flight(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let me = g.player()?;
+    let mut st = state.borrow_mut();
+    let Some(ref mut sc) = st.skyfall_kidnap else {
+        drop(st);
+        return crate::cs_notify(g, "No active Private Jet flight to skip.");
+    };
+    let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) else {
+        drop(st);
+        return crate::cs_notify(g, "Private Jet is still streaming in — wait a second.");
+    };
+    let now = g.now_ms();
+    match sc.stage {
+        KidnapStage::BoardAndFlyToVcia => {
+            // Ensure Boss is inside cabin seat 0, then park cleanly at the pinned VCIA apron!
+            if me.vehicle().ok().flatten().map(|v| v.address()) != Some(jet.address()) {
+                let _ = me.put_in_vehicle(&jet, Seat::Passenger(0));
+            }
+            let gz = crate::resolve_ground_z(g, sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 25.0);
+            let park = Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, gz + 1.2);
+            let _ = jet.set_position(park);
+            let _ = jet.set_heading(sc.vcia_hdg);
+            let _ = jet.set_velocity(Vec3::ZERO);
+            sc.stage = KidnapStage::VciaSenatorBoarding;
+            sc.stage_ms = now;
+            drop(st);
+            let _ = crate::cs_subtitle(
+                g,
+                "Vega: Touchdown at VCIA apron — C. Leek's transponder spoof cleared us. Senator Armstrong is walking out from the VIP terminal now.",
+                5_000,
+            );
+            crate::cs_notify(g, "Arrived at VCIA apron — Senator Armstrong is approaching the Private Jet!")
+        }
+        KidnapStage::ClimbToDropZone => {
+            let gz = crate::resolve_ground_z(g, sc.drop_zone.x, sc.drop_zone.y, sc.drop_zone.z + 40.0);
+            let cruise = Vec3::new(sc.drop_zone.x - 160.0, sc.drop_zone.y - 160.0, gz + 420.0);
+            let hdg = crate::heading_toward(cruise, sc.drop_zone);
+            let (s, c) = sin_cos(hdg);
+            let _ = jet.set_position(cruise);
+            let _ = jet.set_heading(hdg);
+            let _ = jet.set_engine_on(true, true, false);
+            let _ = jet.set_velocity(Vec3::new(-s * 48.0, c * 48.0, 0.0));
+            sc.stage = KidnapStage::MidairPitch;
+            sc.stage_ms = now;
+            sc.pitch_step = 0;
+            drop(st);
+            crate::cs_notify(g, "Cruising at 420 m over the Drop Zone — time to break the news to Senator Armstrong!")
+        }
+        _ => {
+            drop(st);
+            crate::cs_notify(g, "Skip Flight is only available during the VCIA approach or climb to the Drop Zone.")
+        }
+    }
+}
+
+/// Toggle Cabin View vs Outside 3rd-Person Orbit Camera during the Private Jet sequence!
+pub(crate) fn action_toggle_kidnap_cam(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    let Some(ref mut sc) = st.skyfall_kidnap else {
+        drop(st);
+        return crate::cs_notify(g, "Not currently aboard the Operation Skyfall Private Jet.");
+    };
+    sc.outside_cam_enabled = !sc.outside_cam_enabled;
+    let out = sc.outside_cam_enabled;
+    drop(st);
+    crate::cs_notify(
+        g,
+        if out {
+            "Private Jet camera: Outside 3rd-person orbit."
+        } else {
+            "Private Jet camera: Interior cabin view."
+        },
+    )
+}
+
+/// Manual Sticky-Bomb Detonation button: blows the Private Jet midair on demand once the sticky
+/// bomb is armed (forcing immediate chute bailout for any crew/Senator still aboard first!).
+pub(crate) fn action_detonate_kidnap_jet(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    let now = g.now_ms();
+    let Some(mut sc) = st.skyfall_kidnap.take() else {
+        drop(st);
+        return crate::cs_notify(g, "No armed sticky bomb on a Private Jet right now.");
+    };
+    if sc.stage != KidnapStage::StickyBombAndBailout || sc.bomb_armed_ms == 0 {
+        st.skyfall_kidnap = Some(sc);
+        drop(st);
+        return crate::cs_notify(g, "Wait until the cabin sticky bomb is armed over the Drop Zone!");
+    }
+    if sc.jet_detonated {
+        st.skyfall_kidnap = Some(sc);
+        drop(st);
+        return crate::cs_notify(g, "The Private Jet has already been detonated midair!");
+    }
+    if !sc.bailout_pushed {
+        push_everyone_out_with_chutes(g, &mut sc, now);
+    }
+    detonate_kidnap_jet_midair(g, &mut sc);
+    sc.stage = KidnapStage::ParachuteAndSurrender;
+    sc.stage_ms = now;
+    st.skyfall_kidnap = Some(sc);
+    drop(st);
+    crate::cs_notify(g, "BOOM! Sticky bomb detonated — the Private Jet is burning out of the sky! Land at the Drop Zone!")
+}
+
+// -------------------------------------------------------------------------------------------------
+// 1 Hz Master Tick: Background Timers + Live Part 1 + Live Part 2
+// -------------------------------------------------------------------------------------------------
+
+pub(crate) fn tick_skyfall(g: &Game<'_>, st: &mut ModState, now: u64) {
+    // 0. First-time unlock notification once ALL 4 prerequisites are satisfied!
+    let prereqs = evaluate_skyfall_prereqs(st);
+    if prereqs.all_met() && !st.skyfall.unlock_notified {
+        st.skyfall.unlock_notified = true;
+        st.auto_open_inbox = true;
+        specialists::push_inbox(
+            st,
+            "Syndicate Manager",
+            1,
+            "Boss — we've got the Lazer, Viktor, C. Leek, and our Private Jet. We're ready for the biggest score in Leonida: Operation Skyfall (take out Mile Zero's jets, then snatch Senator Armstrong midair!). Open High-Risk Ops or call the Manager SUV.",
+            specialists::MsgAction::OpenHeists,
+        );
+        st.push_log(String::from("[SKYFALL] Unlocked Operation Skyfall — all 4 prerequisites met!"));
+        save_store(g, st);
+        crate::cs_notify_or_defer(
+            g,
+            st,
+            String::from("OPERATION SKYFALL UNLOCKED! Check High-Risk Ops or call the Manager SUV!"),
+        );
+    }
+
+    // 1. Complete Viktor's Jet Crew MiG Flight Training timer -> permanent `ELITE_OP_JET_PILOT`!
+    if st.skyfall.jet_training_end_min > 0 && st.clock.minutes >= st.skyfall.jet_training_end_min {
+        let ids = core::mem::take(&mut st.skyfall.jet_training_ids);
+        st.skyfall.jet_training_end_min = 0;
+        let mut grad_names = Vec::new();
+        for sid in ids {
+            if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == sid) {
+                s.elite_ops |= ELITE_OP_JET_PILOT;
+                if matches!(s.status, SoldierStatus::OnMission { .. }) {
+                    s.status = SoldierStatus::Available;
+                }
+                grad_names.push(s.codename.clone());
+            }
+        }
+        let total = count_jet_pilots(&st.soldiers) as u8;
+        st.skyfall.jet_crew_trained_count = st.skyfall.jet_crew_trained_count.max(total).max(1);
+        let msg = format!(
+            "Jet Crew graduated ({})! Standing Jet Crew ({} pilots) now active — Jet Diversion (P-996 LAZER) permanently unlocked!",
+            if grad_names.is_empty() { String::from("pilots") } else { grad_names.join(", ") },
+            st.skyfall.jet_crew_trained_count
+        );
+        st.push_log(format!("[SKYFALL] {msg}"));
+        specialists::push_inbox(st, "Viktor (Soviet Connection)", 2, msg.clone(), specialists::MsgAction::OpenHeists);
+        save_store(g, st);
+        crate::cs_notify_or_defer(g, st, msg);
+    }
+
+    // 2. Resolve Jet Crew Part 1 timed airbase strike sortie (with rookie failure & High-Stakes Lazer risk!).
+    if st.skyfall.jet_sortie_end_min > 0 && st.clock.minutes >= st.skyfall.jet_sortie_end_min {
+        let ids = core::mem::take(&mut st.skyfall.jet_sortie_pilot_ids);
+        st.skyfall.jet_sortie_end_min = 0;
+        let odds = jet_crew_strike_odds(ids.len().max(1), st.skyfall.jet_crew_sorties, st.specialists.soviet_hired);
+        let roll = (mix64(now ^ st.clock.minutes ^ 0x5F1A_1101) % 100) as u32;
+        st.skyfall.jet_crew_sorties = st.skyfall.jet_crew_sorties.saturating_add(1);
+        for sid in &ids {
+            if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == *sid) {
+                if matches!(s.status, SoldierStatus::OnMission { .. }) {
+                    s.status = SoldierStatus::Available;
+                }
+                if roll < odds {
+                    s.missions_done = s.missions_done.saturating_add(1);
+                }
+            }
+        }
+        if roll < odds {
+            st.skyfall.part1_done = true;
+            let pay = st.specialists.apply_payout_bonus(SKYFALL_PART1_CREW_BONUS);
+            st.dirty_cash = st.dirty_cash.saturating_add(pay as u64);
+            st.rep = st.rep.saturating_add(400);
+            st.successful_ops = st.successful_ops.saturating_add(1);
+            let msg = format!(
+                "Part 1 COMPLETE! Your Jet Crew wiped out Mile Zero's fighters (+{} Dirty Cash)! Part 2 (Senator Armstrong Kidnapping) is now open!",
+                fmt_money(pay as u64)
+            );
+            st.push_log(format!("[SKYFALL] {msg}"));
+            save_store(g, st);
+            crate::cs_notify_or_defer(g, st, msg);
+        } else {
+            // Rookie failure! 55% chance the Lazer was shot down -> High-Stakes Lazer Loss Rule!
+            let lost_lazer = (mix64(now ^ 0xDEAD_1A2E) % 100) < 55;
+            if lost_lazer && apply_high_stakes_lazer_loss(st, true) {
+                let msg = String::from(
+                    "Part 1 FAILED! Your rookie Jet Crew took SAM fire over Mile Zero and LOST your P-996 LAZER! Ownership revoked — redo the Military Jet Heist to get another Lazer!",
+                );
+                st.push_log(format!("[SKYFALL] {msg}"));
+                save_store(g, st);
+                crate::cs_notify_or_defer(g, st, msg);
+            } else {
+                let msg = String::from(
+                    "Part 1 FAILED! Mile Zero's scrambles forced your Jet Crew to abort (your Lazer made it back smoking). Train more pilots or retry!",
+                );
+                st.push_log(format!("[SKYFALL] {msg}"));
+                save_store(g, st);
+                crate::cs_notify_or_defer(g, st, msg);
+            }
+        }
+    }
+
+    // 3. Complete Part 2 multi-day prep timer.
+    if st.skyfall.active_prep_step != 0 && st.clock.minutes >= st.skyfall.active_prep_end_min {
+        let step = st.skyfall.active_prep_step;
+        st.skyfall.active_prep_step = 0;
+        st.skyfall.active_prep_end_min = 0;
+        let label = match step {
+            1 => {
+                st.skyfall.prep_clearance = true;
+                "VCIA Apron Clearance ready!"
+            }
+            2 => {
+                st.skyfall.prep_explosives = true;
+                "Cabin Sticky-Bomb Rig & Parachutes ready!"
+            }
+            _ => {
+                st.skyfall.prep_schedule = true;
+                "Senator Armstrong Schedule & Terabyte Dirt Dossier ready!"
+            }
+        };
+        st.push_log(format!("[SKYFALL] Part 2 Prep done: {label}"));
+        save_store(g, st);
+        crate::cs_notify_or_defer(g, st, format!("Operation Skyfall Part 2: {label}"));
+    }
+
+    // 4. Live Part 1 Solo Airbase Strike scene.
+    tick_airbase_strike_scene(g, st, now);
+
+    // 5. Live Part 2 Senator Armstrong Midair Private-Jet Kidnapping scene.
+    tick_kidnap_jet_scene(g, st, now);
+}
+
+// -------------------------------------------------------------------------------------------------
+// Part 1 Live Execution: Mile Zero Airbase Strike + Live Fighter Scan + High-Stakes Lazer Guard
+// -------------------------------------------------------------------------------------------------
+
+fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
+    let Some(mut sc) = st.skyfall_airbase.take() else { return };
+    let Ok(me) = g.player() else {
+        st.skyfall_airbase = Some(sc);
+        return;
+    };
+    let Ok(me_pos) = me.position() else {
+        st.skyfall_airbase = Some(sc);
+        return;
+    };
+
+    // Track player's active P-996 LAZER if they climbed into one (or from `lazer_world.jet`).
+    if sc.active_lazer.is_none() {
+        if let Some(lh) = st.lazer_world.vehicle {
+            sc.active_lazer = Some(lh);
+        } else if let Ok(Some(v)) = me.vehicle() {
+            if let Ok(m) = v.model() {
+                if g.vehicle_models().iter().any(|vm| vm.model.hash() == m.hash() && is_base_fighter_name(&vm.label())) {
+                    sc.active_lazer = v.handle().ok();
+                }
+            }
+        }
+    }
+
+    // HIGH-STAKES LAZER LOSS RULE: if the player's tracked P-996 LAZER is destroyed during Part 1,
+    // immediately revoke `st.heist.jet_owned = false` and abort Part 1!
+    if let Some(lh) = sc.active_lazer {
+        match g.vehicle_from_handle(lh) {
+            Some(v) if v.is_alive() => {
+                sc.lazer_seen_alive = true;
+            }
+            _ if sc.lazer_seen_alive => {
+                cleanup_airbase_scene(g, &mut sc);
+                let revoked = apply_high_stakes_lazer_loss(st, true);
+                st.lazer_world.vehicle = None;
+                st.lazer_world.placed = false;
+                st.lazer_world.requested = false;
+                st.push_log(String::from(
+                    "[SKYFALL] HIGH-STAKES LOSS: Your P-996 LAZER was destroyed during Part 1! Ownership revoked — redo Military Jet Heist!",
+                ));
+                save_store(g, st);
+                if revoked {
+                    crate::cs_notify_or_defer(
+                        g,
+                        st,
+                        String::from("P-996 LAZER DESTROYED IN OPERATION SKYFALL! Ownership LOST — redo the Military Jet Heist to get another!"),
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    let dist_base = me_pos.distance(MILE_ZERO_BASE);
+
+    // Scan live vehicles around Mile Zero Air Station (catching native parked + scrambled fighters!)
+    // and guarantee the configured target count with red-blipped base Lazers!
+    if dist_base <= MILE_ZERO_SCAN_RADIUS_M && sc.stage != AirbaseStage::EscapeAirspace {
+        if sc.stage == AirbaseStage::ApproachBase {
+            sc.stage = AirbaseStage::DestroyJets;
+        }
+        // Discover any native Mile Zero military jets not yet tracked (excluding player's own Lazer!).
+        let catalog = g.vehicle_models();
+        let fighter_hashes: Vec<u64> = catalog
+            .iter()
+            .filter(|vm| is_base_fighter_name(&vm.label()) || is_base_fighter_name(&vm.name))
+            .map(|vm| vm.model.hash())
+            .collect();
+        if let Ok(vehs) = g.nearby_vehicles(MILE_ZERO_SCAN_RADIUS_M) {
+            for v in vehs {
+                if !v.is_alive() {
+                    continue;
+                }
+                let Ok(vh) = v.handle() else { continue };
+                if Some(vh) == sc.active_lazer {
+                    continue;
+                }
+                if sc.targets.iter().any(|(h, _)| *h == vh) {
+                    continue;
+                }
+                let Ok(vp) = v.position() else { continue };
+                if vp.distance(MILE_ZERO_BASE) > 950.0 {
+                    continue;
+                }
+                let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
+                if is_fighter && sc.targets.len() + sc.destroyed_count < 10 {
+                    let b = g.add_blip_on_vehicle(BlipType::ENEMY, &v).ok();
+                    if let Some(bl) = b {
+                        let _ = g.set_blip_style(bl, BlipType::RED, true);
+                        let _ = g.set_blip_name(bl, "Mile Zero Fighter");
+                    }
+                    sc.targets.push((vh, b));
+                }
+            }
+        }
+        // Guarantee at least `sc.target_count` live blipped targets at Mile Zero!
+        if !sc.targets_seeded && sc.targets.len() + sc.destroyed_count < sc.target_count {
+            if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
+                let _ = g.request_model(lm);
+                if g.is_model_loaded(lm).unwrap_or(false) {
+                    let need = sc.target_count.saturating_sub(sc.targets.len() + sc.destroyed_count);
+                    for i in 0..need.min(MILE_ZERO_JET_OFFSETS.len()) {
+                        let (ox, oy, hdg) = MILE_ZERO_JET_OFFSETS[i];
+                        let px = MILE_ZERO_BASE.x + ox;
+                        let py = MILE_ZERO_BASE.y + oy;
+                        let gz = crate::resolve_ground_z(g, px, py, MILE_ZERO_BASE.z + 30.0);
+                        let pos = Vec3::new(px, py, gz + 1.0);
+                        if let Ok(v) = g.spawn_vehicle(lm, pos, hdg) {
+                            let _ = v.set_engine_on(true, true, false);
+                            if let Ok(vh) = v.handle() {
+                                let b = g.add_blip_on_vehicle(BlipType::ENEMY, &v).ok();
+                                if let Some(bl) = b {
+                                    let _ = g.set_blip_style(bl, BlipType::RED, true);
+                                    let _ = g.set_blip_name(bl, "Mile Zero Fighter");
+                                }
+                                sc.targets.push((vh, b));
+                            }
+                        }
+                    }
+                    sc.targets_seeded = true;
+                    viper::log!(
+                        "crime-syndicate: skyfall part1 seeded {} Mile Zero fighter targets (need={})",
+                        sc.targets.len(),
+                        sc.target_count
+                    );
+                }
+            }
+        }
+        if sc.all_mode && sc.targets_seeded {
+            sc.target_count = (sc.targets.len() + sc.destroyed_count).max(sc.target_count);
+        }
+    }
+
+    // Check which tracked Mile Zero fighters were destroyed!
+    let mut alive_targets = Vec::with_capacity(sc.targets.len());
+    let mut newly_killed = 0usize;
+    for (vh, blip) in sc.targets.drain(..) {
+        let still_alive = g.vehicle_from_handle(vh).is_some_and(|v| v.is_alive());
+        if still_alive {
+            alive_targets.push((vh, blip));
+        } else {
+            if let Some(b) = blip {
+                let _ = g.remove_blip(b);
+            }
+            sc.destroyed_count = sc.destroyed_count.saturating_add(1);
+            newly_killed += 1;
+        }
+    }
+    sc.targets = alive_targets;
+
+    if newly_killed > 0 {
+        let _ = crate::cs_subtitle(
+            g,
+            &format!(
+                "Base fighter splashed! Mile Zero targets destroyed: {}/{}.",
+                sc.destroyed_count, sc.target_count
+            ),
+            3_600,
+        );
+    }
+
+    // Transition to Escape Airspace once target quota is met!
+    if sc.stage == AirbaseStage::DestroyJets && sc.destroyed_count >= sc.target_count {
+        sc.stage = AirbaseStage::EscapeAirspace;
+        if let Some(b) = sc.base_blip.take() {
+            let _ = g.remove_blip(b);
+        }
+        let _ = crate::cs_subtitle(
+            g,
+            "All Mile Zero fighters neutralized! Break out of restricted airspace (> 650 m) or lose your tail!",
+            4_800,
+        );
+        crate::cs_notify_or_defer(
+            g,
+            st,
+            String::from("Mile Zero fighters destroyed! Escape Mile Zero airspace (> 650 m) to complete Part 1!"),
+        );
+    }
+
+    // Complete Part 1 once escaped > 650 m from Mile Zero (or wanted cleared after 3 s)!
+    if sc.stage == AirbaseStage::EscapeAirspace {
+        let wanted = me.wanted_level().unwrap_or(0);
+        if dist_base >= MILE_ZERO_ESCAPE_M || wanted == 0 {
+            let since = *sc.escape_clear_since_ms.get_or_insert(now);
+            if now.saturating_sub(since) >= 2_000 || dist_base >= MILE_ZERO_ESCAPE_M + 150.0 {
+                cleanup_airbase_scene(g, &mut sc);
+                st.skyfall.part1_done = true;
+                let pay = st.specialists.apply_payout_bonus(SKYFALL_PART1_SOLO_BONUS);
+                st.dirty_cash = st.dirty_cash.saturating_add(pay as u64);
+                st.rep = st.rep.saturating_add(650);
+                st.successful_ops = st.successful_ops.saturating_add(1);
+                let msg = format!(
+                    "Part 1 COMPLETE! Mile Zero's air wing is grounded (+{} Dirty Cash). Part 2 (Senator Armstrong Private-Jet Kidnapping) is now unlocked!",
+                    fmt_money(pay as u64)
+                );
+                st.push_log(format!("[SKYFALL] {msg}"));
+                save_store(g, st);
+                crate::cs_notify_or_defer(g, st, msg);
+                return;
+            }
+        } else {
+            sc.escape_clear_since_ms = None;
+        }
+    }
+
+    st.skyfall_airbase = Some(sc);
+}
+
+pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
+    if let Some(b) = sc.base_blip.take() {
+        let _ = g.remove_blip(b);
+    }
+    for (_, b) in sc.targets.drain(..) {
+        if let Some(bl) = b {
+            let _ = g.remove_blip(bl);
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Part 2 Live Execution: Senator Armstrong Midair Private-Jet Kidnapping (Full Midair Version!)
+// -------------------------------------------------------------------------------------------------
+
+/// Fast 100 ms flight autopilot tick so the Private Jet (`Nimbus`) climbs smoothly & flies level
+/// over the Drop Zone with zero building collisions or nose-dives!
+pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
+    let Some(ref sc) = st.skyfall_kidnap else { return };
+    if !sc.jet_settled || sc.jet_detonated {
+        return;
+    }
+    let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) else { return };
+    let Ok(jp) = jet.position() else { return };
+
+    match sc.stage {
+        KidnapStage::BoardAndFlyToVcia => {
+            // Once Boss is aboard, smoothly cruise toward VCIA apron!
+            let boss_in = g
+                .player()
+                .ok()
+                .is_some_and(|m| m.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address()));
+            if boss_in {
+                let gz = engine::ground_z(Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 30.0))
+                    .unwrap_or(sc.vcia_pos.z);
+                let dx = sc.vcia_pos.x - jp.x;
+                let dy = sc.vcia_pos.y - jp.y;
+                let flat = sqrt_f32(dx * dx + dy * dy);
+                if flat > 28.0 {
+                    let target_z = if flat > 240.0 {
+                        (gz + 160.0).max(jp.z)
+                    } else {
+                        gz + 1.5 + (flat / 240.0) * 140.0
+                    };
+                    let dz = (target_z - jp.z).clamp(-14.0, 16.0);
+                    let spd = if flat > 180.0 { 58.0 } else { 28.0 };
+                    let hdg = crate::heading_toward(jp, sc.vcia_pos);
+                    let _ = jet.set_engine_on(true, true, false);
+                    let _ = jet.set_heading(hdg);
+                    let _ = jet.set_velocity(Vec3::new((dx / flat) * spd, (dy / flat) * spd, dz * 0.45));
+                }
+            }
+        }
+        KidnapStage::ClimbToDropZone => {
+            // Smooth runway takeoff + steady climb to 420 m AGL directly over the Drop Zone!
+            let gz = engine::ground_z(Vec3::new(jp.x, jp.y, jp.z + 60.0)).unwrap_or(10.0);
+            let target_alt = gz + 420.0;
+            let dx = sc.drop_zone.x - jp.x;
+            let dy = sc.drop_zone.y - jp.y;
+            let flat = sqrt_f32(dx * dx + dy * dy).max(1.0);
+            let dz = (target_alt - jp.z).clamp(-6.0, 22.0);
+            let hdg = crate::heading_toward(jp, sc.drop_zone);
+            let _ = jet.set_engine_on(true, true, false);
+            let _ = jet.set_heading(hdg);
+            let _ = jet.set_velocity(Vec3::new((dx / flat) * 54.0, (dy / flat) * 54.0, dz * 0.55));
+        }
+        KidnapStage::MidairPitch | KidnapStage::StickyBombAndBailout => {
+            // Steady, smooth level orbit at 420 m over the Drop Zone while confronting Senator & arming sticky bomb!
+            let gz = engine::ground_z(Vec3::new(sc.drop_zone.x, sc.drop_zone.y, sc.drop_zone.z + 60.0))
+                .unwrap_or(10.0);
+            let target_alt = gz + 420.0;
+            let hdg = jet.heading().unwrap_or(0.0);
+            let (s, c) = sin_cos(hdg);
+            let dz = (target_alt - jp.z).clamp(-5.0, 5.0);
+            let _ = jet.set_engine_on(true, true, false);
+            let _ = jet.set_velocity(Vec3::new(-s * 44.0, c * 44.0, dz * 0.4));
+        }
+        _ => {}
+    }
+}
+
+fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
+    let Some(mut sc) = st.skyfall_kidnap.take() else { return };
+    let Ok(me) = g.player() else {
+        st.skyfall_kidnap = Some(sc);
+        return;
+    };
+    let Ok(me_pos) = me.position() else {
+        st.skyfall_kidnap = Some(sc);
+        return;
+    };
+
+    // Keep player's parachute stocked throughout Part 2!
+    chute::give(&me);
+
+    // Suppress VCIA airport trespassing wanted level during VCIA clearance stages!
+    if matches!(
+        sc.stage,
+        KidnapStage::BoardAndFlyToVcia | KidnapStage::VciaSenatorBoarding | KidnapStage::ClimbToDropZone
+    ) && me_pos.distance(sc.vcia_pos) <= 450.0
+    {
+        if me.wanted_level().unwrap_or(0) <= 3 {
+            let _ = me.clear_wanted_level();
+        }
+    }
+
+    match sc.stage {
+        // -----------------------------------------------------------------------------------------
+        // STAGE 1: Spawn Garage Private Jet (`Nimbus`) with Vega + 2 cabin crew -> Boss boards -> VCIA
+        // -----------------------------------------------------------------------------------------
+        KidnapStage::BoardAndFlyToVcia => {
+            if sc.jet.is_none() {
+                let _ = g.request_model(sc.jet_model);
+                let _ = g.request_model(Model::from_hash(empire::SPECIALIST_PILOT.model_hash));
+                if g.is_model_loaded(sc.jet_model).unwrap_or(false) {
+                    // Spawn Private Jet cleanly on clear flat ground near player (or VCIA apron if close!).
+                    let sp = if me_pos.distance(sc.vcia_pos) <= 220.0 {
+                        let gz = crate::resolve_ground_z(g, sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 20.0);
+                        Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, gz + 1.2)
+                    } else {
+                        let hdg = me.heading().unwrap_or(0.0);
+                        let (s, c) = sin_cos(hdg);
+                        let px = me_pos.x - s * 28.0;
+                        let py = me_pos.y + c * 28.0;
+                        let gz = crate::resolve_ground_z(g, px, py, me_pos.z + 18.0);
+                        Vec3::new(px, py, gz + 1.4)
+                    };
+                    let shdg = sc.vcia_hdg;
+                    if let Ok(jet) = g.spawn_vehicle(sc.jet_model, sp, shdg) {
+                        if let Ok(jh) = jet.handle() {
+                            sc.jet = Some(jh);
+                            sc.jet_spawned_ms = now;
+                            sc.jet_settled = false;
+                            empire::register_owned_vehicle(st, Some(jh));
+                            if let Ok(b) = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &jet) {
+                                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                                let _ = g.set_blip_name(b, "Syndicate Private Jet");
+                                sc.blip = Some(b);
+                            }
+                        }
+                    }
+                }
+            } else if !sc.jet_settled && now.saturating_sub(sc.jet_spawned_ms) >= 350 {
+                if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
+                    let _ = jet.repair();
+                    empire::apply_owned_tracker_strip_quiet(g, &jet);
+                    let _ = jet.set_engine_on(true, true, false);
+                    let _ = paint(st, &jet);
+                    let jp = jet.position().unwrap_or(me_pos);
+                    let pm = pick_loaded_pilot_model(g);
+                    if let Ok(pilot) = g.spawn_ped(pm, jp + Vec3::new(2.0, 0.0, 0.5), 0.0) {
+                        crate::make_crew(g, &pilot);
+                        natives::keep_calm(g, &pilot);
+                        empire::protect_driver_from_jack(&pilot, true);
+                        let _ = pilot.put_in_vehicle(&jet, Seat::Driver);
+                        chute::give(&pilot);
+                        sc.pilot = pilot.handle().ok();
+                    }
+                    // Seat 2 armed Syndicate crew inside cabin seats 1 & 2 (leaving Seat::Passenger(0)
+                    // open for Boss and Seat::Passenger(3) open for Senator Armstrong!).
+                    let pass_seats = jet.passenger_seats().unwrap_or(4);
+                    let crew_count = if pass_seats >= 4 { 2usize } else if pass_seats >= 3 { 1 } else { 0 };
+                    for i in 0..crew_count {
+                        let cm = Model::from_hash(gang_model_hash(0x5F1A + i as u64));
+                        let _ = g.request_model(cm);
+                        let use_m = if g.is_model_loaded(cm).unwrap_or(false) { cm } else { pm };
+                        if let Ok(cp) = g.spawn_ped(use_m, jp + Vec3::new(-2.0, i as f32, 0.5), 0.0) {
+                            crate::make_crew(g, &cp);
+                            natives::keep_calm(g, &cp);
+                            chute::give(&cp);
+                            let _ = cp.put_in_vehicle(&jet, Seat::Passenger((i + 1) as u8));
+                            if let Ok(ch) = cp.handle() {
+                                sc.crew.push(ch);
+                            }
+                        }
+                    }
+                    sc.jet_settled = true;
+                }
+            } else if sc.jet_settled {
+                if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
+                    let boss_in = me.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
+                    let jp = jet.position().unwrap_or(me_pos);
+                    if boss_in && jp.distance(sc.vcia_pos) <= 42.0 {
+                        let gz = crate::resolve_ground_z(g, sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 20.0);
+                        let _ = jet.set_position(Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, gz + 1.2));
+                        let _ = jet.set_heading(sc.vcia_hdg);
+                        let _ = jet.set_velocity(Vec3::ZERO);
+                        sc.stage = KidnapStage::VciaSenatorBoarding;
+                        sc.stage_ms = now;
+                        let _ = crate::cs_subtitle(
+                            g,
+                            "Vega: Parked at VCIA clearance bay. Senator Armstrong is walking out from the VIP lounge now — stay cool in the cabin!",
+                            4_800,
+                        );
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // STAGE 2: Senator Armstrong walks over thinking it's his chartered private jet & boards!
+        // -----------------------------------------------------------------------------------------
+        KidnapStage::VciaSenatorBoarding => {
+            if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
+                let jp = jet.position().unwrap_or(sc.vcia_pos);
+                let _ = jet.set_velocity(Vec3::ZERO);
+                if sc.senator.is_none() {
+                    let sm = pick_loaded_senator_model(g);
+                    let walk_start = Vec3::new(jp.x + 15.0, jp.y + 8.0, jp.z);
+                    let gz = crate::resolve_ground_z(g, walk_start.x, walk_start.y, jp.z + 10.0);
+                    let sp = Vec3::new(walk_start.x, walk_start.y, gz + 0.3);
+                    if let Ok(sen) = g.spawn_ped(sm, sp, crate::heading_toward(sp, jp)) {
+                        natives::keep_calm(g, &sen);
+                        let _ = sen.set_health(2000);
+                        chute::give(&sen);
+                        let _ = sen.go_to(jp, viper::Gait::Walk);
+                        if let Ok(sh) = sen.handle() {
+                            sc.senator = Some(sh);
+                            if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &sen) {
+                                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                                let _ = g.set_blip_name(b, "Senator Armstrong");
+                                sc.senator_blip = Some(b);
+                            }
+                            let speech_on = st.speech;
+                            let mut talk = core::mem::take(&mut st.talk);
+                            talk::say_coordinated_role(
+                                g,
+                                &mut talk,
+                                speech_on,
+                                &sen,
+                                "Senator Armstrong",
+                                "Finally! Do you people know how long I've been waiting in the VIP lounge? Wheels up, pilot — I'm late for the Senate Finance dinner.",
+                                SpeakerRole::Specialist,
+                                Priority::High,
+                                Mode::Auto,
+                                true,
+                            );
+                            st.talk = talk;
+                        }
+                    }
+                } else if !sc.senator_boarded {
+                    let elapsed = now.saturating_sub(sc.stage_ms);
+                    if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+                        let sdist = sen.position().map_or(0.0, |p| p.distance(jp));
+                        let in_jet = sen.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
+                        if in_jet || sdist <= 6.5 || elapsed >= 8_000 {
+                            // Seat Senator Armstrong cleanly inside the open cabin seat!
+                            let seat = pick_open_cabin_seat(&jet).unwrap_or(Seat::Passenger(3));
+                            let _ = sen.put_in_vehicle(&jet, seat);
+                            chute::give(&sen);
+                            sc.senator_boarded = true;
+                            sc.stage = KidnapStage::ClimbToDropZone;
+                            sc.stage_ms = now;
+                            if let Ok(db) = g.add_blip(BlipType::OBJECTIVE, sc.drop_zone) {
+                                let _ = g.set_blip_style(db, BlipType::GREEN, true);
+                                let _ = g.set_blip_name(db, "Senator Drop Zone");
+                                sc.drop_blip = Some(db);
+                            }
+                            let _ = crate::cs_subtitle(
+                                g,
+                                "Vega: Senator's strapped in! Doors sealed — climbing to 420 meters over your Drop Zone now!",
+                                4_500,
+                            );
+                        } else {
+                            let _ = sen.go_to(jp, viper::Gait::Walk);
+                        }
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // STAGE 3: Smooth Climb to 420 m AGL over the chosen Drop Zone
+        // -----------------------------------------------------------------------------------------
+        KidnapStage::ClimbToDropZone => {
+            if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
+                let jp = jet.position().unwrap_or(me_pos);
+                let gz = engine::ground_z(Vec3::new(jp.x, jp.y, jp.z + 60.0)).unwrap_or(10.0);
+                let agl = jp.z - gz;
+                let dx = sc.drop_zone.x - jp.x;
+                let dy = sc.drop_zone.y - jp.y;
+                let flat = sqrt_f32(dx * dx + dy * dy);
+                if (agl >= 310.0 && flat <= 480.0) || now.saturating_sub(sc.stage_ms) >= 32_000 {
+                    sc.stage = KidnapStage::MidairPitch;
+                    sc.stage_ms = now;
+                    sc.pitch_step = 0;
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // STAGE 4: Midair Confrontation (Recording + C. Leek's Terabyte Hard Drive -> Cocky Refusal)
+        // -----------------------------------------------------------------------------------------
+        KidnapStage::MidairPitch => {
+            let elapsed = now.saturating_sub(sc.stage_ms);
+            let speech_on = st.speech;
+            let mut talk = core::mem::take(&mut st.talk);
+            if sc.pitch_step == 0 {
+                sc.pitch_step = 1;
+                if let Some(cp) = sc.crew.first().and_then(|h| g.ped_from_handle(*h)) {
+                    talk::say_coordinated_role(
+                        g,
+                        &mut talk,
+                        speech_on,
+                        &cp,
+                        "Syndicate Crew",
+                        "Hate to ruin dinner, Senator — this isn't your charter. We're recording every word, and our hacker C. Leek has a full terabyte hard drive of dirt on you and your family. Kickbacks, offshore shells, and much worse.",
+                        SpeakerRole::Crew,
+                        Priority::High,
+                        Mode::Auto,
+                        true,
+                    );
+                }
+            } else if sc.pitch_step == 1 && elapsed >= 6_000 {
+                sc.pitch_step = 2;
+                if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+                    talk::say_coordinated_role(
+                        g,
+                        &mut talk,
+                        speech_on,
+                        &sen,
+                        "Senator Armstrong",
+                        "Ha! A recording and a hard drive? Spare me the amateur hour. I own half the Senate Appropriations Committee — land this plane right now before I have federal agents bury your whole crew!",
+                        SpeakerRole::Specialist,
+                        Priority::High,
+                        Mode::Auto,
+                        true,
+                    );
+                }
+            } else if sc.pitch_step == 2 && elapsed >= 12_000 {
+                sc.pitch_step = 3;
+                sc.stage = KidnapStage::StickyBombAndBailout;
+                sc.stage_ms = now;
+                sc.bomb_armed_ms = now;
+                sc.last_beep_ms = now;
+                if let Some(cp) = sc.crew.first().and_then(|h| g.ped_from_handle(*h)) {
+                    talk::say_coordinated_role(
+                        g,
+                        &mut talk,
+                        speech_on,
+                        &cp,
+                        "Syndicate Crew",
+                        "Plan B then, Senator. Sticky bomb's planted on the cabin bulkhead and armed — hope you like skydiving! Boss, grab your chute and trigger detonation once we're clear!",
+                        SpeakerRole::Crew,
+                        Priority::High,
+                        Mode::Auto,
+                        true,
+                    );
+                }
+                crate::cs_notify_or_defer(
+                    g,
+                    st,
+                    String::from("STICKY BOMB ARMED! Crew is pushing Senator Armstrong out with a chute — jump & trigger Detonate Sticky Bomb (or auto-detonates in 16 s)!"),
+                );
+            }
+            st.talk = talk;
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // STAGE 5: Sticky-Bomb Beeping, Panic, Forced Parachute Bailout & Midair Jet Detonation!
+        // -----------------------------------------------------------------------------------------
+        KidnapStage::StickyBombAndBailout => {
+            let since_arm = now.saturating_sub(sc.bomb_armed_ms);
+            if now.saturating_sub(sc.last_beep_ms) >= 2_500 && !sc.jet_detonated {
+                sc.last_beep_ms = now;
+                if since_arm < 4_000 {
+                    if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+                        let speech_on = st.speech;
+                        let mut talk = core::mem::take(&mut st.talk);
+                        talk::say_coordinated_role(
+                            g,
+                            &mut talk,
+                            speech_on,
+                            &sen,
+                            "Senator Armstrong",
+                            "*BEEP... BEEP...* Wait — IS THAT C4?! Are you completely out of your minds?! Stop! Turn the plane around!!",
+                            SpeakerRole::Specialist,
+                            Priority::High,
+                            Mode::Auto,
+                            true,
+                        );
+                        st.talk = talk;
+                    }
+                } else {
+                    let rem_s = if sc.bailout_pushed {
+                        16u64.saturating_sub(now.saturating_sub(sc.bailout_pushed_ms) / 1_000)
+                    } else {
+                        16
+                    };
+                    let _ = crate::cs_subtitle(
+                        g,
+                        &format!("*BEEP! BEEP!* Cabin sticky bomb live ({rem_s}s backup) — jump & trigger Detonate Sticky Bomb!"),
+                        2_200,
+                    );
+                }
+            }
+
+            // At 3.5 s after arming: crew forces Senator Armstrong out with chute & bails!
+            if !sc.bailout_pushed && since_arm >= 3_500 {
+                push_everyone_out_with_chutes(g, &mut sc, now);
+            }
+
+            // Check if Boss left the jet (and deploy chutes for airborne crew + Senator!).
+            if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
+                let boss_still_in = me.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
+                if !boss_still_in {
+                    sc.boss_bailed = true;
+                }
+            }
+            guide_airborne_bailout_chutes(g, &mut sc, now);
+
+            // Timed backup detonation (16 s after bailout push) so the sequence NEVER stalls!
+            if should_detonate_kidnap_jet(
+                sc.bomb_armed_ms > 0,
+                sc.jet_detonated,
+                false,
+                sc.bailout_pushed_ms,
+                now,
+            ) {
+                // If Boss still hasn't jumped before the backup timer fires, eject Boss safely with chute first!
+                if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
+                    if me.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address()) {
+                        chute::give(&me);
+                        let _ = me.leave_vehicle_with(&jet, 0x10);
+                        sc.boss_bailed = true;
+                    }
+                }
+                detonate_kidnap_jet_midair(g, &mut sc);
+                sc.stage = KidnapStage::ParachuteAndSurrender;
+                sc.stage_ms = now;
+            }
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // STAGE 6: Guided Parachute Descent -> Senator Lands Alive & Terrified -> Caves In!
+        // -----------------------------------------------------------------------------------------
+        KidnapStage::ParachuteAndSurrender => {
+            guide_airborne_bailout_chutes(g, &mut sc, now);
+            let boss_gz = engine::ground_z(Vec3::new(me_pos.x, me_pos.y, me_pos.z + 20.0)).unwrap_or(me_pos.z);
+            let boss_on_ground = (me_pos.z - boss_gz) <= 5.0;
+            let elapsed = now.saturating_sub(sc.stage_ms);
+
+            if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+                if let Ok(sp) = sen.position() {
+                    let sgz = engine::ground_z(Vec3::new(sp.x, sp.y, sp.z + 25.0)).unwrap_or(sc.drop_zone.z);
+                    let sagl = sp.z - sgz;
+                    if sagl <= 4.5 || elapsed >= 26_000 {
+                        if !sc.senator_landed {
+                            sc.senator_landed = true;
+                            if sagl > 6.0 || sp.distance(sc.drop_zone) > 120.0 {
+                                let dgz = crate::resolve_ground_z(g, sc.drop_zone.x, sc.drop_zone.y, sc.drop_zone.z + 25.0);
+                                let _ = sen.set_position(Vec3::new(sc.drop_zone.x, sc.drop_zone.y, dgz + 0.4));
+                            }
+                            let _ = sen.clear_tasks();
+                            let _ = sen.set_health(200);
+                        }
+                    }
+                }
+            } else if elapsed >= 18_000 {
+                sc.senator_landed = true;
+            }
+
+            let near_senator = sc
+                .senator
+                .and_then(|h| g.ped_from_handle(h))
+                .and_then(|p| p.position().ok())
+                .is_some_and(|sp| sp.distance(me_pos) <= 32.0);
+
+            if sc.senator_landed && ((boss_on_ground && near_senator) || elapsed >= 30_000) {
+                if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+                    let speech_on = st.speech;
+                    let mut talk = core::mem::take(&mut st.talk);
+                    talk::say_coordinated_role(
+                        g,
+                        &mut talk,
+                        speech_on,
+                        &sen,
+                        "Senator Armstrong",
+                        "Alright! ALRIGHT, I'm shaking — you blew up a ten-million-dollar jet! Lock away that flight recording and your hacker's terabyte drive! I'm on your payroll — 6-star federal ceiling, international routes, customs shield, whatever you want!",
+                        SpeakerRole::Specialist,
+                        Priority::High,
+                        Mode::Auto,
+                        true,
+                    );
+                    st.talk = talk;
+                }
+                cleanup_kidnap_scene(g, &mut sc);
+                st.skyfall.part2_done = true;
+                specialists::unlock_and_hire_politician(st, st.clock.minutes);
+                let pay = st.specialists.apply_payout_bonus(SKYFALL_PART2_REWARD_CASH);
+                st.dirty_cash = st.dirty_cash.saturating_add(pay as u64);
+                st.rep = st.rep.saturating_add(SKYFALL_PART2_REWARD_REP);
+                st.successful_ops = st.successful_ops.saturating_add(1);
+                let msg = format!(
+                    "OPERATION SKYFALL COMPLETE! Senator Armstrong folded (+{} Dirty Cash) & joined Skilled Associates! 6-Star Immunity, International Ops, Customs Shield & No-Fly Interference ACTIVE!",
+                    fmt_money(pay as u64)
+                );
+                st.push_log(format!("[SKYFALL] {msg}"));
+                save_store(g, st);
+                crate::cs_notify_or_defer(g, st, msg);
+                return;
+            }
+        }
+    }
+
+    st.skyfall_kidnap = Some(sc);
+}
+
+fn push_everyone_out_with_chutes(g: &Game<'_>, sc: &mut KidnapJetScene, now: u64) {
+    sc.bailout_pushed = true;
+    sc.bailout_pushed_ms = now;
+    let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) else { return };
+    let jp = jet.position().unwrap_or(sc.drop_zone);
+    let hdg = jet.heading().unwrap_or(0.0);
+    let (s, c) = sin_cos(hdg);
+    let right = Vec3::new(c, s, 0.0);
+
+    // Push Senator Armstrong out the cabin door with chute equipped & invincible during drop!
+    if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+        chute::give(&sen);
+        let _ = sen.set_health(2000);
+        let _ = sen.leave_vehicle_with(&jet, 0x10);
+        if sen.vehicle().ok().flatten().is_some() {
+            let _ = sen.leave_vehicle_warp(&jet);
+            let _ = sen.set_position(Vec3::new(jp.x + right.x * 8.0, jp.y + right.y * 8.0, jp.z - 6.0));
+        }
+        let _ = natives::task_parachute(g, &sen);
+        let _ = natives::open_parachute(g, &sen);
+        sc.senator_chute_deployed = true;
+    }
+    // Crew bails right behind Senator with forced parachutes!
+    for (i, &ch) in sc.crew.iter().enumerate() {
+        if let Some(cp) = g.ped_from_handle(ch) {
+            chute::give(&cp);
+            let _ = cp.leave_vehicle_with(&jet, 0x10);
+            if cp.vehicle().ok().flatten().is_some() {
+                let _ = cp.leave_vehicle_warp(&jet);
+                let side = if i % 2 == 0 { -9.0 } else { 11.0 };
+                let _ = cp.set_position(Vec3::new(jp.x + right.x * side, jp.y + right.y * side, jp.z - 8.0));
+            }
+            let _ = natives::task_parachute(g, &cp);
+            let _ = natives::open_parachute(g, &cp);
+        }
+    }
+    // Pilot Vega bails last once passengers are clear!
+    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+        chute::give(&pilot);
+        let _ = pilot.leave_vehicle_with(&jet, 0x10);
+        if pilot.vehicle().ok().flatten().is_some() {
+            let _ = pilot.leave_vehicle_warp(&jet);
+            let _ = pilot.set_position(Vec3::new(jp.x - right.x * 12.0, jp.y - right.y * 12.0, jp.z - 10.0));
+        }
+        let _ = natives::task_parachute(g, &pilot);
+        let _ = natives::open_parachute(g, &pilot);
+    }
+}
+
+fn guide_airborne_bailout_chutes(g: &Game<'_>, sc: &mut KidnapJetScene, _now: u64) {
+    // Keep Senator Armstrong's canopy open and gently guide him toward the Drop Zone!
+    if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+        if sen.vehicle().ok().flatten().is_none() {
+            if let Ok(sp) = sen.position() {
+                let gz = engine::ground_z(Vec3::new(sp.x, sp.y, sp.z + 20.0)).unwrap_or(sc.drop_zone.z);
+                if sp.z - gz > 10.0 {
+                    if !chute::has_pack(&sen) {
+                        chute::give(&sen);
+                    }
+                    let _ = sen.set_health(2000);
+                    let (sky, st) = chute::state(&sen).unwrap_or((false, -1));
+                    if st < 1 {
+                        if sky && st == 0 {
+                            let _ = natives::open_parachute(g, &sen);
+                        } else {
+                            let _ = natives::task_parachute(g, &sen);
+                            let _ = natives::open_parachute(g, &sen);
+                        }
+                    }
+                    sc.senator_chute_deployed = true;
+                    // Gentle canopy drift toward Drop Zone so he lands right where the player expects!
+                    let dx = sc.drop_zone.x - sp.x;
+                    let dy = sc.drop_zone.y - sp.y;
+                    let flat = sqrt_f32(dx * dx + dy * dy);
+                    if flat > 20.0 {
+                        let _ = sen.set_velocity(Vec3::new((dx / flat) * 14.0, (dy / flat) * 14.0, -7.5));
+                    }
+                }
+            }
+        }
+    }
+    // Keep crew chutes open too!
+    for &ch in &sc.crew {
+        if let Some(cp) = g.ped_from_handle(ch) {
+            if cp.vehicle().ok().flatten().is_none() {
+                if let Ok(p) = cp.position() {
+                    let gz = engine::ground_z(Vec3::new(p.x, p.y, p.z + 20.0)).unwrap_or(0.0);
+                    if p.z - gz > 12.0 {
+                        let (sky, st) = chute::state(&cp).unwrap_or((false, -1));
+                        if st < 1 {
+                            if sky && st == 0 {
+                                let _ = natives::open_parachute(g, &cp);
+                            } else {
+                                let _ = natives::task_parachute(g, &cp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn detonate_kidnap_jet_midair(g: &Game<'_>, sc: &mut KidnapJetScene) {
+    sc.jet_detonated = true;
+    if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
+        if let Ok(jp) = jet.position() {
+            let _ = g.add_explosion(jp, EXPLOSION_STICKY_BOMB, 2.8, true, false, 1.0);
+            let _ = g.add_explosion(jp + Vec3::new(3.5, 0.0, 0.5), EXPLOSION_PLANE, 3.0, true, false, 0.9);
+            let _ = g.add_explosion(jp + Vec3::new(-3.5, 0.0, 0.5), EXPLOSION_PLANE, 2.6, true, false, 0.7);
+            let _ = jet.set_engine_on(false, true, true);
+            let _ = jet.set_velocity(Vec3::new(14.0, -10.0, -24.0));
+            viper::log!(
+                "crime-syndicate: skyfall part2 Private Jet DETONATED midair at ({:.0},{:.0},{:.0})!",
+                jp.x, jp.y, jp.z
+            );
+        }
+    }
+    if let Some(b) = sc.blip.take() {
+        let _ = g.remove_blip(b);
+    }
+}
+
+pub(crate) fn cleanup_kidnap_scene(g: &Game<'_>, sc: &mut KidnapJetScene) {
+    if let Some(b) = sc.blip.take() {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(b) = sc.senator_blip.take() {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(b) = sc.drop_blip.take() {
+        let _ = g.remove_blip(b);
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Model & Seat Helpers
+// -------------------------------------------------------------------------------------------------
+
+fn resolve_vehicle_model(g: &Game<'_>, candidates: &[&str]) -> Option<Model> {
+    let all = g.vehicle_models();
+    for want in candidates {
+        let wl = want.to_ascii_lowercase();
+        if let Some(vm) = all.iter().find(|vm| vm.label().to_ascii_lowercase().contains(&wl) || vm.name.to_ascii_lowercase().contains(&wl)) {
+            return Some(vm.model);
+        }
+    }
+    None
+}
+
+fn pick_loaded_pilot_model(g: &Game<'_>) -> Model {
+    let m1 = Model::from_hash(empire::SPECIALIST_PILOT.model_hash);
+    if g.is_model_loaded(m1).unwrap_or(false) {
+        return m1;
+    }
+    let m2 = Model::from_hash(empire::SPECIALIST_PILOT.fallback_model_hash);
+    if g.is_model_loaded(m2).unwrap_or(false) {
+        return m2;
+    }
+    m1
+}
+
+fn pick_loaded_senator_model(g: &Game<'_>) -> Model {
+    for &name in SENATOR_PED_NAMES {
+        if let Some(h) = viper::native_vehicle::model_hash_from_name(name) {
+            let m = Model::from_hash(h);
+            let _ = g.request_model(m);
+            if g.is_model_loaded(m).unwrap_or(false) {
+                return m;
+            }
+        }
+    }
+    for &mh in &SENATOR_PED_FALLBACKS {
+        let m = Model::from_hash(mh);
+        let _ = g.request_model(m);
+        if g.is_model_loaded(m).unwrap_or(false) {
+            return m;
+        }
+    }
+    Model::from_hash(SENATOR_PED_FALLBACKS[0])
+}
+
+fn pick_open_cabin_seat(jet: &Vehicle<'_>) -> Option<Seat> {
+    let max_p = jet.passenger_seats().unwrap_or(4).min(6) as u8;
+    for idx in (0..max_p).rev() {
+        let s = Seat::Passenger(idx);
+        if jet.is_seat_free(s).unwrap_or(false) {
+            return Some(s);
+        }
+    }
+    Some(Seat::Passenger(0))
+}
+
+// -------------------------------------------------------------------------------------------------
+// Host Unit Tests
+// -------------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skyfall_requires_all_four_late_game_prerequisites_unless_debug_unlocked() {
+        let mut st = ModState::default();
+        assert!(!evaluate_skyfall_prereqs(&st).all_met());
+        assert_eq!(evaluate_skyfall_prereqs(&st).met_count(), 0);
+
+        st.heist.jet_owned = true;
+        assert!(!evaluate_skyfall_prereqs(&st).all_met());
+        st.specialists.soviet_hired = true;
+        assert!(!evaluate_skyfall_prereqs(&st).all_met());
+        st.specialists.hacker_hired = true;
+        assert!(!evaluate_skyfall_prereqs(&st).all_met());
+        assert_eq!(evaluate_skyfall_prereqs(&st).met_count(), 3);
+
+        // 4th prerequisite: own Private Jet (Garage item 6)
+        st.garage |= 1 << GARAGE_PRIVATE_JET_IDX;
+        assert!(evaluate_skyfall_prereqs(&st).all_met());
+        assert_eq!(evaluate_skyfall_prereqs(&st).met_count(), 4);
+
+        // Debug unlock bypasses gate cleanly
+        let mut st_dbg = ModState::default();
+        st_dbg.skyfall.force_unlocked = true;
+        assert!(evaluate_skyfall_prereqs(&st_dbg).all_met());
+    }
+
+    #[test]
+    fn jet_crew_training_odds_and_high_stakes_lazer_loss_rule() {
+        // Rookie 1 pilot starts risky (55% / 60% with Viktor), scales up with extra pilots & sorties
+        let o1 = jet_crew_strike_odds(1, 0, true);
+        let o2 = jet_crew_strike_odds(2, 0, true);
+        let o3 = jet_crew_strike_odds(3, 2, true);
+        assert!(o1 >= 55 && o1 <= 65, "rookie pilot should carry real failure risk: {o1}");
+        assert!(o2 > o1 && o3 > o2 && o3 <= 92);
+
+        // High-Stakes Lazer Rule ONLY revokes ownership DURING Part 1
+        let mut st = ModState::default();
+        st.heist.jet_owned = true;
+        assert!(!apply_high_stakes_lazer_loss(&mut st, false));
+        assert!(st.heist.jet_owned, "outside Part 1, Lazer must respawn normally!");
+
+        assert!(apply_high_stakes_lazer_loss(&mut st, true));
+        assert!(!st.heist.jet_owned, "losing Lazer during Part 1 MUST revoke ownership!");
+
+        // Standing Jet Crew detection
+        assert!(!has_jet_crew(&st));
+        st.soldiers.push(Soldier {
+            id: 1,
+            codename: String::from("Maverick-01"),
+            elite: true,
+            combat: 9,
+            stealth: 7,
+            driving: 9,
+            cut_pct: 14,
+            model_hash: 0x1,
+            look: Vec::new(),
+            missions_done: 3,
+            status: SoldierStatus::Available,
+            elite_ops: ELITE_OP_JET_PILOT,
+            pending_heist_cut: 0,
+        });
+        assert_eq!(count_jet_pilots(&st.soldiers), 1);
+        assert!(has_jet_crew(&st));
+    }
+
+    #[test]
+    fn skyfall_state_encode_decode_roundtrip_and_detonation_guard() {
+        let mut s = SkyfallState::default();
+        s.briefed = true;
+        s.part1_route = AirbaseRoute::TrainJetCrew;
+        s.part1_target_count = 8;
+        s.part1_done = true;
+        s.jet_crew_trained_count = 3;
+        s.jet_crew_sorties = 2;
+        s.prep_clearance = true;
+        s.prep_explosives = true;
+        s.vcia_spot = Some((-2450.5, -710.0, 12.2, 1.450));
+        s.drop_zone = Some((1400.0, 920.5, 9.0));
+
+        let enc = s.encode();
+        let dec = SkyfallState::decode(&enc);
+        assert_eq!(dec.briefed, true);
+        assert_eq!(dec.part1_route, AirbaseRoute::TrainJetCrew);
+        assert_eq!(dec.part1_target_count, 8);
+        assert_eq!(dec.part1_done, true);
+        assert_eq!(dec.jet_crew_trained_count, 3);
+        assert_eq!(dec.jet_crew_sorties, 2);
+        assert_eq!(dec.prep_clearance, true);
+        assert_eq!(dec.prep_explosives, true);
+        assert_eq!(dec.prep_schedule, false);
+        assert!(dec.vcia_spot.is_some());
+        assert!(dec.drop_zone.is_some());
+
+        // Midair sticky-bomb detonation guard (manual + 16s timed backup)
+        assert!(!should_detonate_kidnap_jet(false, false, true, 1_000, 2_000));
+        assert!(should_detonate_kidnap_jet(true, false, true, 1_000, 2_000)); // manual trigger!
+        assert!(!should_detonate_kidnap_jet(true, true, true, 1_000, 2_000)); // already blown
+        assert!(!should_detonate_kidnap_jet(true, false, false, 10_000, 20_000)); // 10s < 16s
+        assert!(should_detonate_kidnap_jet(true, false, false, 10_000, 26_000)); // 16s backup!
+
+        // Fighter scanner name matching
+        assert!(is_base_fighter_name("JoBuilt P-996 LAZER"));
+        assert!(is_base_fighter_name("Mammoth Hydra"));
+        assert!(!is_base_fighter_name("Buckingham Nimbus"));
+    }
+}

@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.8.0
+
+- **Blockbuster Two-Part Late-Game Heist — Operation Skyfall (`src/skyfall.rs`, `src/heist.rs`, `src/diversion.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - **4-Prerequisite Endgame Gate**: Unlocks once you own the **P-996 LAZER**, have **The Soviet Connection (Viktor)** and **The Hacker (C. Leek)** hired, and own the **Private Jet** in the Garage (plus a Debug force-unlock toggle for immediate testing).
+  - **Manager SUV Briefing**: Summon your managers for a cruising SUV briefing laying out both parts of Operation Skyfall and your Part 1 route choice.
+  - **Part 1 — Destroy Mile Zero Air Station's Jets**:
+    - **Route A — Train Standing Jet Crew (Viktor — Former MiG Pilot)**: Invest cash and in-game days to train your own soldiers in fighter jet flight (`ELITE_OP_JET_PILOT`). Rookie pilots carry real early failure risk, but graduates become a **permanent Standing Jet Crew** you can keep expanding AND scramble anytime as a **Jet Diversion (P-996 LAZER)**!
+    - **Route B — Fly the P-996 LAZER Yourself**: Cheaper with a larger personal cut, flying directly against Mile Zero's live scrambled fighters & red-blipped base targets (tunable target count: `3 / 5 / 8 / All Base Jets`).
+    - **High-Stakes Lazer Rule**: Losing your P-996 LAZER *during* Part 1 revokes ownership and requires redoing the Military Jet Heist (outside Part 1, your Lazer respawns normally in the Garage).
+  - **Part 2 — "Senator Armstrong" Midair Private-Jet Kidnapping (Live Non-Delegatable Finale)**:
+    - Multi-day preps (**VCIA Apron Clearance**, **Cabin Sticky Bomb & Chutes**, **Schedule & Terabyte Dirt Dossier**) plus optional **Pin Here (Scout)** for the VCIA Apron and Drop Zone.
+    - **Full Live Midair Sequence**: Board your Garage Private Jet with Pilot Vega and two cabin crew (with optional *Skip Flight* & *Cabin / Outside Camera* toggle) -> pick up **Senator Armstrong** on the VCIA apron -> climb smoothly to `420 m` over the Drop Zone -> midair confrontation referencing the live flight recording & C. Leek's terabyte hard drive -> arm the audible/visual cabin sticky bomb as Armstrong panics -> crew pushes him out with a forced chute & bails -> press **DETONATE STICKY BOMB!** (or 16 s backup timer) to blow the empty jet midair -> parachute down to the Drop Zone as a terrified Armstrong surrenders and joins your **Skilled Associates**!
+- **New Skilled Associate — Politician ("Senator Armstrong") on Clean-Money Payroll (`src/specialists.rs`, `src/properties.rs`, `src/heist.rs`, `src/lib.rs`)**:
+  - `$50,000` clean weekly payroll keeping 4 endgame perks active:
+    1. **6-Star Immunity**: Actively caps wanted heat at 5 stars so military-grade 6-star response is blocked!
+    2. **International Syndicate Operations**: Unlocks high-stakes overseas jobs (`$95K–$150K` base) plus `+25%` payout and `+12%` odds across Syndicate ops.
+    3. **Treasury & Customs Shield**: Slashes money-laundering fees by `-3%` (stacking with Front Businesses and The Accountant!).
+    4. **No-Fly Interference**: Grants `+10%` High-Risk Op odds and `-35%` heist casualties!
+  - **Betrayal & Pay-and-Re-Threaten Loop**: Missing payroll past grace causes Armstrong to flip, revoking perks and dropping instant 6-star heat. Restore all perks WITHOUT redoing Operation Skyfall via **Pay & Re-Threaten ($50K clean)** with a cold confrontation referencing the flight recording & C. Leek's terabyte hard drive!
+- **Prison Break & Helicopter Playtest Fixes (`src/heist.rs`, `src/empire.rs`, `src/natives.rs`, `src/lib.rs`)**:
+  - **Phase 1 SUV + Crew Always Arrives**: Fixed `SuvDropoff` silently skipping straight to `ChopperPickup` when ped models hadn't streamed yet; now waits for driver & strike-team models, guarantees `>= 2` armed strike soldiers, repositions a stuck SUV to a 22 m road spot after 14 s, and never advances crewless.
+  - **Restored Smooth 3rd-Person Exterior Heli & Jet Orbit Camera**: Extended `update_heli_passenger_cam` beyond Garage deliveries to cover ALL NPC-piloted Syndicate aircraft (Prison Break extraction chopper, Yacht Sea Sparrow, and Operation Skyfall Private Jet).
+  - **No-Fly Airspace Detours (VCIA & Mile Zero)**: Wired `heli_plan_no_fly_detours` into Prison Break flights so Pilot Vega automatically detours around VCIA and Mile Zero Air Station.
+  - **Fast, Decisive Prison Yard Touchdown at Exact Scouted LZ + Grouped Parachute Fallback**: Updated `PRISON_YARD_LZ` to the scouted rotor-clear yard spot `(-5200.1, 1649.4, 22.7)` facing **South (`180°`)**, wired the Prison Break chopper into the 10 Hz critically-damped landing stabilizer (eliminating endless circling!), and added a 15 s tightly-grouped parachute drop fallback if obstructed.
+  - **Captive Prisoner Map Blip**: Added a dedicated green map blip (`Captive Soldier (<name>)`) directly onto the captive Elite inside Leonida State Penitentiary.
+- **Balanced Police Pursuit, Driver Pathing & Diversion Overhaul (`src/diversion.rs`, `src/specialists.rs`, `src/properties.rs`, `src/natives.rs`, `src/empire.rs`)**:
+  - **Context-Smart Quick Diversion, Same-Lane Car & Open-Water Boat Spawns**: Removed synthetic `clear_wanted_level()` and `set_police_ignore_player(true)` from Crew Diversion so your diversion crew acts strictly as a real tactical distraction! Added **Quick Diversion (Auto-Match)** that automatically sends Aircraft/Jet, Open-Water Boat, or Same-Lane Car matching your current vehicle (with a manual override dropdown right underneath). Fixed Car Diversion to spawn ~30 m behind you on the **same lane & travel direction at pursuit speed**, and upgraded Boat Diversion with 12-point open-water clearance probing away from docks/shorelines plus heading-aligned forward launch!
+  - **Police Helicopter LOS, Kovacs `3–4*` Threshold, `2/Day` Cap & Passive Toggle**: Expanded `has_police_los` to `240 m`, excluded vehicle hulls (`Hits::VEHICLES`) so police helicopters never self-occlude their own sightline down to you, and gated passive Safehouse Sanctuary wipes with `!has_police_los`. Sgt. Kovacs's passive misinformation now only shaves 1 star on `3–4*` strictly out of police/chopper LOS (never on `1–2*`, never on `5–6*`, max `1/pursuit`, max `2/day`, and toggleable **ON/OFF** in `Crew -> Specialists` & SYNDICATE OS!).
+  - **Racecar / Escape Wheelman Overtaking & Speedboat Waypoint Following**: Removed `0x40000` (`TakeShortestPath`) and lowered excessive `aggressiveness` on `ROAD_DRIVING_RACE` / `ROAD_DRIVING_ESCAPE` so Rico and escape drivers cleanly overtake through open lanes instead of blindly ramming straight into slower cars. Upgraded `TASK_BOAT_MISSION` (`BOAT_DRIVING = 0xC0025`, `BOAT_FLAGS_GOTO = 7`), faster 5 s leg refresh, immediate re-ordering on waypoint move, and wider 450 m coastal water lookup so the Speedboat captain reliably tracks your active GPS waypoint!
+
 ## v0.7.1
 
 - **Dirty Cop Event & Bribe Economy Overhaul (`src/specialists.rs`, `src/natives.rs`, `src/phone.rs`, `src/phone_ui.html`)**:

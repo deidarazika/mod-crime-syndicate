@@ -328,6 +328,8 @@ pub(crate) enum HighRiskOp {
     MilitaryJet,
     Bank,
     PrisonBreak,
+    /// v0.8.0: Two-part blockbuster late-game heist (Mile Zero Airbase Strike + Senator Armstrong Midair Kidnapping).
+    Skyfall,
 }
 
 impl HighRiskOp {
@@ -337,6 +339,7 @@ impl HighRiskOp {
             Self::MilitaryJet => "Military Jet Heist",
             Self::Bank => "Leonida Reserve Bank Heist",
             Self::PrisonBreak => "Prison Break Heist",
+            Self::Skyfall => "Operation Skyfall (Senator Armstrong)",
         }
     }
 
@@ -346,6 +349,7 @@ impl HighRiskOp {
             Self::MilitaryJet => "Military Jet",
             Self::Bank => "Bank Heist",
             Self::PrisonBreak => "Prison Break",
+            Self::Skyfall => "Op. Skyfall",
         }
     }
 
@@ -355,6 +359,7 @@ impl HighRiskOp {
             Self::MilitaryJet => 1,
             Self::Bank => 2,
             Self::PrisonBreak => 3,
+            Self::Skyfall => 4,
         }
     }
 
@@ -363,6 +368,7 @@ impl HighRiskOp {
             1 => Self::MilitaryJet,
             2 => Self::Bank,
             3 => Self::PrisonBreak,
+            4 => Self::Skyfall,
             _ => Self::Yacht,
         }
     }
@@ -373,6 +379,7 @@ impl HighRiskOp {
             Self::MilitaryJet => ELITE_OP_JET,
             Self::Bank => ELITE_OP_BANK,
             Self::PrisonBreak => ELITE_OP_PRISON,
+            Self::Skyfall => crate::skyfall::ELITE_OP_JET_PILOT,
         }
     }
 
@@ -382,6 +389,7 @@ impl HighRiskOp {
             Self::MilitaryJet => "Air-Raid",
             Self::Bank => "Vault-Breach",
             Self::PrisonBreak => "Penitentiary Extraction",
+            Self::Skyfall => "Jet Crew",
         }
     }
 }
@@ -482,7 +490,7 @@ pub(crate) fn elite_training_quote(op: HighRiskOp, existing_elites: usize) -> El
         HighRiskOp::Yacht => (COST_YACHT_ELITE, PREP_YACHT_ELITE_MIN),
         HighRiskOp::Bank => (COST_BANK_ELITE, PREP_BANK_ELITE_MIN),
         HighRiskOp::MilitaryJet => (COST_JET_ELITE, PREP_JET_ELITE_MIN),
-        HighRiskOp::PrisonBreak => (0, 0),
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => (0, 0),
     };
     if base_cost == 0 {
         return EliteTrainingQuote {
@@ -593,6 +601,7 @@ pub(crate) const fn heist_base_reward(op: HighRiskOp) -> u64 {
         HighRiskOp::Bank => BANK_REWARD_CASH as u64,
         HighRiskOp::MilitaryJet => JET_REWARD_CASH as u64,
         HighRiskOp::PrisonBreak => PRISON_REWARD_CASH as u64,
+        HighRiskOp::Skyfall => crate::skyfall::SKYFALL_PART2_REWARD_CASH as u64,
     }
 }
 
@@ -601,7 +610,7 @@ pub(crate) const fn heist_op_slot(op: HighRiskOp) -> usize {
         HighRiskOp::Yacht => 0,
         HighRiskOp::MilitaryJet => 1,
         HighRiskOp::Bank => 2,
-        HighRiskOp::PrisonBreak => 3,
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => 3,
     }
 }
 
@@ -1291,8 +1300,8 @@ pub(crate) fn resolve_high_risk(
         (HighRiskOp::Bank, false) => (3, 6, 4),
         (HighRiskOp::MilitaryJet, true) => (1, 4, 2),
         (HighRiskOp::MilitaryJet, false) => (4, 8, 4),
-        (HighRiskOp::PrisonBreak, true) => (0, 2, 1),
-        (HighRiskOp::PrisonBreak, false) => (1, 3, 2),
+        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall, true) => (0, 2, 1),
+        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall, false) => (1, 3, 2),
     };
 
     // Better armory slightly trims max casualties on a win, but never removes risk on high-risk ops.
@@ -1336,7 +1345,7 @@ pub(crate) fn resolve_high_risk(
             let base_bail = match op {
                 HighRiskOp::MilitaryJet => 12_000,
                 HighRiskOp::Bank => 10_000,
-                HighRiskOp::PrisonBreak => 8_500,
+                HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => 8_500,
                 HighRiskOp::Yacht => 7_500,
             };
             let bail = favours::bail_with_fund(base_bail, fund_on);
@@ -1351,8 +1360,8 @@ pub(crate) fn resolve_high_risk(
         (HighRiskOp::Bank, false) => (0, 0, -12 - (kia_ids.len() as i32) * 2),
         (HighRiskOp::MilitaryJet, true) => (JET_REWARD_CASH, JET_REWARD_REP, 15 - (kia_ids.len() as i32) * 2),
         (HighRiskOp::MilitaryJet, false) => (0, 0, -14 - (kia_ids.len() as i32) * 2),
-        (HighRiskOp::PrisonBreak, true) => (PRISON_REWARD_CASH, PRISON_REWARD_REP, 14 - (kia_ids.len() as i32) * 2),
-        (HighRiskOp::PrisonBreak, false) => (0, 0, -8 - (kia_ids.len() as i32) * 2),
+        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall, true) => (PRISON_REWARD_CASH, PRISON_REWARD_REP, 14 - (kia_ids.len() as i32) * 2),
+        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall, false) => (0, 0, -8 - (kia_ids.len() as i32) * 2),
     };
 
     HighRiskOutcome {
@@ -1463,6 +1472,15 @@ pub(crate) fn full_briefing_lines(op: HighRiskOp) -> &'static [&'static str] {
             "Pull it off and we take $2.5M plus permanent ownership of the P-996 LAZER at Wild Hog Airfield.",
             "That's the full run, boss. Open SYNDICATE OS on your phone and hit the Heists tab to give the order whenever you're ready.",
         ],
+        HighRiskOp::Skyfall => &[
+            "Boss, we've got the Lazer, Viktor, C. Leek, and our Private Jet. We're ready for the ultimate move: owning a U.S. Senator.",
+            "Part 1: Before we pull anything in Leonida airspace, we have to cripple Mile Zero Air Station's fighter wing.",
+            "You have two routes: pay Viktor to train your soldiers in jet flight — giving us a permanent Jet Crew & Jet Diversion — or fly the Lazer yourself for a bigger cut.",
+            "Warning: if your P-996 LAZER gets destroyed during Part 1, it's gone for good and you'll have to steal another!",
+            "Part 2 is strictly hands-on: Pilot Vega flies you and crew in our Private Jet into VCIA under C. Leek's clearance to pick up Senator Armstrong.",
+            "At 420 meters over your Drop Zone, we hit him with the flight recording and Leek's terabyte drive, arm a sticky bomb in the cabin, bail out on chutes, and blow the jet midair!",
+            "That's Operation Skyfall, boss. Open SYNDICATE OS -> Heists to pick your Part 1 route and pin your VCIA apron & Drop Zone!",
+        ],
     }
 }
 
@@ -1484,6 +1502,10 @@ pub(crate) fn briefing_intro(op: HighRiskOp, beat: u8) -> &'static str {
         (HighRiskOp::MilitaryJet, 1) => "SAM batteries and base security mean we need an inside man, keycards, and a full radar jammer.",
         (HighRiskOp::MilitaryJet, 2) => "Twenty soldiers minimum, elite air-raid training, and expect losses even if we pull it off.",
         (HighRiskOp::MilitaryJet, _) => "If we pull it off, that fighter jet is ours at Wild Hog Airfield. Do we green-light the Military Jet?",
+        (HighRiskOp::Skyfall, 0) => "Boss, we've got every piece on the board. Time to put Senator Armstrong permanently on our payroll.",
+        (HighRiskOp::Skyfall, 1) => "Part 1: Wipe out Mile Zero's fighters — train a permanent Soviet Jet Crew or fly the Lazer yourself (lose the Lazer here and ownership is revoked!).",
+        (HighRiskOp::Skyfall, 2) => "Part 2: Board our Private Jet to VCIA, snatch Senator Armstrong midair with a cabin sticky bomb & chutes, and make him fold at your Drop Zone!",
+        (HighRiskOp::Skyfall, _) => "Pull off Operation Skyfall for $3M, 6-star immunity, and international ops. Ready to open the Skyfall board?",
     }
 }
 
@@ -1653,6 +1675,60 @@ pub(crate) fn briefing_choices(op: HighRiskOp, beat: u8) -> &'static [DialogueCh
                 boss_jason: "Not yet. Give me time to prep funds and crew. Pull over.",
                 boss_lucia: "Hold off for now — keep the blueprints warm and pull over.",
                 mgr_reply: "Got it, boss. Call Meet up with Managers whenever you want to hit the Reserve.",
+                next_beat: 3,
+                action: DialogueAction::DeferOp,
+            },
+        ],
+        (HighRiskOp::Skyfall, 0) => &[
+            DialogueChoice {
+                label: "Why hit Mile Zero's jets first?",
+                boss_jason: "Why pick a fight with Mile Zero before touching the Senator?",
+                boss_lucia: "We really need to wipe out the base's fighters first?",
+                mgr_reply: "If we snatch a sitting U.S. Senator over VCIA, Mile Zero scrambles Lazers in sixty seconds. Ground them first — via Viktor's Jet Crew or flying solo.",
+                next_beat: 1,
+                action: DialogueAction::Continue,
+            },
+            DialogueChoice {
+                label: "Tell me about the Jet Crew option",
+                boss_jason: "Viktor can actually teach our people to fly a Lazer?",
+                boss_lucia: "A permanent syndicate fighter squadron? Talk to me.",
+                mgr_reply: "Costs serious money and days, and rookies can blow it at first — but trained pilots become a permanent Jet Crew & Jet Diversion forever!",
+                next_beat: 1,
+                action: DialogueAction::Continue,
+            },
+        ],
+        (HighRiskOp::Skyfall, 1) => &[
+            DialogueChoice {
+                label: "What happens on the Private Jet?",
+                boss_jason: "Walk me through the VCIA pickup and midair drop.",
+                boss_lucia: "We're blowing up our own jet midair with a Senator inside?!",
+                mgr_reply: "Vega flies our Nimbus into VCIA, Armstrong climbs aboard thinking it's his charter, we arm the cabin sticky bomb at 420 m, push him out with a chute, and blow the plane!",
+                next_beat: 2,
+                action: DialogueAction::Continue,
+            },
+            DialogueChoice {
+                label: "What do we get from Senator Armstrong?",
+                boss_jason: "What's a terrified Senator worth on our payroll?",
+                boss_lucia: "Make it worth a ten-million-dollar jet.",
+                mgr_reply: "6-Star federal immunity, unlocked International Operations (+25% payouts), Customs laundering shield, and NOOSE air interference — just pay his $50K clean retainer!",
+                next_beat: 2,
+                action: DialogueAction::Continue,
+            },
+        ],
+        (HighRiskOp::Skyfall, _) => &[
+            DialogueChoice {
+                label: "ACCEPT: Open Operation Skyfall",
+                boss_jason: "Let's own Leonida from the top down. Open the Skyfall board and pull over.",
+                boss_lucia: "A Senator jumping out of a burning jet? Sign me up — pull over!",
+                mgr_reply: "Operation Skyfall board is live in Heists! Pick your Part 1 route and pin your VCIA apron & Drop Zone on SYNDICATE OS.",
+                next_beat: 3,
+                action: DialogueAction::AcceptOp,
+            },
+            DialogueChoice {
+                label: "MAYBE LATER: Pull over",
+                boss_jason: "Give me a bit to prep the crew first. Pull over.",
+                boss_lucia: "Not just yet — keep the dossier warm and pull over.",
+                mgr_reply: "No rush, boss. Call Meet up with Managers anytime to review Operation Skyfall.",
                 next_beat: 3,
                 action: DialogueAction::DeferOp,
             },
@@ -2021,6 +2097,7 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
         HighRiskOp::Bank => is_bank_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked),
         HighRiskOp::MilitaryJet => is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked),
         HighRiskOp::PrisonBreak => st.heist.prison_break_available || st.heist.force_unlocked,
+        HighRiskOp::Skyfall => crate::skyfall::evaluate_skyfall_prereqs(&st).all_met(),
     };
     if !unlocked {
         let msg = match op {
@@ -2037,6 +2114,10 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
                 JET_MIN_SOLDIERS, JET_MIN_WINS, st.soldiers.len(), JET_MIN_SOLDIERS, st.successful_ops, JET_MIN_WINS
             ),
             HighRiskOp::PrisonBreak => String::from("No Elite soldier is currently locked in Leonida State Penitentiary."),
+            HighRiskOp::Skyfall => format!(
+                "Operation Skyfall locked! {}",
+                crate::skyfall::evaluate_skyfall_prereqs(&st).missing_summary()
+            ),
         };
         drop(st);
         return g.notify(&msg);
@@ -2188,6 +2269,7 @@ pub(crate) fn choose_briefing_option(g: &Game<'_>, state: &core::cell::RefCell<M
                 HighRiskOp::Bank => st.heist.bank_accepted = true,
                 HighRiskOp::MilitaryJet => st.heist.jet_accepted = true,
                 HighRiskOp::PrisonBreak => {}
+                HighRiskOp::Skyfall => st.skyfall.briefed = true,
             }
             st.push_log(format!("[HIGH-RISK] Accepted {}! Prep board open.", op.label()));
             if let Some(m) = st.meeting.as_mut() {
@@ -2627,7 +2709,7 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
         HighRiskOp::Yacht => (st.heist.yacht_accepted, YACHT_CREW_REQUIRED, PrepKind::YachtElite),
         HighRiskOp::Bank => (st.heist.bank_accepted, BANK_CREW_REQUIRED, PrepKind::BankElite),
         HighRiskOp::MilitaryJet => (st.heist.jet_accepted, JET_CREW_REQUIRED, PrepKind::JetElite),
-        HighRiskOp::PrisonBreak => return Ok(()),
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => return Ok(()),
     };
     if !accepted {
         drop(st);
@@ -2646,7 +2728,7 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
             HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
             HighRiskOp::Bank => st.heist.bank_elite_trained = true,
             HighRiskOp::MilitaryJet => st.heist.jet_elite_trained = true,
-            HighRiskOp::PrisonBreak => {}
+            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => {}
         }
         save_store(g, &st);
         drop(st);
@@ -2747,6 +2829,7 @@ pub(crate) fn buy_prep_step(g: &Game<'_>, state: &core::cell::RefCell<ModState>,
         (HighRiskOp::MilitaryJet, 3) => (st.heist.jet_accepted, st.heist.jet_radar_jammed, COST_JET_RADAR_JAM, PREP_JET_RADAR_JAM_MIN, PrepKind::JetRadarJam),
         (HighRiskOp::PrisonBreak, 1) => (st.heist.prison_break_available, st.heist.prison_break_heli_rig, COST_PRISON_HELI_RIG, PREP_PRISON_HELI_MIN, PrepKind::PrisonHeliRig),
         (HighRiskOp::PrisonBreak, 2) => (st.heist.prison_break_available, st.heist.prison_break_guard_intel, COST_PRISON_GUARD_INTEL, PREP_PRISON_INTEL_MIN, PrepKind::PrisonGuardIntel),
+        (HighRiskOp::Skyfall, _) => return Ok(()),
         _ => return Ok(()),
     };
     let title = prep_kind.label();
@@ -2806,7 +2889,7 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
         HighRiskOp::Yacht => (st.heist.yacht_ready_to_launch(), YACHT_CREW_REQUIRED, YACHT_DURATION_MIN),
         HighRiskOp::Bank => (st.heist.bank_ready_to_launch(), BANK_CREW_REQUIRED, BANK_DURATION_MIN),
         HighRiskOp::MilitaryJet => (st.heist.jet_ready_to_launch(), JET_CREW_REQUIRED, JET_DURATION_MIN),
-        HighRiskOp::PrisonBreak => (st.heist.prison_ready_to_launch(), PRISON_CREW_REQUIRED, PRISON_DURATION_MIN),
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => (st.heist.prison_ready_to_launch(), PRISON_CREW_REQUIRED, PRISON_DURATION_MIN),
     };
     if !ready {
         drop(st);
@@ -2874,7 +2957,7 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
         HighRiskOp::Yacht => yacht_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
         HighRiskOp::Bank => bank_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
         HighRiskOp::MilitaryJet => jet_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
-        HighRiskOp::PrisonBreak => prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
     };
     st.heist.active_op = Some(ActiveHighRiskOp {
         op,
@@ -2976,7 +3059,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                             HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
                             HighRiskOp::Bank => st.heist.bank_elite_trained = true,
                             HighRiskOp::MilitaryJet => st.heist.jet_elite_trained = true,
-                            HighRiskOp::PrisonBreak => {}
+                            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => {}
                         }
                     }
                     st.push_log(format!(
@@ -3044,10 +3127,14 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     HighRiskOp::Yacht => yacht_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
                     HighRiskOp::Bank => bank_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
                     HighRiskOp::MilitaryJet => jet_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
-                    HighRiskOp::PrisonBreak => prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
+                    HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
                 };
                 let seed = now ^ (st.total_ops as u64).wrapping_mul(0x517C_C1B7) ^ act.started_min;
                 let mut res = resolve_high_risk(act.op, odds, &squad_refs, st.upgrades.armory, st.fund_on, seed);
+                if st.specialists.politician_perks_active() && !res.kia_ids.is_empty() {
+                    let keep = st.specialists.apply_no_fly_casualty_cut(res.kia_ids.len());
+                    res.kia_ids.truncate(keep);
+                }
                 if res.succeeded {
                     res.cash_reward = st.specialists.apply_payout_bonus(res.cash_reward);
                 }
@@ -3165,7 +3252,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                                 specialists::on_jet_heist_won(&mut st);
                                 "OWNED MILITARY JET (P-996 LAZER at Wild Hog Airfield!)"
                             }
-                            HighRiskOp::PrisonBreak => unreachable!(),
+                            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => unreachable!(),
                         };
                         st.push_log(format!(
                             "[HIGH-RISK WIN] {}: +{} {bucket}, +{} Rep, {reward_name} ({cas})",
@@ -3208,7 +3295,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                             st.heist.jet_radar_jammed = false;
                             st.heist.jet_elite_trained = surviving_elites >= HEIST_ELITE_TEAM_SIZE;
                         }
-                        HighRiskOp::PrisonBreak => {
+                        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => {
                             st.heist.prison_break_heli_rig = false;
                             st.heist.prison_break_guard_intel = false;
                         }
@@ -4803,7 +4890,11 @@ pub(crate) fn tick_lazer_world(g: &Game<'_>, st: &mut ModState, now: u64) {
 // -------------------------------------------------------------------------------------------------
 
 pub(crate) const PRISON_HELI_MODELS: &[&str] = &["SuperVolito", "Volatus", "Swift", "Maverick"];
-pub(crate) const PRISON_YARD_LZ: Vec3 = Vec3::new(-5162.0, 1676.0, 24.5);
+/// Leonida State Penitentiary cleared yard LZ (`v0.8.0`: scouted exact rotor-clear spot facing South `180°`).
+pub(crate) const PRISON_YARD_LZ: Vec3 = Vec3::new(-5200.1, 1649.4, 22.7);
+/// South touchdown heading (`180.0°` / `PI` rad) for clean rotor clearance in the prison yard.
+pub(crate) const PRISON_YARD_HEADING_DEG: f32 = 180.0;
+pub(crate) const PRISON_YARD_HEADING_RAD: f32 = core::f32::consts::PI;
 /// Quiet rural exfil clearing ~1.1 km NE of Leonida State Penitentiary (outside restricted airspace).
 pub(crate) const PRISON_EXFIL_LZ: Vec3 = Vec3::new(-4390.0, 2480.0, 20.5);
 pub(crate) const PRISON_SPARE_RIFLE_HASH: u32 = crate::diversion::WEAPON_CARBINE_HASH;
@@ -4870,6 +4961,11 @@ pub(crate) struct PrisonBreakScene {
     pub(crate) heli_landed: bool,
     pub(crate) heli_pickup_lz: Vec3,
     pub(crate) heli_climbed: bool,
+    /// v0.8.0: Active no-fly airspace detour waypoints (avoiding VCIA & Mile Zero!) + yard landing
+    /// timer (for clean fast touchdown + 15 s grouped parachute-drop fallback if obstructed!).
+    pub(crate) detour_queue: Vec<Vec3>,
+    pub(crate) yard_approach_ms: u64,
+    pub(crate) yard_para_dropped: bool,
     // Strike team + Freed captive
     pub(crate) strike_crew: Vec<ScriptHandle>,
     pub(crate) strike_names: Vec<String>,
@@ -4887,6 +4983,9 @@ pub(crate) struct PrisonBreakScene {
     pub(crate) debrief_spoken: bool,
     pub(crate) blip: Option<Blip>,
     pub(crate) heli_blip: Option<Blip>,
+    /// v0.8.0: Dedicated live entity blip on the captive soldier ped (`ADD_BLIP_FOR_ENTITY`) so
+    /// the player can immediately spot and reach them inside the prison yard!
+    pub(crate) captive_blip: Option<Blip>,
 }
 
 pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<PrisonBreakScene>) {
@@ -4895,6 +4994,9 @@ pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<Prison
             let _ = g.remove_blip(b);
         }
         if let Some(b) = sc.heli_blip {
+            let _ = g.remove_blip(b);
+        }
+        if let Some(b) = sc.captive_blip {
             let _ = g.remove_blip(b);
         }
         let boss_veh = g.player().ok().and_then(|p| p.vehicle().ok().flatten().map(|v| v.address()));
@@ -4946,9 +5048,11 @@ pub(crate) fn skip_prison_break_flight(g: &Game<'_>, state: &core::cell::RefCell
         return Ok(false);
     }
     let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) else { return Ok(false) };
-    let approach = Vec3::new(PRISON_YARD_LZ.x - 10.0, PRISON_YARD_LZ.y - 10.0, PRISON_YARD_LZ.z + 24.0);
+    let approach = Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, PRISON_YARD_LZ.z + 22.0);
     let _ = hv.set_position(approach);
+    let _ = hv.set_heading(PRISON_YARD_HEADING_RAD);
     let _ = hv.set_velocity(Vec3::ZERO);
+    sc.detour_queue.clear();
     sc.heli_climbed = true;
     sc.last_order_ms = 0;
     drop(st);
@@ -5048,6 +5152,9 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
         heli_landed: false,
         heli_pickup_lz: me_pos,
         heli_climbed: false,
+        detour_queue: Vec::new(),
+        yard_approach_ms: 0,
+        yard_para_dropped: false,
         strike_crew: Vec::new(),
         strike_names,
         strike_models,
@@ -5064,6 +5171,7 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
         debrief_spoken: false,
         blip: None,
         heli_blip: None,
+        captive_blip: None,
     });
     st.push_log(format!(
         "[PRISON BREAK] Cinematic extraction launched for Elite {captive_name} — SUV strike team inbound!"
@@ -5173,16 +5281,21 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
         // -----------------------------------------------------------------------------------------
         PrisonBreakStage::SuvDropoff => {
             let elapsed = now.saturating_sub(sc.stage_ms);
+            let drv_m = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
+            let fb_m = Model::from_hash(gang_model_hash(0x57A1));
+            let _ = g.request_model(sc.suv_model);
+            let _ = g.request_model(drv_m);
+            let _ = g.request_model(fb_m);
+            for &sm in &sc.strike_models {
+                let _ = g.request_model(sm);
+            }
             if sc.suv.is_none() {
-                let _ = g.request_model(sc.suv_model);
-                let drv_m = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
-                let _ = g.request_model(drv_m);
                 if g.is_model_loaded(sc.suv_model).unwrap_or(false) {
                     let hdg = me.heading().unwrap_or(0.0);
                     let (s, c) = sin_cos(hdg);
-                    let probe = Vec3::new(me_pos.x - s * 68.0, me_pos.y + c * 68.0, me_pos.z);
+                    let probe = Vec3::new(me_pos.x - s * 48.0, me_pos.y + c * 48.0, me_pos.z);
                     let (sp, shdg) = natives::road_node_near(g, probe)
-                        .filter(|(p, _)| (25.0..=140.0).contains(&p.distance(me_pos)))
+                        .filter(|(p, _)| (22.0..=85.0).contains(&p.distance(me_pos)))
                         .unwrap_or_else(|| {
                             let gz = crate::resolve_ground_z(g, probe.x, probe.y, me_pos.z + 8.0);
                             (Vec3::new(probe.x, probe.y, gz + 0.5), crate::heading_toward(probe, me_pos))
@@ -5202,17 +5315,27 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     }
                 }
             } else if !sc.suv_settled && now.saturating_sub(sc.suv_spawned_ms) >= 350 {
+                // v0.8.0: Wait until at least one driver/strike ped model is ACTUALLY loaded before
+                // settling the SUV so the driver & strike crew can NEVER silently fail to spawn!
+                let any_ped_ready = g.is_model_loaded(drv_m).unwrap_or(false)
+                    || g.is_model_loaded(fb_m).unwrap_or(false)
+                    || sc.strike_models.iter().any(|&m| g.is_model_loaded(m).unwrap_or(false));
+                if !any_ped_ready && elapsed < 10_000 {
+                    st.prison_break_scene = Some(sc);
+                    return;
+                }
                 if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
                     let _ = sv.repair();
                     empire::apply_owned_tracker_strip_quiet(g, &sv);
                     let _ = sv.set_engine_on(true, true, false);
                     let _ = paint(st, &sv);
                     let sv_pos = sv.position().unwrap_or(me_pos);
-                    let drv_m = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
                     let use_drv = if g.is_model_loaded(drv_m).unwrap_or(false) {
                         drv_m
+                    } else if let Some(&m) = sc.strike_models.iter().find(|&&m| g.is_model_loaded(m).unwrap_or(false)) {
+                        m
                     } else {
-                        sc.strike_models.first().copied().unwrap_or(drv_m)
+                        fb_m
                     };
                     if let Ok(drv) = g.spawn_ped(use_drv, sv_pos + Vec3::new(1.0, 0.0, 0.2), 0.0) {
                         crate::make_crew(g, &drv);
@@ -5231,10 +5354,11 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             natives::ROAD_DRIVING_PICKUP,
                         );
                     }
-                    // Seat strike soldiers inside SUV cabin (Seat::Passenger(0..strike_target_count)).
+                    // Seat >= 2 armed strike soldiers inside SUV cabin (soldier #0 packs Carbine + Shotgun).
                     let rifle = viper::Weapon::from_hash(PRISON_SPARE_RIFLE_HASH);
                     let shotgun = viper::Weapon::from_hash(PRISON_SHOTGUN_HASH);
-                    for i in 0..sc.strike_target_count {
+                    let need_crew = sc.strike_target_count.max(2);
+                    for i in 0..need_crew {
                         let pm = sc.strike_models.get(i).copied().unwrap_or(use_drv);
                         let use_pm = if g.is_model_loaded(pm).unwrap_or(false) { pm } else { use_drv };
                         if let Ok(sp) = g.spawn_ped(use_pm, sv_pos + Vec3::new(-1.0, i as f32, 0.2), 0.0) {
@@ -5242,8 +5366,6 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             natives::fighter(g, &sp);
                             let _ = g.give_weapon(&sp, rifle, 360);
                             if i == 0 {
-                                // Soldier #0 explicitly carries TWO big firearms (Carbine + Shotgun)
-                                // so they can hand over the spare Carbine to the freed prisoner!
                                 let _ = g.give_weapon(&sp, shotgun, 64);
                             }
                             let _ = sp.select_weapon(rifle);
@@ -5258,13 +5380,44 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     sc.last_order_ms = now;
                 }
             } else if sc.suv_settled {
-                let arrived = sc
+                let suv_dist = sc
                     .suv
                     .and_then(|h| g.vehicle_from_handle(h))
                     .and_then(|v| v.position().ok())
-                    .is_some_and(|p| p.distance(me_pos) <= 20.0);
-                if !arrived && elapsed < 15_000 {
-                    if now.saturating_sub(sc.last_order_ms) >= 3_500 {
+                    .map_or(f32::MAX, |p| p.distance(me_pos));
+                let arrived = suv_dist <= 22.0;
+                // v0.8.0: If the SUV gets jammed on traffic > 30 m away after 14 s, bring it cleanly
+                // onto the road 22 m from the player so it ALWAYS visibly pulls up!
+                if !arrived && elapsed >= 14_000 && elapsed < 20_000 && suv_dist > 30.0 {
+                    if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+                        let hdg = me.heading().unwrap_or(0.0);
+                        let (s, c) = sin_cos(hdg);
+                        let near_probe = Vec3::new(me_pos.x - s * 22.0, me_pos.y + c * 22.0, me_pos.z);
+                        let (np, nhdg) = natives::road_node_near(g, near_probe)
+                            .filter(|(p, _)| (14.0..=30.0).contains(&p.distance(me_pos)))
+                            .unwrap_or_else(|| {
+                                let gz = crate::resolve_ground_z(g, near_probe.x, near_probe.y, me_pos.z + 6.0);
+                                (Vec3::new(near_probe.x, near_probe.y, gz + 0.5), crate::heading_toward(near_probe, me_pos))
+                            });
+                        let _ = sv.set_position(np);
+                        let _ = sv.set_heading(nhdg);
+                        let _ = sv.set_velocity(Vec3::ZERO);
+                        if let Some(drv) = sc.suv_driver.and_then(|h| g.ped_from_handle(h)) {
+                            let _ = natives::drive_on_roads_flags(
+                                g,
+                                &drv,
+                                &sv,
+                                me_pos,
+                                20.0,
+                                12.0,
+                                natives::ROAD_DRIVING_PICKUP,
+                            );
+                        }
+                        sc.last_order_ms = now;
+                    }
+                }
+                if !arrived && elapsed < 22_000 {
+                    if now.saturating_sub(sc.last_order_ms) >= 3_000 {
                         if let (Some(sv), Some(drv)) = (
                             sc.suv.and_then(|h| g.vehicle_from_handle(h)),
                             sc.suv_driver.and_then(|h| g.ped_from_handle(h)),
@@ -5275,22 +5428,66 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                                 &sv,
                                 me_pos,
                                 24.0,
-                                14.0,
+                                12.0,
                                 natives::ROAD_DRIVING_PICKUP,
                             );
                             sc.last_order_ms = now;
                         }
                     }
                 } else {
-                    // SUV arrived (or 15 s failsafe): unload strike team beside boss, send SUV away,
-                    // and immediately launch Phase 2 (Automatic Extraction Chopper Arrival)!
+                    // SUV arrived (or 22 s failsafe): guarantee SUV is right beside the player, unload
+                    // ALL strike soldiers beside boss (guaranteeing >= 2 armed crew on foot!), send SUV
+                    // away, and launch Phase 2 (Automatic Extraction Chopper Arrival)!
                     if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+                        if suv_dist > 28.0 {
+                            let hdg = me.heading().unwrap_or(0.0);
+                            let (s, c) = sin_cos(hdg);
+                            let close_p = Vec3::new(me_pos.x - s * 16.0, me_pos.y + c * 16.0, me_pos.z);
+                            let gz = crate::resolve_ground_z(g, close_p.x, close_p.y, me_pos.z + 6.0);
+                            let _ = sv.set_position(Vec3::new(close_p.x, close_p.y, gz + 0.5));
+                            let _ = sv.set_heading(crate::heading_toward(close_p, me_pos));
+                        }
                         let _ = sv.set_velocity(Vec3::ZERO);
+                        let sv_pos = sv.position().unwrap_or(me_pos);
                         for (i, &sh) in sc.strike_crew.iter().enumerate() {
                             if let Some(sp) = g.ped_from_handle(sh) {
                                 let _ = sp.leave_vehicle_warp(&sv);
+                                if sp.position().is_ok_and(|p| p.distance(me_pos) > 26.0) {
+                                    let gz = crate::resolve_ground_z(g, sv_pos.x + 2.5, sv_pos.y + (i as f32) * 1.5, sv_pos.z + 4.0);
+                                    let _ = sp.set_position(Vec3::new(sv_pos.x + 2.5, sv_pos.y + (i as f32) * 1.5, gz + 0.2));
+                                }
                                 let off = Vec3::new(-1.8 + (i as f32) * 2.2, -2.0, 0.0);
                                 let _ = sp.follow(&me.entity(), off, viper::Gait::Run, None);
+                            }
+                        }
+                        // Guarantee >= 2 living strike crew on the ground beside the player!
+                        let rifle = viper::Weapon::from_hash(PRISON_SPARE_RIFLE_HASH);
+                        let shotgun = viper::Weapon::from_hash(PRISON_SHOTGUN_HASH);
+                        let need_crew = sc.strike_target_count.max(2);
+                        let use_fb = if g.is_model_loaded(fb_m).unwrap_or(false) { fb_m } else { drv_m };
+                        while sc.strike_crew.len() < need_crew {
+                            let idx = sc.strike_crew.len();
+                            let pm = sc.strike_models.get(idx).copied().unwrap_or(use_fb);
+                            let use_pm = if g.is_model_loaded(pm).unwrap_or(false) { pm } else { use_fb };
+                            let gz = crate::resolve_ground_z(g, sv_pos.x + 3.0, sv_pos.y + (idx as f32) * 1.8, sv_pos.z + 4.0);
+                            if let Ok(sp) = g.spawn_ped(use_pm, Vec3::new(sv_pos.x + 3.0, sv_pos.y + (idx as f32) * 1.8, gz + 0.2), 0.0) {
+                                crate::make_crew(g, &sp);
+                                natives::fighter(g, &sp);
+                                let _ = g.give_weapon(&sp, rifle, 360);
+                                if idx == 0 {
+                                    let _ = g.give_weapon(&sp, shotgun, 64);
+                                }
+                                let _ = sp.select_weapon(rifle);
+                                let off = Vec3::new(-1.8 + (idx as f32) * 2.2, -2.0, 0.0);
+                                let _ = sp.follow(&me.entity(), off, viper::Gait::Run, None);
+                                if let Ok(sh) = sp.handle() {
+                                    sc.strike_crew.push(sh);
+                                    sc.strike_stuck.push((None, 0));
+                                } else {
+                                    break;
+                                }
+                            } else {
+                                break;
                             }
                         }
                         if let Some(drv) = sc.suv_driver.and_then(|h| g.ped_from_handle(h)) {
@@ -5507,17 +5704,31 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             sc.heli_landed = false;
                             sc.heli_climbed = false;
                             sc.last_order_ms = 0;
+                            sc.yard_approach_ms = 0;
+                            sc.yard_para_dropped = false;
+                            // v0.8.0: Plan automatic no-fly detours around VCIA & Mile Zero Air Station!
+                            let h_now = hv.position().unwrap_or(me_pos);
+                            if let Some((wps, zone)) = empire::heli_plan_no_fly_detours(h_now, PRISON_YARD_LZ, 0) {
+                                sc.detour_queue = wps;
+                                crate::cs_notify_or_defer(
+                                    g,
+                                    st,
+                                    format!("Vega: Routing around {zone} restricted airspace on approach to Leonida State Pen!"),
+                                );
+                            } else {
+                                sc.detour_queue.clear();
+                                crate::cs_notify_or_defer(
+                                    g,
+                                    st,
+                                    format!("Lifting off for Leonida State Penitentiary to rescue {}!", sc.captive_name),
+                                );
+                            }
                             let _ = g.set_waypoint(PRISON_YARD_CAPTIVE);
                             if let Ok(b) = g.add_blip(BlipType::OBJECTIVE, PRISON_YARD_CAPTIVE) {
                                 let _ = g.set_blip_style(b, BlipType::YELLOW, true);
                                 let _ = g.set_blip_name(b, &format!("Rescue {} (Prison)", sc.captive_name));
                                 sc.blip = Some(b);
                             }
-                            crate::cs_notify_or_defer(
-                                g,
-                                st,
-                                format!("Lifting off for Leonida State Penitentiary to rescue {}!", sc.captive_name),
-                            );
                         }
                     }
                 }
@@ -5528,7 +5739,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
         // PHASE 3: Chopper navigates to Leonida State Penitentiary & inserts the squad in the yard
         // -----------------------------------------------------------------------------------------
         PrisonBreakStage::FlightToPrison => {
-            let elapsed = now.saturating_sub(sc.stage_ms);
+            let _elapsed = now.saturating_sub(sc.stage_ms);
             if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
                 let hpos = hv.position().unwrap_or(me_pos);
                 let gz = crate::resolve_ground_z(g, hpos.x, hpos.y, hpos.z + 5.0);
@@ -5539,7 +5750,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     .and_then(|h| g.ped_from_handle(h))
                     .is_some_and(|p| p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == hv.address()));
 
-                // Pre-spawn captive Elite once within 320 m of the prison compound!
+                // Pre-spawn captive Elite once within 320 m of the prison compound AND mark them on map!
                 if d_yard <= 320.0 && sc.captive.is_none() {
                     let _ = g.request_model(sc.captive_model);
                     if g.is_model_loaded(sc.captive_model).unwrap_or(false) {
@@ -5550,68 +5761,154 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             let _ = cp.set_proof(viper::DamageType::MELEE, true);
                             let _ = cp.set_proof(viper::DamageType::EXPLOSION, true);
                             sc.captive = cp.handle().ok();
+                            if sc.captive_blip.is_none() {
+                                if let Ok(cb) = g.add_blip_on_ped(BlipType::FRIENDLY, &cp) {
+                                    let _ = g.set_blip_style(cb, BlipType::GREEN, true);
+                                    let _ = g.set_blip_name(cb, &format!("Captive Soldier ({})", sc.captive_name));
+                                    sc.captive_blip = Some(cb);
+                                }
+                            }
                         }
                     }
                 }
 
-                if pilot_driving && now.saturating_sub(sc.last_order_ms) >= 2_500 {
+                // Pop completed no-fly detour waypoints (around VCIA / Mile Zero) once within 115 m flat!
+                if let Some(&wp) = sc.detour_queue.first() {
+                    let wx = hpos.x - wp.x;
+                    let wy = hpos.y - wp.y;
+                    let flat_wp = crate::sqrt_f32(wx * wx + wy * wy);
+                    if flat_wp <= 115.0 {
+                        sc.detour_queue.remove(0);
+                        sc.last_order_ms = 0;
+                    }
+                }
+
+                // Track when we first arrive over the prison yard for decisive touchdown / 15 s chute fallback.
+                let yx = hpos.x - PRISON_YARD_LZ.x;
+                let yy = hpos.y - PRISON_YARD_LZ.y;
+                let flat_yard = crate::sqrt_f32(yx * yx + yy * yy);
+                if sc.detour_queue.is_empty() && flat_yard <= 65.0 && sc.yard_approach_ms == 0 {
+                    sc.yard_approach_ms = now;
+                }
+
+                if pilot_driving && now.saturating_sub(sc.last_order_ms) >= 2_200 {
                     if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
                         if !sc.heli_climbed && agl < 28.0 && d_yard > 90.0 {
-                            let climb_pt = Vec3::new(hpos.x, hpos.y, gz + 44.0);
-                            let _ = natives::heli_fly_alt(g, &pilot, &hv, climb_pt, 22.0, 20);
+                            let climb_pt = Vec3::new(hpos.x, hpos.y, gz + 48.0);
+                            let _ = natives::heli_fly_alt(g, &pilot, &hv, climb_pt, 24.0, 24);
+                        } else if let Some(&detour_wp) = sc.detour_queue.first() {
+                            sc.heli_climbed = true;
+                            let wp_alt = Vec3::new(detour_wp.x, detour_wp.y, detour_wp.z.max(95.0));
+                            let _ = natives::heli_fly_alt(g, &pilot, &hv, wp_alt, 44.0, 40);
                         } else {
                             sc.heli_climbed = true;
-                            if d_yard > 65.0 {
-                                let cruise = Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, PRISON_YARD_LZ.z + 55.0);
+                            if flat_yard > 58.0 {
+                                let cruise = Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, PRISON_YARD_LZ.z + 48.0);
                                 let _ = natives::heli_fly_alt(g, &pilot, &hv, cruise, 42.0, 25);
                             } else {
-                                let _ = natives::heli_to(g, &pilot, &hv, PRISON_YARD_LZ, 16.0);
+                                // Within 58 m: issue single decisive LAND_AT_COORDS facing South (180°) while 10 Hz
+                                // `tick_heli_landing_stabilizer` kills all orbit/sway for a crisp ~6-9 s drop!
+                                let _ = natives::heli_to_heading(
+                                    g,
+                                    &pilot,
+                                    &hv,
+                                    PRISON_YARD_LZ,
+                                    16.0,
+                                    PRISON_YARD_HEADING_DEG,
+                                );
                             }
                         }
                         sc.last_order_ms = now;
                     }
                 }
 
-                // Touchdown inside prison yard (or player jumped out over prison)!
-                let boss_on_foot_in_prison = me.vehicle().ok().flatten().is_none() && me_pos.distance(PRISON_COMPOUND) <= 180.0;
-                if (d_yard <= 32.0 && agl <= 3.8) || boss_on_foot_in_prison || (d_yard <= 50.0 && elapsed >= 45_000) {
+                // If obstructed over the yard for > 15 s (still high in air), execute a tightly-grouped
+                // parachute insertion onto PRISON_YARD_LZ while Vega touches down cleanly!
+                if !sc.yard_para_dropped
+                    && sc.yard_approach_ms > 0
+                    && now.saturating_sub(sc.yard_approach_ms) >= 15_000
+                    && flat_yard <= 75.0
+                    && agl > 8.0
+                {
+                    sc.yard_para_dropped = true;
+                    let drop_z = PRISON_YARD_LZ.z + 72.0;
+                    let _ = hv.set_position(Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, drop_z));
                     let _ = hv.set_velocity(Vec3::ZERO);
-                    let _ = hv.set_engine_on(true, true, false);
-                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                        let _ = natives::clear_tasks_in_seat(g, &pilot);
-                        let speech_on = st.speech;
-                        let mut talk = core::mem::take(&mut st.talk);
-                        talk::say_coordinated_role(
-                            g,
-                            &mut talk,
-                            speech_on,
-                            &pilot,
-                            "Vega",
-                            &format!("Touchdown in the yard! Grab {} — I'll keep the rotors hot!", sc.captive_name),
-                            SpeakerRole::Specialist,
-                            Priority::High,
-                            Mode::Auto,
-                            true,
-                        );
-                        st.talk = talk;
-                    }
-                    // Strike team dismounts to fight guards & follow boss!
+                    // Tightly grouped parachute drop for Boss + strike squad onto PRISON_YARD_LZ!
+                    crate::chute::give(&me);
+                    let _ = me.leave_vehicle_with(&hv, 0x10);
+                    let _ = natives::task_parachute(g, &me);
+                    let _ = natives::open_parachute(g, &me);
                     for (i, &sh) in sc.strike_crew.iter().enumerate() {
                         if let Some(sp) = g.ped_from_handle(sh) {
-                            if sp.vehicle().ok().flatten().is_some() {
-                                let _ = sp.leave_vehicle_warp(&hv);
-                            }
-                            let off = Vec3::new(-2.0 + (i as f32) * 2.4, -2.0, 0.0);
-                            let _ = sp.follow(&me.entity(), off, viper::Gait::Sprint, None);
+                            crate::chute::give(&sp);
+                            let _ = sp.leave_vehicle_warp(&hv);
+                            let _ = sp.set_position(Vec3::new(
+                                PRISON_YARD_LZ.x + (i as f32) * 2.5 - 1.5,
+                                PRISON_YARD_LZ.y - 2.0,
+                                drop_z - 6.0,
+                            ));
+                            let _ = natives::task_parachute(g, &sp);
+                            let _ = natives::open_parachute(g, &sp);
                         }
                     }
+                    // Set Vega smoothly onto PRISON_YARD_LZ facing South so exfil chopper is waiting on touchdown!
+                    let ygz = crate::resolve_ground_z(g, PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, PRISON_YARD_LZ.z + 10.0);
+                    let _ = hv.set_position(Vec3::new(PRISON_YARD_LZ.x, PRISON_YARD_LZ.y, ygz + 0.9));
+                    let _ = hv.set_heading(PRISON_YARD_HEADING_RAD);
+                    let _ = hv.set_velocity(Vec3::ZERO);
                     sc.stage = PrisonBreakStage::YardRescue;
                     sc.stage_ms = now;
                     crate::cs_notify_or_defer(
                         g,
                         st,
-                        format!("Inserted in Leonida State Pen! Reach {} in the yard — your strike team will arm them!", sc.captive_name),
+                        format!("Yard LZ was tight — Vega dropped you & crew together on chutes over the yard! Reach {}!", sc.captive_name),
                     );
+                } else {
+                    // Clean fast touchdown inside prison yard (or player jumped out over prison)!
+                    let boss_on_foot_in_prison = me.vehicle().ok().flatten().is_none() && me_pos.distance(PRISON_COMPOUND) <= 180.0;
+                    if (flat_yard <= 32.0 && agl <= 3.8)
+                        || boss_on_foot_in_prison
+                        || (sc.yard_approach_ms > 0 && now.saturating_sub(sc.yard_approach_ms) >= 12_000 && flat_yard <= 45.0 && agl <= 8.0)
+                    {
+                        let _ = hv.set_velocity(Vec3::ZERO);
+                        let _ = hv.set_engine_on(true, true, false);
+                        if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                            let _ = natives::clear_tasks_in_seat(g, &pilot);
+                            let speech_on = st.speech;
+                            let mut talk = core::mem::take(&mut st.talk);
+                            talk::say_coordinated_role(
+                                g,
+                                &mut talk,
+                                speech_on,
+                                &pilot,
+                                "Vega",
+                                &format!("Touchdown in the yard! Grab {} — I'll keep the rotors hot!", sc.captive_name),
+                                SpeakerRole::Specialist,
+                                Priority::High,
+                                Mode::Auto,
+                                true,
+                            );
+                            st.talk = talk;
+                        }
+                        // Strike team dismounts to fight guards & follow boss!
+                        for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                            if let Some(sp) = g.ped_from_handle(sh) {
+                                if sp.vehicle().ok().flatten().is_some() {
+                                    let _ = sp.leave_vehicle_warp(&hv);
+                                }
+                                let off = Vec3::new(-2.0 + (i as f32) * 2.4, -2.0, 0.0);
+                                let _ = sp.follow(&me.entity(), off, viper::Gait::Sprint, None);
+                            }
+                        }
+                        sc.stage = PrisonBreakStage::YardRescue;
+                        sc.stage_ms = now;
+                        crate::cs_notify_or_defer(
+                            g,
+                            st,
+                            format!("Inserted in Leonida State Pen! Reach {} (green blip) in the yard — your strike team will arm them!", sc.captive_name),
+                        );
+                    }
                 }
             }
         }
@@ -5644,6 +5941,13 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         let _ = cp.set_proof(viper::DamageType::MELEE, true);
                         let _ = cp.set_proof(viper::DamageType::EXPLOSION, true);
                         sc.captive = cp.handle().ok();
+                        if sc.captive_blip.is_none() {
+                            if let Ok(cb) = g.add_blip_on_ped(BlipType::FRIENDLY, &cp) {
+                                let _ = g.set_blip_style(cb, BlipType::GREEN, true);
+                                let _ = g.set_blip_name(cb, &format!("Captive Soldier ({})", sc.captive_name));
+                                sc.captive_blip = Some(cb);
+                            }
+                        }
                     }
                 }
             }
@@ -5709,6 +6013,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
 
                         if let Some(b) = sc.blip.take() {
                             let _ = g.remove_blip(b);
+                        }
+                        if let Some(cb) = sc.captive_blip.take() {
+                            let _ = g.remove_blip(cb);
                         }
                         crate::cs_notify_or_defer(
                             g,

@@ -1117,30 +1117,30 @@ pub(crate) fn driver_profile_for(garage_idx: usize, wanted: u32) -> DriverDriveP
     let is_bike = matches!(garage_idx, 11 | 13);
     if wanted > 0 {
         DriverDriveProfile {
-            speed_mps: if is_racer { 56.0 } else if is_bike { 50.0 } else { 48.0 },
+            speed_mps: if is_racer { 52.0 } else if is_bike { 48.0 } else { 45.0 },
             flags: natives::ROAD_DRIVING_ESCAPE,
-            aggressiveness: 1.0,
-            racing_mod: 1.0,
+            aggressiveness: 0.72,
+            racing_mod: 0.95,
         }
     } else if is_racer {
         DriverDriveProfile {
-            speed_mps: 44.0,
+            speed_mps: 42.0,
             flags: natives::ROAD_DRIVING_RACE,
-            aggressiveness: 0.92,
-            racing_mod: 1.0,
+            aggressiveness: 0.60,
+            racing_mod: 0.85,
         }
     } else if is_bike {
         DriverDriveProfile {
             speed_mps: 34.0,
             flags: natives::ROAD_DRIVING_RACE,
-            aggressiveness: 0.78,
+            aggressiveness: 0.58,
             racing_mod: 0.75,
         }
     } else {
         DriverDriveProfile {
             speed_mps: 28.0,
             flags: natives::ROAD_DRIVING_FAST,
-            aggressiveness: 0.60,
+            aggressiveness: 0.52,
             racing_mod: 0.50,
         }
     }
@@ -1812,10 +1812,10 @@ fn point_inside_any_zone(x: f32, y: f32, dest: Vec3) -> bool {
     })
 }
 
-/// v0.5.0: plans a complete sequential detour waypoint list `[wp1, ...]` so EVERY segment of
-/// `from -> wp1 -> ... -> dest` stays completely outside all restricted no-fly zones (including
+/// v0.5.0 / v0.8.0: plans a complete sequential detour waypoint list `[wp1, ...]` so EVERY segment
+/// of `from -> wp1 -> ... -> dest` stays completely outside all restricted no-fly zones (including
 /// VCIA's full runway + terminal footprint, Leonida State Prison, and Mile Zero Air Station).
-fn heli_plan_no_fly_detours(from: Vec3, dest: Vec3, wanted: u32) -> Option<(Vec<Vec3>, &'static str)> {
+pub(crate) fn heli_plan_no_fly_detours(from: Vec3, dest: Vec3, wanted: u32) -> Option<(Vec<Vec3>, &'static str)> {
     if wanted >= 3 || dist2d(from.x, from.y, dest.x, dest.y) < 40.0 {
         return None;
     }
@@ -3119,6 +3119,36 @@ pub(crate) fn tick_heli_landing_stabilizer(g: &Game<'_>, st: &ModState) {
         let roof = !sea_heli && is_elevated(spot);
         if let Some(new_vel) = heli_damped_landing_velocity(vp, spot, vel, roof) {
             let _ = v.set_velocity(new_vel);
+        }
+    }
+
+    // v0.8.0: Critically-damped 10 Hz landing stabilizer for Prison Break extraction chopper!
+    // Kills endless circling over `PRISON_YARD_LZ` and `heli_pickup_lz` for crisp ~6–9 s touchdowns!
+    if let Some(ref sc) = st.prison_break_scene {
+        if sc.heli_settled && !sc.heli_landed && sc.detour_queue.is_empty() && !sc.yard_para_dropped {
+            let (spot_opt, align_south) = match sc.stage {
+                crate::heist::PrisonBreakStage::ChopperPickup => (Some(sc.heli_pickup_lz), false),
+                crate::heist::PrisonBreakStage::FlightToPrison => (Some(crate::heist::PRISON_YARD_LZ), true),
+                _ => (None, false),
+            };
+            if let (Some(spot), Some(hv)) = (spot_opt, sc.heli.and_then(|h| g.vehicle_from_handle(h))) {
+                if !heli_landed(g, &hv, false) {
+                    if let (Ok(vp), Ok(vel)) = (hv.position(), hv.velocity()) {
+                        let flat = sqrt_f32((vp.x - spot.x) * (vp.x - spot.x) + (vp.y - spot.y) * (vp.y - spot.y));
+                        let over = vp.z - spot.z;
+                        if flat <= 58.0 {
+                            if align_south && flat <= 22.0 && over <= 28.0 {
+                                let _ = hv.set_heading(crate::heist::PRISON_YARD_HEADING_RAD);
+                            }
+                            if flat <= 8.0 && over <= 1.6 {
+                                let _ = hv.set_velocity(Vec3::new(vel.x * 0.25, vel.y * 0.25, (vel.z * 0.25).min(0.0)));
+                            } else if let Some(new_vel) = heli_damped_landing_velocity(vp, spot, vel, false) {
+                                let _ = hv.set_velocity(new_vel);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -4880,27 +4910,42 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         }
                     }
                 } else if boat {
-                    // v0.3.15: legs over water to the open water nearest the waypoint, planned
-                    // when an order is due (the plan reads the water along many lines).
+                    // v0.3.15 / v0.8.0: legs over water to the open water nearest the active GPS
+                    // waypoint, refreshed immediately whenever the waypoint moves or every 5 s!
                     let goal = *d.goal.get_or_insert_with(|| {
-                        let w = water_near(g, Vec3::new(tx, ty, vp.z), &[0.0, 20.0, 40.0, 70.0, 100.0, 150.0, 220.0]).unwrap_or(Vec3::new(tx, ty, vp.z));
-                        viper::log!("crime-syndicate: boat ride ends on the water at ({:.0}, {:.0}), {:.0} m from the waypoint", w.x, w.y, w.distance(Vec3::new(tx, ty, w.z)));
+                        let w = water_near(
+                            g,
+                            Vec3::new(tx, ty, vp.z),
+                            &[0.0, 20.0, 40.0, 80.0, 140.0, 220.0, 320.0, 450.0],
+                        )
+                        .unwrap_or(Vec3::new(tx, ty, vp.z));
+                        viper::log!(
+                            "crime-syndicate: boat ride ends on the water at ({:.0}, {:.0}), {:.0} m from the waypoint",
+                            w.x,
+                            w.y,
+                            w.distance(Vec3::new(tx, ty, w.z))
+                        );
                         w
                     });
-                    let due = d.last_order_ms == 0 || now.saturating_sub(d.last_order_ms) >= 15_000;
+                    let due = d.last_order_ms == 0 || now.saturating_sub(d.last_order_ms) >= 5_000;
                     match d.last_leg.filter(|l| !due && l.distance(vp) > TAXI_LEG_REORDER_M) {
                         Some(l) => l,
                         None => {
-                            // Stood still through the last order: something unseen is in the way
-                            // (it bumped into it): a detour off that line.
-                            let stood = d.last_order_ms != 0 && speed_now < 1.0;
+                            let stood = d.last_order_ms != 0 && speed_now < 1.2;
                             let avoid = d.last_leg.filter(|_| stood).map(|l| heading_toward(vp, l));
                             if avoid.is_some() {
                                 viper::log!("crime-syndicate: boat ride: stood still on its leg: a detour");
                             }
-                            let l = boat_leg(g, vp, goal, &v, avoid).or_else(|| boat_leg(g, vp, goal, &v, None)).unwrap_or(goal);
+                            let l = boat_leg(g, vp, goal, &v, avoid)
+                                .or_else(|| boat_leg(g, vp, goal, &v, None))
+                                .unwrap_or(goal);
                             if d.last_leg.is_none_or(|o| o.distance(l) > 5.0) {
-                                viper::log!("crime-syndicate: boat ride leg to ({:.0}, {:.0}) (goal {:.0} m off)", l.x, l.y, l.distance(goal));
+                                viper::log!(
+                                    "crime-syndicate: boat ride leg to ({:.0}, {:.0}) (goal {:.0} m off)",
+                                    l.x,
+                                    l.y,
+                                    l.distance(goal)
+                                );
                             }
                             l
                         }
@@ -4944,7 +4989,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let again = if heli {
                     now.saturating_sub(d.last_order_ms) >= HELI_APPROACH_ORDER_MS
                 } else if boat {
-                    now.saturating_sub(d.last_order_ms) >= 15_000
+                    now.saturating_sub(d.last_order_ms) >= 5_000
                 } else {
                     car_stopped_ms >= 6_000 && now.saturating_sub(d.last_order_ms) >= 6_000
                 };
@@ -4970,7 +5015,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                         return true;
                     }
                 }
-                if d.last_order_ms == 0 || (near_leg && new_leg) || again || (new_leg && !heli && !boat) {
+                if d.last_order_ms == 0 || (near_leg && new_leg) || again || (new_leg && !heli) {
                     natives::keep_calm(g, &drv);
                     if !heli || new_leg || now.saturating_sub(d.last_order_ms) >= 15_000 {
                         viper::log!(
@@ -5375,6 +5420,32 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
                     if should_lockout_enter(true, dist, 12.5, spd, true, free_seat) {
                         if best.map_or(true, |(bd, _, _, _)| dist < bd) {
                             best = Some((dist, vh, true, "Extraction Chopper"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 4. v0.8.0: Check active Operation Skyfall Private Jet (`Nimbus`) so Boss boards cabin
+    //    `Seat::Passenger(0)` peacefully without ever shoving Pilot Vega out of the cockpit!
+    if let Some(ref sc) = st.skyfall_kidnap {
+        if sc.jet_settled && !sc.jet_detonated {
+            if let (Some(jh), Some(ph)) = (sc.jet, sc.pilot) {
+                if let Some(v) = g.vehicle_from_handle(jh) {
+                    let drv_in = g
+                        .ped_from_handle(ph)
+                        .is_some_and(|p| is_ped_living(&p) && p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == v.address()));
+                    if drv_in {
+                        if let Some(p) = g.ped_from_handle(ph) {
+                            protect_driver_from_jack(&p, true);
+                        }
+                        let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
+                        let spd = v.speed().unwrap_or(0.0);
+                        let free_seat = v.is_seat_free(Seat::Passenger(0)).unwrap_or(true);
+                        if should_lockout_enter(true, dist, 14.0, spd, true, free_seat) {
+                            if best.map_or(true, |(bd, _, _, _)| dist < bd) {
+                                best = Some((dist, jh, true, "Syndicate Private Jet"));
+                            }
                         }
                     }
                 }
@@ -7520,22 +7591,26 @@ mod land_watch_tests {
     }
 
     #[test]
-    fn driver_profiles_give_fast_race_cars_and_strip_cop_avoidance_during_chases() {
+    fn driver_profiles_give_fast_race_cars_and_clean_overtaking_during_chases() {
         let suv_calm = driver_profile_for(2, 0);
         let race_calm = driver_profile_for(10, 0);
         let suv_chase = driver_profile_for(2, 2);
         let race_chase = driver_profile_for(10, 3);
 
         assert!(race_calm.speed_mps >= 40.0 && race_calm.speed_mps > suv_calm.speed_mps);
-        assert!(race_calm.aggressiveness >= 0.9 && race_calm.racing_mod >= 0.99);
+        assert!(race_calm.racing_mod >= 0.80 && race_calm.aggressiveness <= 0.70);
         assert!(suv_chase.speed_mps >= 45.0 && race_chase.speed_mps > suv_chase.speed_mps);
-        assert_eq!(suv_chase.aggressiveness, 1.0);
-        assert_eq!(race_chase.aggressiveness, 1.0);
-        // Police escape flags MUST strip StopBeforeVehicles (0x1), StopBeforePeds (0x2),
-        // AvoidPeds (0x10), and StopAtTrafficLights (0x80) so drivers plow through police lines!
-        let timid_bits = 0x1 | 0x2 | 0x10 | 0x80;
-        assert_eq!(suv_chase.flags & timid_bits, 0);
-        assert_eq!(race_chase.flags & timid_bits, 0);
-        assert_eq!(race_calm.flags & timid_bits, 0);
+        assert!(race_chase.aggressiveness <= 0.80 && race_chase.racing_mod >= 0.90);
+        // Both Race and Escape MUST keep vehicle/empty-car/object avoidance (0x4 | 0x8 | 0x20)
+        // and MUST NOT set 0x40000 (TakeShortestPath off-road/ramming chaos)!
+        let avoid_bits = 0x4 | 0x8 | 0x20;
+        assert_eq!(race_calm.flags & avoid_bits, avoid_bits);
+        assert_eq!(race_chase.flags & avoid_bits, avoid_bits);
+        assert_eq!(race_calm.flags & 0x40000, 0);
+        assert_eq!(race_chase.flags & 0x40000, 0);
+        // Escape flags still strip timid ped/light stops (0x2 | 0x10 | 0x80) so drivers don't freeze at lights or cops!
+        let timid_chase = 0x1 | 0x2 | 0x10 | 0x80;
+        assert_eq!(suv_chase.flags & timid_chase, 0);
+        assert_eq!(race_chase.flags & timid_chase, 0);
     }
 }

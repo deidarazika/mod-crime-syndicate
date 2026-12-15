@@ -446,8 +446,9 @@ const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
 let crewInboxOpen = false;
 let garageCat = "cars";
+let divDropdownOpen = false;
 let state = {
-  version: "0.7.1",
+  version: "0.8.0",
   clock: "00:00",
   rep: 0,
   alignment: 0,
@@ -595,7 +596,8 @@ let state = {
     deckDancers: 0
   },
   unreadMsgs: 0,
-  specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0, accountantUnlocked: false, accountantHired: false, lawyerUnlocked: false, lawyerHired: false },
+  specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0, accountantUnlocked: false, accountantHired: false, lawyerUnlocked: false, lawyerHired: false, polUnlocked: false, polHired: false, polFlipped: false, polDue: "", polWarn: 0 },
+  skyfall: { ready: false, met: 0, missing: "", accepted: false, route: "Train Jet Crew", targets: "5 Jets", pilots: 0, crewOdds: 42, trainTxt: "", p1Done: false, p1Active: false, p1Stage: "", p2Done: false, p2Active: false, p2Stage: "", p2Armed: false, p2Cabin: false, p2Preps: 0, prep1: "$140K", prep2: "$90K", prep3: "$110K", pinVcia: false, pinDrop: false, dbg: false },
   messages: [],
   gangBases: [],
   props: { owned: 0, fronts: 0, tower: false, guards: true, gym: 0, pawn: 0, launder: "$0", rev: "$0", totL: "$0", totR: "$0", ward: [0, 0, 0], near: null, cat: [], cust: [] },
@@ -1077,11 +1079,25 @@ function renderDiversionCard(onlyWhenHot) {
           ? "6-star heat is too massive for a distraction team (works on 1&ndash;5 stars)."
           : "Send 3 idle soldiers to make a loud scene (rifles + RPG) &amp; freeze the wanted area while you escape (1&ndash;5 stars, counts as an Op)."
       }</div>
-      <div class="grid3">
+      <button class="btn primary rowbtn" style="margin-bottom:6px" data-act="launch_diversion_auto">
+        <div><div>Quick Diversion (Auto-Match)</div><div class="btn-sub">Auto-sends Air / Water / Land / Jet to match your vehicle!</div></div>
+        <span class="btn-val">LAUNCH</span>
+      </button>
+      <button class="btn sm rowbtn" data-act="ui_div_dropdown">
+        <div><div>Choose Specific Type (Override)</div><div class="btn-sub">Pick Aircraft, Car, Boat, or Jet Crew manually</div></div>
+        <span class="btn-val">${divDropdownOpen ? "HIDE" : "OPEN"}</span>
+      </button>
+      ${divDropdownOpen ? `
+      <div class="grid3" style="margin-top:6px">
         <button class="btn sm cyan" data-act="launch_diversion" data-idx="0"><span>Aircraft</span><span class="btn-sub">Opp. Heli</span></button>
-        <button class="btn sm gold" data-act="launch_diversion" data-idx="1"><span>Car</span><span class="btn-sub">Roadblock</span></button>
-        <button class="btn sm primary" data-act="launch_diversion" data-idx="2"><span>Boat</span><span class="btn-sub">Gunboat</span></button>
+        <button class="btn sm gold" data-act="launch_diversion" data-idx="1"><span>Car</span><span class="btn-sub">Same Lane</span></button>
+        <button class="btn sm primary" data-act="launch_diversion" data-idx="2"><span>Boat</span><span class="btn-sub">Open Water</span></button>
       </div>
+      ${(dv.jetPilots || 0) > 0 ? `
+      <button class="btn sm violet rowbtn" style="margin-top:6px" data-act="launch_diversion" data-idx="3">
+        <div><div>Jet Diversion (P-996 LAZER)</div><div class="btn-sub">Standing Jet Crew (${dv.jetPilots} pilots) supersonic distraction!</div></div>
+        <span class="btn-val violet">SCRAMBLE</span>
+      </button>` : ""}` : ""}
     </div>
   `;
 }
@@ -1377,7 +1393,48 @@ function renderHeists() {
     `;
   }
 
-  return `${renderBriefingCard()}${activeBanner}${prisonBlock}${yachtBlock}${bankBlock}${jetBlock}`;
+  const sf = state.skyfall || {};
+  const sfStatus = sf.p2Done ? "COMPLETE" : sf.p2Active ? ("LIVE: " + sf.p2Stage) : sf.p1Active ? ("P1: " + (sf.p1Stage || "ACTIVE")) : sf.p1Done ? ("P2 PREP " + (sf.p2Preps || 0) + "/3") : sf.ready ? "UNLOCKED" : ("LOCKED " + (sf.met || 0) + "/4");
+  const skyfallLiveBar = sf.p2Active ? `
+    <div class="card crimson" style="margin-bottom:8px">
+      <div class="sec-title" style="margin-top:0">OPERATION SKYFALL LIVE <span class="sec-sub">${esc(sf.p2Stage || "")}</span></div>
+      ${sf.p2Armed ? `<button class="btn crimson center" style="margin-bottom:6px" data-act="skyfall_detonate">DETONATE STICKY BOMB NOW!</button>` : ""}
+      <div class="grid2">
+        <button class="btn sm cyan" data-act="skyfall_skip">Skip Flight Stage</button>
+        <button class="btn sm gold" data-act="skyfall_cam">Cam: ${sf.p2Cabin ? "Cabin" : "Outside"}</button>
+      </div>
+    </div>` : "";
+  const skyfallBlock = `
+    <div class="sec-title">Op 4: Operation Skyfall <span class="sec-sub">${esc(sfStatus)}</span></div>
+    <div class="card violet">
+      ${!sf.ready ? `<div class="btn-sub" style="margin-bottom:6px">Late-Game Finale (4/4 reqs) &mdash; Missing: ${esc(sf.missing || "Lazer, Soviet, Hacker, Private Jet")}</div>` : `
+      <div class="btn-sub" style="margin-bottom:6px">Part 1: Wipe Mile Zero's jets (High-Stakes Lazer rule!). Part 2: Midair Senator Armstrong Private-Jet Kidnapping &rarr; Politician Associate!</div>
+      <div class="grid2" style="margin-bottom:6px">
+        <button class="btn sm cyan" data-act="meet_managers" data-idx="3">Skyfall Briefing</button>
+        <button class="btn sm" data-act="skyfall_route">Route: ${esc(sf.route || "Train Jet Crew")}</button>
+        <button class="btn sm" data-act="skyfall_targets">Targets: ${esc(sf.targets || "5 Jets")}</button>
+        <button class="btn sm gold" data-act="skyfall_train_jet">Train Jet Crew (${sf.pilots || 0})</button>
+      </div>
+      <button class="btn sm ${sf.p1Done ? "green" : "crimson"} rowbtn" data-act="skyfall_launch_p1">
+        <div><div>Part 1: Destroy Mile Zero's Jets</div><div class="btn-sub">${sf.p1Done ? "Airbase neutralized! Standing Jet Crew ready." : "Lose LAZER during Part 1 = must redo Military Jet Heist!"}</div></div>
+        <span class="btn-val">${sf.p1Done ? "DONE" : sf.p1Active ? "LIVE" : "LAUNCH"}</span>
+      </button>
+      <div class="grid3" style="margin-top:6px">
+        <button class="btn sm ${sf.prep1 === "DONE" ? "green" : ""}" data-act="skyfall_prep" data-idx="1"><span>VCIA Pass</span><span class="btn-sub">${esc(sf.prep1 || "$140K")}</span></button>
+        <button class="btn sm ${sf.prep2 === "DONE" ? "green" : ""}" data-act="skyfall_prep" data-idx="2"><span>C4 &amp; Chutes</span><span class="btn-sub">${esc(sf.prep2 || "$90K")}</span></button>
+        <button class="btn sm ${sf.prep3 === "DONE" ? "green" : ""}" data-act="skyfall_prep" data-idx="3"><span>Dirt Drive</span><span class="btn-sub">${esc(sf.prep3 || "$110K")}</span></button>
+      </div>
+      <div class="grid2" style="margin-top:6px">
+        <button class="btn sm" data-act="skyfall_pin_vcia">Pin VCIA ${sf.pinVcia ? "(Set)" : "(Def)"}</button>
+        <button class="btn sm" data-act="skyfall_pin_drop">Pin Drop ${sf.pinDrop ? "(Set)" : "(Def)"}</button>
+      </div>
+      <button class="btn sm ${sf.p2Done ? "green" : "primary"} rowbtn" style="margin-top:6px" data-act="skyfall_launch_p2">
+        <div><div>Part 2: Midair Senator Kidnapping</div><div class="btn-sub">Board Private Jet &rarr; VCIA &rarr; 420m Bailout &amp; Midair Bomb!</div></div>
+        <span class="btn-val">${sf.p2Done ? "DONE" : sf.p2Active ? "LIVE" : "LAUNCH"}</span>
+      </button>`}
+    </div>
+  `;
+  return `${renderBriefingCard()}${activeBanner}${skyfallLiveBar}${prisonBlock}${skyfallBlock}${yachtBlock}${bankBlock}${jetBlock}`;
 }
 
 function renderGarage() {
@@ -1497,6 +1554,10 @@ function renderSpecialistsSection() {
         <div><div>Pay Kovacs Weekly Bribe (Clean)</div><div class="btn-sub">Due ${esc(sp.copBribeDue || "in 7d")} &mdash; miss it and he flips + 6 stars!</div></div>
         <span class="btn-val gold">$35,000</span>
       </button>`;
+      specRows += `<button class="btn sm ${sp.copPassiveOn !== false ? "cyan" : ""} rowbtn" data-act="toggle_kovacs_passive">
+        <div><div>Kovacs Passive Assist</div><div class="btn-sub">Out of LOS only (3-4*, max 1/chase &amp; 2/day, never 1-2*)</div></div>
+        <span class="btn-val">${sp.copPassiveOn !== false ? ("ON (" + (sp.copPassiveUsed || 0) + "/2)") : "OFF"}</span>
+      </button>`;
     }
     if (sp.copIncident && !sp.copHired) {
       specRows += `<button class="btn gold rowbtn" data-act="track_dirty_cop">
@@ -1519,6 +1580,14 @@ function renderSpecialistsSection() {
     specRows += `<button class="btn sm rowbtn ${sp.lawyerHired ? "green" : ""}" data-act="hire_lawyer">
       <div><div>The Lawyer (Saul "Slick" Mercer)</div><div class="btn-sub">Auto-bails soldiers (-50% cost) &bull; -60% busted cash loss</div></div>
       <span class="btn-val ${sp.lawyerHired ? "green" : "gold"}">${sp.lawyerHired ? "HIRED" : "$200K"}</span>
+    </button>`;
+  }
+  if (sp.polUnlocked || sp.polHired || sp.polFlipped) {
+    specVisible++;
+    if (sp.polHired && !sp.polFlipped) specHired++;
+    specRows += `<button class="btn sm rowbtn ${sp.polFlipped ? "crimson" : (sp.polWarn || 0) >= 2 ? "crimson" : "green"}" data-act="pay_senator_payroll">
+      <div><div>Politician (Senator Armstrong)</div><div class="btn-sub">${sp.polFlipped ? "FLIPPED! Pay $50K clean &amp; re-threaten (recording + TB drive)!" : "6-Star Immunity &bull; Intl Ops (+25%/+12%) &bull; -3% wash &bull; -35% heist KIA"}</div></div>
+      <span class="btn-val ${sp.polFlipped ? "crimson" : "gold"}">${sp.polFlipped ? "RE-THREATEN $50K" : ("$50K | " + esc(sp.polDue || "7d"))}</span>
     </button>`;
   }
   if (specVisible === 0) return "";
@@ -1579,6 +1648,7 @@ function renderComms() {
       <button class="btn sm gold" data-act="dbg" data-idx="21">Win Bank Heist</button>
       <button class="btn sm" data-act="dbg" data-idx="22">+$250K Dirty Cash</button>
       <button class="btn sm cyan" data-act="debug_reset_diversion">Reset Diversion CD</button>
+      <button class="btn sm violet" data-act="debug_unlock_skyfall">Unlock Skyfall</button>
       <button class="btn sm" data-act="dbg" data-idx="24">Reset Daily Caps</button>
       <button class="btn sm gold" data-act="export_locs">Export Coords</button>
     </div>
@@ -1710,6 +1780,11 @@ function render(preserveFocus) {
       }
       if (act === "ui_garage_cat" && b.dataset.sec) {
         garageCat = b.dataset.sec;
+        render(true);
+        return;
+      }
+      if (act === "ui_div_dropdown") {
+        divDropdownOpen = !divDropdownOpen;
         render(true);
         return;
       }

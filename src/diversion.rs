@@ -83,6 +83,9 @@ pub(crate) enum DiversionMode {
     Aircraft,
     Car,
     Boat,
+    /// v0.8.0: Permanent Standing Jet Crew P-996 LAZER supersonic diversion (unlocked once Viktor
+    /// trains at least one soldier in jet flight during/after Operation Skyfall Part 1!).
+    Jet,
 }
 
 impl DiversionMode {
@@ -91,6 +94,7 @@ impl DiversionMode {
             0 => Some(Self::Aircraft),
             1 => Some(Self::Car),
             2 => Some(Self::Boat),
+            3 => Some(Self::Jet),
             _ => None,
         }
     }
@@ -100,7 +104,12 @@ impl DiversionMode {
             Self::Aircraft => "Aircraft",
             Self::Car => "Car",
             Self::Boat => "Boat",
+            Self::Jet => "Jet Crew (Lazer)",
         }
+    }
+
+    pub(crate) fn is_airborne(self) -> bool {
+        matches!(self, Self::Aircraft | Self::Jet)
     }
 }
 
@@ -378,32 +387,151 @@ fn find_nearest_police_chopper(
     best.map(|(_, vh, vp, vel, ph)| (vh, vp, vel, ph))
 }
 
-/// Probes navigable open water within `45..=170 m` of `origin` for a Boat Diversion.
-fn find_diversion_water_spot(g: &Game<'_>, origin: Vec3) -> Option<Vec3> {
-    let radii = [55.0f32, 85.0, 120.0, 160.0];
-    let dirs: [(f32, f32); 8] = [
-        (1.0, 0.0),
-        (0.707, 0.707),
-        (0.0, 1.0),
-        (-0.707, 0.707),
-        (-1.0, 0.0),
-        (-0.707, -0.707),
-        (0.0, -1.0),
-        (0.707, -0.707),
-    ];
-    for &r in &radii {
-        for &(dx, dy) in &dirs {
-            let probe = Vec3::new(origin.x + dx * r, origin.y + dy * r, origin.z + 10.0);
-            if let Ok(Some(wz)) = g.water_height(probe) {
-                let gz = engine::ground_z(Vec3::new(probe.x, probe.y, wz + 20.0)).unwrap_or(wz - 10.0);
-                // Ensure genuine navigable water (water surface clearly above seabed/land, not a puddle).
-                if wz - gz >= 1.2 || gz < wz - 0.5 {
-                    return Some(Vec3::new(probe.x, probe.y, wz + 0.6));
-                }
+/// v0.8.0: Pure context-smart Quick Diversion selector — automatically matches the player's
+/// current travel medium (Jet -> Jet Crew if trained else Aircraft; Aircraft -> Aircraft;
+/// Boat/Swimming -> Boat; Land/On-Foot -> Car)!
+pub(crate) fn auto_diversion_mode(
+    in_jet: bool,
+    has_jet_crew: bool,
+    in_aircraft: bool,
+    on_water: bool,
+) -> DiversionMode {
+    if in_jet && has_jet_crew {
+        DiversionMode::Jet
+    } else if in_aircraft || in_jet {
+        DiversionMode::Aircraft
+    } else if on_water {
+        DiversionMode::Boat
+    } else {
+        DiversionMode::Car
+    }
+}
+
+/// Detects the player's current context-smart diversion mode live from GTA VI world state.
+pub(crate) fn detect_auto_diversion_mode(g: &Game<'_>, st: &ModState) -> DiversionMode {
+    let Ok(me) = g.player() else { return DiversionMode::Car };
+    let has_jet = crate::skyfall::has_jet_crew(st);
+    if let Ok(Some(v)) = me.vehicle() {
+        if let Ok(m) = v.model() {
+            if let Some(vm) = g.vehicle_models().iter().find(|vm| vm.model.hash() == m.hash()) {
+                let lbl = vm.label().to_ascii_lowercase();
+                let in_jet = crate::skyfall::is_base_fighter_name(&lbl);
+                let in_air = in_jet
+                    || lbl.contains("heli")
+                    || lbl.contains("sparrow")
+                    || lbl.contains("volito")
+                    || lbl.contains("maverick")
+                    || lbl.contains("buzzard")
+                    || lbl.contains("swift")
+                    || lbl.contains("nimbus")
+                    || lbl.contains("shamal")
+                    || lbl.contains("luxor")
+                    || lbl.contains("dodo")
+                    || lbl.contains("cuban")
+                    || lbl.contains("mammatus")
+                    || lbl.contains("plane")
+                    || lbl.contains("jet");
+                let in_boat = lbl.contains("speeder")
+                    || lbl.contains("boat")
+                    || lbl.contains("dinghy")
+                    || lbl.contains("jetmax")
+                    || lbl.contains("squalo")
+                    || lbl.contains("seashark")
+                    || lbl.contains("longfin")
+                    || lbl.contains("marquis")
+                    || lbl.contains("yacht")
+                    || lbl.contains("tug");
+                return auto_diversion_mode(in_jet, has_jet, in_air, in_boat);
             }
         }
     }
-    None
+    let on_water = me.position().ok().is_some_and(|p| {
+        g.water_height(Vec3::new(p.x, p.y, p.z + 4.0))
+            .ok()
+            .flatten()
+            .is_some_and(|wz| wz >= p.z - 0.6)
+    });
+    auto_diversion_mode(false, has_jet, false, on_water)
+}
+
+/// Launches the context-smart Quick Diversion matching the player's current vehicle/medium!
+pub(crate) fn action_launch_auto_diversion(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mode = detect_auto_diversion_mode(g, &state.borrow());
+    action_launch_diversion(g, state, mode)
+}
+
+/// Probes navigable open water near `origin` with maximum clearance away from docks, seawalls,
+/// shorelines, and buildings! Scores each candidate by 5-point open-water depth (`center` + `±12 m`
+/// cardinal checks) + unobstructed 20 m forward sightline along `travel_hdg_rad`.
+fn find_diversion_water_spot(g: &Game<'_>, origin: Vec3, travel_hdg_rad: f32) -> Option<Vec3> {
+    let (fs, fc) = crate::heist::sin_cos(travel_hdg_rad);
+    let fwd = Vec3::new(-fs, fc, 0.0);
+    let radii = [32.0f32, 52.0, 78.0, 110.0];
+    let dirs: [(f32, f32); 12] = [
+        (1.0, 0.0),
+        (0.866, 0.5),
+        (0.5, 0.866),
+        (0.0, 1.0),
+        (-0.5, 0.866),
+        (-0.866, 0.5),
+        (-1.0, 0.0),
+        (-0.866, -0.5),
+        (-0.5, -0.866),
+        (0.0, -1.0),
+        (0.5, -0.866),
+        (0.866, -0.5),
+    ];
+    let is_deep = |x: f32, y: f32, z_hint: f32| -> Option<f32> {
+        let wz = g.water_height(Vec3::new(x, y, z_hint + 10.0)).ok().flatten()?;
+        let gz = engine::ground_z(Vec3::new(x, y, wz + 20.0)).unwrap_or(wz - 10.0);
+        if wz - gz >= 1.5 || gz < wz - 0.8 {
+            Some(wz)
+        } else {
+            None
+        }
+    };
+    let mut best: Option<(i32, Vec3)> = None;
+    let hits = viper::query::Hits::MAP | viper::query::Hits::OBJECTS;
+    for &r in &radii {
+        for &(dx, dy) in &dirs {
+            let cx = origin.x + dx * r;
+            let cy = origin.y + dy * r;
+            let Some(wz) = is_deep(cx, cy, origin.z) else { continue };
+            let mut score = 10i32;
+            for &(ox, oy) in &[
+                (12.0, 0.0),
+                (-12.0, 0.0),
+                (0.0, 12.0),
+                (0.0, -12.0),
+                (fwd.x * 18.0, fwd.y * 18.0),
+            ] {
+                if is_deep(cx + ox, cy + oy, origin.z).is_some() {
+                    score += 4;
+                } else {
+                    score -= 6;
+                }
+            }
+            let p_start = Vec3::new(cx, cy, wz + 1.4);
+            let p_fwd = Vec3::new(cx + fwd.x * 20.0, cy + fwd.y * 20.0, wz + 1.4);
+            if g.raycast(p_start, p_fwd, hits, None).ok().flatten().is_none() {
+                score += 10;
+            } else {
+                score -= 15;
+            }
+            let align = dx * fwd.x + dy * fwd.y;
+            if (-0.7..=0.5).contains(&align) {
+                score += 4;
+            }
+            if r <= 60.0 {
+                score += 3;
+            }
+            let pos = Vec3::new(cx, cy, wz + 0.6);
+            if best.is_none_or(|(bs, _)| score > bs) {
+                best = Some((score, pos));
+            }
+        }
+    }
+    best.filter(|(s, _)| *s >= 10).map(|(_, p)| p)
 }
 
 /// Launches a visible Crew Diversion operation (`Aircraft`, `Car`, or `Boat`).
@@ -458,6 +586,13 @@ pub(crate) fn action_launch_diversion(
     // 1. Validate rules BEFORE burning daily charge or locking soldiers!
     {
         let st = state.borrow();
+        if mode == DiversionMode::Jet && !crate::skyfall::has_jet_crew(&st) {
+            drop(st);
+            return cs_notify(
+                g,
+                "No Jet-Trained pilots yet! Have Viktor (Soviet Connection) train your soldiers in Operation Skyfall first.",
+            );
+        }
         if let Err(blocked) = check_diversion_eligibility(
             st.diversion.is_some(),
             wanted,
@@ -509,13 +644,35 @@ pub(crate) fn action_launch_diversion(
             let Some((m, lbl)) = resolve_catalog_model(g, DIVERSION_CAR_MODELS) else {
                 return cs_notify(g, "No diversion car model available in catalog.");
             };
-            let (s, c) = crate::heist::sin_cos(me_hdg.to_radians());
-            let cand = Vec3::new(me_pos.x + s * 48.0, me_pos.y - c * 48.0, me_pos.z);
-            let (sp, hdg) = natives::road_node_near(g, cand).unwrap_or((cand, me_hdg));
-            (m, lbl, Vec3::new(sp.x, sp.y, sp.z + 0.5), hdg, sp)
+            // v0.8.0: `heading()` is ALREADY in radians! Spawn 30 m directly BEHIND the player on
+            // the SAME lane facing the SAME travel direction so the diversion car visibly roars up
+            // behind you at pursuit speed and engages the pursuing police cruisers head-on!
+            let travel_hdg = me
+                .vehicle()
+                .ok()
+                .flatten()
+                .and_then(|v| v.heading().ok())
+                .unwrap_or(me_hdg);
+            let (s, c) = crate::heist::sin_cos(travel_hdg);
+            // Forward vector in RAGE world space is (-sin(h), cos(h)); behind is (+sin(h), -cos(h)).
+            let cand = Vec3::new(me_pos.x + s * 30.0, me_pos.y - c * 30.0, me_pos.z);
+            let sp = match natives::road_node_near(g, cand) {
+                Some((n, _)) if n.distance(cand) <= 14.0 => n,
+                _ => {
+                    let gz = crate::resolve_ground_z(g, cand.x, cand.y, me_pos.z + 6.0);
+                    Vec3::new(cand.x, cand.y, gz)
+                }
+            };
+            (m, lbl, Vec3::new(sp.x, sp.y, sp.z + 0.45), travel_hdg, sp)
         }
         DiversionMode::Boat => {
-            let Some(water_pos) = find_diversion_water_spot(g, me_pos) else {
+            let travel_hdg = me
+                .vehicle()
+                .ok()
+                .flatten()
+                .and_then(|v| v.heading().ok())
+                .unwrap_or(me_hdg);
+            let Some(water_pos) = find_diversion_water_spot(g, me_pos, travel_hdg) else {
                 return cs_notify(
                     g,
                     "No open water nearby for a Boat Diversion — switch to Car or Aircraft! (Daily charge preserved.)",
@@ -524,8 +681,26 @@ pub(crate) fn action_launch_diversion(
             let Some((m, lbl)) = resolve_catalog_model(g, DIVERSION_BOAT_MODELS) else {
                 return cs_notify(g, "No diversion speedboat model available in catalog.");
             };
-            let opp_hdg = if me_hdg >= 180.0 { me_hdg - 180.0 } else { me_hdg + 180.0 };
-            (m, lbl, water_pos, opp_hdg, water_pos)
+            (m, lbl, water_pos, travel_hdg, water_pos)
+        }
+        DiversionMode::Jet => {
+            let Some((m, lbl)) = resolve_catalog_model(g, crate::heist::LAZER_MODELS) else {
+                return cs_notify(g, "P-996 LAZER fighter model unavailable in catalog.");
+            };
+            let flight_hdg = me
+                .vehicle()
+                .ok()
+                .flatten()
+                .and_then(|v| v.heading().ok())
+                .unwrap_or(me_hdg);
+            let pol_pos = find_nearest_police_chopper(g, me_pos, 320.0).map(|(_, p, _, _)| p);
+            let (mut sp, hdg, pin) = diversion_heli_intercept_pose(me_pos, flight_hdg, pol_pos);
+            let gz = engine::ground_z(Vec3::new(sp.x, sp.y, sp.z.max(0.0) + 120.0))
+                .or_else(|| engine::terrain_height(sp.x, sp.y))
+                .unwrap_or(10.0)
+                .max(0.0);
+            sp.z = sp.z.max(gz + 68.0).max(68.0);
+            (m, format!("Jet Crew ({lbl})"), sp, hdg, pin)
         }
     };
 
@@ -624,21 +799,26 @@ pub(crate) fn action_launch_diversion(
         )
     };
     let _ = (soldier_ids, soldier_names, ped_models);
-    // Immediately apply search-zone pin & evading state so cops don't keep updating on the player while models stream!
-    pin_player_wanted_at(g, &me, pin_pos);
+    // Suppress diversion-crime wanted escalation & anchor search coord only while out of police LOS
+    // (v0.8.0: NEVER clears wanted stars or turns on `police_ignore_player` — pure physical distraction!).
+    pin_player_wanted_at(g, &me, me_pos, pin_pos);
     if let Some(ref mut d) = state.borrow_mut().diversion {
         d.wanted_pinned_applied = true;
     }
     cs_notify(g, &msg)
 }
 
-/// Pins the player's wanted search zone at `pin_pos` using GTA VI 1.0.2.1's verified LAW natives
-/// (freezes sighting updates + sets evading search state + pins search coord + ignores diversion crimes).
-fn pin_player_wanted_at(g: &Game<'_>, me: &Ped<'_>, pin_pos: Vec3) {
-    let _ = natives::set_police_ignore_player(g, me, true);
+/// Anchors the player's wanted search zone at `pin_pos` ONLY while the player has broken direct
+/// police/helicopter line-of-sight (`!has_police_los`), and suppresses crime escalation from the
+/// diversion crew's own gunfire.
+///
+/// v0.8.0: NEVER calls `clear_wanted_level()`, `set_wanted_level()`, or `set_police_ignore_player(true)`!
+/// The diversion crew physically engages police choppers & patrols so the player escapes naturally.
+fn pin_player_wanted_at(g: &Game<'_>, me: &Ped<'_>, me_pos: Vec3, pin_pos: Vec3) {
     let _ = natives::set_wanted_ignore_crimes(g, me, true);
-    let _ = natives::set_wanted_search_evading(g, me);
-    let _ = natives::pin_wanted_search_coord(g, me, pin_pos);
+    if !crate::specialists::has_police_los(g, me, me_pos) {
+        let _ = natives::pin_wanted_search_coord(g, me, pin_pos);
+    }
 }
 
 /// Always restores normal police sighting & crime detection when the diversion ends or unloads.
@@ -822,9 +1002,9 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             Ok(v) => {
                 let vh = v.handle().ok();
                 empire::register_owned_vehicle(st, vh);
-                // Freeze mid-air helicopter during the 1-tick ECS setup window so it never drops
-                // with uninitialized rotors before Stage 2 starts the engine & seats the pilot!
-                if mode == DiversionMode::Aircraft {
+                // Freeze mid-air aircraft during the 1-tick ECS setup window so it never drops
+                // with uninitialized engines/rotors before Stage 2 starts the engine & seats the pilot!
+                if mode.is_airborne() {
                     if let Some(h) = vh {
                         let _ = natives::freeze_entity(g, h, true);
                     }
@@ -889,7 +1069,13 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
         let veh_label_now = st.diversion.as_ref().map_or("", |d| d.veh_label.as_str());
         let is_sea_sparrow = is_sea_heli_model_name(veh_label_now);
         let raw_pass = (v.passenger_seats().unwrap_or(1) as usize).max(1);
-        let max_pass = if is_sea_sparrow { 1 } else { raw_pass.min(3) };
+        let max_pass = if mode == DiversionMode::Jet {
+            0
+        } else if is_sea_sparrow {
+            1
+        } else {
+            raw_pass.min(3)
+        };
         let mut crew_handles = Vec::new();
         let mut crew_seats = Vec::new();
         for (i, &pm) in ped_models.iter().enumerate() {
@@ -907,8 +1093,8 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             } else {
                 None
             };
-            // For airborne helicopters, never spawn extra peds outside the cabin!
-            if mode == DiversionMode::Aircraft {
+            // For airborne aircraft, never spawn extra peds outside the cockpit/cabin!
+            if mode.is_airborne() {
                 let Some(s) = seat else { continue; };
                 if !v.is_seat_free(s).unwrap_or(i <= 1) {
                     continue;
@@ -924,8 +1110,8 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                     }
                     seated_ok = p.vehicle().ok().flatten().map(|x| x.address()) == Some(v.address());
                 }
-                if mode == DiversionMode::Aircraft && !seated_ok {
-                    // Never leave an unseated ped dangling in mid-air outside a helicopter!
+                if mode.is_airborne() && !seated_ok {
+                    // Never leave an unseated ped dangling in mid-air outside an aircraft!
                     let _ = p.delete();
                     continue;
                 }
@@ -934,9 +1120,9 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                     natives::keep_calm(g, &p);
                     natives::configure_driver(g, &p, 1.0, 1.0, 1.0);
                     empire::protect_driver_from_jack(&p, true);
-                } else if mode == DiversionMode::Aircraft {
-                    // v0.7.0: Airborne helicopter gunners MUST block non-temporary events so GTA VI's
-                    // ambient combat AI never forces them to bail out of a 2-seat Sea Sparrow mid-air!
+                } else if mode.is_airborne() {
+                    // v0.7.0: Airborne gunners MUST block non-temporary events so ambient AI never
+                    // forces them to bail out mid-air!
                     natives::keep_calm(g, &p);
                     empire::protect_driver_from_jack(&p, true);
                 }
@@ -956,22 +1142,25 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             max_pass
         );
 
-        // Issue active flight task BEFORE unfreezing an airborne helicopter, then unfreeze with
+        // Issue active flight task BEFORE unfreezing an airborne aircraft, then unfreeze with
         // engine forced ON AND forward velocity aligned with `spawn_hdg` so it immediately keeps up!
-        if mode == DiversionMode::Aircraft {
+        if mode.is_airborne() {
             let _ = v.set_engine_on(true, true, false);
-            let launch_vel = diversion_heli_launch_velocity(spawn_hdg, 24.0);
-            if let Some(&pilot_h) = crew_handles.first() {
-                if let Some(pilot) = g.ped_from_handle(pilot_h) {
-                    let gz = engine::ground_z(Vec3::new(pin_pos.x, pin_pos.y, v_pos.z + 80.0))
-                        .unwrap_or(v_pos.z - 40.0);
-                    let (s, c) = crate::heist::sin_cos(spawn_hdg);
-                    let init_air = Vec3::new(
-                        v_pos.x - s * 110.0,
-                        v_pos.y + c * 110.0,
-                        (gz + 44.0).max(v_pos.z),
-                    );
-                    let _ = natives::heli_fly_intercept(g, &pilot, &v, init_air, 54.0, 22);
+            let launch_spd = if mode == DiversionMode::Jet { 68.0 } else { 24.0 };
+            let launch_vel = diversion_heli_launch_velocity(spawn_hdg, launch_spd);
+            if mode == DiversionMode::Aircraft {
+                if let Some(&pilot_h) = crew_handles.first() {
+                    if let Some(pilot) = g.ped_from_handle(pilot_h) {
+                        let gz = engine::ground_z(Vec3::new(pin_pos.x, pin_pos.y, v_pos.z + 80.0))
+                            .unwrap_or(v_pos.z - 40.0);
+                        let (s, c) = crate::heist::sin_cos(spawn_hdg);
+                        let init_air = Vec3::new(
+                            v_pos.x - s * 110.0,
+                            v_pos.y + c * 110.0,
+                            (gz + 44.0).max(v_pos.z),
+                        );
+                        let _ = natives::heli_fly_intercept(g, &pilot, &v, init_air, 54.0, 22);
+                    }
                 }
             }
             if let Some(h) = veh_h {
@@ -979,10 +1168,57 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
             let _ = v.set_engine_on(true, true, false);
             let _ = v.set_velocity(launch_vel);
+        } else if mode == DiversionMode::Car {
+            // v0.8.0: Launch diversion car down the SAME lane in the SAME travel direction at
+            // pursuit speed so it visibly charges up behind the player and intercepts police cars!
+            let (s, c) = crate::heist::sin_cos(spawn_hdg);
+            let p_spd = me
+                .vehicle()
+                .ok()
+                .flatten()
+                .and_then(|pv| pv.velocity().ok())
+                .map_or(0.0, |vv| sqrt_f32(vv.x * vv.x + vv.y * vv.y));
+            let boost = (p_spd + 6.0).clamp(18.0, 42.0);
+            let _ = v.set_heading(spawn_hdg);
+            let _ = v.set_engine_on(true, true, false);
+            let _ = v.set_velocity(Vec3::new(-s * boost, c * boost, 0.0));
+            if let Some(&drv_h) = crew_handles.first() {
+                if let Some(drv) = g.ped_from_handle(drv_h) {
+                    natives::configure_driver(g, &drv, 1.0, 0.72, 0.95);
+                    let drive_pt = Vec3::new(me_pos.x - s * 40.0, me_pos.y + c * 40.0, me_pos.z);
+                    let _ = natives::drive_on_roads_flags(
+                        g,
+                        &drv,
+                        &v,
+                        drive_pt,
+                        48.0,
+                        8.0,
+                        natives::ROAD_DRIVING_ESCAPE,
+                    );
+                }
+            }
+        } else if mode == DiversionMode::Boat {
+            let (s, c) = crate::heist::sin_cos(spawn_hdg);
+            let p_spd = me
+                .vehicle()
+                .ok()
+                .flatten()
+                .and_then(|pv| pv.velocity().ok())
+                .map_or(0.0, |vv| sqrt_f32(vv.x * vv.x + vv.y * vv.y));
+            let boost = (p_spd + 5.0).clamp(14.0, 28.0);
+            let _ = v.set_heading(spawn_hdg);
+            let _ = v.set_engine_on(true, true, false);
+            let _ = v.set_velocity(Vec3::new(-s * boost, c * boost, 0.0));
+            if let Some(&drv_h) = crew_handles.first() {
+                if let Some(drv) = g.ped_from_handle(drv_h) {
+                    let ahead = Vec3::new(v_pos.x - s * 80.0, v_pos.y + c * 80.0, v_pos.z);
+                    let _ = natives::boat_to(g, &drv, &v, ahead, 28.0, 12.0);
+                }
+            }
         }
 
         let blip_kind = match mode {
-            DiversionMode::Aircraft => BlipType::OBJECTIVE,
+            DiversionMode::Aircraft | DiversionMode::Jet => BlipType::OBJECTIVE,
             DiversionMode::Car => BlipType::CAR,
             DiversionMode::Boat => BlipType::FRIENDLY,
         };
@@ -1011,6 +1247,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                         DiversionMode::Aircraft => "We're on the police chopper — get clear, boss!",
                         DiversionMode::Car => "Cutting off the cruisers now — floor it, boss!",
                         DiversionMode::Boat => "Drawing the harbor patrol onto us — go!",
+                        DiversionMode::Jet => "Jet Crew on station — going supersonic across their radar, boss!",
                     };
                     let on = st.speech;
                     talk::say_role(
@@ -1035,7 +1272,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
     {
         let (is_air, veh_h, settled_ms, seats) = {
             let d = st.diversion.as_ref().unwrap();
-            (d.mode == DiversionMode::Aircraft && d.settled, d.vehicle, d.settled_ms, d.crew_seats.clone())
+            (d.mode.is_airborne() && d.settled, d.vehicle, d.settled_ms, d.crew_seats.clone())
         };
         if is_air {
             if let Some(v) = veh_h.and_then(|h| g.vehicle_from_handle(h)) {
@@ -1105,30 +1342,22 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
         return;
     }
 
-    // Continuously pin wanted search center while wanted 1..=5.
+    // Continuously anchor search zone at the diversion firefight ONLY when police have no LOS on player.
+    // v0.8.0: NEVER calls `clear_wanted_level()` or `set_police_ignore_player(true)` — player must
+    // physically break away while the diversion chopper/crew engages pursuing police units!
     if wanted > 0 && wanted <= DIVERSION_MAX_WANTED {
-        pin_player_wanted_at(g, &me, pin_pos);
+        pin_player_wanted_at(g, &me, me_pos, pin_pos);
         if let Some(ref mut d) = st.diversion {
             d.wanted_pinned_applied = true;
         }
     }
 
-    // Check if the player escaped far enough outside the pinned search zone!
-    let escaped = {
+    // Track whether the player pulled far away from the decoy firefight (informational only;
+    // GTA VI's own native evasion drops wanted stars once the player breaks out of police sight!).
+    let _pulled_away = {
         let d = st.diversion.as_mut().unwrap();
         diversion_escape_cleared(me_pos, pin_pos, wanted, &mut d.escaped_since_ms, now)
     };
-    if escaped {
-        let _ = me.clear_wanted_level();
-        finish_diversion(
-            g,
-            st,
-            now,
-            true,
-            "Diversion succeeded — cops stayed pinned on your crew while you slipped away!",
-        );
-        return;
-    }
     let settled_base_ms = st
         .diversion
         .as_ref()
@@ -1139,7 +1368,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             st,
             now,
             true,
-            "Heat cleared — diversion squad is pulling out!",
+            "Heat cleared naturally — diversion squad is pulling out!",
         );
         return;
     }
@@ -1176,7 +1405,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
 
     // 3. Drive/fly/steer the diversion vehicle visibly into action!
     let target = find_best_police_target(g, me_pos, pin_pos, 260.0);
-    let order_cadence_ms = if mode == DiversionMode::Aircraft { 1_000 } else { 2_500 };
+    let order_cadence_ms = if mode.is_airborne() { 1_000 } else { 2_500 };
     if let (Some(ref v), Some(pilot_h)) = (&veh_opt, living_crew.first().copied()) {
         if now.saturating_sub(last_order_ms) >= order_cadence_ms {
             if let Some(pilot) = g.ped_from_handle(pilot_h) {
@@ -1241,6 +1470,36 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                         let dest = Vec3::new(base.x + cs * 35.0, base.y + sn * 35.0, pin_pos.z);
                         let _ = natives::boat_to(g, &pilot, v, dest, 22.0, 12.0);
                     }
+                    DiversionMode::Jet => {
+                        // v0.8.0: Jet Crew P-996 LAZER flies screaming high-speed strafing passes
+                        // along the pursuit / over pursuing police choppers at 72 m/s!
+                        let v_hdg = v.heading().unwrap_or_else(|_| {
+                            st.diversion.as_ref().map_or(0.0, |d| d.spawn_heading)
+                        });
+                        let me_vel = me
+                            .vehicle()
+                            .ok()
+                            .flatten()
+                            .and_then(|mv| mv.velocity().ok())
+                            .or_else(|| me.velocity().ok())
+                            .unwrap_or(Vec3::ZERO);
+                        let pol_heli = target.and_then(|(_, tp, tvel, is_heli)| is_heli.then_some((tp, tvel)));
+                        let gnd_cop = target.and_then(|(_, tp, _, is_heli)| (!is_heli).then_some(tp));
+                        let probe_xy = pol_heli.map_or(me_pos, |(tp, _)| tp);
+                        let gz = engine::ground_z(Vec3::new(probe_xy.x, probe_xy.y, probe_xy.z + 120.0))
+                            .unwrap_or(vp.z - 60.0);
+                        let (dest, _) = diversion_heli_pursuit_dest(
+                            vp, v_hdg, me_pos, me_vel, pol_heli, gnd_cop, gz + 25.0,
+                        );
+                        let dx = dest.x - vp.x;
+                        let dy = dest.y - vp.y;
+                        let dz = (dest.z - vp.z).clamp(-12.0, 14.0);
+                        let dxy = sqrt_f32(dx * dx + dy * dy).max(1.0);
+                        let target_hdg = crate::heading_toward(vp, dest);
+                        let _ = v.set_heading(target_hdg);
+                        let _ = v.set_engine_on(true, true, false);
+                        let _ = v.set_velocity(Vec3::new((dx / dxy) * 72.0, (dy / dxy) * 72.0, dz * 0.5));
+                    }
                 }
             }
             if let Some(ref mut d) = st.diversion {
@@ -1257,7 +1516,7 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
             if let Ok(gp) = gunner.position() {
                 let aim_to = if let Some((cop_h, tp, _, _)) = target {
                     if let Some(cop) = g.ped_from_handle(cop_h) {
-                        if mode != DiversionMode::Aircraft || gunner.vehicle().ok().flatten().is_none() {
+                        if !mode.is_airborne() || gunner.vehicle().ok().flatten().is_none() {
                             let _ = gunner.fight(&cop);
                         }
                     }
@@ -1370,6 +1629,10 @@ pub(crate) fn finish_diversion(
                     let _ = natives::heli_fly_alt(g, &pilot, &v, away, 42.0, 80);
                 }
             }
+        } else if d.mode == DiversionMode::Jet {
+            let hdg = v.heading().unwrap_or(d.spawn_heading);
+            let (s, c) = crate::heist::sin_cos(hdg);
+            let _ = v.set_velocity(Vec3::new(-s * 75.0, c * 75.0, 14.0));
         }
     }
     for ch in &d.crew {
@@ -1551,5 +1814,14 @@ mod tests {
         let (dest2, spd2) = diversion_heli_pursuit_dest(vp, 0.0, me, me_vel, None, Some(gnd_behind), 5.0);
         assert!(dest2.y > me.y + 70.0, "must NOT U-turn south toward behind ground cop, got {}", dest2.y);
         assert!(spd2 >= 50.0);
+    }
+
+    #[test]
+    fn context_smart_auto_diversion_matches_vehicle_medium() {
+        assert_eq!(auto_diversion_mode(false, false, false, false), DiversionMode::Car);
+        assert_eq!(auto_diversion_mode(false, false, false, true), DiversionMode::Boat);
+        assert_eq!(auto_diversion_mode(false, false, true, false), DiversionMode::Aircraft);
+        assert_eq!(auto_diversion_mode(true, false, true, false), DiversionMode::Aircraft);
+        assert_eq!(auto_diversion_mode(true, true, true, false), DiversionMode::Jet);
     }
 }
