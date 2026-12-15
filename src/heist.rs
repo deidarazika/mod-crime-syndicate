@@ -1152,12 +1152,14 @@ pub(crate) fn trigger_elite_prison_capture(st: &mut ModState, captive_id: u32) -
         "Operations Desk",
         1,
         format!(
-            "URGENT: Federal marshals grabbed your Elite {name} and transferred them to Leonida State Penitentiary — NO cash bail! Open Heists to prep a Helicopter Prison Break or lead a live chopper drop-in right now!"
+            "URGENT: Federal marshals grabbed your {} and transferred them to Leonida State Penitentiary — NO cash bail! Open Heists to prep a Helicopter Prison Break or lead a live chopper drop-in right now!",
+            format_elite_name(&name)
         ),
         specialists::MsgAction::OpenHeists,
     );
     st.push_log(format!(
-        "[PRISON BREAK] Elite {name} locked in Leonida State Penitentiary! Helicopter extraction heist unlocked."
+        "[PRISON BREAK] {} locked in Leonida State Penitentiary! Helicopter extraction heist unlocked.",
+        format_elite_name(&name)
     ));
     Some(name)
 }
@@ -1211,7 +1213,8 @@ pub(crate) fn debug_trigger_elite_prison_capture(st: &mut ModState) -> String {
         });
     match trigger_elite_prison_capture(st, pick_id) {
         Some(name) => format!(
-            "[Debug] Elite {name} captured and locked in Leonida State Penitentiary! Check SYNDICATE OS > Crew > Messages & Heists tab."
+            "[Debug] {} captured and locked in Leonida State Penitentiary! Check SYNDICATE OS > Crew > Messages & Heists tab.",
+            format_elite_name(&name)
         ),
         None => String::from("[Debug] Could not trigger Prison Break capture."),
     }
@@ -1455,12 +1458,12 @@ pub(crate) fn full_briefing_lines(op: HighRiskOp) -> &'static [&'static str] {
             "That's the whole play, boss. Open SYNDICATE OS on your phone and head to Heists to give the order whenever you're ready.",
         ],
         HighRiskOp::Bank => &[
-            "Boss, Leonida Reserve Bank downtown just took an armored Federal transfer. Over three million sitting behind steel.",
+            "Boss, Leonida Reserve Bank downtown just took an armored Federal transfer. Two million sitting behind steel.",
             "Three multi-day preps get us through the vault without losing half the crew.",
-            "First, pull Vault Blueprints & a Thermal Drill Rig ($180K) to crack the main bullion door.",
-            "Second, drill twelve Vault-Breach Elite soldiers ($220K), and third, rig an Armored Getaway & Traffic Blackout ($160K).",
+            "First, pull Vault Blueprints & a Thermal Drill Rig ($60K base) to crack the main bullion door.",
+            "Second, drill six Vault-Breach Elite soldiers ($75K base), and third, rig an Armored Getaway & Traffic Blackout ($50K base).",
             "Sixteen soldiers minimum hit the floor. Expect SWAT rapid response and real casualties.",
-            "Pull it off and we haul $3.2M plus connect with high-level money movers who can scrub hot syndicate bills clean.",
+            "Pull it off and we haul $2M plus connect with high-level money movers who can scrub hot syndicate bills clean.",
             "That's the blueprint, boss. Open SYNDICATE OS on your phone and head to Heists to give the order whenever you're ready.",
         ],
         HighRiskOp::PrisonBreak => &[
@@ -1508,10 +1511,10 @@ pub(crate) fn briefing_intro(op: HighRiskOp, beat: u8) -> &'static str {
         (HighRiskOp::Yacht, 1) => "We need to pick how we hit the hull: fast speedboat raid or drop straight in by sea helicopter.",
         (HighRiskOp::Yacht, 2) => "Three preps: approach craft, train an elite unit, and bribe Harbor Patrol to kill their transponder.",
         (HighRiskOp::Yacht, _) => "Twelve soldiers committed, real gunfire, real risk. You want us to open the Yacht Job board?",
-        (HighRiskOp::Bank, 0) => "Boss, Leonida Reserve Bank is holding over $3.2M in fresh reserve notes. Biggest cash score in Vice City.",
-        (HighRiskOp::Bank, 1) => "We need thermal vault drills, twelve Vault-Breach Elites, and a traffic grid blackout to slip SWAT.",
+        (HighRiskOp::Bank, 0) => "Boss, Leonida Reserve Bank is holding $2M in fresh reserve notes. Biggest cash score in Vice City.",
+        (HighRiskOp::Bank, 1) => "We need thermal vault drills ($60K), six Vault-Breach Elites ($75K), and a traffic blackout ($50K).",
         (HighRiskOp::Bank, 2) => "Sixteen soldiers hit the lobby and vault. Expect heavy fire — and hot bills that need serious laundering.",
-        (HighRiskOp::Bank, _) => "Pull it off for $3.2M and serious financial contacts. Ready to open the Reserve Bank board?",
+        (HighRiskOp::Bank, _) => "Pull it off for $2M and serious financial contacts. Ready to open the Reserve Bank board?",
         (HighRiskOp::PrisonBreak, 0) => "Our Elite is locked inside Leonida State Penitentiary with zero bail. Only a chopper gets them out.",
         (HighRiskOp::PrisonBreak, 1) => "Stage an extraction chopper rig and guard shift intel — eight soldiers or lead the drop-in yourself.",
         (HighRiskOp::PrisonBreak, 2) => "Penitentiary roofs are crawling with guards and towers. Hit fast and clear the fence at full throttle.",
@@ -3052,7 +3055,10 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                 "Your managers lined up a $3.2M score: Leonida Reserve Bank Heist! Open Heists -> Meet Managers!",
             ));
         }
-        if !st.heist.jet_unlock_notified && is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked) {
+        if !st.heist.jet_unlock_notified
+            && !st.heist.jet_owned
+            && is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked)
+        {
             st.heist.jet_unlock_notified = true;
             st.push_log(String::from("[HIGH-RISK] Managers want to discuss the Military Jet Heist!"));
             save_store(g, &st);
@@ -3256,12 +3262,14 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                             ));
                         }
                         st.push_log(format!(
-                            "[PRISON BREAK WIN] Extracted Elite {freed_name}! +{} {bucket}, +{} Rep ({cas})",
+                            "[PRISON BREAK WIN] Extracted {}! +{} {bucket}, +{} Rep ({cas})",
+                            format_elite_name(&freed_name),
                             fmt_money(res.cash_reward as u64),
                             res.rep_reward
                         ));
                         notify_lines.push(format!(
-                            "PRISON BREAK SUCCEEDED! Elite {freed_name} extracted safely + {} to {bucket}! {cas} Check SYNDICATE OS > Crew > Messages!",
+                            "PRISON BREAK SUCCEEDED! {} extracted safely + {} to {bucket}! {cas} Check SYNDICATE OS > Crew > Messages!",
+                            format_elite_name(&freed_name),
                             fmt_money(res.cash_reward as u64)
                         ));
                     } else {
@@ -3316,7 +3324,8 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                         if let Some(cid) = should_trigger_elite_prison_capture(&st, seed ^ 0x51A7) {
                             if let Some(nm) = trigger_elite_prison_capture(&mut st, cid) {
                                 notify_lines.push(format!(
-                                    "URGENT SMS! Marshals locked Elite {nm} in Leonida State Penitentiary — check SYNDICATE OS > Crew > Messages!"
+                                    "URGENT SMS! Marshals locked {} in Leonida State Penitentiary — check SYNDICATE OS > Crew > Messages!",
+                                    format_elite_name(&nm)
                                 ));
                             }
                         }
@@ -4803,6 +4812,10 @@ pub(crate) fn call_military_jet(g: &Game<'_>, state: &core::cell::RefCell<ModSta
         drop(st);
         return g.notify("Complete the Military Jet Heist in High-Risk Ops to own the P-996 LAZER.");
     }
+    if crate::debt_ceiling::player_in_lazer_handle(g).is_some() {
+        drop(st);
+        return g.notify("You're already flying your P-996 LAZER! ($0 charged)");
+    }
     let cost = if st.debug_free_calls { 0 } else { LAZER_CALL_COST };
     if cost > 0 {
         if let Err(msg) = empire::spend(g, &mut st, cost) {
@@ -4835,6 +4848,10 @@ pub(crate) fn travel_to_military_jet(g: &Game<'_>, state: &core::cell::RefCell<M
         if !st.heist.jet_owned {
             drop(st);
             return g.notify("Complete the Military Jet Heist first to own the P-996 LAZER.");
+        }
+        if crate::debt_ceiling::player_in_lazer_handle(g).is_some() {
+            drop(st);
+            return g.notify("You're already flying your P-996 LAZER! ($0 charged)");
         }
         if !st.lazer_world.requested {
             drop(st);
@@ -5137,6 +5154,17 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
     }
     let me = g.player()?;
     let me_pos = me.position()?;
+    // v0.9.2: Guard against launching SUV + Chopper Prison Break while airborne in a helicopter/plane!
+    if let Ok(Some(pv)) = me.vehicle() {
+        let agl = natives::vehicle_height_above_ground(g, &pv).unwrap_or(0.0);
+        if agl > 15.0 {
+            drop(st);
+            return crate::cs_notify(
+                g,
+                "Land on solid ground before launching the SUV + Chopper Prison Break!",
+            );
+        }
+    }
 
     let captive_name = if st.heist.prison_break_captive_name.is_empty() {
         String::from("Elite Captive")
@@ -5241,7 +5269,8 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
         cover_blip: None,
     });
     st.push_log(format!(
-        "[PRISON BREAK] Cinematic extraction launched for Elite {captive_name} — SUV strike team inbound!"
+        "[PRISON BREAK] Cinematic extraction launched for {} — SUV strike team inbound!",
+        format_elite_name(&captive_name)
     ));
     drop(st);
 
@@ -5364,7 +5393,7 @@ fn spawn_prison_takeoff_diversion_chopper(
     now: u64,
     heist_masks: bool,
 ) {
-    let sp = Vec3::new(around.x + 65.0, around.y - 55.0, around.z + 45.0);
+    let sp = Vec3::new(around.x + 135.0, around.y - 95.0, around.z + 55.0);
     let Ok(ch) = g.spawn_vehicle(sc.heli_model, sp, 0.8) else { return };
     let _ = ch.set_engine_on(true, true, false);
     natives::set_vehicle_engine_health(g, &ch, 2000.0);
@@ -5400,11 +5429,61 @@ fn spawn_prison_takeoff_diversion_chopper(
     }
 }
 
+/// v0.9.2: Formats an Elite soldier's display name without ever duplicating the `"Elite "` prefix
+/// (since recruited Elite soldiers' codenames already start with `"Elite "`!).
+pub(crate) fn format_elite_name(name: &str) -> String {
+    if name.starts_with("Elite ") {
+        String::from(name)
+    } else {
+        format!("Elite {name}")
+    }
+}
+
+/// Pure Prison Break fail check: returns `Some(reason)` if the player died (`WASTED`), the
+/// extraction chopper was destroyed mid-flight, or the captive died — preventing post-death
+/// `wanted == 0` from ever falsely awarding a clean extraction victory!
+pub(crate) fn prison_break_fail_reason(
+    player_alive: bool,
+    stage: PrisonBreakStage,
+    heli_alive: Option<bool>,
+    captive_alive: Option<bool>,
+) -> Option<&'static str> {
+    if !player_alive {
+        return Some("You were killed during the breakout.");
+    }
+    if matches!(stage, PrisonBreakStage::FlightToPrison | PrisonBreakStage::EscapeChopper)
+        && heli_alive == Some(false)
+    {
+        return Some("The extraction helicopter was destroyed.");
+    }
+    if matches!(stage, PrisonBreakStage::YardRescue | PrisonBreakStage::EscapeChopper)
+        && captive_alive == Some(false)
+    {
+        return Some("The captive soldier was killed during the breakout.");
+    }
+    None
+}
+
 /// 1 Hz tick driving the full 5-phase cinematic Prison Break extraction sequence.
 pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
     let Some(mut sc) = st.prison_break_scene.take() else { return };
+
+    // v0.9.2 [CRITICAL B1]: Immediately fail & abort Prison Break if the player dies (`WASTED`),
+    // the extraction chopper is destroyed mid-flight, or the captive is killed!
+    let heli_alive = sc.heli.map(|h| g.vehicle_from_handle(h).is_some_and(|v| v.is_alive()));
+    let captive_alive = sc.captive.map(|h| g.ped_from_handle(h).is_some_and(|p| p.is_alive()));
+    if let Some(reason) = prison_break_fail_reason(me.is_alive(), sc.stage, heli_alive, captive_alive) {
+        let mut opt = Some(sc);
+        cleanup_prison_break_scene(g, &mut opt);
+        let msg = format!(
+            "PRISON BREAK FAILED: {reason} Your captive remains in Leonida State Penitentiary — retry anytime!"
+        );
+        st.push_log(format!("[PRISON BREAK] {msg}"));
+        let _ = crate::cs_notify(g, &msg);
+        return;
+    }
 
     // Clean up departed drop-off SUV once it's far away.
     if sc.suv_departing && sc.stage != PrisonBreakStage::DebriefAndSuvPickup {
@@ -6030,6 +6109,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         );
                         st.talk = talk;
                     }
+                    // v0.9.2: Brief (~2.5s) ragdoll protection on yard touchdown so rotor-wash/dismount never
+                    // slams the player to critical red health before the yard firefight begins.
+                    let _ = me.set_can_ragdoll(false);
                     // Strike team dismounts to fight guards & follow boss!
                     for (i, &sh) in sc.strike_crew.iter().enumerate() {
                         if let Some(sp) = g.ped_from_handle(sh) {
@@ -6055,6 +6137,10 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
         // PHASE 4: Rescue freed captive, spare heavy rifle hand-off, active following & fight out!
         // -----------------------------------------------------------------------------------------
         PrisonBreakStage::YardRescue => {
+            // Re-enable normal ragdoll 2.5 s after yard touchdown.
+            if now.saturating_sub(sc.stage_ms) >= 2_500 {
+                let _ = me.set_can_ragdoll(true);
+            }
             // Guaranteed safety-net check if captive wasn't already spawned during approach.
             if sc.captive.is_none() {
                 let allow_fb = now.saturating_sub(sc.stage_ms) >= 1_500;
@@ -6174,9 +6260,19 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         }
                     }
                     if is_heli || me_pos.distance(PRISON_COMPOUND) >= 85.0 {
-                        // v0.9.1: Reinforce extraction chopper engine/hull for hot takeoff + launch
-                        // automatic friendly Cover/Diversion Chopper with cabin gunner to draw police fire!
+                        // v0.9.2: Ensure any living strike crew still standing on the tarmac are seated
+                        // inside the extraction chopper before `"Everyone's aboard! Lifting off!"`!
                         if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
+                            for (i, &sh) in sc.strike_crew.iter().enumerate() {
+                                if let Some(sp) = g.ped_from_handle(sh) {
+                                    if is_ped_living(&sp) && sp.vehicle().ok().flatten().is_none() {
+                                        let seat = Seat::Passenger((i + 2) as u8);
+                                        if sp.put_in_vehicle(&hv, seat).is_err() {
+                                            let _ = sp.put_in_vehicle(&hv, Seat::Passenger(1));
+                                        }
+                                    }
+                                }
+                            }
                             natives::set_vehicle_engine_health(g, &hv, 2500.0);
                             natives::set_vehicle_undriveable(g, &hv, false);
                             let _ = hv.set_engine_on(true, true, false);
@@ -6428,7 +6524,8 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                 let reward = st.specialists.apply_payout_bonus(PRISON_REWARD_CASH);
                 let (freed, bucket) = complete_prison_break_win(st, reward, PRISON_REWARD_REP);
                 st.push_log(format!(
-                    "[PRISON BREAK WIN] Full 5-phase extraction succeeded for Elite {freed}! +{} {bucket}, +{} Rep",
+                    "[PRISON BREAK WIN] Full 5-phase extraction succeeded for {}! +{} {bucket}, +{} Rep",
+                    format_elite_name(&freed),
                     fmt_money(reward as u64),
                     PRISON_REWARD_REP
                 ));
@@ -6439,7 +6536,8 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     g,
                     st,
                     format!(
-                        "PRISON BREAK COMPLETE! Elite {freed} is home safe (+{} {bucket}, +{} Rep)! Check SYNDICATE OS > Crew > Messages!",
+                        "PRISON BREAK COMPLETE! {} is home safe (+{} {bucket}, +{} Rep)! Check SYNDICATE OS > Crew > Messages!",
+                        format_elite_name(&freed),
                         fmt_money(reward as u64),
                         PRISON_REWARD_REP
                     ),

@@ -1380,7 +1380,11 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::CallBackup => call_backup(g, &self.state, None),
             PhoneAction::DismissBackup => {
                 let n = dismiss_street_backup(g, &self.state, None, false);
-                g.notify(&format!("Sent {n} soldier(s) home."))
+                if n > 0 {
+                    g.notify(&format!("Sent {n} soldier(s) home."))
+                } else {
+                    Ok(())
+                }
             }
             PhoneAction::StandDownCrew => action_stand_down_crew(g, &self.state),
             PhoneAction::FavourYes => favours::answer_yes(g, &self.state),

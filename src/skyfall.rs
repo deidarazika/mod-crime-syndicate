@@ -475,12 +475,28 @@ pub(crate) struct AirbaseStrikeScene {
     /// Player's active P-996 LAZER handle (monitored for the High-Stakes Lazer Loss Rule!).
     pub(crate) active_lazer: Option<ScriptHandle>,
     pub(crate) lazer_seen_alive: bool,
-    /// Tracked enemy base fighter handles + their individual red blips.
-    pub(crate) targets: Vec<(ScriptHandle, Option<Blip>)>,
+    /// Tracked enemy base fighter handles + their individual red blips + whether we spawned them.
+    pub(crate) targets: Vec<(ScriptHandle, Option<Blip>, bool)>,
     pub(crate) targets_seeded: bool,
     pub(crate) base_blip: Option<Blip>,
     pub(crate) escape_clear_since_ms: Option<u64>,
     pub(crate) last_hud_ms: u64,
+}
+
+/// v0.9.2 [CRITICAL B2]: Pure target-jet destruction check — returns `true` ONLY when a tracked
+/// jet is genuinely destroyed (`!alive` or `hp <= 0.0`), NEVER when it merely streams out far away!
+pub(crate) fn is_skyfall_target_destroyed(
+    present_in_world: bool,
+    alive: bool,
+    hp: f32,
+    player_near_base: bool,
+) -> bool {
+    if present_in_world {
+        !alive || hp <= 0.0
+    } else {
+        // Never count a jet that simply streamed out while far from Mile Zero!
+        false && player_near_base
+    }
 }
 
 /// v0.9.1: Crisp, non-buried objective counter for Operation Skyfall Part 1 target jets.
@@ -1358,7 +1374,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if Some(vh) == sc.active_lazer {
                     continue;
                 }
-                if sc.targets.iter().any(|(h, _)| *h == vh) {
+                if sc.targets.iter().any(|(h, _, _)| *h == vh) {
                     continue;
                 }
                 let Ok(vp) = v.position() else { continue };
@@ -1366,9 +1382,9 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                     continue;
                 }
                 let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
-                if is_fighter && sc.targets.len() + sc.destroyed_count < 10 {
+                if is_fighter && sc.targets.len() + sc.destroyed_count < sc.target_count.max(8) {
                     let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
-                    sc.targets.push((vh, b));
+                    sc.targets.push((vh, b, false));
                 }
             }
         }
@@ -1388,7 +1404,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             let _ = v.set_engine_on(true, true, false);
                             if let Ok(vh) = v.handle() {
                                 let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
-                                sc.targets.push((vh, b));
+                                sc.targets.push((vh, b, true));
                             }
                         }
                     }
@@ -1406,25 +1422,33 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
     }
 
-    // Check which tracked Mile Zero fighters were destroyed, and ensure every live target keeps
-    // a visible long-range red map/radar blip!
+    // v0.9.2 [CRITICAL B2]: Check which tracked Mile Zero fighters were genuinely destroyed
+    // (`!is_alive()` OR `health <= 0.0`!), never double-counting or counting far-away stream-outs!
+    let near_base = dist_base <= MILE_ZERO_SCAN_RADIUS_M;
     let mut alive_targets = Vec::with_capacity(sc.targets.len());
     let mut newly_killed = 0usize;
-    for (vh, mut blip) in sc.targets.drain(..) {
+    for (vh, mut blip, spawned_by_us) in sc.targets.drain(..) {
         if let Some(v) = g.vehicle_from_handle(vh) {
-            if v.is_alive() {
+            let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
+            if !is_skyfall_target_destroyed(true, v.is_alive(), hp, near_base) {
                 if blip.map_or(true, |b| !g.blip_exists(b)) {
                     blip = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                 }
-                alive_targets.push((vh, blip));
+                alive_targets.push((vh, blip, spawned_by_us));
                 continue;
             }
+            // Confirmed destroyed!
+            if let Some(b) = blip {
+                let _ = g.remove_blip(b);
+            }
+            sc.destroyed_count = sc.destroyed_count.saturating_add(1);
+            newly_killed += 1;
+        } else {
+            // Vehicle handle streamed out / despawned — remove stale blip without inflating kill count!
+            if let Some(b) = blip {
+                let _ = g.remove_blip(b);
+            }
         }
-        if let Some(b) = blip {
-            let _ = g.remove_blip(b);
-        }
-        sc.destroyed_count = sc.destroyed_count.saturating_add(1);
-        newly_killed += 1;
     }
     sc.targets = alive_targets;
 
@@ -1497,9 +1521,15 @@ pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
     if let Some(b) = sc.base_blip.take() {
         let _ = g.remove_blip(b);
     }
-    for (_, b) in sc.targets.drain(..) {
+    for (vh, b, spawned_by_us) in sc.targets.drain(..) {
         if let Some(bl) = b {
             let _ = g.remove_blip(bl);
+        }
+        // v0.9.2: Cleanly delete our spawned mission jets on abort/reset so tarmac never accumulates 15+ clipping jets!
+        if spawned_by_us {
+            if let Some(v) = g.vehicle_from_handle(vh) {
+                let _ = v.delete();
+            }
         }
     }
 }
@@ -2315,5 +2345,11 @@ mod tests {
         let done = format_skyfall_target_hud(5, 5, 0);
         assert!(done.contains("All 5"));
         assert!(done.contains("Escape airspace"));
+        // v0.9.2: Confirmed kills register when !alive or hp <= 0.0, NEVER on stream-out!
+        assert!(!is_skyfall_target_destroyed(true, true, 900.0, true));
+        assert!(is_skyfall_target_destroyed(true, false, 100.0, true));
+        assert!(is_skyfall_target_destroyed(true, true, 0.0, true));
+        assert!(!is_skyfall_target_destroyed(false, false, 0.0, false));
+        assert!(!is_skyfall_target_destroyed(false, false, 0.0, true));
     }
 }

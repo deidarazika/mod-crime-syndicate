@@ -641,22 +641,25 @@ pub(crate) fn diversion_heli_intercept_pose(
     let (s, c) = crate::heist::sin_cos(flight_hdg_rad);
     let fwd = Vec3::new(-s, c, 0.0);
     let right = Vec3::new(c, s, 0.0);
+    // v0.9.2 [MAJOR B4]: Always guarantee >= 135 m lateral clearance from the player's aircraft
+    // so the Sea Sparrow / diversion chopper NEVER spawns inside or collides with the player's heli!
+    let safe_fallback = Vec3::new(
+        me_pos.x + right.x * 140.0 + fwd.x * 45.0,
+        me_pos.y + right.y * 140.0 + fwd.y * 45.0,
+        me_pos.z + 40.0,
+    );
     if let Some(pol_pos) = police_chopper_pos {
-        // Spawn abeam & slightly ahead of the pursuing police chopper, facing the exact pursuit heading!
-        let sp = Vec3::new(
-            pol_pos.x + right.x * 32.0 + fwd.x * 22.0,
-            pol_pos.y + right.y * 32.0 + fwd.y * 22.0,
-            (pol_pos.z + 8.0).max(me_pos.z + 24.0),
+        let mut sp = Vec3::new(
+            pol_pos.x + right.x * 48.0 + fwd.x * 28.0,
+            pol_pos.y + right.y * 48.0 + fwd.y * 28.0,
+            (pol_pos.z + 14.0).max(me_pos.z + 32.0),
         );
+        if sp.distance(me_pos) < 135.0 {
+            sp = safe_fallback;
+        }
         (sp, flight_hdg_rad, pol_pos)
     } else {
-        // Spawn 35 m ahead + 36 m abeam along player's forward flight vector!
-        let sp = Vec3::new(
-            me_pos.x + fwd.x * 35.0 + right.x * 36.0,
-            me_pos.y + fwd.y * 35.0 + right.y * 36.0,
-            me_pos.z + 30.0,
-        );
-        (sp, flight_hdg_rad, Vec3::new(sp.x, sp.y, me_pos.z))
+        (safe_fallback, flight_hdg_rad, Vec3::new(safe_fallback.x, safe_fallback.y, me_pos.z))
     }
 }
 

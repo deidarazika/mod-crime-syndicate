@@ -806,7 +806,7 @@ pub(crate) fn action_debug_trigger_ambush(g: &Game<'_>, state: &RefCell<ModState
 // Fast Tick (60 Hz): Upgraded Lazer Ceiling Lift + Option A Stratosphere + Custom Extended Missiles
 // -------------------------------------------------------------------------------------------------
 
-fn player_in_lazer_handle(g: &Game<'_>) -> Option<ScriptHandle> {
+pub(crate) fn player_in_lazer_handle(g: &Game<'_>) -> Option<ScriptHandle> {
     let me = g.player().ok()?;
     let v = me.vehicle().ok()??;
     let drv = v.driver().ok()??;
