@@ -108,6 +108,8 @@ mod boss;
 mod diversion;
 /// v0.8.0: Operation Skyfall (P-996 LAZER Airbase Strike + Standing Jet Crew + Senator Armstrong Midair Kidnapping).
 mod skyfall;
+/// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Option A Starry Stratosphere + News Wire).
+mod debt_ceiling;
 /// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).
 mod masks;
 use context::*;
@@ -432,6 +434,7 @@ const PAGE_GARAGE_BIKES: u32 = 34;
 const PAGE_GARAGE_BOATS: u32 = 35;
 const PAGE_GARAGE_AIR: u32 = 36;
 const PAGE_SKYFALL: u32 = 37;
+const PAGE_DEBT_CEILING: u32 = 38;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -514,6 +517,9 @@ const ROW_DBG_RESET_CASH: usize = 30;
 const ROW_DBG_RESET_PROPERTIES: usize = 31;
 const ROW_DBG_RESET_HEISTS: usize = 32;
 const ROW_DBG_RESET_FULL: usize = 33;
+const ROW_DBG_UNLOCK_DEBT_CEILING: usize = 34;
+const ROW_DBG_FINISH_DEBT_PREPS: usize = 35;
+const ROW_DBG_TRIGGER_AMBUSH: usize = 36;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -2841,6 +2847,14 @@ struct ModState {
     pub(crate) skyfall: skyfall::SkyfallState,
     pub(crate) skyfall_airbase: Option<skyfall::AirbaseStrikeScene>,
     pub(crate) skyfall_kidnap: Option<skyfall::KidnapJetScene>,
+    /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer + Option A Stratosphere + News + Aftermath).
+    pub(crate) debt_ceiling: debt_ceiling::DebtCeilingState,
+    pub(crate) debt_ceiling_scene: Option<debt_ceiling::DebtCeilingScene>,
+    pub(crate) strato_fx: debt_ceiling::StratosphereFx,
+    pub(crate) billionaire_ambush: Option<debt_ceiling::BillionaireAmbushRuntime>,
+    pub(crate) last_friendly_city_ms: u64,
+    pub(crate) last_friendly_greet_ms: u64,
+    pub(crate) last_shop_wallet_cash: Option<u32>,
     /// v0.6.4: Player wallet & wanted trackers for The Lawyer's 60% busted cash-loss refund.
     pub(crate) last_wallet_cash: Option<u32>,
     pub(crate) last_wanted_level: u32,
@@ -3013,6 +3027,13 @@ impl Default for ModState {
             skyfall: skyfall::SkyfallState::default(),
             skyfall_airbase: None,
             skyfall_kidnap: None,
+            debt_ceiling: debt_ceiling::DebtCeilingState::default(),
+            debt_ceiling_scene: None,
+            strato_fx: debt_ceiling::StratosphereFx::default(),
+            billionaire_ambush: None,
+            last_friendly_city_ms: 0,
+            last_friendly_greet_ms: 0,
+            last_shop_wallet_cash: None,
             last_wallet_cash: None,
             last_wanted_level: 0,
             wanted_seen_ms: 0,
@@ -3108,6 +3129,7 @@ impl ModState {
     fn reset_heists_and_ops(&mut self) {
         self.heist = heist::HeistState::default();
         self.skyfall = skyfall::SkyfallState::default();
+        self.debt_ceiling = debt_ceiling::DebtCeilingState::default();
         self.successful_ops = 0;
         self.total_ops = 0;
         self.diversion_last_day = None;
@@ -3548,6 +3570,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(skyfall::STORE_SKYFALL) {
         st.skyfall = skyfall::SkyfallState::decode(&s);
     }
+    if let Some(s) = store.get(debt_ceiling::STORE_DEBT_CEILING) {
+        st.debt_ceiling = debt_ceiling::DebtCeilingState::decode(&s);
+    }
     if let Some(v) = store.get_i64(STORE_HEIST_MASKS) {
         st.heist_masks = v != 0;
     }
@@ -3631,6 +3656,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     );
     let _ = store.set(properties::STORE_PROP_PINS, st.properties.encode_pins());
     let _ = store.set(skyfall::STORE_SKYFALL, st.skyfall.encode());
+    let _ = store.set(debt_ceiling::STORE_DEBT_CEILING, st.debt_ceiling.encode());
     let _ = store.set(STORE_HEIST_MASKS, st.heist_masks as u8);
     let _ = store.save();
 }
@@ -5709,8 +5735,27 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
                     let _ = g.remove_blip(bl);
                 }
             }
+            if let Some(mut dc) = st.debt_ceiling_scene.take() {
+                debt_ceiling::cleanup_scene(g, &mut dc);
+            }
+            debt_ceiling::cleanup_stratosphere_fx(g, &mut st.strato_fx);
+            if let Some(mut amb) = st.billionaire_ambush.take() {
+                debt_ceiling::cleanup_ambush(g, &mut amb);
+            }
             st.reset_full_progression();
             String::from("[Debug] FULL MOD RESET complete! Rep, Crew, Garage, Cash, Investments, Properties, Heists & Cooldowns reset (Settings & pinned coords kept).")
+        }
+        ROW_DBG_UNLOCK_DEBT_CEILING => {
+            drop(st);
+            return debt_ceiling::action_toggle_debug_unlock(g, state);
+        }
+        ROW_DBG_FINISH_DEBT_PREPS => {
+            drop(st);
+            return debt_ceiling::action_debug_finish_preps(g, state);
+        }
+        ROW_DBG_TRIGGER_AMBUSH => {
+            drop(st);
+            return debt_ceiling::action_debug_trigger_ambush(g, state);
         }
         _ => return Ok(()),
     };
@@ -5851,6 +5896,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         properties::tick_properties(g, &mut st, now);
         diversion::tick_diversion(g, &mut st, now);
         skyfall::tick_skyfall(g, &mut st, now);
+        debt_ceiling::tick_debt_ceiling(g, &mut st, now);
     }
 
     // 1b2. v0.3.12: crew morale's daily drift and unanswered requests.
@@ -7002,6 +7048,15 @@ impl SyndicateMenu {
             Row::action("FULL MOD RESET (Fresh Start)")
                 .detail("Reset All")
                 .description("Resets ALL Crime Syndicate progression (Rep, Alignment, Crew, Managers, Specialists, Garage, Cash, Investments, Properties, Heists & Cooldowns) while keeping your Settings & pinned coords."),
+            Row::action("Debug: Unlock Operation Debt Ceiling")
+                .detail(if st.debt_ceiling.force_unlocked { "Unlocked" } else { "Normal" })
+                .description("Force-unlocks Operation Debt Ceiling (+Skyfall, Lazer, Viktor, Leek, Elena & permanent High-Altitude Lazer Upgrade)."),
+            Row::action("Debug: Complete Debt Ceiling Preps")
+                .detail(format!("{}/3", st.debt_ceiling.preps_done()))
+                .description("Completes all 3 Operation Debt Ceiling preps immediately so you can launch right away."),
+            Row::action("Debug: Trigger Billionaire Hit Squad")
+                .detail(if st.billionaire_ambush.is_some() { "Active" } else { "Trigger" })
+                .description("Triggers C. Leek's early warning and spawns the tech billionaire's armored SUV hit squad (~45s)."),
         ]
     }
 
@@ -7870,10 +7925,25 @@ impl SyndicateMenu {
                 .detail(j_det)
                 .description("Raid Mile Zero Air Station for a P-996 LAZER ($2.5M + owned fighter jet at Wild Hog Airfield). Extreme casualty risk! Unlocks at 50 crew & 30 wins."),
         );
+        let dc_pr = debt_ceiling::evaluate_prereqs(&st);
+        let dc_det = if st.debt_ceiling.completed {
+            String::from("Done (Orbital Wipe)")
+        } else if let Some(ref sc) = st.debt_ceiling_scene {
+            String::from(sc.stage.label())
+        } else if !dc_pr.all_met() {
+            format!("Locked ({}/5 reqs)", dc_pr.met_count())
+        } else {
+            format!("Preps {}/3", st.debt_ceiling.preps_done())
+        };
         rows.push(
             Row::submenu("Op 4: Operation Skyfall (2-Part Finale)")
                 .detail(sf_det)
                 .description("Part 1: Wipe Mile Zero's fighter wing (train standing Jet Crew with Viktor OR fly P-996 LAZER yourself — high-stakes Lazer loss!). Part 2: Midair Senator Armstrong Private-Jet Kidnapping -> unlocks Politician Skilled Associate! Requires Lazer + Soviet + Hacker + Private Jet."),
+        );
+        rows.push(
+            Row::submenu("Op 5: Operation Debt Ceiling (Orbital Strike)")
+                .detail(dc_det)
+                .description("High-Altitude P-996 LAZER orbital strike: low Vice City dogfight (<320m Hydra rule) -> climb into the starry stratosphere (~2,260m) to destroy the billionaire's debt satellite -> defend Wild Hog & land! Unlocks permanent High-Altitude Lazer, $3.5M clean, Friendlier City & Leonida Shop Cashback."),
         );
         rows.push(
             Row::action("Meet Managers: Yacht Briefing")
@@ -7895,7 +7965,55 @@ impl SyndicateMenu {
                 .detail(if sf_pr.all_met() { "Call SUV" } else { "Locked" })
                 .description("Summon the Manager SUV to cruise and plan Operation Skyfall (Airbase Strike + Midair Senator Kidnapping)."),
         );
+        rows.push(
+            Row::action("Meet Managers: Debt Ceiling Briefing")
+                .detail(if dc_pr.all_met() { "Call SUV" } else { "Locked" })
+                .description("Summon the Manager SUV to cruise and plan Operation Debt Ceiling (High-Altitude Lazer Orbital Strike)."),
+        );
         rows
+    }
+
+    fn build_debt_ceiling_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let dc = &st.debt_ceiling;
+        let pr = debt_ceiling::evaluate_prereqs(&st);
+        let prep_det = |state: u8, cost: u32| -> String {
+            match state {
+                2 => String::from("Done"),
+                1 => String::from("In Progress"),
+                _ => format!("Start {}", fmt_money(cost as u64)),
+            }
+        };
+        let status = if dc.completed {
+            String::from("COMPLETE — Debt Wiped!")
+        } else if let Some(ref sc) = st.debt_ceiling_scene {
+            String::from(sc.stage.label())
+        } else if !pr.all_met() {
+            format!("Locked: {}", pr.missing_summary())
+        } else {
+            format!("Preps {}/3", dc.preps_done())
+        };
+        vec![
+            Row::action("Status").detail(status),
+            Row::action("Meet Managers: Debt Ceiling Briefing")
+                .detail(if dc.briefed { "Accepted" } else { "Call SUV" })
+                .description("Summon the Manager SUV to cruise and plan Operation Debt Ceiling."),
+            Row::action("Prep 1: High-Altitude Lazer Upgrade (Viktor)")
+                .detail(prep_det(dc.prep_lazer_upgrade, debt_ceiling::COST_PREP_LAZER_UPGRADE))
+                .description("Permanently lifts your P-996 LAZER ceiling (~2,350m) & adds faster, extended-range missiles (this jet only!)."),
+            Row::action("Prep 2: Shell Company Loans (Elena)")
+                .detail(prep_det(dc.prep_shell_loans, debt_ceiling::COST_PREP_SHELL_LOANS))
+                .description("Takes out massive shell-company credit lines that pay out $3.5M clean once the satellite is wiped (zero penalty on failure)."),
+            Row::action("Prep 3: Orbital Telemetry Lock (C. Leek)")
+                .detail(prep_det(dc.prep_orbital_telemetry, debt_ceiling::COST_PREP_TELEMETRY))
+                .description("Locks the orbital data satellite's pass window directly over Vice City."),
+            Row::action("LAUNCH Operation Debt Ceiling (Fly Yourself)")
+                .detail(if dc.preps_ready() { "Launch" } else { "Need 3/3 Preps" })
+                .description("Part 1: Low dogfight (<320m) -> Part 2: Climb to stars & blow up satellite -> Part 3: Defend Wild Hog & land!"),
+            Row::action("Pay & Reassure Sen. Armstrong ($150K Clean)")
+                .detail(if dc.armstrong_reassured { "Reassured" } else if dc.armstrong_nervous { "URGENT" } else { "—" })
+                .description("Calm Senator Armstrong down after the orbital debt wipe using $150K clean Vault cash."),
+        ]
     }
 
     fn build_skyfall_rows(&self) -> Vec<Row> {
@@ -8621,6 +8739,7 @@ impl SyndicateMenu {
             PAGE_BANK => self.build_bank_rows(),
             PAGE_PRISON_BREAK => self.build_prison_break_rows(),
             PAGE_SKYFALL => self.build_skyfall_rows(),
+            PAGE_DEBT_CEILING => self.build_debt_ceiling_rows(),
             PAGE_GANG_BASES => self.build_gang_bases_rows(),
             PAGE_YACHT_ARMORY => self.build_yacht_armory_rows(),
             PAGE_SPECIALISTS => self.build_specialists_rows(),
@@ -9220,13 +9339,34 @@ impl MenuHandler for SyndicateMenu {
                         m.push(Page::new(PAGE_SKYFALL, "Operation Skyfall", self.build_skyfall_rows()));
                         return Ok(());
                     }
-                    4 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Yacht)?,
-                    5 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Bank)?,
-                    6 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
-                    7 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Skyfall)?,
+                    4 => {
+                        m.push(Page::new(PAGE_DEBT_CEILING, "Operation Debt Ceiling", self.build_debt_ceiling_rows()));
+                        return Ok(());
+                    }
+                    5 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Yacht)?,
+                    6 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Bank)?,
+                    7 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::MilitaryJet)?,
+                    8 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Skyfall)?,
+                    9 => heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::DebtCeiling)?,
                     _ => {}
                 }
             }
+            PAGE_DEBT_CEILING => match row {
+                1 => {
+                    let cruising = self.state.borrow().meeting.as_ref().is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
+                    if cruising {
+                        m.push(Page::new(PAGE_BRIEFING, "Manager Briefing", self.build_briefing_rows()));
+                        return Ok(());
+                    }
+                    heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::DebtCeiling)?;
+                }
+                2 => debt_ceiling::action_start_prep(g, &self.state, 1)?,
+                3 => debt_ceiling::action_start_prep(g, &self.state, 2)?,
+                4 => debt_ceiling::action_start_prep(g, &self.state, 3)?,
+                5 => debt_ceiling::action_launch_op(g, &self.state)?,
+                6 => debt_ceiling::action_reassure_armstrong(g, &self.state)?,
+                _ => {}
+            },
             PAGE_SKYFALL => match row {
                 1 => {
                     let cruising = self.state.borrow().meeting.as_ref().is_some_and(|mt| mt.stage == heist::MeetingStage::Cruising);
@@ -13295,6 +13435,7 @@ fn register(m: &mut Mod) {
                 update_heli_passenger_cam(g, &st_ref);
                 specialists::enforce_politician_six_star_immunity(g, &st_ref);
                 skyfall::tick_kidnap_jet_fast(g, &mut st_ref);
+                debt_ceiling::tick_high_altitude_lazer_fast(g, &mut st_ref);
                 empire::tick_heli_landing_stabilizer(g, &st_ref);
                 empire::tick_pickup_braking(g, &mut st_ref);
                 empire::tick_owned_vehicle_theft_guard(g, &mut st_ref);
@@ -13384,6 +13525,13 @@ fn register(m: &mut Mod) {
                 }
                 if let Some(mut kj) = s.skyfall_kidnap.take() {
                     skyfall::cleanup_kidnap_scene(g, &mut kj);
+                }
+                if let Some(mut dc) = s.debt_ceiling_scene.take() {
+                    debt_ceiling::cleanup_scene(g, &mut dc);
+                }
+                debt_ceiling::cleanup_stratosphere_fx(g, &mut s.strato_fx);
+                if let Some(mut amb) = s.billionaire_ambush.take() {
+                    debt_ceiling::cleanup_ambush(g, &mut amb);
                 }
                 empire::set_passenger_shuffle_lock(g, &mut s, false);
                 specialists::cleanup_dirty_cop(g, &mut s.dirty_cop_encounter);
@@ -14445,6 +14593,8 @@ mod tests {
         st.heist.yacht_owned = true;
         st.heist.jet_owned = true;
         st.skyfall.force_unlocked = true;
+        st.debt_ceiling.completed = true;
+        st.debt_ceiling.lazer_upgraded = true;
         st.diversion_last_day = Some(12);
         st.bail_all_last_day = Some(12);
         st.properties.owned_catalog = 0b1011;
@@ -14482,6 +14632,8 @@ mod tests {
         assert!(!st.heist.yacht_owned);
         assert!(!st.heist.jet_owned);
         assert!(!st.skyfall.force_unlocked);
+        assert!(!st.debt_ceiling.completed);
+        assert!(!st.debt_ceiling.lazer_upgraded);
         assert_eq!(st.successful_ops, 0);
         assert_eq!(st.diversion_last_day, None);
 

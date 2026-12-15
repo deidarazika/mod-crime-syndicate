@@ -821,3 +821,50 @@ pub(crate) fn set_ped_firing_blocked(g: &Game<'_>, p: &Ped<'_>, blocked: bool) -
     a.handle(h).bool(blocked);
     call(g, SET_PED_FIRING_BLOCKED, &a, 0).is_some()
 }
+
+// v0.9.0: Verified GTA VI 1.0.2.1 aircraft flight-ceiling & altitude helpers (matching remove-flight-ceiling).
+const GET_ENTITY_HEIGHT_ABOVE_GROUND: u64 = 0x5F70_9C16_F2C4_A451;
+const ENABLE_STALL_WARNING_SOUNDS: u64 = 0x9808_304D_3EA6_F829;
+const SET_VEHICLE_MAX_SPEED: u64 = 0xD264_EE6C_3356_2751;
+const SET_ENTITY_MAX_SPEED: u64 = 0x9268_5101_D5F8_B3BF;
+const SET_VEHICLE_ENGINE_HEALTH: u64 = 0x74B9_AB10_7423_A466;
+const SET_VEHICLE_UNDRIVEABLE: u64 = 0x8EC5_D56B_9177_B454;
+
+pub(crate) fn enable_stall_warning_sounds(g: &Game<'_>, v: &Vehicle<'_>, on: bool) {
+    let Ok(h) = v.handle() else { return };
+    let mut a = Args::new();
+    a.handle(h).bool(on);
+    let _ = call(g, ENABLE_STALL_WARNING_SOUNDS, &a, 0);
+}
+
+pub(crate) fn set_vehicle_max_speed(g: &Game<'_>, v: &Vehicle<'_>, speed: f32) {
+    let Ok(h) = v.handle() else { return };
+    let mut a = Args::new();
+    a.handle(h).f32(speed);
+    let _ = call(g, SET_VEHICLE_MAX_SPEED, &a, 0);
+    let mut b = Args::new();
+    b.handle(h).f32(speed);
+    let _ = call(g, SET_ENTITY_MAX_SPEED, &b, 0);
+}
+
+pub(crate) fn set_vehicle_engine_health(g: &Game<'_>, v: &Vehicle<'_>, health: f32) {
+    let Ok(h) = v.handle() else { return };
+    let mut a = Args::new();
+    a.handle(h).f32(health);
+    let _ = call(g, SET_VEHICLE_ENGINE_HEALTH, &a, 0);
+}
+
+pub(crate) fn set_vehicle_undriveable(g: &Game<'_>, v: &Vehicle<'_>, undriveable: bool) {
+    let Ok(h) = v.handle() else { return };
+    let mut a = Args::new();
+    a.handle(h).bool(undriveable);
+    let _ = call(g, SET_VEHICLE_UNDRIVEABLE, &a, 0);
+}
+
+pub(crate) fn vehicle_height_above_ground(g: &Game<'_>, v: &Vehicle<'_>) -> Option<f32> {
+    let h = v.handle().ok()?;
+    let mut a = Args::new();
+    a.handle(h).bool(true);
+    let r = call(g, GET_ENTITY_HEIGHT_ABOVE_GROUND, &a, 1)?;
+    Some(r.f32())
+}

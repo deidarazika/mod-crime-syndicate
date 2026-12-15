@@ -1440,7 +1440,30 @@ function renderHeists() {
       </button>`}
     </div>
   `;
-  return `${renderBriefingCard()}${activeBanner}${skyfallLiveBar}${prisonBlock}${skyfallBlock}${yachtBlock}${bankBlock}${jetBlock}`;
+  const dc = s.debtCeiling || {};
+  const dcStatus = dc.done ? "COMPLETE — DEBT WIPED!"
+    : dc.live ? (dc.stage || "LIVE")
+    : dc.ready ? `PREPS ${dc.prepsDone || 0}/3`
+    : `LOCKED (${dc.met || 0}/5)`;
+  const debtBlock = `
+    <div class="sec-title">Op 5: Operation Debt Ceiling <span class="sec-sub">${esc(dcStatus)}</span></div>
+    <div class="card cyan">
+      ${!dc.ready ? `<div class="btn-sub" style="margin-bottom:6px">Orbital Strike Endgame (5/5 reqs) &mdash; Missing: ${esc(dc.missing || "Skyfall, Lazer, Viktor, Leek, Elena")}</div>` : `
+      <div class="btn-sub" style="margin-bottom:6px">Fly your upgraded High-Altitude P-996 LAZER into the starry stratosphere to destroy the billionaire's debt satellite!${dc.lazerUpgraded ? " [HIGH-ALT LAZER UPGRADED]" : ""}</div>
+      <div class="grid2" style="margin-bottom:6px">
+        <button class="btn sm cyan" data-act="meet_managers" data-idx="4">Debt Ceiling Briefing</button>
+        <button class="btn sm ${dc.done ? "green" : "primary"}" data-act="debt_launch">${dc.done ? "Replay Strike" : dc.live ? "LIVE" : "LAUNCH OP"}</button>
+      </div>
+      <div class="grid3" style="margin-bottom:6px">
+        <button class="btn sm ${dc.p1 === "DONE" ? "green" : ""}" data-act="debt_prep" data-idx="1"><span>Lazer Upgrade</span><span class="btn-sub">${esc(dc.p1 || "$280K")}</span></button>
+        <button class="btn sm ${dc.p2 === "DONE" ? "green" : ""}" data-act="debt_prep" data-idx="2"><span>Shell Loans</span><span class="btn-sub">${esc(dc.p2 || "$120K")}</span></button>
+        <button class="btn sm ${dc.p3 === "DONE" ? "green" : ""}" data-act="debt_prep" data-idx="3"><span>Orbital Lock</span><span class="btn-sub">${esc(dc.p3 || "$140K")}</span></button>
+      </div>
+      ${dc.armstrongNervous && !dc.armstrongReassured ? `<button class="btn sm gold rowbtn" data-act="debt_reassure"><div><div>Pay &amp; Reassure Sen. Armstrong</div><div class="btn-sub">Calm Senate inquiry after the debt wipe ($150K Clean Cash)</div></div><span class="btn-val">$150K</span></button>` : ""}
+      ${dc.futureHook ? `<div class="btn-sub" style="margin-top:4px;color:var(--gold)">C. Leek Intel: Tech Billionaire safehouse trace active (Future Op Hook Ready).</div>` : ""}`}
+    </div>
+  `;
+  return `${renderBriefingCard()}${activeBanner}${skyfallLiveBar}${prisonBlock}${debtBlock}${skyfallBlock}${yachtBlock}${bankBlock}${jetBlock}`;
 }
 
 function renderGarage() {
@@ -1449,7 +1472,7 @@ function renderGarage() {
   if (s.heist.yachtOwned || s.heist.jetOwned) {
     special = `<div class="sec-title">High-Risk Fleet</div><div class="grid2">` +
       (s.heist.yachtOwned ? `<button class="btn cyan" data-act="yacht_travel"><span>Syndicate Yacht</span><span class="btn-sub">Travel to Ocean Beach</span></button>` : "") +
-      (s.heist.jetOwned ? `<button class="btn violet" data-act="jet_call"><span>P-996 LAZER</span><span class="btn-val violet">${esc(s.heist.jetCallFee)}</span></button>` : "") +
+      (s.heist.jetOwned ? `<button class="btn violet" data-act="jet_call"><span>${(s.debtCeiling && s.debtCeiling.lazerUpgraded) ? "High-Alt LAZER" : "P-996 LAZER"}</span><span class="btn-val violet">${esc(s.heist.jetCallFee)}</span></button>` : "") +
       `</div>`;
   }
   const againBtn = s.lastCalledIdx >= 0
@@ -1635,6 +1658,11 @@ function renderComms() {
       <button class="btn sm rowbtn" data-act="toggle_heist_masks"><span>Heist Crew Masks</span><span class="btn-val ${s.heistMasks !== false ? "green" : ""}">${s.heistMasks !== false ? "On" : "Off"}</span></button>
     </div>
 
+    <div class="sec-title">Leonida News Wire <span class="sec-sub">Text Feed (${(s.news || []).length})</span></div>
+    <div class="card">
+      ${(s.news || []).map(n => `<div style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,.08)"><div style="font-weight:700;color:var(--gold)">[${esc(n.tag)}] ${esc(n.headline)}</div><div class="btn-sub" style="margin-top:2px;white-space:normal">${esc(n.body)}</div></div>`).join("") || `<div class="btn-sub">No breaking headlines yet.</div>`}
+    </div>
+
     <div class="sec-title">Encrypted Ops Log <span class="sec-sub">${lines.length} msgs</span></div>
     ${logHtml}
 
@@ -1656,6 +1684,9 @@ function renderComms() {
       <button class="btn sm" data-act="dbg" data-idx="22">+$250K Dirty Cash</button>
       <button class="btn sm cyan" data-act="debug_reset_diversion">Reset Diversion CD</button>
       <button class="btn sm violet" data-act="debug_unlock_skyfall">Unlock Skyfall</button>
+      <button class="btn sm cyan" data-act="debug_unlock_debt">Unlock Debt Ceiling</button>
+      <button class="btn sm green" data-act="debug_finish_debt_preps">Finish Debt Preps</button>
+      <button class="btn sm crimson" data-act="debug_trigger_ambush">Trigger Hit Squad</button>
       <button class="btn sm" data-act="dbg" data-idx="24">Reset Daily Caps</button>
       <button class="btn sm gold" data-act="export_locs">Export Coords</button>
     </div>

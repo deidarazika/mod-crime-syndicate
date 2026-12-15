@@ -330,6 +330,8 @@ pub(crate) enum HighRiskOp {
     PrisonBreak,
     /// v0.8.0: Two-part blockbuster late-game heist (Mile Zero Airbase Strike + Senator Armstrong Midair Kidnapping).
     Skyfall,
+    /// v0.9.0: High-altitude P-996 LAZER orbital data-center strike (Debt Wipe + High-Altitude Lazer + News Wire).
+    DebtCeiling,
 }
 
 impl HighRiskOp {
@@ -340,6 +342,7 @@ impl HighRiskOp {
             Self::Bank => "Leonida Reserve Bank Heist",
             Self::PrisonBreak => "Prison Break Heist",
             Self::Skyfall => "Operation Skyfall (Senator Armstrong)",
+            Self::DebtCeiling => "Operation Debt Ceiling (Orbital Strike)",
         }
     }
 
@@ -350,6 +353,7 @@ impl HighRiskOp {
             Self::Bank => "Bank Heist",
             Self::PrisonBreak => "Prison Break",
             Self::Skyfall => "Op. Skyfall",
+            Self::DebtCeiling => "Debt Ceiling",
         }
     }
 
@@ -360,6 +364,7 @@ impl HighRiskOp {
             Self::Bank => 2,
             Self::PrisonBreak => 3,
             Self::Skyfall => 4,
+            Self::DebtCeiling => 5,
         }
     }
 
@@ -369,6 +374,7 @@ impl HighRiskOp {
             2 => Self::Bank,
             3 => Self::PrisonBreak,
             4 => Self::Skyfall,
+            5 => Self::DebtCeiling,
             _ => Self::Yacht,
         }
     }
@@ -380,6 +386,7 @@ impl HighRiskOp {
             Self::Bank => ELITE_OP_BANK,
             Self::PrisonBreak => ELITE_OP_PRISON,
             Self::Skyfall => crate::skyfall::ELITE_OP_JET_PILOT,
+            Self::DebtCeiling => crate::skyfall::ELITE_OP_JET_PILOT,
         }
     }
 
@@ -390,6 +397,7 @@ impl HighRiskOp {
             Self::Bank => "Vault-Breach",
             Self::PrisonBreak => "Penitentiary Extraction",
             Self::Skyfall => "Jet Crew",
+            Self::DebtCeiling => "High-Altitude Lazer",
         }
     }
 }
@@ -490,7 +498,7 @@ pub(crate) fn elite_training_quote(op: HighRiskOp, existing_elites: usize) -> El
         HighRiskOp::Yacht => (COST_YACHT_ELITE, PREP_YACHT_ELITE_MIN),
         HighRiskOp::Bank => (COST_BANK_ELITE, PREP_BANK_ELITE_MIN),
         HighRiskOp::MilitaryJet => (COST_JET_ELITE, PREP_JET_ELITE_MIN),
-        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => (0, 0),
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => (0, 0),
     };
     if base_cost == 0 {
         return EliteTrainingQuote {
@@ -602,6 +610,7 @@ pub(crate) const fn heist_base_reward(op: HighRiskOp) -> u64 {
         HighRiskOp::MilitaryJet => JET_REWARD_CASH as u64,
         HighRiskOp::PrisonBreak => PRISON_REWARD_CASH as u64,
         HighRiskOp::Skyfall => crate::skyfall::SKYFALL_PART2_REWARD_CASH as u64,
+        HighRiskOp::DebtCeiling => crate::debt_ceiling::DEBT_CEILING_REWARD_CLEAN,
     }
 }
 
@@ -610,7 +619,7 @@ pub(crate) const fn heist_op_slot(op: HighRiskOp) -> usize {
         HighRiskOp::Yacht => 0,
         HighRiskOp::MilitaryJet => 1,
         HighRiskOp::Bank => 2,
-        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => 3,
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => 3,
     }
 }
 
@@ -1300,8 +1309,8 @@ pub(crate) fn resolve_high_risk(
         (HighRiskOp::Bank, false) => (3, 6, 4),
         (HighRiskOp::MilitaryJet, true) => (1, 4, 2),
         (HighRiskOp::MilitaryJet, false) => (4, 8, 4),
-        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall, true) => (0, 2, 1),
-        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall, false) => (1, 3, 2),
+        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling, true) => (0, 2, 1),
+        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling, false) => (1, 3, 2),
     };
 
     // Better armory slightly trims max casualties on a win, but never removes risk on high-risk ops.
@@ -1345,7 +1354,7 @@ pub(crate) fn resolve_high_risk(
             let base_bail = match op {
                 HighRiskOp::MilitaryJet => 12_000,
                 HighRiskOp::Bank => 10_000,
-                HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => 8_500,
+                HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => 8_500,
                 HighRiskOp::Yacht => 7_500,
             };
             let bail = favours::bail_with_fund(base_bail, fund_on);
@@ -1360,8 +1369,8 @@ pub(crate) fn resolve_high_risk(
         (HighRiskOp::Bank, false) => (0, 0, -12 - (kia_ids.len() as i32) * 2),
         (HighRiskOp::MilitaryJet, true) => (JET_REWARD_CASH, JET_REWARD_REP, 15 - (kia_ids.len() as i32) * 2),
         (HighRiskOp::MilitaryJet, false) => (0, 0, -14 - (kia_ids.len() as i32) * 2),
-        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall, true) => (PRISON_REWARD_CASH, PRISON_REWARD_REP, 14 - (kia_ids.len() as i32) * 2),
-        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall, false) => (0, 0, -8 - (kia_ids.len() as i32) * 2),
+        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling, true) => (PRISON_REWARD_CASH, PRISON_REWARD_REP, 14 - (kia_ids.len() as i32) * 2),
+        (HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling, false) => (0, 0, -8 - (kia_ids.len() as i32) * 2),
     };
 
     HighRiskOutcome {
@@ -1481,6 +1490,15 @@ pub(crate) fn full_briefing_lines(op: HighRiskOp) -> &'static [&'static str] {
             "At 420 meters over your Drop Zone, we hit him with the flight recording and Leek's terabyte drive, arm a sticky bomb in the cabin, bail out on chutes, and blow the jet midair!",
             "That's Operation Skyfall, boss. Open SYNDICATE OS -> Heists to pick your Part 1 route and pin your VCIA apron & Drop Zone!",
         ],
+        HighRiskOp::DebtCeiling => &[
+            "Boss, the tech billionaire from the Yacht Job moved his credit & debt data centers into low orbit — with zero backups.",
+            "C. Leek found the satellite. If we blow it out of the sky, half of Leonida's debt vanishes overnight — and so do Elena's shell loans.",
+            "Three preps: Viktor upgrades your P-996 LAZER for stratospheric flight & long-range missiles, Elena opens shell loans, and Leek locks the pass.",
+            "You fly this one yourself. Part 1: stay below 320m in a downtown Vice City dogfight — climb too early and more jets scramble.",
+            "Part 2: once they're down, climb straight into the stars. Stock Lazers stall at 850m while you lock onto the satellite and fire.",
+            "Part 3: dive back through elite jets and a tank battalion rushing Wild Hog. Clear every jet before landing — Kovacs can't touch this heat.",
+            "Pull it off for $3.5M clean loan cash, a permanent High-Altitude Lazer, a friendlier city, and shop discounts across Leonida!",
+        ],
     }
 }
 
@@ -1506,6 +1524,10 @@ pub(crate) fn briefing_intro(op: HighRiskOp, beat: u8) -> &'static str {
         (HighRiskOp::Skyfall, 1) => "Part 1: Wipe out Mile Zero's fighters — train a permanent Soviet Jet Crew or fly the Lazer yourself (lose the Lazer here and ownership is revoked!).",
         (HighRiskOp::Skyfall, 2) => "Part 2: Board our Private Jet to VCIA, snatch Senator Armstrong midair with a cabin sticky bomb & chutes, and make him fold at your Drop Zone!",
         (HighRiskOp::Skyfall, _) => "Pull off Operation Skyfall for $3M, 6-star immunity, and international ops. Ready to open the Skyfall board?",
+        (HighRiskOp::DebtCeiling, 0) => "Boss, the Yacht Job billionaire put Leonida's debt servers in orbit with zero backups. Leek found the satellite.",
+        (HighRiskOp::DebtCeiling, 1) => "Viktor upgrades your Lazer for the stratosphere & long-range missiles, and Elena lines up shell-company loans.",
+        (HighRiskOp::DebtCeiling, 2) => "Low dogfight over Vice City, climb into the stars to kill the satellite, then defend Wild Hog & land!",
+        (HighRiskOp::DebtCeiling, _) => "Pull it off for $3.5M clean, a permanent High-Altitude Lazer, friendlier locals & Leonida discounts. Open the board?",
     }
 }
 
@@ -1729,6 +1751,24 @@ pub(crate) fn briefing_choices(op: HighRiskOp, beat: u8) -> &'static [DialogueCh
                 boss_jason: "Give me a bit to prep the crew first. Pull over.",
                 boss_lucia: "Not just yet — keep the dossier warm and pull over.",
                 mgr_reply: "No rush, boss. Call Meet up with Managers anytime to review Operation Skyfall.",
+                next_beat: 3,
+                action: DialogueAction::DeferOp,
+            },
+        ],
+        (HighRiskOp::DebtCeiling, _) => &[
+            DialogueChoice {
+                label: "ACCEPT: Open Operation Debt Ceiling",
+                boss_jason: "Wipe Leonida's debt from the edge of space? Tell Viktor to strip the Lazer's ceiling and pull over.",
+                boss_lucia: "Blowing up a billionaire's satellite for the whole city? Open the Debt Ceiling board and pull over!",
+                mgr_reply: "Operation Debt Ceiling is live in Heists! Start Viktor's Lazer Upgrade, Elena's Shell Loans & Leek's Telemetry.",
+                next_beat: 3,
+                action: DialogueAction::AcceptOp,
+            },
+            DialogueChoice {
+                label: "MAYBE LATER: Pull over",
+                boss_jason: "Let me check our bankroll first. Pull over.",
+                boss_lucia: "Hold the orbital window for now — pull over.",
+                mgr_reply: "Copy that, boss. Call the Manager SUV anytime to review Operation Debt Ceiling.",
                 next_beat: 3,
                 action: DialogueAction::DeferOp,
             },
@@ -2098,6 +2138,7 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
         HighRiskOp::MilitaryJet => is_jet_unlocked(st.soldiers.len(), st.successful_ops, st.heist.force_unlocked),
         HighRiskOp::PrisonBreak => st.heist.prison_break_available || st.heist.force_unlocked,
         HighRiskOp::Skyfall => crate::skyfall::evaluate_skyfall_prereqs(&st).all_met(),
+        HighRiskOp::DebtCeiling => crate::debt_ceiling::evaluate_prereqs(&st).all_met(),
     };
     if !unlocked {
         let msg = match op {
@@ -2117,6 +2158,10 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
             HighRiskOp::Skyfall => format!(
                 "Operation Skyfall locked! {}",
                 crate::skyfall::evaluate_skyfall_prereqs(&st).missing_summary()
+            ),
+            HighRiskOp::DebtCeiling => format!(
+                "Operation Debt Ceiling locked! Missing: {}",
+                crate::debt_ceiling::evaluate_prereqs(&st).missing_summary()
             ),
         };
         drop(st);
@@ -2270,6 +2315,7 @@ pub(crate) fn choose_briefing_option(g: &Game<'_>, state: &core::cell::RefCell<M
                 HighRiskOp::MilitaryJet => st.heist.jet_accepted = true,
                 HighRiskOp::PrisonBreak => {}
                 HighRiskOp::Skyfall => st.skyfall.briefed = true,
+                HighRiskOp::DebtCeiling => st.debt_ceiling.briefed = true,
             }
             st.push_log(format!("[HIGH-RISK] Accepted {}! Prep board open.", op.label()));
             if let Some(m) = st.meeting.as_mut() {
@@ -2709,7 +2755,7 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
         HighRiskOp::Yacht => (st.heist.yacht_accepted, YACHT_CREW_REQUIRED, PrepKind::YachtElite),
         HighRiskOp::Bank => (st.heist.bank_accepted, BANK_CREW_REQUIRED, PrepKind::BankElite),
         HighRiskOp::MilitaryJet => (st.heist.jet_accepted, JET_CREW_REQUIRED, PrepKind::JetElite),
-        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => return Ok(()),
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => return Ok(()),
     };
     if !accepted {
         drop(st);
@@ -2728,7 +2774,7 @@ pub(crate) fn train_elite_squad(g: &Game<'_>, state: &core::cell::RefCell<ModSta
             HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
             HighRiskOp::Bank => st.heist.bank_elite_trained = true,
             HighRiskOp::MilitaryJet => st.heist.jet_elite_trained = true,
-            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => {}
+            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => {}
         }
         save_store(g, &st);
         drop(st);
@@ -2829,7 +2875,7 @@ pub(crate) fn buy_prep_step(g: &Game<'_>, state: &core::cell::RefCell<ModState>,
         (HighRiskOp::MilitaryJet, 3) => (st.heist.jet_accepted, st.heist.jet_radar_jammed, COST_JET_RADAR_JAM, PREP_JET_RADAR_JAM_MIN, PrepKind::JetRadarJam),
         (HighRiskOp::PrisonBreak, 1) => (st.heist.prison_break_available, st.heist.prison_break_heli_rig, COST_PRISON_HELI_RIG, PREP_PRISON_HELI_MIN, PrepKind::PrisonHeliRig),
         (HighRiskOp::PrisonBreak, 2) => (st.heist.prison_break_available, st.heist.prison_break_guard_intel, COST_PRISON_GUARD_INTEL, PREP_PRISON_INTEL_MIN, PrepKind::PrisonGuardIntel),
-        (HighRiskOp::Skyfall, _) => return Ok(()),
+        (HighRiskOp::Skyfall | HighRiskOp::DebtCeiling, _) => return Ok(()),
         _ => return Ok(()),
     };
     let title = prep_kind.label();
@@ -2889,7 +2935,7 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
         HighRiskOp::Yacht => (st.heist.yacht_ready_to_launch(), YACHT_CREW_REQUIRED, YACHT_DURATION_MIN),
         HighRiskOp::Bank => (st.heist.bank_ready_to_launch(), BANK_CREW_REQUIRED, BANK_DURATION_MIN),
         HighRiskOp::MilitaryJet => (st.heist.jet_ready_to_launch(), JET_CREW_REQUIRED, JET_DURATION_MIN),
-        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => (st.heist.prison_ready_to_launch(), PRISON_CREW_REQUIRED, PRISON_DURATION_MIN),
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => (st.heist.prison_ready_to_launch(), PRISON_CREW_REQUIRED, PRISON_DURATION_MIN),
     };
     if !ready {
         drop(st);
@@ -2957,7 +3003,7 @@ pub(crate) fn launch_high_risk_op(g: &Game<'_>, state: &core::cell::RefCell<ModS
         HighRiskOp::Yacht => yacht_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
         HighRiskOp::Bank => bank_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
         HighRiskOp::MilitaryJet => jet_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
-        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
+        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
     };
     st.heist.active_op = Some(ActiveHighRiskOp {
         op,
@@ -3059,7 +3105,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                             HighRiskOp::Yacht => st.heist.yacht_elite_trained = true,
                             HighRiskOp::Bank => st.heist.bank_elite_trained = true,
                             HighRiskOp::MilitaryJet => st.heist.jet_elite_trained = true,
-                            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => {}
+                            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => {}
                         }
                     }
                     st.push_log(format!(
@@ -3127,7 +3173,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     HighRiskOp::Yacht => yacht_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
                     HighRiskOp::Bank => bank_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
                     HighRiskOp::MilitaryJet => jet_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
-                    HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
+                    HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => prison_break_odds_with(&st.heist, &st.upgrades, st.morale, &st.specialists),
                 };
                 let seed = now ^ (st.total_ops as u64).wrapping_mul(0x517C_C1B7) ^ act.started_min;
                 let mut res = resolve_high_risk(act.op, odds, &squad_refs, st.upgrades.armory, st.fund_on, seed);
@@ -3252,7 +3298,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                                 specialists::on_jet_heist_won(&mut st);
                                 "OWNED MILITARY JET (P-996 LAZER at Wild Hog Airfield!)"
                             }
-                            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => unreachable!(),
+                            HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => unreachable!(),
                         };
                         st.push_log(format!(
                             "[HIGH-RISK WIN] {}: +{} {bucket}, +{} Rep, {reward_name} ({cas})",
@@ -3295,7 +3341,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                             st.heist.jet_radar_jammed = false;
                             st.heist.jet_elite_trained = surviving_elites >= HEIST_ELITE_TEAM_SIZE;
                         }
-                        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall => {
+                        HighRiskOp::PrisonBreak | HighRiskOp::Skyfall | HighRiskOp::DebtCeiling => {
                             st.heist.prison_break_heli_rig = false;
                             st.heist.prison_break_guard_intel = false;
                         }

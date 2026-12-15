@@ -145,6 +145,12 @@ pub(crate) enum PhoneAction {
     SkyfallDetonate,
     DebugResetDiversion,
     DebugUnlockSkyfall,
+    DebtPrep(u8),
+    DebtLaunch,
+    DebtReassureArmstrong,
+    DebugUnlockDebtCeiling,
+    DebugFinishDebtPreps,
+    DebugTriggerAmbush,
     DebugAction(usize),
 }
 
@@ -280,6 +286,12 @@ impl PhoneAction {
             "skyfall_detonate" => Some(Self::SkyfallDetonate),
             "debug_reset_diversion" => Some(Self::DebugResetDiversion),
             "debug_unlock_skyfall" => Some(Self::DebugUnlockSkyfall),
+            "debt_prep" => Some(Self::DebtPrep(idx()? as u8)),
+            "debt_launch" => Some(Self::DebtLaunch),
+            "debt_reassure" => Some(Self::DebtReassureArmstrong),
+            "debug_unlock_debt" => Some(Self::DebugUnlockDebtCeiling),
+            "debug_finish_debt_preps" => Some(Self::DebugFinishDebtPreps),
+            "debug_trigger_ambush" => Some(Self::DebugTriggerAmbush),
             "dbg" => Some(Self::DebugAction(idx()?)),
             _ => None,
         }
@@ -1231,6 +1243,57 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         ));
     }
 
+    // v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Aftermath).
+    {
+        let dc = &st.debt_ceiling;
+        let pr = crate::debt_ceiling::evaluate_prereqs(st);
+        let stage = st.debt_ceiling_scene.as_ref().map_or("", |s| s.stage.label());
+        let prep_lbl = |state: u8, cost: u32| -> String {
+            match state {
+                2 => String::from("DONE"),
+                1 => String::from("ACTIVE"),
+                _ => fmt_money(cost as u64),
+            }
+        };
+        j.push_str(&format!(
+            ",\"debtCeiling\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"briefed\":{},\"p1\":\"{}\",\"p2\":\"{}\",\"p3\":\"{}\",\"prepsDone\":{},\"lazerUpgraded\":{},\"live\":{},\"stage\":\"{}\",\"done\":{},\"armstrongNervous\":{},\"armstrongReassured\":{},\"ambushes\":{},\"futureHook\":{}}}",
+            pr.all_met(),
+            pr.met_count(),
+            json_escape(&pr.missing_summary()),
+            dc.briefed,
+            json_escape(&prep_lbl(dc.prep_lazer_upgrade, crate::debt_ceiling::COST_PREP_LAZER_UPGRADE)),
+            json_escape(&prep_lbl(dc.prep_shell_loans, crate::debt_ceiling::COST_PREP_SHELL_LOANS)),
+            json_escape(&prep_lbl(dc.prep_orbital_telemetry, crate::debt_ceiling::COST_PREP_TELEMETRY)),
+            dc.preps_done(),
+            dc.lazer_upgraded,
+            st.debt_ceiling_scene.is_some(),
+            json_escape(stage),
+            dc.completed,
+            dc.armstrong_nervous,
+            dc.armstrong_reassured,
+            dc.ambushes_survived,
+            dc.billionaire_op_hook_ready,
+        ));
+    }
+
+    // v0.9.0: Text-Only Leonida News Wire reacting to major heists & Operation Debt Ceiling.
+    {
+        let headlines = crate::debt_ceiling::build_news_headlines(st);
+        j.push_str(",\"news\":[");
+        for (i, item) in headlines.iter().enumerate() {
+            if i > 0 {
+                j.push(',');
+            }
+            j.push_str(&format!(
+                "{{\"tag\":\"{}\",\"headline\":\"{}\",\"body\":\"{}\"}}",
+                json_escape(item.tag),
+                json_escape(&item.headline),
+                json_escape(&item.body),
+            ));
+        }
+        j.push(']');
+    }
+
     // Encrypted Ops Log (capped)
     j.push_str(",\"chat\":[");
     for (i, line) in st.ops_log.iter().take(MAX_PHONE_CHAT).enumerate() {
@@ -1439,6 +1502,8 @@ impl PhoneApp for SyndicatePhone {
                     heist::HighRiskOp::Bank
                 } else if idx == 3 {
                     heist::HighRiskOp::Skyfall
+                } else if idx == 4 {
+                    heist::HighRiskOp::DebtCeiling
                 } else {
                     let st = self.state.borrow();
                     if st.heist.yacht_owned
@@ -1761,6 +1826,12 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::SkyfallDetonate => skyfall::action_detonate_kidnap_jet(g, &self.state),
             PhoneAction::DebugResetDiversion => debug_action(g, &self.state, ROW_DBG_RESET_DIVERSION),
             PhoneAction::DebugUnlockSkyfall => debug_action(g, &self.state, ROW_DBG_UNLOCK_SKYFALL),
+            PhoneAction::DebtPrep(step) => crate::debt_ceiling::action_start_prep(g, &self.state, step),
+            PhoneAction::DebtLaunch => crate::debt_ceiling::action_launch_op(g, &self.state),
+            PhoneAction::DebtReassureArmstrong => crate::debt_ceiling::action_reassure_armstrong(g, &self.state),
+            PhoneAction::DebugUnlockDebtCeiling => debug_action(g, &self.state, ROW_DBG_UNLOCK_DEBT_CEILING),
+            PhoneAction::DebugFinishDebtPreps => debug_action(g, &self.state, ROW_DBG_FINISH_DEBT_PREPS),
+            PhoneAction::DebugTriggerAmbush => debug_action(g, &self.state, ROW_DBG_TRIGGER_AMBUSH),
             PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
         };
         self.push_state(g, phone, true);
