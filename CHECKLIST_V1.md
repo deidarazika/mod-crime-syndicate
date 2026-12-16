@@ -18,7 +18,7 @@ Status legend (only `[x]` counts as done):
 
 ## 2. Major Operations (All 6 Ops + Core Reliability)
 
-- [~] **Prison Break** (open-road SUV, full stop before exit, SUV driver speaks own line, real GTA VI catalog rifles/shotguns in hand, LZ bystander panic/flee, aggressive yard shootout AI, masked pilot, forward takeoff, faster touchdown, en-route dialogue, visible cover chopper, Wild Hog Airstrip LZ) — claimed fixed in `v0.9.1`–`v1.0.0-beta.6`.
+- [~] **Prison Break** (rock-solid 0 m/s SUV pickup -> drive to exact Wild Hog Helipad `-7320.2, 3224.5, 6.3` hdg `-2°` -> clear ambient helis -> tactical vests instead of parachute -> tight 8 m interior prison following -> dead soldier KIA blips & return mourning dialogue -> exact Wild Hog return landing -> 120s waiting SUV `"You coming, boss?"` with seamless chauffeur handoff) — claimed fixed in `v0.9.1`–`v1.0.0-beta.9`.
 - [~] **Operation Skyfall Part 1** (zero fake/stationary spawned jets, track & blip existing native Mile Zero jets with `BlipType::OBJECTIVE` + `RED`, natural 4★ scramble, X/N HUD counter) — claimed fixed in `v0.9.4`.
 - [~] **Operation Skyfall Part 2** (Private Jet always spawns at Wild Hog Airstrip with engines off, one-shot parachute, VCIA boarding, midair confrontation, sticky-bomb bailout & detonation) — claimed fixed in `v0.9.5` (never playtested end-to-end).
 - [~] **Operation Debt Ceiling** (High-Altitude Lazer upgrade, Option A starry stratosphere, orbital satellite strike, Part 3 Coordinated Ace Squadron + Player Flight Telemetry adaptation + tank battalion, live `X/N` HUD counter, News wire, friendlier city, shop rebates, billionaire hit squads, Armstrong reassure) — shipped in `v0.9.0`, upgraded in `v1.0.0-beta.1` & `v1.0.0-beta.8`.

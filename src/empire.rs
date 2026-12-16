@@ -3061,31 +3061,118 @@ pub(crate) fn damp_braking_velocity(vel: Vec3) -> Option<Vec3> {
 /// `flat <= 18 m && |dz| <= 4.0 m` of the player's LIVE position, immediately clears its drive
 /// task, transitions to `Waiting` / `WaitingForBoss` (so 1 Hz never re-orders driving!), smoothly
 /// brakes speed to 0, and delivers `"Pulled up for you, boss."` right beside you!
+/// v1.0.0-beta.9: Rock-solid RAGE full-stop hold for any waiting pickup car/SUV (`speed == 0`,
+/// `accel == 0`, zero creeping!). Continuously refreshes `TASK_VEHICLE_TEMP_ACTION(27)` (brake +
+/// handbrake) BEFORE it can expire so GTA VI's ambient driver AI never resumes creeping forward,
+/// and zeros forward speed/horizontal velocity once nearly stopped!
+pub(crate) fn hold_vehicle_full_stop(
+    g: &Game<'_>,
+    v: &Vehicle<'_>,
+    drv_h: Option<ScriptHandle>,
+    is_car: bool,
+    clear_task: bool,
+) {
+    if let Some(drv) = drv_h.and_then(|h| g.ped_from_handle(h)) {
+        if clear_task {
+            let _ = natives::clear_tasks_in_seat(g, &drv);
+        }
+        if is_car {
+            // Action 27 = brake + handbrake hold; 2500 ms TTL refreshed at 10 Hz -> ZERO gap!
+            let _ = natives::vehicle_temp_action(g, &drv, v, 27, 2_500);
+        }
+    }
+    if let Ok(vel) = v.velocity() {
+        if let Some(next) = damp_braking_velocity(vel) {
+            let _ = v.set_velocity(next);
+        } else if vel.x * vel.x + vel.y * vel.y > 0.0001 {
+            let _ = v.set_velocity(Vec3::new(0.0, 0.0, vel.z.min(0.0)));
+        }
+    } else if is_car {
+        let _ = v.set_velocity(Vec3::ZERO);
+    }
+}
+
+/// v1.0.0-beta.9: Pure state helper deciding whether a waiting vehicle should hold a rock-solid
+/// full stop (`speed == 0, accel == 0`). True whenever waiting for the player (not yet boarded) or
+/// explicitly in `full_stop_hold`.
+pub(crate) fn should_hold_waiting_full_stop(is_waiting: bool, player_in_this_veh: bool, full_stop_hold: bool) -> bool {
+    (is_waiting && !player_in_this_veh) || full_stop_hold
+}
+
+/// v1.0.0-beta.9: Seamlessly adopts an existing Syndicate SUV + driver (such as Prison Break's
+/// post-op waiting SUV at Wild Hog Airstrip) into `st.deliveries` Chauffeur/Ride mode so the
+/// driver immediately takes the player to their map waypoint without calling another vehicle!
+pub(crate) fn adopt_suv_as_chauffeur_ride(
+    st: &mut ModState,
+    veh: ScriptHandle,
+    driver: ScriptHandle,
+    model: Model,
+    pos: Vec3,
+    now: u64,
+) {
+    let suv_idx = crate::heist::LUXURY_SUV_GARAGE_IDX.min(GARAGE.len().saturating_sub(1));
+    st.deliveries.push(Delivery {
+        item: suv_idx,
+        model,
+        stage: DeliveryStage::Waiting,
+        vehicle: Some(veh),
+        driver: Some(driver),
+        blip: None,
+        dest: pos,
+        started_ms: now,
+        stage_ms: now,
+        last_order_ms: 0,
+        stuck_told: false,
+        driver_model: Some(Model::from_hash(SPECIALIST_CHAUFFEUR.model_hash)),
+        painted: true,
+        start_pos: Some(pos),
+        taxi_to: None,
+        skip_to: None,
+        placed_at: None,
+        placed_checked: true,
+        last_leg: None,
+        faded: false,
+        jump_at_ms: 0,
+        still_at: None,
+        greeted: true,
+        gone_since_ms: 0,
+        hinted: true,
+        ride_ms: Some(now),
+        done_wp: None,
+        trouble_since_ms: 0,
+        trouble_last_ms: 0,
+        trouble_warned: false,
+        stand_orders: 0,
+        goal: None,
+        goal_for: None,
+        goal_checked_ms: 0,
+        bail: Bail::None,
+        bail_ms: 0,
+        drop_off: false,
+        jumpers: Vec::new(),
+        opened: Vec::new(),
+        jump_log_ms: 0,
+        land_watch: HeliLandWatch::default(),
+        partner_wait_ms: 0,
+        detour_queue: Vec::new(),
+        takeoff_climb_z: None,
+        takeoff_climb_ms: 0,
+        wrong_way: WrongWayWatch::default(),
+        boss_took_wheel: false,
+        was_wanted_chase: false,
+        full_stop_hold: false,
+        switch_car_handoff: false,
+    });
+}
+
 pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
-    let boss_in_car = me.vehicle().ok().flatten().is_some();
+    let boss_veh_addr = me.vehicle().ok().flatten().map(|v| v.address());
+    let boss_in_car = boss_veh_addr.is_some();
     let now = g.now_ms();
     let speech_on = st.speech;
     let mut talk = core::mem::take(&mut st.talk);
-
-    let brake_one = |v: &Vehicle<'_>, drv_h: Option<ScriptHandle>, is_car: bool, clear_task: bool| {
-        if let Some(drv) = drv_h.and_then(|h| g.ped_from_handle(h)) {
-            if clear_task {
-                let _ = natives::clear_tasks_in_seat(g, &drv);
-            }
-            if is_car {
-                let _ = natives::vehicle_temp_action(g, &drv, v, 27, 1_500);
-            }
-        }
-        if let Ok(vel) = v.velocity() {
-            if let Some(next) = damp_braking_velocity(vel) {
-                let _ = v.set_velocity(next);
-            } else if vel.x * vel.x + vel.y * vel.y > 0.04 {
-                let _ = v.set_velocity(Vec3::new(0.0, 0.0, vel.z.min(0.0)));
-            }
-        }
-    };
 
     for d in &mut st.deliveries {
         let class = GARAGE[d.item].class;
@@ -3094,12 +3181,13 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
         }
         let is_car = class == VehicleClass::Car;
         let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { continue };
+        let player_in_this = boss_veh_addr == Some(v.address());
         match d.stage {
             DeliveryStage::Driving if is_car && !boss_in_car => {
                 if v.position().is_ok_and(|vp| {
                     live_pickup_decision(vp, d.dest, me_pos) == LivePickupAction::StopHere
                 }) {
-                    brake_one(&v, d.driver, true, true);
+                    hold_vehicle_full_stop(g, &v, d.driver, true, true);
                     secure_vehicle(g, &v, "arrived");
                     d.stage = DeliveryStage::Waiting;
                     d.stage_ms = now;
@@ -3113,10 +3201,9 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                 }
             }
             DeliveryStage::Waiting => {
-                let spd = v.speed().unwrap_or(0.0);
-                let creeping = spd > 0.45 || d.full_stop_hold;
-                if creeping {
-                    brake_one(&v, d.driver, is_car, spd > 0.8 || d.full_stop_hold);
+                if should_hold_waiting_full_stop(true, player_in_this, d.full_stop_hold) {
+                    let spd = v.speed().unwrap_or(0.0);
+                    hold_vehicle_full_stop(g, &v, d.driver, is_car, spd > 0.6 || d.full_stop_hold);
                 }
             }
             _ => {}
@@ -3125,12 +3212,13 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
 
     if let Some(ref mut m) = st.meeting {
         if let Some(v) = m.vehicle.and_then(|h| g.vehicle_from_handle(h)) {
+            let player_in_this = boss_veh_addr == Some(v.address());
             match m.stage {
                 crate::heist::MeetingStage::Approaching if !boss_in_car => {
                     if v.position().is_ok_and(|vp| {
                         live_pickup_decision(vp, m.dest, me_pos) == LivePickupAction::StopHere
                     }) {
-                        brake_one(&v, m.driver, true, true);
+                        hold_vehicle_full_stop(g, &v, m.driver, true, true);
                         m.stage = crate::heist::MeetingStage::WaitingForBoss;
                         m.stage_ms = now;
                         crate::talk::say_pulled_up(g, &mut talk, speech_on, m.driver, m.started_ms);
@@ -3142,12 +3230,26 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                     }
                 }
                 crate::heist::MeetingStage::WaitingForBoss => {
-                    let spd = v.speed().unwrap_or(0.0);
-                    if spd > 0.35 {
-                        brake_one(&v, m.driver, true, spd > 0.8);
+                    if should_hold_waiting_full_stop(true, player_in_this, false) {
+                        let spd = v.speed().unwrap_or(0.0);
+                        hold_vehicle_full_stop(g, &v, m.driver, true, spd > 0.6);
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    // v1.0.0-beta.9: Hold Prison Break SUV rock-solid at 0 m/s while waiting for Boss to board
+    // (both at initial pickup and during the 120s post-op waiting window at Wild Hog!).
+    if let Some(ref sc) = st.prison_break_scene {
+        if sc.suv_waiting_for_boss {
+            if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+                let player_in_this = boss_veh_addr == Some(sv.address());
+                if !player_in_this {
+                    let spd = sv.speed().unwrap_or(0.0);
+                    hold_vehicle_full_stop(g, &sv, sc.suv_driver, true, spd > 0.6);
+                }
             }
         }
     }

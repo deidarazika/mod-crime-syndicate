@@ -15270,15 +15270,10 @@ mod tests {
 
     #[test]
     fn v094_wild_hog_exfil_diversion_gunners_heist_silence_and_skyfall_blips() {
-        // 1. Prison Break exfil LZ is its disjoint Wild Hog Airstrip NW tarmac pad (`AIRSTRIP_PAD_PRISON_EXFIL`).
-        let airstrip_exfil = Vec3::new(
-            empire::AIRSTRIP_PAD_PRISON_EXFIL.0,
-            empire::AIRSTRIP_PAD_PRISON_EXFIL.1,
-            empire::AIRSTRIP_PAD_PRISON_EXFIL.2,
-        );
+        // 1. Prison Break exfil LZ is the exact scouted Wild Hog Airstrip Helipad (`WILD_HOG_HELIPAD`).
         assert!(
-            heist::PRISON_EXFIL_LZ.distance(airstrip_exfil) < 1.0,
-            "PRISON_EXFIL_LZ must be Wild Hog Airstrip NW pad, got {:?}",
+            heist::PRISON_EXFIL_LZ.distance(heist::WILD_HOG_HELIPAD) < 0.1,
+            "PRISON_EXFIL_LZ must be exact Wild Hog Helipad, got {:?}",
             heist::PRISON_EXFIL_LZ
         );
 
@@ -15670,5 +15665,58 @@ mod tests {
         assert!(html.contains("mgr_standing_order"));
         assert!(html.contains("buildSpatialRows"));
         assert!(html.contains("preferredNavX"));
+    }
+
+    #[test]
+    fn v1_beta9_suv_full_stop_wild_hog_helipad_vest_follow_mourning_and_chauffeur_handoff() {
+        // 1. SUV rock-solid full-stop state transitions (zero-creep hold until Boss boards!).
+        assert!(empire::should_hold_waiting_full_stop(true, false, false));
+        assert!(!empire::should_hold_waiting_full_stop(true, true, false));
+        assert!(empire::should_hold_waiting_full_stop(false, true, true));
+
+        // 2. Exact Wild Hog Airstrip Helipad coordinates & heading (-7320.2, 3224.5, 6.3, hdg -2 / 358 deg).
+        assert!((heist::WILD_HOG_HELIPAD.x + 7320.2).abs() < 0.01);
+        assert!((heist::WILD_HOG_HELIPAD.y - 3224.5).abs() < 0.01);
+        assert!((heist::WILD_HOG_HELIPAD.z - 6.3).abs() < 0.01);
+        assert_eq!(heist::WILD_HOG_HELIPAD_HEADING_DEG, 358.0);
+        assert_eq!(heist::PRISON_EXFIL_LZ, heist::WILD_HOG_HELIPAD);
+
+        // 3. Ambient helicopter clearing radius around WILD_HOG_HELIPAD (45 m, never deletes protected/player veh).
+        assert!(heist::should_clear_ambient_pad_vehicle(12.0, false, false));
+        assert!(!heist::should_clear_ambient_pad_vehicle(12.0, true, false));
+        assert!(!heist::should_clear_ambient_pad_vehicle(12.0, false, true));
+        assert!(!heist::should_clear_ambient_pad_vehicle(80.0, false, false));
+
+        // 4. Tight interior breach follow threshold (> 8.0 m triggers active follow inside prison!).
+        assert!(heist::should_follow_inside_prison(10.0));
+        assert!(!heist::should_follow_inside_prison(5.0));
+
+        // 5. Alignment-reactive SUV briefing, post-op "You coming, boss?" invite, and mourning dialogue!
+        let pro_brief = heist::prison_suv_briefing_line(natives::ProfileTone::Professional, "Sable-77");
+        let psy_brief = heist::prison_suv_briefing_line(natives::ProfileTone::Psycho, "Sable-77");
+        assert!(pro_brief.contains("Wild Hog Helipad") && pro_brief.contains("Vests"));
+        assert_ne!(pro_brief, psy_brief);
+
+        let (cap_mourn, crew_mourn) = heist::prison_mourning_dialogue_lines(
+            &[String::from("Vance-09")],
+            "Sable-77",
+            natives::ProfileTone::Professional,
+        );
+        assert!(cap_mourn.contains("Vance-09") && cap_mourn.contains("didn't make it"));
+        assert!(crew_mourn.contains("Vance-09"));
+
+        let invite = heist::prison_post_suv_invite_line(natives::ProfileTone::Street);
+        assert!(invite.contains("You coming, boss?"));
+        assert_eq!(heist::POST_OP_SUV_WAIT_MS, 120_000);
+
+        // 6. Seamless chauffeur handoff adopts waiting SUV into `st.deliveries` cleanly!
+        let mut st = ModState::default();
+        let vh = ScriptHandle([0x1111, 1]);
+        let dh = ScriptHandle([0x2222, 1]);
+        empire::adopt_suv_as_chauffeur_ride(&mut st, vh, dh, Model::from_hash(0x1234), heist::WILD_HOG_HELIPAD, 50_000);
+        assert_eq!(st.deliveries.len(), 1);
+        assert_eq!(st.deliveries[0].vehicle, Some(vh));
+        assert_eq!(st.deliveries[0].driver, Some(dh));
+        assert_eq!(st.deliveries[0].stage, empire::DeliveryStage::Waiting);
     }
 }

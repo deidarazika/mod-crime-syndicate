@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.0.0-beta.9 (`dev-v1.0` Milestone 9 — SUV Rock-Solid Full Stop & Prison Break Wild Hog Helipad Overhaul)
+
+- **Global Rock-Solid SUV Full Stop (`src/empire.rs`)**:
+  - Fixed root cause of pickup SUVs creeping and stopping in a loop: GTA VI's ambient driver AI resumed creeping whenever `TASK_VEHICLE_TEMP_ACTION(27)` expired after 1.5 s.
+  - Added `hold_vehicle_full_stop` (10 Hz continuous handbrake/brake refresh + `set_forward_speed(0.0)` + zeroed horizontal velocity) applied uniformly across Garage deliveries, Manager SUV meetings, and Prison Break SUVs so every waiting vehicle holds `speed == 0, accel == 0` with zero creeping until you climb in!
+- **New Prison Break Launch Flow (`src/heist.rs`)**:
+  - Launching Prison Break now dispatches your crew SUV to your location (rock-solid full stop until you board), plays alignment-reactive briefing dialogue, drives you + your squad to **Wild Hog Airstrip Helipad (`-7320.2, 3224.5, 6.3, hdg -2°`)**, clears any ambient helicopters on the pad, and stages Vega's extraction chopper waiting hot dead-center on the helipad!
+- **Tactical Vests / Body Armor Instead of Parachute (`src/heist.rs`)**:
+  - Removed the parachute grant on Prison Break launch and issued tactical body armor (`give_armour(2)`) to both the player and all strike squad soldiers.
+- **Interior Prison Following (`src/heist.rs`)**:
+  - Tightened strike crew follow tether to `8.0 m` (`PRISON_INTERIOR_FOLLOW_M`) so squad soldiers actively follow you inside prison buildings to the captive and back out to the extraction chopper while fighting guards along the way.
+- **Dead Soldier Blips & Return Mourning Dialogue (`src/heist.rs`)**:
+  - Falling soldiers immediately have their living green blip replaced by a red `KIA: <name>` marker.
+  - If any soldier dies during the assault, the return flight plays dedicated mourning dialogue where the rescued prisoner and surviving crew mourn the fallen by name.
+- **Exact Wild Hog Helipad Return Landing + 120s Waiting SUV Chauffeur Handoff (`src/heist.rs`, `src/empire.rs`)**:
+  - Return chopper clears ambient helis within `45 m` of `(-7320.2, 3224.5, 6.3)` and lands dead-center with heading `-2°` (`358°`) and damped lateral drift.
+  - Payout triggers immediately on landing debrief; the pickup SUV loads the crew, holds a rock-solid full stop for **120 seconds**, asks `"You coming, boss?"`, and if you hop in seamlessly hands off into Chauffeur/Ride mode to drive you straight to your map waypoint!
+
 ## v1.0.0-beta.8 (`dev-v1.0` Milestone 8 — 2D Spatial Phone Navigation & Debt Ceiling Adaptive Ace Squadron)
 
 - **True 2D Spatial Row/Column Navigation in SYNDICATE OS (`src/phone_ui.html`)**:
