@@ -3217,7 +3217,8 @@ impl ModState {
         if let Some(ref ab) = self.skyfall_airbase {
             tracked_vehs += ab.targets.len();
             tracked_blips += usize::from(ab.base_blip.is_some())
-                + ab.targets.iter().filter(|(_, b, _)| b.is_some()).count();
+                + ab.targets.iter().filter(|(_, b, _)| b.is_some()).count()
+                + ab.spot_blips.iter().filter(|(_, b, _)| b.is_some()).count();
         }
         if let Some(ref kp) = self.skyfall_kidnap {
             tracked_vehs += usize::from(kp.jet.is_some());
@@ -15393,6 +15394,8 @@ mod tests {
             active_lazer: None,
             lazer_seen_alive: false,
             targets: Vec::new(),
+            target_last_pos: Vec::new(),
+            spot_blips: Vec::new(),
             counted_dead: Vec::new(),
             targets_seeded: false,
             base_blip: None,
@@ -15477,6 +15480,8 @@ mod tests {
             active_lazer: None,
             lazer_seen_alive: false,
             targets: Vec::new(),
+            target_last_pos: Vec::new(),
+            spot_blips: Vec::new(),
             counted_dead: Vec::new(),
             targets_seeded: false,
             base_blip: None,
@@ -15738,13 +15743,15 @@ mod tests {
         assert!(delta.dot(fwd) > 5.0, "Lazer should be forward along runway");
 
         // 3. Operation Skyfall uses verified BlipType::LOCATION + RED, persists `base_jets_destroyed`,
-        //    and suppresses ONLY unoccupied ambient base fighters (NEVER player's own jet!).
+        //    and suppresses ONLY ambient jets at recorded destroyed spots after leaving > 800 m!
         assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::LOCATION);
-        assert!(skyfall::should_suppress_post_skyfall_base_jet(true, true, 300.0, false, false));
-        assert!(!skyfall::should_suppress_post_skyfall_base_jet(false, true, 300.0, false, false));
-        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, true, 300.0, true, false));
-        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, true, 300.0, false, true));
-        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, false, 300.0, false, false));
+        let spots = [[-6968.0, -6638.0, 24.0]];
+        assert!(skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], true, false, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(false, &spots, [-6968.0, -6638.0, 24.0], true, false, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], true, true, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], true, false, true));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], false, false, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6900.0, -6600.0, 24.0], true, false, false));
         let mut sf = skyfall::SkyfallState::default();
         sf.part1_done = true;
         sf.base_jets_destroyed = true;

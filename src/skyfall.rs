@@ -58,6 +58,15 @@ pub(crate) const GARAGE_PRIVATE_JET_IDX: usize = 6;
 pub(crate) const MILE_ZERO_BASE: Vec3 = Vec3::new(-6954.1, -6655.7, 24.0);
 pub(crate) const MILE_ZERO_ESCAPE_M: f32 = 650.0;
 pub(crate) const MILE_ZERO_SCAN_RADIUS_M: f32 = 1_400.0;
+/// v1.0.0-beta.12: Player must leave Mile Zero (> 800 m) after Skyfall before post-Skyfall
+/// destroyed-spot suppression arms, so untouched jets NEVER despawn in front of the player!
+pub(crate) const SKYFALL_SUPPRESSION_ARM_DIST_M: f32 = 800.0;
+/// v1.0.0-beta.12: Match radius for suppressing ONLY ambient jets at previously destroyed spots.
+pub(crate) const SKYFALL_DESTROYED_SPOT_MATCH_M: f32 = 12.0;
+/// v1.0.0-beta.12: Deduplication radius when merging scanned Mile Zero Lazer spots.
+pub(crate) const SKYFALL_SCAN_DEDUP_M: f32 = 8.0;
+/// v1.0.0-beta.12: Maximum persisted scanned / destroyed Mile Zero Lazer spots (easily fits 22+ jets).
+pub(crate) const MAX_SCANNED_BASE_LAZERS: usize = 48;
 
 /// Verified default Vice City International Airport (VCIA) apron parking spot (customizable via Pin!).
 pub(crate) const DEFAULT_VCIA_SPOT: (f32, f32, f32, f32) = (-2481.7, -702.6, 12.0, 1.57);
@@ -172,9 +181,18 @@ pub(crate) struct SkyfallState {
     /// Player-pinned parachute drop zone `(x, y, z)` (`None` = verified default Vice Beach clearing).
     pub(crate) drop_zone: Option<(f32, f32, f32)>,
     pub(crate) part2_done: bool,
-    /// v1.0.0-beta.10: Persisted world consequence — once Operation Skyfall wipes Mile Zero's air
-    /// wing, unoccupied ambient base Lazers stay permanently cleared when flying over Mile Zero!
+    /// Legacy flag from v1.0.0-beta.10/11 (preserved for backward-compat save loading; per-spot
+    /// `destroyed_jet_spots` + `suppression_armed` now govern post-Skyfall persistence!).
     pub(crate) base_jets_destroyed: bool,
+    /// v1.0.0-beta.12: Leave-radius arming gate — stays `false` when Skyfall finishes so ZERO jets
+    /// despawn while the player is still at Mile Zero (`<= 800 m`), and arms once `> 800 m` away!
+    pub(crate) suppression_armed: bool,
+    /// v1.0.0-beta.12: Deduplicated `(x, y, z, heading)` coordinates of Mile Zero Lazers discovered
+    /// via **Scan Base Lazers** (used to blip all known jets immediately on Skyfall launch!).
+    pub(crate) scanned_base_lazers: Vec<[f32; 4]>,
+    /// v1.0.0-beta.12: Exact `(x, y, z)` coordinates of ONLY the specific Mile Zero jets destroyed
+    /// during Skyfall Part 1 (on future revisits after leaving > 800 m, ONLY these spots are suppressed!).
+    pub(crate) destroyed_jet_spots: Vec<[f32; 3]>,
 }
 
 impl Default for SkyfallState {
@@ -201,6 +219,9 @@ impl Default for SkyfallState {
             drop_zone: None,
             part2_done: false,
             base_jets_destroyed: false,
+            suppression_armed: false,
+            scanned_base_lazers: Vec::new(),
+            destroyed_jet_spots: Vec::new(),
         }
     }
 }
@@ -260,6 +281,7 @@ impl SkyfallState {
         if self.prep_schedule { flags |= 1 << 6; }
         if self.part2_done { flags |= 1 << 7; }
         if self.base_jets_destroyed { flags |= 1 << 8; }
+        if self.suppression_armed { flags |= 1 << 9; }
         let tids: Vec<String> = self.jet_training_ids.iter().map(|id| format!("{id}")).collect();
         let sids: Vec<String> = self.jet_sortie_pilot_ids.iter().map(|id| format!("{id}")).collect();
         let vcia_s = match self.vcia_spot {
@@ -270,8 +292,20 @@ impl SkyfallState {
             Some((x, y, z)) => format!("{:.1},{:.1},{:.1}", x, y, z),
             None => String::new(),
         };
+        let scanned_s: Vec<String> = self
+            .scanned_base_lazers
+            .iter()
+            .take(MAX_SCANNED_BASE_LAZERS)
+            .map(|s| format!("{:.1},{:.1},{:.1},{:.3}", s[0], s[1], s[2], s[3]))
+            .collect();
+        let destroyed_s: Vec<String> = self
+            .destroyed_jet_spots
+            .iter()
+            .take(MAX_SCANNED_BASE_LAZERS)
+            .map(|s| format!("{:.1},{:.1},{:.1}", s[0], s[1], s[2]))
+            .collect();
         format!(
-            "{flags}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{flags}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.part1_route as u8,
             self.part1_target_count,
             self.jet_crew_trained_count,
@@ -284,6 +318,8 @@ impl SkyfallState {
             self.active_prep_end_min,
             vcia_s,
             drop_s,
+            scanned_s.join(";"),
+            destroyed_s.join(";"),
         )
     }
 
@@ -302,7 +338,10 @@ impl SkyfallState {
         out.prep_explosives = flags & (1 << 5) != 0;
         out.prep_schedule = flags & (1 << 6) != 0;
         out.part2_done = flags & (1 << 7) != 0;
-        out.base_jets_destroyed = (flags & (1 << 8) != 0) || out.part1_done;
+        // Backward-compat with beta.10/11 saves: read legacy bit 8 without wiping all 22 jets
+        // (suppression only triggers on recorded `destroyed_jet_spots` after leaving > 800 m!).
+        out.base_jets_destroyed = flags & (1 << 8) != 0;
+        out.suppression_armed = flags & (1 << 9) != 0;
         if let Some(v) = parts.get(1).and_then(|x| x.parse::<u8>().ok()) {
             out.part1_route = AirbaseRoute::from_u8(v);
         }
@@ -343,6 +382,26 @@ impl SkyfallState {
             let nums: Vec<f32> = v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
             if nums.len() == 3 {
                 out.drop_zone = Some((nums[0], nums[1], nums[2]));
+            }
+        }
+        if let Some(v) = parts.get(13) {
+            if !v.is_empty() {
+                for entry in v.split(';').take(MAX_SCANNED_BASE_LAZERS) {
+                    let nums: Vec<f32> = entry.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+                    if nums.len() == 4 {
+                        out.scanned_base_lazers.push([nums[0], nums[1], nums[2], nums[3]]);
+                    }
+                }
+            }
+        }
+        if let Some(v) = parts.get(14) {
+            if !v.is_empty() {
+                for entry in v.split(';').take(MAX_SCANNED_BASE_LAZERS) {
+                    let nums: Vec<f32> = entry.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+                    if nums.len() == 3 {
+                        out.destroyed_jet_spots.push([nums[0], nums[1], nums[2]]);
+                    }
+                }
             }
         }
         out
@@ -472,8 +531,15 @@ pub(crate) struct AirbaseStrikeScene {
     /// Player's active P-996 LAZER handle (monitored for the High-Stakes Lazer Loss Rule!).
     pub(crate) active_lazer: Option<ScriptHandle>,
     pub(crate) lazer_seen_alive: bool,
-    /// Tracked native enemy base fighter handles + their individual red blips + spawned flag (always false in v0.9.4).
+    /// Tracked native enemy base fighter handles + their individual red blips + spawned flag.
     pub(crate) targets: Vec<(ScriptHandle, Option<Blip>, bool)>,
+    /// v1.0.0-beta.12: Last known world position for each tracked target handle so we record the
+    /// exact destroyed jet coordinate (`destroyed_jet_spots`) when blown up!
+    pub(crate) target_last_pos: Vec<(ScriptHandle, [f32; 3])>,
+    /// v1.0.0-beta.12: Immediate launch-time coordinate blips from `scanned_base_lazers` (or baked
+    /// apron fallback). Each entry is `(coord, blip, bound_or_done)` and seamlessly hands off to
+    /// the live vehicle-attached blip once the player streams into Mile Zero!
+    pub(crate) spot_blips: Vec<([f32; 3], Option<Blip>, bool)>,
     /// v0.9.4: Native jet handles already counted as destroyed so they are never double-counted.
     pub(crate) counted_dead: Vec<ScriptHandle>,
     pub(crate) targets_seeded: bool,
@@ -526,17 +592,128 @@ const MILE_ZERO_APRON_SPOTS: &[(f32, f32, f32, f32)] = &[
     (-6932.0, -6705.0, 24.0, 0.25),
 ];
 
-/// v1.0.0-beta.10: Pure predicate deciding whether an ambient parked fighter jet at Mile Zero
-/// should be suppressed after Operation Skyfall has permanently cleared the base air wing.
-/// STRICTLY protects the player's own vehicle, owned Lazer, occupied jets, and active ops!
+/// v1.0.0-beta.12: Deduplicate & merge newly discovered Mile Zero Lazer coordinates `(x, y, z, hdg)`
+/// into `existing` (8 m dedup radius, up to `MAX_SCANNED_BASE_LAZERS` = 48). Returns count added.
+pub(crate) fn merge_scanned_base_lazers(existing: &mut Vec<[f32; 4]>, discovered: &[[f32; 4]]) -> usize {
+    let r2 = SKYFALL_SCAN_DEDUP_M * SKYFALL_SCAN_DEDUP_M;
+    let mut added = 0usize;
+    for &spot in discovered {
+        if existing.len() >= MAX_SCANNED_BASE_LAZERS {
+            break;
+        }
+        let dup = existing.iter().any(|e| {
+            let dx = e[0] - spot[0];
+            let dy = e[1] - spot[1];
+            let dz = e[2] - spot[2];
+            (dx * dx + dy * dy + dz * dz) <= r2
+        });
+        if !dup {
+            existing.push(spot);
+            added += 1;
+        }
+    }
+    added
+}
+
+/// v1.0.0-beta.12: Record the exact world position of a destroyed Mile Zero jet (deduplicated
+/// within 8 m, capped at 48) so ONLY the specific jets blown up are suppressed on future revisits!
+pub(crate) fn record_destroyed_jet_spot(spots: &mut Vec<[f32; 3]>, pos: [f32; 3]) -> bool {
+    if spots.len() >= MAX_SCANNED_BASE_LAZERS {
+        return false;
+    }
+    let r2 = SKYFALL_SCAN_DEDUP_M * SKYFALL_SCAN_DEDUP_M;
+    let dup = spots.iter().any(|e| {
+        let dx = e[0] - pos[0];
+        let dy = e[1] - pos[1];
+        let dz = e[2] - pos[2];
+        (dx * dx + dy * dy + dz * dz) <= r2
+    });
+    if dup {
+        return false;
+    }
+    spots.push(pos);
+    true
+}
+
+/// v1.0.0-beta.12: Coordinates to blip immediately on Operation Skyfall Part 1 launch — uses all
+/// saved `scanned_base_lazers` if scanned, otherwise falls back to baked `MILE_ZERO_APRON_SPOTS`.
+pub(crate) fn launch_blip_spots(scanned: &[[f32; 4]]) -> Vec<[f32; 3]> {
+    if !scanned.is_empty() {
+        scanned.iter().map(|s| [s[0], s[1], s[2]]).collect()
+    } else {
+        MILE_ZERO_APRON_SPOTS.iter().map(|&(x, y, z, _)| [x, y, z]).collect()
+    }
+}
+
+/// v1.0.0-beta.12: Formats `scanned_base_lazers` as a clean pasteable `skyfall_lazer_coords.txt`
+/// file ready to share or bake into `MILE_ZERO_APRON_SPOTS`!
+pub(crate) fn format_scanned_lazers_export(spots: &[[f32; 4]]) -> String {
+    let mut out = String::from("# Crime Syndicate — Mile Zero Scanned Base Lazers\n");
+    out.push_str(&format!("# Total saved: {}\n", spots.len()));
+    out.push_str("# Pasteable Rust array tuples: (x, y, z, heading_rad)\n");
+    for (i, s) in spots.iter().enumerate() {
+        out.push_str(&format!(
+            "    ({:.1}, {:.1}, {:.1}, {:.3}), // #{}\n",
+            s[0],
+            s[1],
+            s[2],
+            s[3],
+            i + 1
+        ));
+    }
+    out
+}
+
+/// v1.0.0-beta.12: Leave-radius arming gate — returns `true` (newly armed!) ONLY once the player
+/// moves strictly beyond `SKYFALL_SUPPRESSION_ARM_DIST_M` (800 m) from Mile Zero after destroying
+/// jets, guaranteeing ZERO jets ever despawn in front of the player right when Skyfall ends!
+pub(crate) fn update_suppression_arming(
+    armed: &mut bool,
+    has_destroyed_spots: bool,
+    player_dist_from_base_m: f32,
+) -> bool {
+    if has_destroyed_spots && !*armed && player_dist_from_base_m > SKYFALL_SUPPRESSION_ARM_DIST_M {
+        *armed = true;
+        true
+    } else {
+        false
+    }
+}
+
+/// v1.0.0-beta.12: Pure predicate deciding whether an ambient parked fighter jet at Mile Zero
+/// should be suppressed on future revisits after Skyfall.
+/// STRICTLY requires:
+/// - `suppression_armed == true` (player left > 800 m after Skyfall!)
+/// - jet is within `SKYFALL_DESTROYED_SPOT_MATCH_M` (12 m) of an exact coordinate in `destroyed_spots`
+/// - jet is an unoccupied ambient fighter (NEVER player's own vehicle or owned Syndicate Lazer!).
 pub(crate) fn should_suppress_post_skyfall_base_jet(
-    base_jets_destroyed: bool,
+    suppression_armed: bool,
+    destroyed_spots: &[[f32; 3]],
+    jet_pos: [f32; 3],
     is_fighter: bool,
-    dist_from_base_m: f32,
     is_occupied: bool,
     is_player_or_owned: bool,
 ) -> bool {
-    base_jets_destroyed && is_fighter && dist_from_base_m <= 1_050.0 && !is_occupied && !is_player_or_owned
+    if !suppression_armed || !is_fighter || is_occupied || is_player_or_owned || destroyed_spots.is_empty() {
+        return false;
+    }
+    let r2 = SKYFALL_DESTROYED_SPOT_MATCH_M * SKYFALL_DESTROYED_SPOT_MATCH_M;
+    destroyed_spots.iter().any(|s| {
+        let dx = jet_pos[0] - s[0];
+        let dy = jet_pos[1] - s[1];
+        let dz = jet_pos[2] - s[2];
+        (dx * dx + dy * dy + dz * dz) <= r2
+    })
+}
+
+fn attach_coord_jet_blip(g: &Game<'_>, pos: [f32; 3], label: &str) -> Option<Blip> {
+    let bl = g
+        .add_blip(SKYFALL_TARGET_BLIP_KIND, Vec3::new(pos[0], pos[1], pos[2]))
+        .ok()?;
+    let _ = g.set_blip_style(bl, BlipType::ENEMY, true);
+    let _ = g.set_blip_style(bl, SKYFALL_TARGET_BLIP_STYLE, true);
+    let _ = g.set_blip_name(bl, label);
+    Some(bl)
 }
 
 /// v1.0.0-beta.10: Attaches a guaranteed visible hostile red blip to a target jet using
@@ -657,6 +834,94 @@ pub(crate) fn should_detonate_kidnap_jet(
 // -------------------------------------------------------------------------------------------------
 // Actions: Scouting Pins, Route Selection, Jet Crew Training, Preps, Launch & Live Controls
 // -------------------------------------------------------------------------------------------------
+
+/// v1.0.0-beta.12: Manual **Scan Base Lazers** action — scans the active vehicle pool across
+/// Mile Zero Air Station for every Lazer/fighter currently streamed in, deduplicates & persists
+/// all discovered `(x, y, z, heading)` spots into `st.skyfall.scanned_base_lazers`, and exports
+/// a clean pasteable `skyfall_lazer_coords.txt` file alongside `syndicate_locations.txt`!
+pub(crate) fn action_scan_base_lazers(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let player_veh_addr = g
+        .player()
+        .ok()
+        .and_then(|me| me.vehicle().ok().flatten().map(|v| v.address()));
+    let owned_lazer_addr = {
+        let st = state.borrow();
+        st.lazer_world
+            .vehicle
+            .and_then(|h| g.vehicle_from_handle(h))
+            .map(|v| v.address())
+    };
+    let mut fighter_hashes: Vec<u64> = g
+        .vehicle_models()
+        .iter()
+        .filter(|vm| is_base_fighter_name(&vm.label()) || is_base_fighter_name(&vm.name))
+        .map(|vm| vm.model.hash())
+        .collect();
+    let lazer_joaat = viper_rt::hash::joaat("lazer") as u64;
+    if !fighter_hashes.contains(&lazer_joaat) {
+        fighter_hashes.push(lazer_joaat);
+    }
+
+    let mut discovered: Vec<[f32; 4]> = Vec::new();
+    {
+        let st = state.borrow();
+        for v in g.vehicles() {
+            let addr = v.address();
+            if player_veh_addr == Some(addr)
+                || owned_lazer_addr == Some(addr)
+                || crate::empire::is_owned_syndicate_vehicle(g, &st, addr)
+            {
+                continue;
+            }
+            let Ok(vp) = v.position() else { continue };
+            if vp.distance(MILE_ZERO_BASE) > MILE_ZERO_SCAN_RADIUS_M {
+                continue;
+            }
+            let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
+            if !is_fighter {
+                continue;
+            }
+            let hdg = v.heading().unwrap_or(0.0);
+            discovered.push([vp.x, vp.y, vp.z, hdg]);
+        }
+    }
+
+    let found_now = discovered.len();
+    let (added, total, export_text) = {
+        let mut st = state.borrow_mut();
+        let added = merge_scanned_base_lazers(&mut st.skyfall.scanned_base_lazers, &discovered);
+        let total = st.skyfall.scanned_base_lazers.len();
+        let export_text = format_scanned_lazers_export(&st.skyfall.scanned_base_lazers);
+        st.push_log(format!(
+            "[SKYFALL] Scan Base Lazers: found {found_now} live (+{added} new, {total} total saved)"
+        ));
+        save_store(g, &st);
+        (added, total, export_text)
+    };
+
+    if total > 0 {
+        viper::log!("crime-syndicate: === SKYFALL SCANNED BASE LAZERS ({total}) ===\n{export_text}");
+        let wrote = g.write_mod_file("skyfall_lazer_coords.txt", export_text.as_bytes()).is_ok();
+        if wrote {
+            crate::cs_notify(
+                g,
+                &format!(
+                    "Scanned {found_now} Lazer(s) (+{added} new, {total} saved to skyfall_lazer_coords.txt)!"
+                ),
+            )
+        } else {
+            crate::cs_notify(
+                g,
+                &format!("Scanned {found_now} Lazer(s) (+{added} new, {total} saved; logged to viper.log)!"),
+            )
+        }
+    } else {
+        crate::cs_notify(
+            g,
+            "No base Lazers found in range — fly over Mile Zero Air Station so jets stream in, then scan again!",
+        )
+    }
+}
 
 /// v1.0.0-beta.1: Debug skip for Operation Skyfall Part 1 (marks Part 1 complete & cleans up any
 /// live airbase scene so playtesters can test Part 2 / Debt Ceiling immediately!).
@@ -1000,6 +1265,15 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
     if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
         let _ = g.request_model(lm);
     }
+    // v1.0.0-beta.12: Immediately create red target blips at all scanned base Lazer spots (or
+    // baked apron fallback) RIGHT on launch so every known jet is marked from anywhere in Leonida!
+    let spot_blips: Vec<([f32; 3], Option<Blip>, bool)> = launch_blip_spots(&st.skyfall.scanned_base_lazers)
+        .into_iter()
+        .map(|pos| {
+            let bl = attach_coord_jet_blip(g, pos, "Mile Zero Fighter");
+            (pos, bl, false)
+        })
+        .collect();
     st.skyfall_airbase = Some(AirbaseStrikeScene {
         stage: AirbaseStage::ApproachBase,
         started_ms: g.now_ms(),
@@ -1009,6 +1283,8 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         active_lazer: lazer_h,
         lazer_seen_alive: lazer_h.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.is_alive()),
         targets: Vec::new(),
+        target_last_pos: Vec::new(),
+        spot_blips,
         counted_dead: Vec::new(),
         targets_seeded: false,
         base_blip,
@@ -1318,7 +1594,9 @@ pub(crate) fn tick_skyfall(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
         if roll < odds {
             st.skyfall.part1_done = true;
-    st.skyfall.base_jets_destroyed = true;
+            st.skyfall.base_jets_destroyed = true;
+            // Arm suppression only after player leaves > 800 m from Mile Zero!
+            st.skyfall.suppression_armed = false;
             let pay = st.specialists.apply_payout_bonus(SKYFALL_PART1_CREW_BONUS);
             st.dirty_cash = st.dirty_cash.saturating_add(pay as u64);
             st.rep = st.rep.saturating_add(400);
@@ -1381,24 +1659,38 @@ pub(crate) fn tick_skyfall(g: &Game<'_>, st: &mut ModState, now: u64) {
     // 5. Live Part 2 Senator Armstrong Midair Private-Jet Kidnapping scene.
     tick_kidnap_jet_scene(g, st, now);
 
-    // 6. v1.0.0-beta.10: Permanent post-Skyfall world consequence — keep Mile Zero aprons visibly
-    // cleared of unoccupied ambient base Lazers when flying over the base after Skyfall!
+    // 6. v1.0.0-beta.12: Leave-radius arming gate & per-jet post-Skyfall persistence — NEVER
+    // despawns any jet while player is still within 800 m; after leaving > 800 m and revisiting,
+    // suppresses ONLY ambient unoccupied Lazers at the exact coordinates of destroyed jets!
     tick_post_skyfall_base_persistence(g, st, now);
 }
 
 static LAST_POST_SKYFALL_SWEEP_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-fn tick_post_skyfall_base_persistence(g: &Game<'_>, st: &ModState, now: u64) {
-    if !st.skyfall.base_jets_destroyed || st.skyfall_airbase.is_some() || st.debt_ceiling_scene.is_some() {
-        return;
-    }
-    let last = LAST_POST_SKYFALL_SWEEP_MS.load(core::sync::atomic::Ordering::Relaxed);
-    if now.saturating_sub(last) < 3_000 {
+fn tick_post_skyfall_base_persistence(g: &Game<'_>, st: &mut ModState, now: u64) {
+    if st.skyfall.destroyed_jet_spots.is_empty() || st.skyfall_airbase.is_some() || st.debt_ceiling_scene.is_some() {
         return;
     }
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
-    if me_pos.distance(MILE_ZERO_BASE) > 1_250.0 {
+    let dist_from_base = me_pos.distance(MILE_ZERO_BASE);
+
+    // Step A: Arm suppression ONLY once the player has left > 800 m away from Mile Zero!
+    if update_suppression_arming(&mut st.skyfall.suppression_armed, true, dist_from_base) {
+        save_store(g, st);
+        return;
+    }
+    if !st.skyfall.suppression_armed {
+        return;
+    }
+
+    // Step B: On future revisits when armed, sweep every 3 s and suppress ONLY ambient jets at
+    // the exact recorded coordinates in `destroyed_jet_spots` (leaving untouched jets alone!).
+    let last = LAST_POST_SKYFALL_SWEEP_MS.load(core::sync::atomic::Ordering::Relaxed);
+    if now.saturating_sub(last) < 3_000 {
+        return;
+    }
+    if dist_from_base > 1_250.0 {
         return;
     }
     LAST_POST_SKYFALL_SWEEP_MS.store(now, core::sync::atomic::Ordering::Relaxed);
@@ -1421,10 +1713,17 @@ fn tick_post_skyfall_base_persistence(g: &Game<'_>, st: &ModState, now: u64) {
         let is_player_or_owned = player_veh_addr == Some(addr)
             || owned_lazer_addr == Some(addr)
             || crate::empire::is_owned_syndicate_vehicle(g, st, addr);
-        let dist_base = v.position().map_or(f32::MAX, |p| p.distance(MILE_ZERO_BASE));
+        let Ok(vp) = v.position() else { continue };
         let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
         let is_occupied = !v.occupants().unwrap_or_default().is_empty();
-        if should_suppress_post_skyfall_base_jet(true, is_fighter, dist_base, is_occupied, is_player_or_owned) {
+        if should_suppress_post_skyfall_base_jet(
+            st.skyfall.suppression_armed,
+            &st.skyfall.destroyed_jet_spots,
+            [vp.x, vp.y, vp.z],
+            is_fighter,
+            is_occupied,
+            is_player_or_owned,
+        ) {
             let _ = v.delete();
         }
     }
@@ -1551,6 +1850,21 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             if v.is_alive() && hp > 0.0 {
                 let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                 sc.targets.push((vh, b, false));
+                sc.target_last_pos.push((vh, [vp.x, vp.y, vp.z]));
+                // Hand off any matching static launch-time spot blip within 14 m to the live vehicle blip!
+                for (sp, sblip, bound) in &mut sc.spot_blips {
+                    if !*bound {
+                        let dx = sp[0] - vp.x;
+                        let dy = sp[1] - vp.y;
+                        let dz = sp[2] - vp.z;
+                        if (dx * dx + dy * dy + dz * dz) <= 14.0 * 14.0 {
+                            *bound = true;
+                            if let Some(sb) = sblip.take() {
+                                let _ = g.remove_blip(sb);
+                            }
+                        }
+                    }
+                }
                 sc.targets_seeded = true;
             }
         }
@@ -1569,6 +1883,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             if let Ok(vh) = v.handle() {
                                 let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                                 sc.targets.push((vh, b, true));
+                                sc.target_last_pos.push((vh, [ax, ay, gz + 0.4]));
                             }
                         }
                     }
@@ -1588,6 +1903,14 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
     let mut newly_killed = 0usize;
     for (vh, mut blip, spawned_by_us) in sc.targets.drain(..) {
         if let Some(v) = g.vehicle_from_handle(vh) {
+            let cur_pos = v.position().ok().map(|p| [p.x, p.y, p.z]);
+            if let Some(cp) = cur_pos {
+                if let Some(entry) = sc.target_last_pos.iter_mut().find(|(h, _)| *h == vh) {
+                    entry.1 = cp;
+                } else {
+                    sc.target_last_pos.push((vh, cp));
+                }
+            }
             let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
             if !is_skyfall_target_destroyed(true, v.is_alive(), hp, near_base) {
                 if blip.map_or(true, |b| !g.blip_exists(b)) {
@@ -1604,6 +1927,27 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 sc.counted_dead.push(vh);
                 sc.destroyed_count = sc.destroyed_count.saturating_add(1);
                 newly_killed += 1;
+                // v1.0.0-beta.12: Record ONLY this specific destroyed jet's coordinates so ONLY
+                // the jets you actually destroyed stop spawning on future revisits!
+                let dead_pos = cur_pos.or_else(|| {
+                    sc.target_last_pos.iter().find(|(h, _)| *h == vh).map(|(_, p)| *p)
+                });
+                if let Some(dp) = dead_pos {
+                    record_destroyed_jet_spot(&mut st.skyfall.destroyed_jet_spots, dp);
+                    for (sp, sblip, bound) in &mut sc.spot_blips {
+                        if !*bound {
+                            let dx = sp[0] - dp[0];
+                            let dy = sp[1] - dp[1];
+                            let dz = sp[2] - dp[2];
+                            if (dx * dx + dy * dy + dz * dz) <= 14.0 * 14.0 {
+                                *bound = true;
+                                if let Some(sb) = sblip.take() {
+                                    let _ = g.remove_blip(sb);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         } else {
             // Vehicle handle streamed out / despawned — remove stale blip without inflating kill count!
@@ -1668,7 +2012,10 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             if now.saturating_sub(since) >= 2_000 || dist_base >= MILE_ZERO_ESCAPE_M + 150.0 {
                 cleanup_airbase_scene(g, &mut sc);
                 st.skyfall.part1_done = true;
-    st.skyfall.base_jets_destroyed = true;
+                st.skyfall.base_jets_destroyed = true;
+                // v1.0.0-beta.12: Keep suppression DISARMED right when Skyfall completes so ZERO
+                // undamaged jets despawn in front of the player; arms automatically once > 800 m away!
+                st.skyfall.suppression_armed = false;
                 let pay = st.specialists.apply_payout_bonus(SKYFALL_PART1_SOLO_BONUS);
                 st.dirty_cash = st.dirty_cash.saturating_add(pay as u64);
                 st.rep = st.rep.saturating_add(650);
@@ -1694,6 +2041,12 @@ pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
     if let Some(b) = sc.base_blip.take() {
         let _ = g.remove_blip(b);
     }
+    for (_, b, _) in sc.spot_blips.drain(..) {
+        if let Some(bl) = b {
+            let _ = g.remove_blip(bl);
+        }
+    }
+    sc.target_last_pos.clear();
     for (vh, b, spawned_by_us) in sc.targets.drain(..) {
         if let Some(bl) = b {
             let _ = g.remove_blip(bl);
@@ -2547,5 +2900,118 @@ mod tests {
         assert!(is_skyfall_target_destroyed(true, true, 0.0, true));
         assert!(!is_skyfall_target_destroyed(false, false, 0.0, false));
         assert!(!is_skyfall_target_destroyed(false, false, 0.0, true));
+    }
+
+    #[test]
+    fn v1_beta12_scan_base_lazers_launch_blips_per_jet_suppression_and_arming_gate() {
+        // 1. Scan Base Lazers deduplicates & merges across multiple passes (all 22 jets!).
+        let mut scanned: Vec<[f32; 4]> = Vec::new();
+        let pass1: Vec<[f32; 4]> = (0..14)
+            .map(|i| [-6900.0 - (i as f32) * 18.0, -6600.0, 24.0, 1.55])
+            .collect();
+        let added1 = merge_scanned_base_lazers(&mut scanned, &pass1);
+        assert_eq!(added1, 14);
+        assert_eq!(scanned.len(), 14);
+
+        // Second pass has 4 near-duplicates (< 8 m) + 8 new jets = 22 total!
+        let mut pass2: Vec<[f32; 4]> = (0..4)
+            .map(|i| [-6900.0 - (i as f32) * 18.0 + 2.0, -6600.0 + 1.5, 24.0, 1.55])
+            .collect();
+        for i in 14..22 {
+            pass2.push([-6900.0 - (i as f32) * 18.0, -6600.0, 24.0, 0.25]);
+        }
+        let added2 = merge_scanned_base_lazers(&mut scanned, &pass2);
+        assert_eq!(added2, 8);
+        assert_eq!(scanned.len(), 22);
+
+        // Export text contains all 22 pasteable coordinates.
+        let txt = format_scanned_lazers_export(&scanned);
+        assert!(txt.contains("Total saved: 22"));
+        assert!(txt.contains("#22"));
+
+        // 2. Immediate launch blips use all 22 scanned spots (falling back to 6 baked spots when empty).
+        assert_eq!(launch_blip_spots(&[]).len(), MILE_ZERO_APRON_SPOTS.len());
+        assert_eq!(launch_blip_spots(&scanned).len(), 22);
+
+        // 3. Record ONLY the 6 destroyed jets (NEVER the other 16!).
+        let mut destroyed: Vec<[f32; 3]> = Vec::new();
+        for s in scanned.iter().take(6) {
+            assert!(record_destroyed_jet_spot(&mut destroyed, [s[0], s[1], s[2]]));
+        }
+        // Duplicate kill coordinate within 8 m is ignored.
+        assert!(!record_destroyed_jet_spot(&mut destroyed, [scanned[0][0] + 1.0, scanned[0][1], scanned[0][2]]));
+        assert_eq!(destroyed.len(), 6);
+
+        // 4. Leave-radius arming gate: ZERO jets despawn while player stays <= 800 m!
+        let mut armed = false;
+        assert!(!update_suppression_arming(&mut armed, true, 350.0));
+        assert!(!armed);
+        assert!(!update_suppression_arming(&mut armed, true, 800.0));
+        assert!(!armed);
+        for s in &scanned {
+            assert!(
+                !should_suppress_post_skyfall_base_jet(armed, &destroyed, [s[0], s[1], s[2]], true, false, false),
+                "NO jet may despawn before player leaves > 800 m!"
+            );
+        }
+
+        // Player leaves > 800 m -> suppression arms!
+        assert!(update_suppression_arming(&mut armed, true, 850.0));
+        assert!(armed);
+        // Second check doesn't re-trigger newly-armed save.
+        assert!(!update_suppression_arming(&mut armed, true, 900.0));
+
+        // On revisit when armed: ONLY the 6 destroyed spots are suppressed; all 16 untouched jets survive!
+        let suppressed_count = scanned
+            .iter()
+            .filter(|s| should_suppress_post_skyfall_base_jet(armed, &destroyed, [s[0], s[1], s[2]], true, false, false))
+            .count();
+        assert_eq!(suppressed_count, 6);
+        // Player's own jet / occupied jet is NEVER suppressed even if parked on a destroyed spot!
+        assert!(!should_suppress_post_skyfall_base_jet(
+            armed,
+            &destroyed,
+            [scanned[0][0], scanned[0][1], scanned[0][2]],
+            true,
+            false,
+            true
+        ));
+        assert!(!should_suppress_post_skyfall_base_jet(
+            armed,
+            &destroyed,
+            [scanned[0][0], scanned[0][1], scanned[0][2]],
+            true,
+            true,
+            false
+        ));
+
+        // 5. Save roundtrip & backward-compat migration from beta.10/11 (13 fields, legacy bit 8).
+        let mut st = SkyfallState::default();
+        st.part1_done = true;
+        st.base_jets_destroyed = true;
+        st.suppression_armed = true;
+        st.scanned_base_lazers = scanned.clone();
+        st.destroyed_jet_spots = destroyed.clone();
+        let dec = SkyfallState::decode(&st.encode());
+        assert_eq!(dec.scanned_base_lazers.len(), 22);
+        assert_eq!(dec.destroyed_jet_spots.len(), 6);
+        assert!(dec.suppression_armed);
+
+        // Legacy beta.10/11 save string (only 13 pipe fields, bit 3 + bit 8 set):
+        let legacy = "264|2|0|0|0|0||0||0|0||";
+        let migrated = SkyfallState::decode(legacy);
+        assert!(migrated.part1_done);
+        assert!(migrated.base_jets_destroyed);
+        assert!(!migrated.suppression_armed);
+        assert!(migrated.destroyed_jet_spots.is_empty());
+        // Migrated save does NOT wipe all 22 jets!
+        assert!(!should_suppress_post_skyfall_base_jet(
+            migrated.suppression_armed,
+            &migrated.destroyed_jet_spots,
+            [scanned[0][0], scanned[0][1], scanned[0][2]],
+            true,
+            false,
+            false
+        ));
     }
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.0-beta.12 (`dev-v1.0` Milestone 12 — Operation Skyfall Base Lazer Scanner, Immediate Launch Blips & Per-Jet Leave-Radius Persistence)
+
+- **Manual "Scan Base Lazers" + Coordinate Export & Immediate Launch Blips (`src/skyfall.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a **`Scan Base Lazers`** button right next to `Export Coords` (both in SYNDICATE OS Settings -> Debug/Tools and Real Estate -> Locations) so you can fly over Mile Zero Air Station and catalog every spawned Lazer in the vehicle pool (deduplicated within `8 m`, supporting up to 48 spots — all 22+ jets!).
+  - Persists all discovered `(x, y, z, heading)` coordinates in `SkyfallState::scanned_base_lazers` and writes a pasteable `skyfall_lazer_coords.txt` file alongside `syndicate_locations.txt`.
+  - **Immediate Launch Blips**: As soon as Operation Skyfall Part 1 launches, every saved scanned base Lazer coordinate (falling back to baked apron spots if unscanned) is immediately marked with a red hostile blip from anywhere in Leonida, seamlessly handing off to live vehicle-attached blips as jets stream in!
+- **Fixed Immediate Mass Despawning Bug (`src/skyfall.rs`)**:
+  - Replaced the base-wide `base_jets_destroyed` sweep with exact per-jet coordinate tracking (`destroyed_jet_spots: Vec<[f32; 3]>`) + a **leave-radius arming gate (`> 800 m`)**:
+    - While you remain within `800 m` of Mile Zero after Skyfall completes, **ZERO** jets despawn in front of you.
+    - Once you leave `> 800 m` away, suppression arms and on future revisits suppresses **ONLY** ambient unoccupied Lazers spawning within `12 m` of the exact jets you destroyed (e.g., the 6 you blew up), leaving all other ~16 untouched jets parked at the base!
+  - Backward-compatible save migration for `beta.10`/`beta.11` saves so old saves load cleanly without wiping untouched jets.
+
 ## v1.0.0-beta.11 (`dev-v1.0` Milestone 11 — SUV Hard Full Stop, Triangle Animated Boarding, Full-Face Follower Masks & Lazer Concrete Pad)
 
 - **Root-Cause Fix: SUV Full Stop + Triangle (`△`/`Y`/`F`) Enter Regression (`src/empire.rs`, `src/heist.rs`)**:

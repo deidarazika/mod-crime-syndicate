@@ -639,7 +639,7 @@ let state = {
   },
   unreadMsgs: 0,
   specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0, accountantUnlocked: false, accountantHired: false, lawyerUnlocked: false, lawyerHired: false, polUnlocked: false, polHired: false, polFlipped: false, polDue: "", polWarn: 0 },
-  skyfall: { ready: false, met: 0, missing: "", accepted: false, route: "Train Jet Crew", targets: "5 Jets", pilots: 0, crewOdds: 42, trainTxt: "", p1Done: false, p1Active: false, p1Stage: "", p2Done: false, p2Active: false, p2Stage: "", p2Armed: false, p2Cabin: false, p2Preps: 0, prep1: "$140K", prep2: "$90K", prep3: "$110K", pinVcia: false, pinDrop: false, dbg: false },
+  skyfall: { ready: false, met: 0, missing: "", accepted: false, route: "Train Jet Crew", targets: "5 Jets", pilots: 0, crewOdds: 42, trainTxt: "", p1Done: false, p1Active: false, p1Stage: "", p2Done: false, p2Active: false, p2Stage: "", p2Armed: false, p2Cabin: false, p2Preps: 0, prep1: "$140K", prep2: "$90K", prep3: "$110K", pinVcia: false, pinDrop: false, dbg: false, scanned: 0, destroyedSpots: 0 },
   messages: [],
   gangBases: [],
   props: { owned: 0, fronts: 0, tower: false, guards: true, gym: 0, pawn: 0, launder: "$0", rev: "$0", totL: "$0", totR: "$0", ward: [0, 0, 0], near: null, cat: [], cust: [] },
@@ -912,6 +912,10 @@ function renderHQ() {
           <button class="btn sm gold rowbtn" style="margin-top:6px" data-act="export_locs">
             <div><div>Export Coords &rarr; syndicate_locations.txt</div><div class="btn-sub">${pr.pins || 0} pinned &bull; copy/paste scouted spots</div></div>
             <span class="btn-val gold">EXPORT</span>
+          </button>
+          <button class="btn sm cyan rowbtn" style="margin-top:6px" data-act="skyfall_scan_lazers">
+            <div><div>Scan Base Lazers &rarr; skyfall_lazer_coords.txt</div><div class="btn-sub">${(state.skyfall && state.skyfall.scanned) || 0} saved &bull; fly over Mile Zero to catalog jets</div></div>
+            <span class="btn-val cyan">SCAN</span>
           </button>
           ${(pr.cat || []).map(p => `
             <div class="unit" style="margin-top:5px;padding:8px 10px;gap:6px">
@@ -1783,6 +1787,7 @@ function renderComms() {
       <button class="btn sm crimson" data-act="debug_trigger_ambush">Trigger Hit Squad</button>
       <button class="btn sm" data-act="dbg" data-idx="24">Reset Daily Caps</button>
       <button class="btn sm gold" data-act="export_locs">Export Coords</button>
+      <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${(state.skyfall && state.skyfall.scanned) || 0})</button>
     </div>
 
     <div class="sec-title">Reset Progression <span class="sec-sub">Playtest / Showcase</span></div>

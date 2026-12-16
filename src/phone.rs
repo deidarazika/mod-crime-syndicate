@@ -135,6 +135,7 @@ pub(crate) enum PhoneAction {
     PinPropertyHere(usize),
     ResetPropertyPin(usize),
     ExportLocations,
+    SkyfallScanLazers,
     SkyfallRoute,
     SkyfallTargetCount,
     SkyfallTrainJet,
@@ -280,6 +281,7 @@ impl PhoneAction {
             "pin_prop" => Some(Self::PinPropertyHere(idx()?)),
             "reset_prop_pin" => Some(Self::ResetPropertyPin(idx()?)),
             "export_locs" => Some(Self::ExportLocations),
+            "skyfall_scan_lazers" => Some(Self::SkyfallScanLazers),
             "skyfall_route" => Some(Self::SkyfallRoute),
             "skyfall_targets" => Some(Self::SkyfallTargetCount),
             "skyfall_train_jet" => Some(Self::SkyfallTrainJet),
@@ -1258,7 +1260,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             }
         };
         j.push_str(&format!(
-            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{}}}",
+            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{},\"scanned\":{},\"destroyedSpots\":{}}}",
             pr.all_met(),
             pr.met_count(),
             json_escape(&pr.missing_summary()),
@@ -1283,6 +1285,8 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             sf.vcia_spot.is_some(),
             sf.drop_zone.is_some(),
             sf.force_unlocked,
+            sf.scanned_base_lazers.len(),
+            sf.destroyed_jet_spots.len(),
         ));
     }
 
@@ -1890,6 +1894,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::PinPropertyHere(idx) => properties::action_pin_property_here(g, &self.state, idx),
             PhoneAction::ResetPropertyPin(idx) => properties::action_reset_property_pin(g, &self.state, idx),
             PhoneAction::ExportLocations => properties::action_export_locations(g, &self.state),
+            PhoneAction::SkyfallScanLazers => skyfall::action_scan_base_lazers(g, &self.state),
             PhoneAction::SkyfallRoute => {
                 let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
                     skyfall::AirbaseRoute::FlyYourself
@@ -2150,6 +2155,7 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"pin_prop","idx":2}"#), Some(PhoneAction::PinPropertyHere(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"reset_prop_pin","idx":2}"#), Some(PhoneAction::ResetPropertyPin(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"export_locs"}"#), Some(PhoneAction::ExportLocations));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_scan_lazers"}"#), Some(PhoneAction::SkyfallScanLazers));
         assert_eq!(PhoneAction::parse(r#"{"action":"debug_reset_diversion"}"#), Some(PhoneAction::DebugResetDiversion));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));
