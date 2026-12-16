@@ -24,12 +24,88 @@ use crate::heist::{sin_cos, LAZER_MODELS};
 use crate::{cs_notify, empire, gang_model_hash, natives, sqrt_f32, ModState};
 
 pub(crate) const DIVERSION_AI_PROFILE_FILE: &str = "diversion_ai_profile.txt";
-/// v1.0.0-beta.18: Wanted level applied during Diversion Combat Sandbox so native police engage!
+/// v1.0.0-beta.18: Default wanted level applied during Chopper/Car/Boat Diversion Combat Sandbox.
 pub(crate) const SANDBOX_WANTED_LEVEL: u32 = 3;
+/// v1.0.0-beta.21: Jet Diversion Combat Sandbox uses a 4-star wanted level so native police
+/// helicopters & military interceptors engage naturally!
+pub(crate) const SANDBOX_JET_WANTED_LEVEL: u32 = 4;
 /// GTA V / VI RAGE full-auto firing pattern (`FIRING_PATTERN_FULL_AUTO`).
 const FIRING_PATTERN_FULL_AUTO: u32 = 0xC6EE_6B4C;
-/// Vehicle door lock state `4` = `VEHICLELOCK_LOCKED_PLAYER_INSIDE` (prevents airborne pilots from bailing out!).
+/// Vehicle door lock state `1` = unlocked (MUST be used while seating pilots!).
+pub(crate) const DOOR_LOCK_UNLOCKED: i32 = 1;
+/// Vehicle door lock state `4` = `VEHICLELOCK_LOCKED_PLAYER_INSIDE` (applied ONLY AFTER pilot
+/// is confirmed seated inside `Seat::Driver` so airborne pilots cannot bail out!).
 pub(crate) const DOOR_LOCK_KEEP_INSIDE: i32 = 4;
+
+/// v1.0.0-beta.21: Returns the scenario wanted level (`4★` for Jet, `3★` for Chopper/Car/Boat).
+pub(crate) fn sandbox_wanted_level(kind: DiversionKind) -> u32 {
+    match kind {
+        DiversionKind::Jet => SANDBOX_JET_WANTED_LEVEL,
+        DiversionKind::Chopper | DiversionKind::Car | DiversionKind::Boat => SANDBOX_WANTED_LEVEL,
+    }
+}
+
+/// Target vehicle class for Diversion Combat Sandbox targets & telemetry tracking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetRole {
+    Chopper,
+    Car,
+    Boat,
+    Jet,
+}
+
+impl TargetRole {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Chopper => "Chopper",
+            Self::Car => "Cruiser",
+            Self::Boat => "Patrol Boat",
+            Self::Jet => "Jet",
+        }
+    }
+}
+
+/// v1.0.0-beta.21: Pure target roster per Diversion Sandbox scenario:
+/// `(role, right_offset_m, forward_offset_m, z_offset_m, init_speed_mps)`.
+/// - **Jet Diversion**: spawns BOTH real Police Helicopters (`Polmav`, 2x) AND hostile fighter
+///   Jets (`Lazer`, 2x) so you record engagements against both!
+/// - **Chopper Diversion**: real Police Helicopters (`Polmav`) ONLY.
+/// - **Car / Boat Diversion**: real Police Cruisers / Patrol Boats.
+pub(crate) fn sandbox_target_roster(kind: DiversionKind) -> &'static [(TargetRole, f32, f32, f32, f32)] {
+    match kind {
+        DiversionKind::Chopper => &[
+            (TargetRole::Chopper, -28.0, 115.0, 4.0, 28.0),
+            (TargetRole::Chopper, 30.0, 155.0, -4.0, 28.0),
+            (TargetRole::Chopper, 0.0, 200.0, 10.0, 28.0),
+        ],
+        DiversionKind::Car => &[
+            (TargetRole::Car, -5.0, 38.0, 0.0, 20.0),
+            (TargetRole::Car, 5.0, 62.0, 0.0, 20.0),
+            (TargetRole::Car, -4.0, 88.0, 0.0, 20.0),
+        ],
+        DiversionKind::Boat => &[
+            (TargetRole::Boat, -20.0, 60.0, 0.0, 18.0),
+            (TargetRole::Boat, 22.0, 95.0, 0.0, 18.0),
+            (TargetRole::Boat, 0.0, 130.0, 0.0, 18.0),
+        ],
+        DiversionKind::Jet => &[
+            (TargetRole::Chopper, -55.0, 190.0, -35.0, 32.0),
+            (TargetRole::Chopper, 58.0, 245.0, -25.0, 32.0),
+            (TargetRole::Jet, -42.0, 290.0, 12.0, 74.0),
+            (TargetRole::Jet, 46.0, 360.0, -10.0, 74.0),
+        ],
+    }
+}
+
+/// v1.0.0-beta.21: Pure door-lock invariant — vehicle doors MUST stay UNLOCKED (`1`) until the
+/// pilot is confirmed inside `Seat::Driver`, and ONLY THEN switch to `DOOR_LOCK_KEEP_INSIDE` (`4`)!
+pub(crate) fn target_door_lock_for_state(pilot_confirmed_seated: bool) -> i32 {
+    if pilot_confirmed_seated {
+        DOOR_LOCK_KEEP_INSIDE
+    } else {
+        DOOR_LOCK_UNLOCKED
+    }
+}
 
 const POLICE_HELI_MODELS: &[&str] = &["Polmav", "Police Maverick", "Maverick", "Buzzard"];
 const POLICE_CAR_MODELS: &[&str] = &["Police", "Police2", "Police3", "Sheriff", "Buffalo", "Dominator GT"];
@@ -284,14 +360,33 @@ pub(crate) fn distill_combat_samples(kind: DiversionKind, samples: &[CombatSampl
     )
 }
 
-/// v1.0.0-beta.17: Bulletproof 3-stage state machine so Diversion Combat Sandbox ALWAYS
-/// streams models, confirms the player is seated in `Seat::Driver` with engines hot, spawns
-/// aggressive side-gunners + moving police targets, and ONLY THEN starts recording telemetry!
+/// v1.0.0-beta.21: Bulletproof 4-stage state machine so Diversion Combat Sandbox ALWAYS:
+/// 1. `LoadingModels`: streams player, target (including both Polmav + Lazer in Jet mode), and cop ped models.
+/// 2. `SpawningAndSeating`: confirms player in `Seat::Driver`, seats side-gunners, spawns target
+///    vehicles with UNLOCKED doors + zero launch drift, and spawns police pilots into `Seat::Driver`.
+/// 3. `ConfirmingTargetPilots`: verifies EVERY target pilot is actually seated inside `Seat::Driver`
+///    (retrying `put_in_vehicle` while unlocked!) BEFORE applying heading, initial forward speed,
+///    landing gear/blades, `DOOR_LOCK_KEEP_INSIDE`, and the scenario wanted level (`4★` Jet / `3★` others).
+/// 4. `Active`: ZERO AI/velocity overrides on targets (native wanted level drives them!), active
+///    side-door gunners, and 10 Hz combat telemetry recording (tracking both choppers & jets in Jet mode!).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SandboxPhase {
     LoadingModels,
     SpawningAndSeating,
+    ConfirmingTargetPilots,
     Active,
+}
+
+/// One spawned police target in the Diversion Combat Sandbox.
+pub(crate) struct SandboxTarget {
+    pub(crate) veh: ScriptHandle,
+    pub(crate) pilot: Option<ScriptHandle>,
+    pub(crate) blip: Option<Blip>,
+    pub(crate) role: TargetRole,
+    pub(crate) init_speed_mps: f32,
+    /// `true` ONLY after pilot is confirmed inside `Seat::Driver`, initial heading + forward speed
+    /// applied ONCE, and `DOOR_LOCK_KEEP_INSIDE` applied!
+    pub(crate) launched: bool,
 }
 
 /// Pure helper returning the sandbox scenario spawn template `(player_models, target_models,
@@ -354,26 +449,29 @@ pub(crate) struct DiversionSandbox {
     pub(crate) p_model: Model,
     pub(crate) p_fallback: Model,
     pub(crate) t_model: Model,
+    /// Secondary target model (`Polmav` police heli for Jet Diversion mixed chopper+jet sandbox!).
+    pub(crate) t_heli_model: Model,
+    pub(crate) police_ped_model: Model,
     pub(crate) crew_model: Model,
     pub(crate) base_pos: Vec3,
     pub(crate) player_speed_mps: f32,
     pub(crate) player_veh: Option<ScriptHandle>,
     pub(crate) gunners: Vec<ScriptHandle>,
-    pub(crate) targets: Vec<(ScriptHandle, Option<ScriptHandle>, Option<Blip>)>,
-    pub(crate) target_speed_mps: f32,
+    pub(crate) targets: Vec<SandboxTarget>,
     pub(crate) target_hdg: f32,
     pub(crate) recording: bool,
     pub(crate) started_ms: u64,
     pub(crate) spawned_ms: u64,
-    pub(crate) last_combat_ms: u64,
+    pub(crate) targets_spawned_ms: u64,
     pub(crate) last_volley_ms: u64,
-    pub(crate) last_pilot_order_ms: u64,
     /// Currently locked hostile target handle for side-gunners (prevents task-thrashing!).
     pub(crate) gunner_target: Option<ScriptHandle>,
     pub(crate) wanted_applied: bool,
     pub(crate) last_sample_ms: u64,
-    pub(crate) last_hud_ms: u64,
     pub(crate) last_hdg: f32,
+    /// Counts recorded against helicopters vs jets (for Jet Diversion mixed-target summary!).
+    pub(crate) heli_samples: u32,
+    pub(crate) jet_samples: u32,
     pub(crate) markers: Vec<(&'static str, usize)>,
     pub(crate) next_marker: usize,
     pub(crate) samples: Vec<CombatSample>,
@@ -444,14 +542,14 @@ pub(crate) fn cleanup_sandbox(g: &Game<'_>, st: &mut ModState) {
     if let Some(old) = sb.banner_sub.take() {
         g.remove_subtitle(old);
     }
-    for (vh, ph, bl) in sb.targets.drain(..) {
-        if let Some(b) = bl {
+    for tgt in sb.targets.drain(..) {
+        if let Some(b) = tgt.blip {
             let _ = g.remove_blip(b);
         }
-        if let Some(p) = ph.and_then(|h| g.ped_from_handle(h)) {
+        if let Some(p) = tgt.pilot.and_then(|h| g.ped_from_handle(h)) {
             let _ = p.delete();
         }
-        if let Some(v) = g.vehicle_from_handle(vh) {
+        if let Some(v) = g.vehicle_from_handle(tgt.veh) {
             let _ = v.delete();
         }
     }
@@ -517,7 +615,7 @@ pub(crate) fn action_start_sandbox(
     let me = g.player()?;
     let now = g.now_ms();
 
-    let (player_models, target_models, mut base_pos, mut hdg, p_spd, t_spd, _) =
+    let (player_models, target_models, mut base_pos, mut hdg, p_spd, _t_spd, _) =
         sandbox_scenario_spec(kind);
     if kind == DiversionKind::Car {
         // Snap Car Diversion onto a real wide paved road near the player or Vice City highway!
@@ -544,18 +642,28 @@ pub(crate) fn action_start_sandbox(
     let t_model = diversion::resolve_catalog_model(g, target_models)
         .map(|(m, _)| m)
         .unwrap_or(p_model);
+    let t_heli_model = diversion::resolve_catalog_model(g, POLICE_HELI_MODELS)
+        .map(|(m, _)| m)
+        .unwrap_or(t_model);
     let crew_model = Model::from_hash(gang_model_hash(0xD1AE));
+    let police_ped_model = POLICE_PED_NAMES
+        .iter()
+        .find_map(|&name| viper::native_vehicle::model_hash_from_name(name).map(Model::from_hash))
+        .unwrap_or(crew_model);
 
     let _ = g.request_model(p_model);
     let _ = g.request_model(p_fallback);
     let _ = g.request_model(t_model);
+    let _ = g.request_model(t_heli_model);
+    let _ = g.request_model(police_ped_model);
     let _ = g.request_model(crew_model);
     viper::log!(
-        "crime-syndicate: diversion sandbox [{}] streaming p_model={} (0x{:08X}), t_model=0x{:08X} at ({:.0},{:.0},{:.1})",
+        "crime-syndicate: diversion sandbox [{}] streaming p_model={} (0x{:08X}), t_model=0x{:08X}, heli=0x{:08X} at ({:.0},{:.0},{:.1})",
         kind.label(),
         p_name,
         p_model.hash(),
         t_model.hash(),
+        t_heli_model.hash(),
         base_pos.x,
         base_pos.y,
         base_pos.z
@@ -574,25 +682,26 @@ pub(crate) fn action_start_sandbox(
             p_model,
             p_fallback,
             t_model,
+            t_heli_model,
+            police_ped_model,
             crew_model,
             base_pos,
             player_speed_mps: p_spd,
             player_veh: None,
             gunners: Vec::new(),
             targets: Vec::new(),
-            target_speed_mps: t_spd,
             target_hdg: hdg,
-            recording: false, // Armed ONLY once player is confirmed in Seat::Driver!
+            recording: false, // Armed ONLY once player & all target pilots are confirmed seated!
             started_ms: now,
             spawned_ms: 0,
-            last_combat_ms: 0,
+            targets_spawned_ms: 0,
             last_volley_ms: 0,
-            last_pilot_order_ms: 0,
             gunner_target: None,
             wanted_applied: false,
             last_sample_ms: 0,
-            last_hud_ms: 0,
             last_hdg: hdg,
+            heli_samples: 0,
+            jet_samples: 0,
             markers: Vec::new(),
             next_marker: 0,
             samples: Vec::new(),
@@ -731,6 +840,8 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
             let _ = g.request_model(sb.p_model);
             let _ = g.request_model(sb.p_fallback);
             let _ = g.request_model(sb.t_model);
+            let _ = g.request_model(sb.t_heli_model);
+            let _ = g.request_model(sb.police_ped_model);
             let _ = g.request_model(sb.crew_model);
 
             // Keep player anchored near `base_pos` while streaming so world & vehicles load cleanly.
@@ -776,9 +887,15 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
             match g.spawn_vehicle(spawn_m, spawn_pos, sb.target_hdg) {
                 Ok(pv) => {
                     let _ = pv.set_engine_on(true, true, false);
-                    let _ = natives::set_vehicle_doors_locked(g, &pv, 1);
+                    let _ = natives::set_vehicle_doors_locked(g, &pv, DOOR_LOCK_UNLOCKED);
+                    if sb.kind == DiversionKind::Jet {
+                        let _ = natives::control_landing_gear(g, &pv, 1);
+                    } else if sb.kind == DiversionKind::Chopper {
+                        let _ = natives::set_heli_blades_full_speed(g, &pv);
+                    }
                     empire::paint(st, &pv);
                     let _ = me.put_in_vehicle(&pv, Seat::Driver);
+                    let _ = natives::set_vehicle_forward_speed(g, &pv, sb.player_speed_mps);
                     let _ = pv.set_velocity(Vec3::new(
                         fwd.x * sb.player_speed_mps,
                         fwd.y * sb.player_speed_mps,
@@ -834,10 +951,17 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 }
             }
 
-            // Player confirmed in Seat::Driver! Apply forward speed, seat 2 aggressive side-gunners,
-            // and spawn 2-3 moving police targets on the exact same heading!
+            // Player confirmed in Seat::Driver! Seat side-gunners & spawn target vehicles with
+            // UNLOCKED doors + zero launch drift, then verify every pilot is seated inside
+            // Seat::Driver in `ConfirmingTargetPilots` BEFORE launching & locking doors!
             let pv_pos = pv.position().unwrap_or(sb.base_pos);
             let _ = pv.set_heading(sb.target_hdg);
+            if sb.kind == DiversionKind::Jet {
+                let _ = natives::control_landing_gear(g, &pv, 1);
+            } else if sb.kind == DiversionKind::Chopper {
+                let _ = natives::set_heli_blades_full_speed(g, &pv);
+            }
+            let _ = natives::set_vehicle_forward_speed(g, &pv, sb.player_speed_mps);
             let _ = pv.set_velocity(Vec3::new(
                 fwd.x * sb.player_speed_mps,
                 fwd.y * sb.player_speed_mps,
@@ -850,13 +974,6 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
             let _ = g.set_relationship_both(syn_grp, cop_grp, Relationship::Hate);
             let _ = g.set_relationship_both(syn_grp, army_grp, Relationship::Hate);
             let _ = g.set_relationship_both(syn_grp, RelationshipGroup::PLAYER, Relationship::Companion);
-
-            // Pick a real Police Officer ped model if available in GTA VI 1.0.2.1!
-            let police_ped_model = POLICE_PED_NAMES
-                .iter()
-                .find_map(|&name| viper::native_vehicle::model_hash_from_name(name).map(Model::from_hash))
-                .unwrap_or(sb.crew_model);
-            let _ = g.request_model(police_ped_model);
 
             let max_pass = pv.passenger_seats().unwrap_or(0) as usize;
             let gunner_seats: Vec<Seat> = match sb.kind {
@@ -898,89 +1015,165 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
             } else {
                 sb.p_model
             };
-            let use_cop_ped = if g.is_model_loaded(police_ped_model).unwrap_or(false) {
-                police_ped_model
+            let use_heli_model = if g.is_model_loaded(sb.t_heli_model).unwrap_or(false) {
+                sb.t_heli_model
+            } else {
+                use_t_model
+            };
+            let use_cop_ped = if g.is_model_loaded(sb.police_ped_model).unwrap_or(false) {
+                sb.police_ped_model
             } else {
                 sb.crew_model
             };
-            let (_, _, _, _, _, _, offsets) = sandbox_scenario_spec(sb.kind);
-            let mut first_cop_ped: Option<ScriptHandle> = None;
-            for (idx, &(rx, fy, dz)) in offsets.iter().enumerate() {
+            let roster = sandbox_target_roster(sb.kind);
+            for (idx, &(role, rx, fy, dz, init_spd)) in roster.iter().enumerate() {
                 let raw_tp = Vec3::new(
                     pv_pos.x + right.x * rx + fwd.x * fy,
                     pv_pos.y + right.y * rx + fwd.y * fy,
                     pv_pos.z + dz,
                 );
-                let tp = if sb.kind == DiversionKind::Car {
+                let tp = if role == TargetRole::Car {
                     let gz = crate::resolve_ground_z(g, raw_tp.x, raw_tp.y, raw_tp.z + 15.0);
                     Vec3::new(raw_tp.x, raw_tp.y, gz + 0.6)
                 } else {
                     raw_tp
                 };
-                if let Ok(tv) = g.spawn_vehicle(use_t_model, tp, sb.target_hdg) {
-                    // v1.0.0-beta.18: Set heading & initial speed ONCE at spawn as their initial
-                    // state, lock doors (`DOOR_LOCK_KEEP_INSIDE`) so pilots CANNOT bail out mid-air,
-                    // and assign a real pursuit task so they naturally fly/drive & engage!
+                let spawn_tm = if role == TargetRole::Chopper {
+                    use_heli_model
+                } else {
+                    use_t_model
+                };
+                if let Ok(tv) = g.spawn_vehicle(spawn_tm, tp, sb.target_hdg) {
+                    // v1.0.0-beta.21 ROOT-CAUSE FIX: Keep doors UNLOCKED (`1`) and velocity ZERO
+                    // until the pilot is CONFIRMED seated inside `Seat::Driver`! Locking doors
+                    // (`4`) or launching the vehicle away before seating caused pilots to spawn
+                    // outside in mid-air and fall to their death!
                     let _ = tv.set_engine_on(true, true, false);
-                    let _ = natives::set_vehicle_doors_locked(g, &tv, DOOR_LOCK_KEEP_INSIDE);
-                    let _ = tv.set_heading(sb.target_hdg);
-                    let _ = tv.set_velocity(Vec3::new(
-                        fwd.x * sb.target_speed_mps,
-                        fwd.y * sb.target_speed_mps,
-                        0.0,
-                    ));
+                    let _ = natives::set_vehicle_doors_locked(g, &tv, DOOR_LOCK_UNLOCKED);
+                    let _ = tv.set_velocity(Vec3::ZERO);
+                    if role == TargetRole::Jet {
+                        let _ = natives::control_landing_gear(g, &tv, 1);
+                    } else if role == TargetRole::Chopper {
+                        let _ = natives::set_heli_blades_full_speed(g, &tv);
+                    }
                     let bl = g.add_blip_on_vehicle(BlipType::LOCATION, &tv).ok();
                     if let Some(b) = bl {
                         let _ = g.set_blip_style(b, BlipType::ENEMY, true);
                         let _ = g.set_blip_style(b, BlipType::RED, true);
-                        let _ = g.set_blip_name(b, &format!("Police {} #{}", sb.kind.label(), idx + 1));
+                        let _ = g.set_blip_name(b, &format!("Police {} #{}", role.label(), idx + 1));
                     }
                     let tp_h = g
-                        .spawn_ped(use_cop_ped, tp + Vec3::new(0.0, 0.0, 1.5), sb.target_hdg)
+                        .spawn_ped(use_cop_ped, tp + Vec3::new(0.0, 0.0, 1.0), sb.target_hdg)
                         .ok()
                         .and_then(|p| {
                             let _ = p.set_relationship_group(cop_grp);
                             natives::keep_calm(g, &p);
                             let _ = g.give_weapon(&p, Weapon::from_hash(WEAPON_CARBINE_HASH), 999);
                             let _ = p.put_in_vehicle(&tv, Seat::Driver);
-                            // Give active pursuit task so police choppers/cars/boats engage naturally!
-                            match sb.kind {
-                                DiversionKind::Chopper => {
-                                    let _ = natives::heli_fly_intercept(g, &p, &tv, pv_pos, 32.0, 35);
-                                }
-                                DiversionKind::Car => {
-                                    let _ = natives::drive_on_roads_flags(
-                                        g,
-                                        &p,
-                                        &tv,
-                                        pv_pos,
-                                        34.0,
-                                        12.0,
-                                        natives::ROAD_DRIVING_ESCAPE,
-                                    );
-                                }
-                                DiversionKind::Boat => {
-                                    let _ = natives::boat_to(g, &p, &tv, pv_pos, 22.0, 14.0);
-                                }
-                                DiversionKind::Jet => {}
-                            }
                             p.handle().ok()
                         });
-                    if first_cop_ped.is_none() {
-                        first_cop_ped = tp_h;
-                    }
                     if let Ok(th) = tv.handle() {
-                        sb.targets.push((th, tp_h, bl));
+                        sb.targets.push(SandboxTarget {
+                            veh: th,
+                            pilot: tp_h,
+                            blip: bl,
+                            role,
+                            init_speed_mps: init_spd,
+                            launched: false,
+                        });
                     }
                 }
             }
 
-            // v1.0.0-beta.18: Grant 3-star wanted level so GTA VI's native police units & choppers
-            // naturally pursue and engage the player during Diversion Combat Sandbox!
-            let _ = me.set_wanted_level(SANDBOX_WANTED_LEVEL);
+            sb.targets_spawned_ms = now;
+            sb.phase = SandboxPhase::ConfirmingTargetPilots;
+            sb.sync_instant_banner(g, now, false);
+            st.diversion_sandbox = Some(sb);
+            return;
+        }
+
+        SandboxPhase::ConfirmingTargetPilots => {
+            let Some(pv) = sb.player_veh.and_then(|h| g.vehicle_from_handle(h)) else {
+                st.diversion_sandbox = Some(sb);
+                cleanup_sandbox(g, st);
+                return;
+            };
+            // Keep player smoothly moving at cruise speed while confirming target pilots are seated!
+            let _ = pv.set_engine_on(true, true, false);
+            let _ = natives::set_vehicle_forward_speed(g, &pv, sb.player_speed_mps);
+            let _ = pv.set_velocity(Vec3::new(
+                fwd.x * sb.player_speed_mps,
+                fwd.y * sb.player_speed_mps,
+                0.0,
+            ));
+
+            let timed_out = now.saturating_sub(sb.targets_spawned_ms) >= 1_500;
+            let mut all_launched = true;
+            let mut first_cop_ped: Option<ScriptHandle> = None;
+
+            for tgt in &mut sb.targets {
+                if first_cop_ped.is_none() {
+                    first_cop_ped = tgt.pilot;
+                }
+                if tgt.launched {
+                    continue;
+                }
+                let Some(tv) = g.vehicle_from_handle(tgt.veh) else {
+                    tgt.launched = true;
+                    continue;
+                };
+                let seated = tgt
+                    .pilot
+                    .and_then(|ph| g.ped_from_handle(ph))
+                    .is_some_and(|p| {
+                        p.vehicle()
+                            .ok()
+                            .flatten()
+                            .is_some_and(|cv| cv.address() == tv.address())
+                    });
+                if !seated && !timed_out {
+                    // Keep vehicle stationary & doors unlocked while retrying pilot seating!
+                    let _ = natives::set_vehicle_doors_locked(g, &tv, target_door_lock_for_state(false));
+                    let _ = tv.set_velocity(Vec3::ZERO);
+                    if let Some(p) = tgt.pilot.and_then(|ph| g.ped_from_handle(ph)) {
+                        let _ = p.put_in_vehicle(&tv, Seat::Driver);
+                    }
+                    all_launched = false;
+                    continue;
+                }
+
+                // Pilot CONFIRMED inside `Seat::Driver`! Apply matching heading + initial forward
+                // speed ONCE, retract gear / spin blades, lock doors (`DOOR_LOCK_KEEP_INSIDE = 4`),
+                // and NEVER override their AI — let native wanted level do the work!
+                let _ = tv.set_engine_on(true, true, false);
+                let _ = tv.set_heading(sb.target_hdg);
+                if tgt.role == TargetRole::Jet {
+                    let _ = natives::control_landing_gear(g, &tv, 1);
+                } else if tgt.role == TargetRole::Chopper {
+                    let _ = natives::set_heli_blades_full_speed(g, &tv);
+                }
+                let _ = natives::set_vehicle_forward_speed(g, &tv, tgt.init_speed_mps);
+                let _ = tv.set_velocity(Vec3::new(
+                    fwd.x * tgt.init_speed_mps,
+                    fwd.y * tgt.init_speed_mps,
+                    0.0,
+                ));
+                let _ = natives::set_vehicle_doors_locked(g, &tv, target_door_lock_for_state(true));
+                tgt.launched = true;
+            }
+
+            if !all_launched {
+                st.diversion_sandbox = Some(sb);
+                return;
+            }
+
+            // All target pilots confirmed seated & launched! Apply scenario wanted level
+            // (`4★` for Jet, `3★` for Chopper/Car/Boat) so native police AI engages naturally!
+            let stars = sandbox_wanted_level(sb.kind);
+            let _ = me.set_wanted_level(stars);
             sb.wanted_applied = true;
 
-            // Lock initial hostile target onto both aggressive side-gunners ONCE (no thrashing!).
+            // Lock initial hostile target onto side-gunners ONCE (no thrashing!).
             if let Some(cop_h) = first_cop_ped {
                 sb.gunner_target = Some(cop_h);
                 if let Some(cop_p) = g.ped_from_handle(cop_h) {
@@ -994,12 +1187,10 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
 
             sb.phase = SandboxPhase::Active;
             sb.recording = true;
-            sb.last_combat_ms = now;
             sb.last_volley_ms = now;
-            sb.last_pilot_order_ms = now;
             sb.flash_msg = Some((
                 format!(
-                    "SANDBOX [{}] LIVE (3★, {} gunners, {} police)!",
+                    "SANDBOX [{}] LIVE ({stars}★, {} gunners, {} police)!",
                     sb.kind.label(),
                     sb.gunners.len(),
                     sb.targets.len()
@@ -1014,10 +1205,10 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         SandboxPhase::Active => {}
     }
 
-    // Active phase: ZERO continuous velocity overrides on enemy police vehicles (let native RAGE
-    // pilot/driver AI & 3-star police dispatch fly/drive naturally!). Only refresh heli/car/boat
-    // pursuit destination every 3.5 s so they stay engaged without fighting physics!
-    let mut nearest_tgt: Option<(Vec3, Option<ScriptHandle>)> = None;
+    // Active phase: ZERO AI overrides and ZERO velocity overrides on enemy police vehicles!
+    // Native wanted-level police AI drives/flies them naturally while we track the nearest hostile
+    // (including BOTH helicopters and jets in Jet mode!) for side-gunners & 10 Hz telemetry!
+    let mut nearest_tgt: Option<(Vec3, Option<ScriptHandle>, TargetRole)> = None;
     let pv_pos = sb
         .player_veh
         .and_then(|h| g.vehicle_from_handle(h))
@@ -1025,58 +1216,53 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         .or_else(|| me.position().ok())
         .unwrap_or(Vec3::ZERO);
 
-    let refresh_orders = now.saturating_sub(sb.last_pilot_order_ms) >= 3_500;
-    if refresh_orders {
-        sb.last_pilot_order_ms = now;
-    }
-    for (vh, ph, _) in &sb.targets {
-        if let Some(tv) = g.vehicle_from_handle(*vh) {
+    for tgt in &sb.targets {
+        if let Some(tv) = g.vehicle_from_handle(tgt.veh) {
             if tv.is_alive() {
-                if refresh_orders {
-                    if let Some(pilot) = ph.and_then(|h| g.ped_from_handle(h)) {
-                        match sb.kind {
-                            DiversionKind::Chopper => {
-                                let _ = natives::heli_fly_intercept(g, &pilot, &tv, pv_pos, 32.0, 35);
-                            }
-                            DiversionKind::Car => {
-                                let _ = natives::drive_on_roads_flags(
-                                    g,
-                                    &pilot,
-                                    &tv,
-                                    pv_pos,
-                                    34.0,
-                                    12.0,
-                                    natives::ROAD_DRIVING_ESCAPE,
-                                );
-                            }
-                            DiversionKind::Boat => {
-                                let _ = natives::boat_to(g, &pilot, &tv, pv_pos, 22.0, 14.0);
-                            }
-                            DiversionKind::Jet => {}
-                        }
-                    }
-                }
                 if let Ok(tp) = tv.position() {
-                    if nearest_tgt.is_none_or(|(b, _)| tp.distance(pv_pos) < b.distance(pv_pos)) {
-                        nearest_tgt = Some((tp, *ph));
+                    if nearest_tgt.is_none_or(|(b, _, _)| tp.distance(pv_pos) < b.distance(pv_pos)) {
+                        nearest_tgt = Some((tp, tgt.pilot, tgt.role));
                     }
                 }
             }
         }
     }
 
-    // Also detect any native 3-star police peds/choppers within 220 m if closer than spawned targets!
+    // Also detect any native 3★/4★ police peds/choppers/jets nearby (wider 600 m scan for Jet!).
     let cop_grp_h = joaat("COP");
     let army_grp_h = joaat("ARMY");
-    if nearest_tgt.is_none_or(|(tp, _)| tp.distance(pv_pos) > 180.0) {
-        for p in g.peds_near(pv_pos, 220.0) {
+    let native_scan_m = if sb.kind == DiversionKind::Jet { 600.0 } else { 220.0 };
+    let default_native_role = match sb.kind {
+        DiversionKind::Chopper => TargetRole::Chopper,
+        DiversionKind::Car => TargetRole::Car,
+        DiversionKind::Boat => TargetRole::Boat,
+        DiversionKind::Jet => TargetRole::Chopper,
+    };
+    if nearest_tgt.is_none_or(|(tp, _, _)| tp.distance(pv_pos) > 180.0) {
+        for p in g.peds_near(pv_pos, native_scan_m) {
             if !crate::is_ped_living(&p) {
                 continue;
             }
             if natives::group_of(g, &p).is_some_and(|grp| grp == cop_grp_h || grp == army_grp_h) {
                 if let Ok(pp) = p.position() {
-                    if nearest_tgt.is_none_or(|(b, _)| pp.distance(pv_pos) < b.distance(pv_pos)) {
-                        nearest_tgt = Some((pp, p.handle().ok()));
+                    if nearest_tgt.is_none_or(|(b, _, _)| pp.distance(pv_pos) < b.distance(pv_pos)) {
+                        let role = if sb.kind == DiversionKind::Jet {
+                            // High-speed native air interceptors are jets; slower police air units are choppers!
+                            let spd = p
+                                .vehicle()
+                                .ok()
+                                .flatten()
+                                .and_then(|v| v.speed().ok())
+                                .unwrap_or(0.0);
+                            if spd >= 50.0 {
+                                TargetRole::Jet
+                            } else {
+                                TargetRole::Chopper
+                            }
+                        } else {
+                            default_native_role
+                        };
+                        nearest_tgt = Some((pp, p.handle().ok(), role));
                     }
                 }
             }
@@ -1084,7 +1270,7 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
     }
 
     // v1.0.0-beta.18: Non-thrashing side-gunner targeting + proven visible side-door Carbine Rifle bursts!
-    if let Some((tp, cop_h_opt)) = nearest_tgt {
+    if let Some((tp, cop_h_opt, _)) = nearest_tgt {
         if should_retarget_gunners(sb.gunner_target, cop_h_opt) {
             sb.gunner_target = cop_h_opt;
             if let Some(cop_p) = cop_h_opt.and_then(|h| g.ped_from_handle(h)) {
@@ -1117,11 +1303,11 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         }
     }
 
-    // 10 Hz combat telemetry sampling!
+    // 10 Hz combat telemetry sampling (tracks BOTH helicopters & jets in Jet Diversion!).
     if sb.recording && now.saturating_sub(sb.last_sample_ms) >= 100 && sb.samples.len() < 6_000 {
         let dt_s = ((now.saturating_sub(sb.last_sample_ms)).clamp(50, 500) as f32) * 0.001;
         sb.last_sample_ms = now;
-        if let Some((tp, _)) = nearest_tgt {
+        if let Some((tp, _, role)) = nearest_tgt {
             if let Some(pv) = sb.player_veh.and_then(|h| g.vehicle_from_handle(h)) {
                 let hdg = pv.heading().unwrap_or(sb.last_hdg);
                 let yaw_rate = angle_diff(sb.last_hdg, hdg).abs() / dt_s.max(0.05);
@@ -1134,6 +1320,11 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 let (ps, pc) = sin_cos(hdg);
                 let side_dot = dx * pc + dy * ps;
                 let side_sign = if side_dot >= 0.0 { 1.0 } else { -1.0 };
+                match role {
+                    TargetRole::Chopper => sb.heli_samples = sb.heli_samples.saturating_add(1),
+                    TargetRole::Jet => sb.jet_samples = sb.jet_samples.saturating_add(1),
+                    _ => {}
+                }
                 sb.samples.push(CombatSample {
                     standoff_m: standoff,
                     alt_offset_m: alt_off,
@@ -1228,5 +1419,21 @@ mod tests {
         assert!(should_retarget_gunners(None, Some(42u32)));
         assert!(!should_retarget_gunners(Some(42u32), Some(42u32)));
         assert!(should_retarget_gunners(Some(42u32), Some(99u32)));
+
+        // v1.0.0-beta.21: Jet Diversion uses 4★ wanted & spawns BOTH Police Helicopters + Jets;
+        // Chopper Diversion spawns Police Helicopters ONLY; doors MUST stay UNLOCKED until pilot
+        // is confirmed seated inside Seat::Driver!
+        assert_eq!(sandbox_wanted_level(DiversionKind::Jet), 4);
+        assert_eq!(sandbox_wanted_level(DiversionKind::Chopper), 3);
+        assert_eq!(sandbox_wanted_level(DiversionKind::Car), 3);
+        assert_eq!(sandbox_wanted_level(DiversionKind::Boat), 3);
+
+        let jet_roster = sandbox_target_roster(DiversionKind::Jet);
+        assert!(jet_roster.iter().any(|r| r.0 == TargetRole::Chopper), "Jet sandbox must include Police Helicopters!");
+        assert!(jet_roster.iter().any(|r| r.0 == TargetRole::Jet), "Jet sandbox must include hostile Jets!");
+        let chopper_roster = sandbox_target_roster(DiversionKind::Chopper);
+        assert!(chopper_roster.iter().all(|r| r.0 == TargetRole::Chopper), "Chopper sandbox must be choppers only!");
+        assert_eq!(target_door_lock_for_state(false), DOOR_LOCK_UNLOCKED);
+        assert_eq!(target_door_lock_for_state(true), DOOR_LOCK_KEEP_INSIDE);
     }
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.0-beta.21 (`dev-v1.0` Milestone 21 — Diversion Sandbox Pilot-Seated-Before-Launch Fix Across All 4 Modes, Jet Mixed Heli+Jet 4★ & Zero AI Overrides)
+
+- **Root-Cause Fix: Target Pilots Spawning Outside Vehicles & Falling to Their Death (ALL 4 Diversion Sandbox Modes — `src/diversion_trainer.rs`, `src/natives.rs`)**:
+  - **Root cause**: `beta.18` set `DOOR_LOCK_KEEP_INSIDE = 4` AND launched the target vehicle away at 25–68 m/s **BEFORE** seating the police pilot (with zero seat-confirmation retry), causing RAGE to reject `put_in_vehicle` on frame 0 and leave the pilot falling in mid-air while the empty vehicle stalled!
+  - **Fix**: Added `SandboxPhase::ConfirmingTargetPilots`: every target vehicle now spawns with **doors UNLOCKED (`1`)** and **zero launch drift**, retries `put_in_vehicle(&tv, Seat::Driver)` until `pilot.vehicle() == Some(tv)` is **confirmed**, and ONLY AFTER the pilot is confirmed inside applies matching heading + initial forward speed **ONCE** (`SET_VEHICLE_FORWARD_SPEED` + `set_velocity`, `CONTROL_LANDING_GEAR` retract on jets, `SET_HELI_BLADES_FULL_SPEED` on choppers) and locks doors (`DOOR_LOCK_KEEP_INSIDE = 4`)!
+- **Zero AI Overrides on Targets — Native Wanted Level Drives Police Engagement (`src/diversion_trainer.rs`)**:
+  - Removed all continuous/periodic AI task overrides (`heli_fly_intercept`, `drive_on_roads_flags`, `boat_to`) on spawned police targets — they simply spawn with matching heading & initial speed and let GTA VI's native wanted-level police AI naturally pursue & engage!
+- **Jet Diversion Mixed Police Helicopters + Jets & 4★ Wanted Level (`src/diversion_trainer.rs`)**:
+  - **Jet Diversion** now spawns **2x real Police Helicopters (`Polmav`) + 2x hostile Jets (`Lazer`)** with a **4-star wanted level** (`sandbox_wanted_level(Jet) == 4`, cleared cleanly on **Clean Up Sandbox**!) and tracks combat telemetry against **both helicopters and jets** (up to 600 m scan radius)!
+  - **Chopper Diversion** spawns real Police Helicopters (`Polmav`) ONLY (`3★`); **Car** and **Boat** spawn real Police Cruisers & Patrol Boats (`3★`).
+
 ## v1.0.0-beta.20 (`dev-v1.0` Milestone 20 — Bigger Skyfall Jet Cabin Crew & Wild Hog Airstrip Overflight Parachute Gate)
 
 - **Bigger Syndicate Crew Inside the Skyfall Private Jet (`src/skyfall.rs`)**:

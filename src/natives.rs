@@ -1054,12 +1054,33 @@ pub(crate) fn apply_force_to_vehicle(
 /// v1.0.0-beta.19: `VEHICLE::CONTROL_LANDING_GEAR(veh, state)` — `1` = retract, `2` = deploy.
 /// Safely returns `false` if hash is absent on a build.
 const CONTROL_LANDING_GEAR: u64 = 0xCFC8_BE9A_5E1F_E575;
+/// v1.0.0-beta.21: `VEHICLE::SET_HELI_BLADES_FULL_SPEED(veh)` — instant full rotor RPM on air spawns.
+const SET_HELI_BLADES_FULL_SPEED: u64 = 0xA178_472E_BB8A_E60D;
+/// v1.0.0-beta.21: `VEHICLE::SET_VEHICLE_FORWARD_SPEED(veh, speed)` — clean initial cruise speed.
+const SET_VEHICLE_FORWARD_SPEED: u64 = 0xAB54_A438_726D_25D5;
 
 pub(crate) fn control_landing_gear(g: &Game<'_>, v: &Vehicle<'_>, state: i32) -> bool {
     let Ok(vh) = v.handle() else { return false };
     let mut a = Args::new();
     a.handle(vh).i32(state);
     call(g, CONTROL_LANDING_GEAR, &a, 0).is_some()
+}
+
+pub(crate) fn set_heli_blades_full_speed(g: &Game<'_>, v: &Vehicle<'_>) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh);
+    call(g, SET_HELI_BLADES_FULL_SPEED, &a, 0).is_some()
+}
+
+pub(crate) fn set_vehicle_forward_speed(g: &Game<'_>, v: &Vehicle<'_>, speed_mps: f32) -> bool {
+    if !speed_mps.is_finite() {
+        return false;
+    }
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).f32(speed_mps);
+    call(g, SET_VEHICLE_FORWARD_SPEED, &a, 0).is_some()
 }
 
 pub(crate) fn set_can_attack_friendly(g: &Game<'_>, p: &Ped<'_>, can: bool) -> bool {
