@@ -476,7 +476,8 @@ let debugDrawerOpen = false;
 let lastNavMs = 0;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.3",
+  version: "1.0.0-beta.4",
+  playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
   colourRgb: "255, 46, 99",
   wantedLevel: 0,
@@ -1703,8 +1704,39 @@ function renderComms() {
     ${logHtml}
 
     <div class="sec-title">Advanced / Debug Tools <span class="sec-sub">Playtest Only</span></div>
-    <button class="btn sm" data-act="ui_toggle_debug">${debugDrawerOpen ? "▼ Hide Debug & Reset Tools" : "▶ Show Debug & Reset Tools (Playtest)"}</button>
+    <button class="btn sm" data-act="ui_toggle_debug">${debugDrawerOpen ? "▼ Hide Playtest Runner & Debug Tools" : "▶ Show Playtest Runner & Debug Tools"}</button>
     ${debugDrawerOpen ? `
+    <div class="card" style="border-color:rgba(0,229,255,0.45)">
+      <div style="font-weight:900;color:var(--cyan);font-size:14px;margin-bottom:4px;">PLAYTEST RUNNER — LIVE AUDIT</div>
+      <div class="btn-sub" style="white-space:normal;line-height:1.45;">
+        <b>Op:</b> ${esc((s.playtestAudit && s.playtestAudit.activeOp) || "None")} |
+        <b>Vehs:</b> ${(s.playtestAudit && s.playtestAudit.vehs) || 0} |
+        <b>NPCs:</b> ${(s.playtestAudit && s.playtestAudit.npcs) || 0} |
+        <b>Blips:</b> ${(s.playtestAudit && s.playtestAudit.blips) || 0} |
+        <b>Followers:</b> ${(s.playtestAudit && s.playtestAudit.followers) || 0}<br/>
+        <b>Cleanup:</b> ${esc((s.playtestAudit && s.playtestAudit.cleanup) || "Clean")}
+      </div>
+    </div>
+    <div class="grid2">
+      <button class="btn sm gold" data-act="playtest" data-idx="0">1-Tap Sandbox Prep</button>
+      <button class="btn sm cyan" data-act="playtest" data-idx="5">Test: Wild Hog 4-Pad</button>
+      <button class="btn sm" data-act="playtest" data-idx="1">Test: Gang Base Raid</button>
+      <button class="btn sm" data-act="playtest" data-idx="2">Test: Jewelry Heist</button>
+      <button class="btn sm" data-act="playtest" data-idx="3">Test: Armored Convoy</button>
+      <button class="btn sm" data-act="playtest" data-idx="4">Test: Ransom Op</button>
+      <button class="btn sm cyan" data-act="playtest" data-idx="6">Test: Yacht Sea Heli</button>
+      <button class="btn sm" data-act="playtest" data-idx="7">Test: Sports Bike</button>
+      <button class="btn sm" data-act="playtest" data-idx="8">Test: Race Car</button>
+      <button class="btn sm" data-act="playtest" data-idx="9">Test: Heli Cam</button>
+      <button class="btn sm crimson" data-act="playtest" data-idx="10">Test: Air Diversion 3★</button>
+      <button class="btn sm crimson" data-act="playtest" data-idx="11">Test: Jet Diversion 3★</button>
+      <button class="btn sm violet" data-act="playtest" data-idx="12">Test: Skyfall P1</button>
+      <button class="btn sm violet" data-act="playtest" data-idx="13">Skip P1 -> Skyfall P2</button>
+      <button class="btn sm cyan" data-act="playtest" data-idx="14">Test: Debt Ceiling</button>
+      <button class="btn sm crimson" data-act="playtest" data-idx="15">Test: Chase Mode 2★</button>
+    </div>
+
+    <div class="sec-title">Debug &amp; Quick Test</div>
     <div class="grid2">
       <button class="btn sm gold" data-act="dbg" data-idx="15">Unlock High-Risk</button>
       <button class="btn sm green" data-act="dbg" data-idx="5">Finish Jobs Now</button>

@@ -154,6 +154,7 @@ pub(crate) enum PhoneAction {
     DebugFinishDebtPreps,
     DebugTriggerAmbush,
     DebugAction(usize),
+    Playtest(usize),
 }
 
 impl PhoneAction {
@@ -297,6 +298,7 @@ impl PhoneAction {
             "debug_finish_debt_preps" => Some(Self::DebugFinishDebtPreps),
             "debug_trigger_ambush" => Some(Self::DebugTriggerAmbush),
             "dbg" => Some(Self::DebugAction(idx()?)),
+            "playtest" => Some(Self::Playtest(idx()?)),
             _ => None,
         }
     }
@@ -499,6 +501,16 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"activeHeistKind\":\"{active_heist_kind}\""));
     j.push_str(&format!(",\"phoneTextSize\":{}", st.phone_text_size));
     j.push_str(&format!(",\"phoneHighContrast\":{}", st.phone_high_contrast));
+    let pa = st.playtest_audit();
+    j.push_str(&format!(
+        ",\"playtestAudit\":{{\"activeOp\":\"{}\",\"vehs\":{},\"npcs\":{},\"blips\":{},\"followers\":{},\"cleanup\":\"{}\"}}",
+        json_escape(pa.active_op),
+        pa.tracked_vehs,
+        pa.tracked_npcs,
+        pa.tracked_blips,
+        pa.followers,
+        json_escape(&pa.last_cleanup)
+    ));
     j.push_str(&format!(",\"garageTuned\":{}", st.garage_tuned));
     j.push_str(&format!(",\"debugFreeCalls\":{}", st.debug_free_calls));
     j.push_str(&format!(",\"mgrSlots\":{}", total_manager_slots_for_rep(st.rep)));
@@ -1884,6 +1896,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::DebugFinishDebtPreps => debug_action(g, &self.state, ROW_DBG_FINISH_DEBT_PREPS),
             PhoneAction::DebugTriggerAmbush => debug_action(g, &self.state, ROW_DBG_TRIGGER_AMBUSH),
             PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
+            PhoneAction::Playtest(idx) => run_playtest_action(g, &self.state, idx),
         };
         self.push_state(g, phone, true);
         res

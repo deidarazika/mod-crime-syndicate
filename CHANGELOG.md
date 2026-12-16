@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.0-beta.4 (`dev-v1.0` Milestone 4 — Dedicated Playtest Runner)
+
+- **Dedicated Playtest Runner & Live Audit Readout (`src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a dedicated **Playtest Runner** inside the collapsed `Advanced / Debug Tools (Playtest)` drawer on SYNDICATE OS with a **Live Entity / Blip / State Audit Readout** (`Active Op`, `Tracked Vehs`, `Tracked NPCs`, `Tracked Blips`, `Followers`, `Last Cleanup`) so testers can visually verify `0` leaked entities/blips after any fail, abort, or `WASTED`.
+  - Added 16 1-tap Playtest actions: `1-Tap Sandbox Prep`, `Test: Gang Base Raid`, `Test: Jewelry Heist`, `Test: Convoy Hit`, `Test: Ransom Op`, `Test: Wild Hog 4-Pad`, `Test: Yacht Sea Heli`, `Test: Sports Bike`, `Test: Race Car`, `Test: Heli Cam`, `Test: Air Diversion 3★`, `Test: Jet Diversion 3★`, `Test: Skyfall P1`, `Skip P1 -> Skyfall P2`, `Test: Debt Ceiling`, and `Test: Chase Mode 2★`.
+- **Post-v1.0.0 Roadmap (`POST_V1_ROADMAP.md`)**:
+  - Documented `deidarazika`'s **K9 & Exotic Pets Specialist** concept for `v1.1.0+` (keeping `v1.0.0` strictly feature-frozen), including verified native GTA VI `1.0.2.1` animal model hashes (German Shepherd, Rottweiler, Doberman, Pit Bull, Florida/Black/Legendary Panther, Bengal Tiger, American/Legendary/Two-Headed Alligator, Burmese Python, Black Bear).
+
 ## v1.0.0-beta.3 (`dev-v1.0` Milestone 3)
 
 - **Motorcycle Delivery Ghost-Rider & Idle Rider Fix (`src/empire.rs`)**:

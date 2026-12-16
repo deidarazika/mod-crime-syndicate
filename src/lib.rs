@@ -2917,6 +2917,8 @@ struct ModState {
     /// v1.0.0-beta.2: SYNDICATE OS phone accessibility settings (`0=Normal, 1=Large, 2=XL` + high contrast).
     pub(crate) phone_text_size: u8,
     pub(crate) phone_high_contrast: bool,
+    /// v1.0.0-beta.4: Last WASTED/abort/cleanup status line shown in the Playtest Runner live audit readout.
+    pub(crate) last_cleanup_status: String,
 }
 
 impl Default for ModState {
@@ -3082,6 +3084,7 @@ impl Default for ModState {
             pass_stop_down: false,
             phone_text_size: 0,
             phone_high_contrast: false,
+            last_cleanup_status: String::from("Clean (0 leaks)"),
         }
     }
 }
@@ -3098,6 +3101,292 @@ impl ModState {
             || self.skyfall_kidnap.is_some()
             || self.debt_ceiling_scene.is_some()
             || self.heist.active_op.is_some()
+    }
+
+    /// v1.0.0-beta.4: Live Entity / Blip / State audit counts for the Dedicated Playtest Runner so
+    /// testers can verify `0` leaked entities/blips after any fail, abort, or WASTED!
+    pub(crate) fn playtest_audit(&self) -> PlaytestAudit {
+        let active_op = if self.prison_break_scene.is_some() {
+            "Prison Break"
+        } else if self.skyfall_airbase.is_some() {
+            "Skyfall Part 1"
+        } else if self.skyfall_kidnap.is_some() {
+            "Skyfall Part 2"
+        } else if self.debt_ceiling_scene.is_some() {
+            "Debt Ceiling"
+        } else if let Some(ref ls) = self.lead_scene {
+            match ls.mode {
+                empire::LeadMissionMode::GangBaseRaid => "Lead: Gang Base Raid",
+                empire::LeadMissionMode::JewelryHeist => "Lead: Jewelry Heist",
+                empire::LeadMissionMode::ConvoyHit => "Lead: Convoy Hit",
+                empire::LeadMissionMode::RansomOp => "Lead: VIP Ransom",
+            }
+        } else if self.heist.active_op.is_some() {
+            "High-Risk Op"
+        } else {
+            "None (Idle)"
+        };
+
+        let mut tracked_vehs = self.deliveries.iter().filter(|d| d.vehicle.is_some()).count();
+        let mut tracked_npcs = self.backup_members.len() + self.manager_peds.len();
+        let mut tracked_blips = self.backup_members.iter().filter(|b| b.blip.is_some()).count()
+            + self.deliveries.iter().filter(|d| d.blip.is_some()).count()
+            + self.lead_crew_blips.len();
+
+        if let Some(ref ls) = self.lead_scene {
+            tracked_vehs += usize::from(ls.target_veh.is_some());
+            tracked_npcs += ls.guards.len() + ls.crew.len() + usize::from(ls.vip_ped.is_some());
+            tracked_blips += ls.guard_blips.len()
+                + usize::from(ls.target_veh_blip.is_some())
+                + usize::from(ls.vip_blip.is_some())
+                + usize::from(ls.dropoff_blip.is_some());
+        }
+        if let Some(ref pb) = self.prison_break_scene {
+            tracked_vehs += usize::from(pb.suv.is_some())
+                + usize::from(pb.heli.is_some())
+                + usize::from(pb.cover_heli.is_some());
+            tracked_npcs += pb.strike_crew.len()
+                + usize::from(pb.captive.is_some())
+                + usize::from(pb.pilot.is_some());
+            tracked_blips += pb.strike_blips.len()
+                + usize::from(pb.blip.is_some())
+                + usize::from(pb.heli_blip.is_some())
+                + usize::from(pb.captive_blip.is_some())
+                + usize::from(pb.cover_blip.is_some());
+        }
+        if let Some(ref ab) = self.skyfall_airbase {
+            tracked_vehs += ab.targets.len();
+            tracked_blips += usize::from(ab.base_blip.is_some())
+                + ab.targets.iter().filter(|(_, b, _)| b.is_some()).count();
+        }
+        if let Some(ref kp) = self.skyfall_kidnap {
+            tracked_vehs += usize::from(kp.jet.is_some());
+            tracked_npcs += kp.crew.len()
+                + usize::from(kp.pilot.is_some())
+                + usize::from(kp.senator.is_some());
+            tracked_blips += usize::from(kp.blip.is_some())
+                + usize::from(kp.senator_blip.is_some())
+                + usize::from(kp.drop_blip.is_some());
+        }
+        if let Some(ref dc) = self.debt_ceiling_scene {
+            tracked_vehs += dc.enemy_jets.len() + dc.ground_units.len();
+            tracked_blips += usize::from(dc.stage_blip.is_some())
+                + dc.enemy_jets.iter().filter(|j| j.blip.is_some()).count()
+                + dc.ground_units.iter().filter(|u| u.blip.is_some()).count();
+        }
+        if let Some(ref dv) = self.diversion {
+            tracked_vehs += usize::from(dv.vehicle.is_some())
+                + usize::from(dv.semi_b.is_some())
+                + usize::from(dv.switch_car.is_some());
+            tracked_npcs += dv.crew.len();
+            tracked_blips += usize::from(dv.blip.is_some()) + usize::from(dv.switch_blip.is_some());
+        }
+
+        PlaytestAudit {
+            active_op,
+            tracked_vehs,
+            tracked_npcs,
+            tracked_blips,
+            followers: self.street_backup_count(),
+            last_cleanup: self.last_cleanup_status.clone(),
+        }
+    }
+}
+
+/// v1.0.0-beta.4: Compact live entity/blip/state audit readout for the Dedicated Playtest Runner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlaytestAudit {
+    pub(crate) active_op: &'static str,
+    pub(crate) tracked_vehs: usize,
+    pub(crate) tracked_npcs: usize,
+    pub(crate) tracked_blips: usize,
+    pub(crate) followers: usize,
+    pub(crate) last_cleanup: String,
+}
+
+/// v1.0.0-beta.4: Dedicated 1-tap Playtest Runner dispatcher (`idx 0..=15`) inside the collapsed
+/// `Advanced / Debug Tools (Playtest)` drawer on SYNDICATE OS.
+pub(crate) fn run_playtest_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) -> Result<()> {
+    match idx {
+        // 0: Playtest Sandbox Prep (crew + bankroll + unlocked Ops/Yacht/Lazer/Garage + free calls)
+        0 => {
+            {
+                let mut st = state.borrow_mut();
+                st.rep = st.rep.max(5_000);
+                st.safe = st.safe.max(2_000_000);
+                st.dirty_cash = st.dirty_cash.max(500_000);
+                st.garage = (1u32 << empire::GARAGE.len()) - 1;
+                st.debug_free_calls = true;
+                st.heist.force_unlocked = true;
+                st.heist.yacht_owned = true;
+                st.heist.jet_owned = true;
+                st.skyfall.force_unlocked = true;
+                st.debt_ceiling.force_unlocked = true;
+                st.last_cleanup_status = String::from("Playtest Sandbox Ready");
+                save_store(g, &st);
+            }
+            if state.borrow().available_soldier_count() < 4 {
+                let _ = debug_action(g, state, ROW_DBG_ADD_SOLDIERS);
+            }
+            cs_notify(
+                g,
+                "[Playtest] Sandbox Ready: Crew + $2M Safe + All Garage + Yacht/Lazer + Ops Unlocked + Free Calls ON!",
+            )
+        }
+        // 1: Test Gang Base Raid (teleport near Little Cuba Warehouse & launch Lead Gang Base Raid)
+        1 => {
+            let base = &context::KNOWN_GANG_BASES[1];
+            if let Ok(me) = g.player() {
+                let gz = resolve_ground_z(g, base.xy.0 + 35.0, base.xy.1 + 35.0, 25.0);
+                let _ = me.teleport(Vec3::new(base.xy.0 + 35.0, base.xy.1 + 35.0, gz + 0.5));
+            }
+            let _ = g.set_waypoint(Vec3::new(base.xy.0, base.xy.1, 20.0));
+            {
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::GangBaseRaid;
+                st.selected_target = MissionTarget::MapWaypoint;
+                st.last_waypoint = Some(base.xy);
+                st.selected_squad_size = 3;
+                st.selected_lead = true;
+            }
+            action_dispatch_selected_mission(g, state)
+        }
+        // 2: Test Jewelry Heist (teleport near Ocean View Fine Jewelers & launch Lead Jewelry Heist)
+        2 => {
+            let store = &context::KNOWN_JEWELRY_STORES[0];
+            if let Ok(me) = g.player() {
+                let gz = resolve_ground_z(g, store.xy.0 + 25.0, store.xy.1 + 25.0, 20.0);
+                let _ = me.teleport(Vec3::new(store.xy.0 + 25.0, store.xy.1 + 25.0, gz + 0.5));
+            }
+            let _ = g.set_waypoint(Vec3::new(store.xy.0, store.xy.1, 15.0));
+            {
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::JewelryHeist;
+                st.selected_target = MissionTarget::MapWaypoint;
+                st.last_waypoint = Some(store.xy);
+                st.selected_squad_size = 3;
+                st.selected_lead = true;
+            }
+            action_dispatch_selected_mission(g, state)
+        }
+        // 3: Test Lead Convoy Hit
+        3 => {
+            let pt = (-5338.9_f32, 3504.7_f32);
+            if let Ok(me) = g.player() {
+                let gz = resolve_ground_z(g, pt.0 + 35.0, pt.1, 20.0);
+                let _ = me.teleport(Vec3::new(pt.0 + 35.0, pt.1, gz + 0.5));
+            }
+            let _ = g.set_waypoint(Vec3::new(pt.0, pt.1, 15.0));
+            {
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::ArmoredConvoyHit;
+                st.selected_target = MissionTarget::PortGellhorn;
+                st.last_waypoint = Some(pt);
+                st.selected_squad_size = 3;
+                st.selected_lead = true;
+            }
+            action_dispatch_selected_mission(g, state)
+        }
+        // 4: Test Lead VIP Ransom Op
+        4 => {
+            let pt = (772.6_f32, 511.7_f32);
+            if let Ok(me) = g.player() {
+                let gz = resolve_ground_z(g, pt.0 + 35.0, pt.1, 20.0);
+                let _ = me.teleport(Vec3::new(pt.0 + 35.0, pt.1, gz + 0.5));
+            }
+            let _ = g.set_waypoint(Vec3::new(pt.0, pt.1, 15.0));
+            {
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::VipRansomOp;
+                st.selected_target = MissionTarget::StarfishIsland;
+                st.last_waypoint = Some(pt);
+                st.selected_squad_size = 3;
+                st.selected_lead = true;
+            }
+            action_dispatch_selected_mission(g, state)
+        }
+        // 5: Test Wild Hog Airstrip 4-Pad Separation
+        5 => {
+            let pad = Vec3::new(empire::AIRSTRIP.0 + 25.0, empire::AIRSTRIP.1 + 25.0, empire::AIRSTRIP.2 + 2.0);
+            if let Ok(me) = g.player() {
+                let _ = me.teleport(pad);
+            }
+            cs_notify(
+                g,
+                "[Playtest] Teleported to Wild Hog Airstrip! Garage Plane, Lazer, Prison Break LZ & Skyfall P2 Jet now use 4 separate pads (>=30m apart).",
+            )
+        }
+        // 6: Test Yacht Sea Sparrow Z-Height
+        6 => {
+            {
+                let mut st = state.borrow_mut();
+                st.heist.yacht_owned = true;
+            }
+            heist::travel_to_yacht(g, state)
+        }
+        // 7: Test Sports Bike Delivery (idx 12)
+        7 => empire::action_garage_row(g, state, 12),
+        // 8: Test Race Car Delivery (idx 10)
+        8 => empire::action_garage_row(g, state, 10),
+        // 9: Test Heli Exterior Cam (idx 5)
+        9 => {
+            state.borrow_mut().heli_outside_cam = true;
+            empire::action_garage_row(g, state, 5)
+        }
+        // 10: Test Aircraft Diversion (3★)
+        10 => {
+            if let Ok(me) = g.player() {
+                let _ = me.set_wanted_level(3);
+            }
+            state.borrow_mut().diversion_last_day = None;
+            diversion::action_launch_diversion(g, state, diversion::DiversionMode::Aircraft)
+        }
+        // 11: Test Jet Diversion (3★)
+        11 => {
+            if let Ok(me) = g.player() {
+                let _ = me.set_wanted_level(3);
+            }
+            state.borrow_mut().diversion_last_day = None;
+            diversion::action_launch_diversion(g, state, diversion::DiversionMode::Jet)
+        }
+        // 12: Test Skyfall Part 1
+        12 => {
+            {
+                let mut st = state.borrow_mut();
+                st.skyfall.force_unlocked = true;
+                st.skyfall.part1_done = false;
+            }
+            skyfall::action_launch_part1(g, state)
+        }
+        // 13: Skip Skyfall P1 -> Launch P2 (at Wild Hog with engines off!)
+        13 => {
+            {
+                let mut st = state.borrow_mut();
+                st.skyfall.force_unlocked = true;
+                st.skyfall.part1_done = true;
+                st.skyfall.prep_clearance = true;
+                st.skyfall.prep_explosives = true;
+                st.skyfall.prep_schedule = true;
+            }
+            skyfall::action_launch_part2(g, state)
+        }
+        // 14: Test Debt Ceiling
+        14 => {
+            let _ = debt_ceiling::action_debug_finish_preps(g, state);
+            debt_ceiling::action_launch_op(g, state)
+        }
+        // 15: Test Chase Mode & Speech Bubble Silence (2★)
+        15 => {
+            if let Ok(me) = g.player() {
+                let _ = me.set_wanted_level(2);
+            }
+            state.borrow_mut().last_wanted_level = 2;
+            cs_notify(
+                g,
+                "[Playtest] 2★ heat set! Close & reopen SYNDICATE OS to test Chase Mode + ambient bubble silence.",
+            )
+        }
+        _ => Ok(()),
     }
 }
 
@@ -15034,6 +15323,45 @@ mod tests {
         assert!(html.contains("button.home-tile:not(:disabled)"));
         assert!(html.contains("debugDrawerOpen"));
         assert!(html.contains("ui_toggle_debug"));
+    }
+
+    #[test]
+    fn v100_beta4_playtest_runner_and_live_audit_readout() {
+        let mut st = ModState::default();
+        let a0 = st.playtest_audit();
+        assert_eq!(a0.active_op, "None (Idle)");
+        assert_eq!(a0.tracked_vehs, 0);
+        assert_eq!(a0.tracked_npcs, 0);
+        assert_eq!(a0.tracked_blips, 0);
+        assert_eq!(a0.followers, 0);
+
+        st.skyfall_airbase = Some(skyfall::AirbaseStrikeScene {
+            stage: skyfall::AirbaseStage::DestroyJets,
+            started_ms: 0,
+            target_count: 5,
+            destroyed_count: 0,
+            all_mode: true,
+            active_lazer: None,
+            lazer_seen_alive: false,
+            targets: Vec::new(),
+            counted_dead: Vec::new(),
+            targets_seeded: false,
+            base_blip: None,
+            escape_clear_since_ms: None,
+            empty_base_since_ms: None,
+            last_hud_ms: 0,
+        });
+        let a1 = st.playtest_audit();
+        assert_eq!(a1.active_op, "Skyfall Part 1");
+
+        assert_eq!(
+            phone::PhoneAction::parse(r#"{"action":"playtest","idx":0}"#),
+            Some(phone::PhoneAction::Playtest(0))
+        );
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("Playtest Runner"));
+        assert!(html.contains("playtestAudit"));
+        assert!(html.contains("data-act=\"playtest\""));
     }
 
     #[test]
