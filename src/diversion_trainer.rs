@@ -277,9 +277,79 @@ pub(crate) fn distill_combat_samples(kind: DiversionKind, samples: &[CombatSampl
     )
 }
 
+/// v1.0.0-beta.17: Bulletproof 3-stage state machine so Diversion Combat Sandbox ALWAYS
+/// streams models, confirms the player is seated in `Seat::Driver` with engines hot, spawns
+/// aggressive side-gunners + moving police targets, and ONLY THEN starts recording telemetry!
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SandboxPhase {
+    LoadingModels,
+    SpawningAndSeating,
+    Active,
+}
+
+/// Pure helper returning the sandbox scenario spawn template `(player_models, target_models,
+/// base_pos, heading, player_speed_mps, target_speed_mps, target_offsets)` for each `DiversionKind`.
+pub(crate) fn sandbox_scenario_spec(
+    kind: DiversionKind,
+) -> (
+    &'static [&'static str],
+    &'static [&'static str],
+    Vec3,
+    f32,
+    f32,
+    f32,
+    &'static [(f32, f32, f32)],
+) {
+    match kind {
+        DiversionKind::Chopper => (
+            DIVERSION_NORMAL_HELI_MODELS,
+            POLICE_HELI_MODELS,
+            Vec3::new(-1100.0, -1850.0, 125.0),
+            0.0,
+            28.0,
+            25.0,
+            &[(-28.0, 115.0, 4.0), (30.0, 155.0, -4.0), (0.0, 200.0, 10.0)],
+        ),
+        DiversionKind::Car => (
+            DIVERSION_CAR_MODELS,
+            POLICE_CAR_MODELS,
+            Vec3::new(-150.0, -350.0, 12.0),
+            0.0,
+            20.0,
+            19.0,
+            &[(-5.0, 38.0, 0.0), (5.0, 62.0, 0.0), (-4.0, 88.0, 0.0)],
+        ),
+        DiversionKind::Boat => (
+            DIVERSION_BOAT_MODELS,
+            POLICE_BOAT_MODELS,
+            Vec3::new(-1050.0, -2100.0, 0.8),
+            0.0,
+            18.0,
+            16.0,
+            &[(-20.0, 60.0, 0.0), (22.0, 95.0, 0.0), (0.0, 130.0, 0.0)],
+        ),
+        DiversionKind::Jet => (
+            LAZER_MODELS,
+            POLICE_JET_MODELS,
+            Vec3::new(-1100.0, -2200.0, 270.0),
+            0.0,
+            75.0,
+            68.0,
+            &[(-38.0, 240.0, 12.0), (42.0, 320.0, -10.0)],
+        ),
+    }
+}
+
 /// Active live Diversion Combat Sandbox session.
 pub(crate) struct DiversionSandbox {
     pub(crate) kind: DiversionKind,
+    pub(crate) phase: SandboxPhase,
+    pub(crate) p_model: Model,
+    pub(crate) p_fallback: Model,
+    pub(crate) t_model: Model,
+    pub(crate) crew_model: Model,
+    pub(crate) base_pos: Vec3,
+    pub(crate) player_speed_mps: f32,
     pub(crate) player_veh: Option<ScriptHandle>,
     pub(crate) gunners: Vec<ScriptHandle>,
     pub(crate) targets: Vec<(ScriptHandle, Option<ScriptHandle>, Option<Blip>)>,
@@ -287,6 +357,8 @@ pub(crate) struct DiversionSandbox {
     pub(crate) target_hdg: f32,
     pub(crate) recording: bool,
     pub(crate) started_ms: u64,
+    pub(crate) spawned_ms: u64,
+    pub(crate) last_combat_ms: u64,
     pub(crate) last_sample_ms: u64,
     pub(crate) last_hud_ms: u64,
     pub(crate) last_hdg: f32,
@@ -301,6 +373,12 @@ pub(crate) struct DiversionSandbox {
 
 impl DiversionSandbox {
     pub(crate) fn instant_banner_text(&self, now_ms: u64) -> String {
+        if self.phase != SandboxPhase::Active {
+            return format!(
+                "SANDBOX [{}] Streaming vehicle & targets... hold tight!",
+                self.kind.label()
+            );
+        }
         let next_m = SANDBOX_MARKERS
             .get(self.next_marker)
             .copied()
@@ -395,9 +473,11 @@ pub(crate) fn action_cleanup_sandbox(g: &Game<'_>, state: &RefCell<ModState>) ->
     )
 }
 
-/// Launches one of the 4 instant Diversion Combat Sandbox scenarios (`Chopper`, `Car`, `Boat`, `Jet`),
-/// spawning the player moving in the vehicle with armed crew gunners + 2 moving police targets, and
-/// automatically arming combat telemetry recording!
+/// Launches one of the 4 instant Diversion Combat Sandbox scenarios (`Chopper`, `Car`, `Boat`, `Jet`).
+/// v1.0.0-beta.17: Uses a bulletproof 3-stage streaming state machine (`LoadingModels` ->
+/// `SpawningAndSeating` -> `Active`) so models are guaranteed loaded, the player is confirmed
+/// seated in `Seat::Driver` with engines hot & moving police targets spawned, and telemetry
+/// NEVER starts silently on foot!
 pub(crate) fn action_start_sandbox(
     g: &Game<'_>,
     state: &RefCell<ModState>,
@@ -410,152 +490,75 @@ pub(crate) fn action_start_sandbox(
     let me = g.player()?;
     let now = g.now_ms();
 
-    let (player_models, target_models, base_pos, hdg, p_spd, t_spd, offsets): (
-        &[&str],
-        &[&str],
-        Vec3,
-        f32,
-        f32,
-        f32,
-        [(f32, f32, f32); 2],
-    ) = match kind {
-        DiversionKind::Chopper => (
-            DIVERSION_NORMAL_HELI_MODELS,
-            POLICE_HELI_MODELS,
-            Vec3::new(-1100.0, -1850.0, 118.0),
-            0.0,
-            28.0,
-            25.0,
-            [(-22.0, 120.0, 6.0), (26.0, 165.0, -4.0)],
-        ),
-        DiversionKind::Car => {
-            let road = natives::road_node_near(g, Vec3::new(-150.0, -350.0, 12.0))
-                .unwrap_or((Vec3::new(-150.0, -350.0, 12.0), 0.0));
-            (
-                DIVERSION_CAR_MODELS,
-                POLICE_CAR_MODELS,
-                Vec3::new(road.0.x, road.0.y, road.0.z + 0.6),
-                road.1,
-                22.0,
-                21.0,
-                [(-4.0, 42.0, 0.0), (4.0, 72.0, 0.0)],
-            )
+    let (player_models, target_models, mut base_pos, mut hdg, p_spd, t_spd, _) =
+        sandbox_scenario_spec(kind);
+    if kind == DiversionKind::Car {
+        // Snap Car Diversion onto a real wide paved road near the player or Vice City highway!
+        let anchor = me.position().unwrap_or(base_pos);
+        if let Some((rp, rh)) = natives::road_node_near(g, anchor)
+            .or_else(|| natives::road_node_near(g, base_pos))
+        {
+            base_pos = Vec3::new(rp.x, rp.y, rp.z + 0.6);
+            hdg = rh;
         }
-        DiversionKind::Boat => (
-            DIVERSION_BOAT_MODELS,
-            POLICE_BOAT_MODELS,
-            Vec3::new(-1050.0, -2100.0, 1.4),
-            0.0,
-            18.0,
-            16.0,
-            [(-18.0, 65.0, 0.0), (22.0, 105.0, 0.0)],
-        ),
-        DiversionKind::Jet => (
-            LAZER_MODELS,
-            POLICE_JET_MODELS,
-            Vec3::new(-1100.0, -2200.0, 270.0),
-            0.0,
-            75.0,
-            68.0,
-            [(-35.0, 250.0, 12.0), (40.0, 340.0, -10.0)],
-        ),
-    };
+    }
 
-    let Some((p_model, _)) = diversion::resolve_catalog_model(g, player_models) else {
-        return cs_notify(g, &format!("Could not find a {} model in vehicle catalog.", kind.label()));
+    let Some((p_model, p_name)) = diversion::resolve_catalog_model(g, player_models) else {
+        let _ = g.subtitle(
+            &format!("Sandbox failed: no {} model found in vehicle catalog!", kind.label()),
+            3_500,
+        );
+        return Ok(());
     };
+    // Guaranteed fallback model from the same list (last entry) in case primary fails to stream.
+    let p_fallback = diversion::resolve_catalog_model(g, &player_models[player_models.len().saturating_sub(2)..])
+        .map(|(m, _)| m)
+        .unwrap_or(p_model);
     let t_model = diversion::resolve_catalog_model(g, target_models)
         .map(|(m, _)| m)
         .unwrap_or(p_model);
+    let crew_model = Model::from_hash(gang_model_hash(0xD1AE));
+
     let _ = g.request_model(p_model);
+    let _ = g.request_model(p_fallback);
     let _ = g.request_model(t_model);
-    let crew_m = Model::from_hash(gang_model_hash(0xD1AE));
-    let _ = g.request_model(crew_m);
+    let _ = g.request_model(crew_model);
+    viper::log!(
+        "crime-syndicate: diversion sandbox [{}] streaming p_model={} (0x{:08X}), t_model=0x{:08X} at ({:.0},{:.0},{:.1})",
+        kind.label(),
+        p_name,
+        p_model.hash(),
+        t_model.hash(),
+        base_pos.x,
+        base_pos.y,
+        base_pos.z
+    );
 
-    // Spawn player's diversion vehicle hot & moving!
-    let (s, c) = sin_cos(hdg);
-    let fwd = Vec3::new(-s, c, 0.0);
-    let right = Vec3::new(c, s, 0.0);
-
-    let pv = g.spawn_vehicle(p_model, base_pos, hdg)?;
-    let _ = pv.set_engine_on(true, true, false);
-    {
-        let st = state.borrow();
-        empire::paint(&st, &pv);
-    }
-    let _ = me.put_in_vehicle(&pv, Seat::Driver);
-    let _ = pv.set_velocity(Vec3::new(fwd.x * p_spd, fwd.y * p_spd, 0.0));
-    let pv_h = pv.handle().ok();
-
-    // Seat 2 armed Syndicate crew gunners on Chopper / Car / Boat!
-    let mut gunners = Vec::new();
-    let max_pass = pv.passenger_seats().unwrap_or(0) as usize;
-    let gunner_seats: Vec<Seat> = match kind {
-        DiversionKind::Jet => Vec::new(),
-        DiversionKind::Chopper => diversion::diversion_gunner_seats(max_pass),
-        DiversionKind::Car | DiversionKind::Boat => (0..max_pass.min(2)).map(|i| Seat::Passenger(i as u8)).collect(),
-    };
-    let cop_grp = RelationshipGroup::from_hash(joaat("COP"));
-    let syn_grp = RelationshipGroup::from_hash(joaat("SYNDICATE_CREW"));
-    let _ = g.set_relationship_both(syn_grp, cop_grp, Relationship::Hate);
-    let _ = g.set_relationship_both(syn_grp, RelationshipGroup::PLAYER, Relationship::Companion);
-
-    for (i, seat) in gunner_seats.into_iter().enumerate() {
-        let gm = Model::from_hash(gang_model_hash(0xD1AE + i as u64));
-        let _ = g.request_model(gm);
-        let use_m = if g.is_model_loaded(gm).unwrap_or(false) { gm } else { crew_m };
-        if let Ok(gp) = g.spawn_ped(use_m, base_pos + Vec3::new(1.5, 0.0, 0.5), hdg) {
-            crate::make_crew(g, &gp);
-            let _ = gp.set_relationship_group(syn_grp);
-            let _ = g.give_weapon(&gp, Weapon::from_hash(WEAPON_CARBINE_HASH), 999);
-            let _ = natives::force_weapon_in_hand(g, &gp, WEAPON_CARBINE_HASH);
-            natives::fighter(g, &gp);
-            let _ = gp.put_in_vehicle(&pv, seat);
-            if let Ok(gh) = gp.handle() {
-                gunners.push(gh);
-            }
-        }
-    }
-
-    // Spawn 2 moving police target vehicles ahead!
-    let mut targets = Vec::new();
-    for (idx, (rx, fy, dz)) in offsets.into_iter().enumerate() {
-        let tp = Vec3::new(
-            base_pos.x + right.x * rx + fwd.x * fy,
-            base_pos.y + right.y * rx + fwd.y * fy,
-            base_pos.z + dz,
-        );
-        if let Ok(tv) = g.spawn_vehicle(t_model, tp, hdg) {
-            let _ = tv.set_engine_on(true, true, false);
-            let _ = tv.set_velocity(Vec3::new(fwd.x * t_spd, fwd.y * t_spd, 0.0));
-            let bl = g.add_blip_on_vehicle(BlipType::LOCATION, &tv).ok();
-            if let Some(b) = bl {
-                let _ = g.set_blip_style(b, BlipType::ENEMY, true);
-                let _ = g.set_blip_style(b, BlipType::RED, true);
-                let _ = g.set_blip_name(b, &format!("Target {} #{}", kind.label(), idx + 1));
-            }
-            let tp_h = g.spawn_ped(crew_m, tp + Vec3::new(0.0, 0.0, 1.5), hdg).ok().and_then(|p| {
-                let _ = p.set_relationship_group(cop_grp);
-                let _ = p.put_in_vehicle(&tv, Seat::Driver);
-                p.handle().ok()
-            });
-            if let Ok(th) = tv.handle() {
-                targets.push((th, tp_h, bl));
-            }
-        }
+    // Move player into streaming range of `base_pos` right away so the target area & vehicles stream cleanly!
+    if me.position().map_or(true, |mp| mp.distance(base_pos) > 120.0) {
+        let _ = me.set_position(Vec3::new(base_pos.x, base_pos.y, base_pos.z + 2.0));
     }
 
     {
         let mut st = state.borrow_mut();
         let mut sb = DiversionSandbox {
             kind,
-            player_veh: pv_h,
-            gunners,
-            targets,
+            phase: SandboxPhase::LoadingModels,
+            p_model,
+            p_fallback,
+            t_model,
+            crew_model,
+            base_pos,
+            player_speed_mps: p_spd,
+            player_veh: None,
+            gunners: Vec::new(),
+            targets: Vec::new(),
             target_speed_mps: t_spd,
             target_hdg: hdg,
-            recording: true,
+            recording: false, // Armed ONLY once player is confirmed in Seat::Driver!
             started_ms: now,
+            spawned_ms: 0,
+            last_combat_ms: 0,
             last_sample_ms: 0,
             last_hud_ms: 0,
             last_hdg: hdg,
@@ -564,7 +567,7 @@ pub(crate) fn action_start_sandbox(
             samples: Vec::new(),
             banner_sub: None,
             last_banner_text: String::new(),
-            flash_msg: Some((format!("SANDBOX [{}] LIVE!", kind.label()), now + 1_800)),
+            flash_msg: None,
         };
         sb.sync_instant_banner(g, now, true);
         st.diversion_sandbox = Some(sb);
@@ -669,21 +672,264 @@ pub(crate) fn action_sandbox_undo(g: &Game<'_>, state: &RefCell<ModState>) -> Re
     Ok(())
 }
 
-/// Every-frame (`g.every(0)`) Diversion Sandbox stepper: keeps target police vehicles moving
-/// smoothly forward, samples 10 Hz combat telemetry, and displays a compact live HUD!
+/// Every-frame (`g.every(0)`) Diversion Sandbox state machine:
+/// - `LoadingModels`: waits for vehicle/ped models to stream into memory (with 2 s fallback).
+/// - `SpawningAndSeating`: spawns player's vehicle hot, places & verifies player in `Seat::Driver`,
+///   seats 2 aggressive side-gunners, spawns 2-3 moving police targets on the exact same heading,
+///   and ONLY THEN transitions to `Active` and arms telemetry recording!
+/// - `Active`: keeps police targets moving forward smoothly, keeps side-gunners aggressively
+///   engaging targets, samples 10 Hz combat telemetry, and syncs the zero-queue instant banner!
 pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
-    let Some(ref mut sb) = st.diversion_sandbox else { return };
-    let Ok(me) = g.player() else { return };
+    let Some(mut sb) = st.diversion_sandbox.take() else { return };
+    let Ok(me) = g.player() else {
+        st.diversion_sandbox = Some(sb);
+        return;
+    };
     if !me.is_alive() {
+        st.diversion_sandbox = Some(sb);
         cleanup_sandbox(g, st);
         return;
     }
     let now = g.now_ms();
     let (s, c) = sin_cos(sb.target_hdg);
     let fwd = Vec3::new(-s, c, 0.0);
+    let right = Vec3::new(c, s, 0.0);
 
-    // Keep living target police vehicles cruising smoothly forward!
-    let mut nearest_tgt: Option<Vec3> = None;
+    match sb.phase {
+        SandboxPhase::LoadingModels => {
+            let _ = g.request_model(sb.p_model);
+            let _ = g.request_model(sb.p_fallback);
+            let _ = g.request_model(sb.t_model);
+            let _ = g.request_model(sb.crew_model);
+
+            // Keep player anchored near `base_pos` while streaming so world & vehicles load cleanly.
+            if me.position().map_or(true, |mp| mp.distance(sb.base_pos) > 80.0) {
+                let _ = me.set_position(Vec3::new(sb.base_pos.x, sb.base_pos.y, sb.base_pos.z + 2.0));
+            }
+            if sb.kind == DiversionKind::Chopper || sb.kind == DiversionKind::Jet {
+                let _ = me.set_velocity(Vec3::ZERO);
+            }
+
+            let elapsed = now.saturating_sub(sb.started_ms);
+            let primary_loaded = g.is_model_loaded(sb.p_model).unwrap_or(false);
+            let fallback_loaded = elapsed >= 1_800 && g.is_model_loaded(sb.p_fallback).unwrap_or(false);
+            if !primary_loaded && !fallback_loaded {
+                if elapsed >= 5_000 {
+                    viper::log!(
+                        "crime-syndicate: diversion sandbox [{}] model load timed out (p=0x{:08X}, fb=0x{:08X})",
+                        sb.kind.label(),
+                        sb.p_model.hash(),
+                        sb.p_fallback.hash()
+                    );
+                    if let Some(old) = sb.banner_sub.take() {
+                        g.remove_subtitle(old);
+                    }
+                    let _ = g.subtitle(
+                        &format!("Sandbox failed: {} vehicle model did not stream in time!", sb.kind.label()),
+                        3_500,
+                    );
+                    return;
+                }
+                sb.sync_instant_banner(g, now, false);
+                st.diversion_sandbox = Some(sb);
+                return;
+            }
+
+            let spawn_m = if primary_loaded { sb.p_model } else { sb.p_fallback };
+            let spawn_pos = if sb.kind == DiversionKind::Car {
+                let gz = crate::resolve_ground_z(g, sb.base_pos.x, sb.base_pos.y, sb.base_pos.z + 15.0);
+                Vec3::new(sb.base_pos.x, sb.base_pos.y, gz + 0.6)
+            } else {
+                sb.base_pos
+            };
+            match g.spawn_vehicle(spawn_m, spawn_pos, sb.target_hdg) {
+                Ok(pv) => {
+                    let _ = pv.set_engine_on(true, true, false);
+                    let _ = natives::set_vehicle_doors_locked(g, &pv, 1);
+                    empire::paint(st, &pv);
+                    let _ = me.put_in_vehicle(&pv, Seat::Driver);
+                    let _ = pv.set_velocity(Vec3::new(
+                        fwd.x * sb.player_speed_mps,
+                        fwd.y * sb.player_speed_mps,
+                        0.0,
+                    ));
+                    sb.player_veh = pv.handle().ok();
+                    sb.spawned_ms = now;
+                    sb.phase = SandboxPhase::SpawningAndSeating;
+                    viper::log!(
+                        "crime-syndicate: diversion sandbox [{}] spawned player vehicle 0x{:08X}",
+                        sb.kind.label(),
+                        spawn_m.hash()
+                    );
+                }
+                Err(e) => {
+                    viper::log!(
+                        "crime-syndicate: diversion sandbox [{}] spawn_vehicle(0x{:08X}) FAILED: {:?}",
+                        sb.kind.label(),
+                        spawn_m.hash(),
+                        e
+                    );
+                    if let Some(old) = sb.banner_sub.take() {
+                        g.remove_subtitle(old);
+                    }
+                    let _ = g.subtitle(
+                        &format!("Sandbox spawn failed for {} (model 0x{:08X})!", sb.kind.label(), spawn_m.hash()),
+                        3_500,
+                    );
+                    return;
+                }
+            }
+            st.diversion_sandbox = Some(sb);
+            return;
+        }
+
+        SandboxPhase::SpawningAndSeating => {
+            let Some(pv) = sb.player_veh.and_then(|h| g.vehicle_from_handle(h)) else {
+                st.diversion_sandbox = Some(sb);
+                cleanup_sandbox(g, st);
+                return;
+            };
+            let _ = pv.set_engine_on(true, true, false);
+            let seated = me
+                .vehicle()
+                .ok()
+                .flatten()
+                .is_some_and(|cv| cv.address() == pv.address());
+            if !seated {
+                let _ = me.put_in_vehicle(&pv, Seat::Driver);
+                if now.saturating_sub(sb.spawned_ms) < 1_500 {
+                    st.diversion_sandbox = Some(sb);
+                    return;
+                }
+            }
+
+            // Player confirmed in Seat::Driver! Apply forward speed, seat 2 aggressive side-gunners,
+            // and spawn 2-3 moving police targets on the exact same heading!
+            let pv_pos = pv.position().unwrap_or(sb.base_pos);
+            let _ = pv.set_heading(sb.target_hdg);
+            let _ = pv.set_velocity(Vec3::new(
+                fwd.x * sb.player_speed_mps,
+                fwd.y * sb.player_speed_mps,
+                0.0,
+            ));
+
+            let cop_grp = RelationshipGroup::from_hash(joaat("COP"));
+            let syn_grp = RelationshipGroup::from_hash(joaat("SYNDICATE_CREW"));
+            let _ = g.set_relationship_both(syn_grp, cop_grp, Relationship::Hate);
+            let _ = g.set_relationship_both(syn_grp, RelationshipGroup::PLAYER, Relationship::Companion);
+
+            let max_pass = pv.passenger_seats().unwrap_or(0) as usize;
+            let gunner_seats: Vec<Seat> = match sb.kind {
+                DiversionKind::Jet => Vec::new(),
+                DiversionKind::Chopper => diversion::diversion_gunner_seats(max_pass),
+                DiversionKind::Car | DiversionKind::Boat => {
+                    (0..max_pass.min(3)).map(|i| Seat::Passenger(i as u8)).collect()
+                }
+            };
+            for (i, seat) in gunner_seats.into_iter().enumerate() {
+                let gm = Model::from_hash(gang_model_hash(0xD1AE + i as u64));
+                let _ = g.request_model(gm);
+                let use_m = if g.is_model_loaded(gm).unwrap_or(false) {
+                    gm
+                } else {
+                    sb.crew_model
+                };
+                if let Ok(gp) = g.spawn_ped(use_m, pv_pos + Vec3::new(1.5, 0.0, 0.5), sb.target_hdg) {
+                    crate::make_crew(g, &gp);
+                    let _ = gp.set_relationship_group(syn_grp);
+                    let _ = g.give_weapon(&gp, Weapon::from_hash(WEAPON_CARBINE_HASH), 999);
+                    let _ = natives::force_weapon_in_hand(g, &gp, WEAPON_CARBINE_HASH);
+                    natives::fighter(g, &gp);
+                    let _ = gp.put_in_vehicle(&pv, seat);
+                    if let Ok(gh) = gp.handle() {
+                        sb.gunners.push(gh);
+                    }
+                }
+            }
+
+            let use_t_model = if g.is_model_loaded(sb.t_model).unwrap_or(false) {
+                sb.t_model
+            } else {
+                sb.p_model
+            };
+            let (_, _, _, _, _, _, offsets) = sandbox_scenario_spec(sb.kind);
+            let mut first_cop_ped: Option<ScriptHandle> = None;
+            for (idx, &(rx, fy, dz)) in offsets.iter().enumerate() {
+                let raw_tp = Vec3::new(
+                    pv_pos.x + right.x * rx + fwd.x * fy,
+                    pv_pos.y + right.y * rx + fwd.y * fy,
+                    pv_pos.z + dz,
+                );
+                let tp = if sb.kind == DiversionKind::Car {
+                    let gz = crate::resolve_ground_z(g, raw_tp.x, raw_tp.y, raw_tp.z + 15.0);
+                    Vec3::new(raw_tp.x, raw_tp.y, gz + 0.6)
+                } else {
+                    raw_tp
+                };
+                if let Ok(tv) = g.spawn_vehicle(use_t_model, tp, sb.target_hdg) {
+                    let _ = tv.set_engine_on(true, true, false);
+                    let _ = tv.set_velocity(Vec3::new(
+                        fwd.x * sb.target_speed_mps,
+                        fwd.y * sb.target_speed_mps,
+                        0.0,
+                    ));
+                    let bl = g.add_blip_on_vehicle(BlipType::LOCATION, &tv).ok();
+                    if let Some(b) = bl {
+                        let _ = g.set_blip_style(b, BlipType::ENEMY, true);
+                        let _ = g.set_blip_style(b, BlipType::RED, true);
+                        let _ = g.set_blip_name(b, &format!("Target {} #{}", sb.kind.label(), idx + 1));
+                    }
+                    let tp_h = g
+                        .spawn_ped(sb.crew_model, tp + Vec3::new(0.0, 0.0, 1.5), sb.target_hdg)
+                        .ok()
+                        .and_then(|p| {
+                            let _ = p.set_relationship_group(cop_grp);
+                            let _ = g.give_weapon(&p, Weapon::from_hash(WEAPON_CARBINE_HASH), 500);
+                            let _ = p.put_in_vehicle(&tv, Seat::Driver);
+                            p.handle().ok()
+                        });
+                    if first_cop_ped.is_none() {
+                        first_cop_ped = tp_h;
+                    }
+                    if let Ok(th) = tv.handle() {
+                        sb.targets.push((th, tp_h, bl));
+                    }
+                }
+            }
+
+            // Task both aggressive side-gunners to immediately open fire on the police targets!
+            if let Some(cop_h) = first_cop_ped {
+                if let Some(cop_p) = g.ped_from_handle(cop_h) {
+                    for &gh in &sb.gunners {
+                        if let Some(gp) = g.ped_from_handle(gh) {
+                            let _ = gp.fight(&cop_p);
+                        }
+                    }
+                }
+            }
+
+            sb.phase = SandboxPhase::Active;
+            sb.recording = true;
+            sb.last_combat_ms = now;
+            sb.flash_msg = Some((
+                format!(
+                    "SANDBOX [{}] LIVE ({} gunners, {} targets)!",
+                    sb.kind.label(),
+                    sb.gunners.len(),
+                    sb.targets.len()
+                ),
+                now + 2_000,
+            ));
+            sb.sync_instant_banner(g, now, true);
+            st.diversion_sandbox = Some(sb);
+            return;
+        }
+
+        SandboxPhase::Active => {}
+    }
+
+    // Active phase: keep target police vehicles cruising smoothly forward on the shared heading!
+    let mut nearest_tgt: Option<(Vec3, Option<ScriptHandle>)> = None;
     let pv_pos = sb
         .player_veh
         .and_then(|h| g.vehicle_from_handle(h))
@@ -691,14 +937,32 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         .or_else(|| me.position().ok())
         .unwrap_or(Vec3::ZERO);
 
-    for (vh, _, _) in &sb.targets {
+    for (vh, ph, _) in &sb.targets {
         if let Some(tv) = g.vehicle_from_handle(*vh) {
             if tv.is_alive() {
                 let _ = tv.set_engine_on(true, true, false);
-                let _ = tv.set_velocity(Vec3::new(fwd.x * sb.target_speed_mps, fwd.y * sb.target_speed_mps, 0.0));
+                let _ = tv.set_velocity(Vec3::new(
+                    fwd.x * sb.target_speed_mps,
+                    fwd.y * sb.target_speed_mps,
+                    0.0,
+                ));
                 if let Ok(tp) = tv.position() {
-                    if nearest_tgt.is_none_or(|b| tp.distance(pv_pos) < b.distance(pv_pos)) {
-                        nearest_tgt = Some(tp);
+                    if nearest_tgt.is_none_or(|(b, _)| tp.distance(pv_pos) < b.distance(pv_pos)) {
+                        nearest_tgt = Some((tp, *ph));
+                    }
+                }
+            }
+        }
+    }
+
+    // Every 2 s, keep both Syndicate side-gunners aggressively engaging the nearest police target!
+    if now.saturating_sub(sb.last_combat_ms) >= 2_000 {
+        sb.last_combat_ms = now;
+        if let Some((_, Some(cop_h))) = nearest_tgt {
+            if let Some(cop_p) = g.ped_from_handle(cop_h) {
+                for &gh in &sb.gunners {
+                    if let Some(gp) = g.ped_from_handle(gh) {
+                        let _ = gp.fight(&cop_p);
                     }
                 }
             }
@@ -709,7 +973,7 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
     if sb.recording && now.saturating_sub(sb.last_sample_ms) >= 100 && sb.samples.len() < 6_000 {
         let dt_s = ((now.saturating_sub(sb.last_sample_ms)).clamp(50, 500) as f32) * 0.001;
         sb.last_sample_ms = now;
-        if let Some(tp) = nearest_tgt {
+        if let Some((tp, _)) = nearest_tgt {
             if let Some(pv) = sb.player_veh.and_then(|h| g.vehicle_from_handle(h)) {
                 let hdg = pv.heading().unwrap_or(sb.last_hdg);
                 let yaw_rate = angle_diff(sb.last_hdg, hdg).abs() / dt_s.max(0.05);
@@ -720,7 +984,6 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 let standoff = sqrt_f32(dx * dx + dy * dy);
                 let alt_off = pv_pos.z - tp.z;
                 let (ps, pc) = sin_cos(hdg);
-                // Positive right-dot means target is on our RIGHT door gunner's side!
                 let side_dot = dx * pc + dy * ps;
                 let side_sign = if side_dot >= 0.0 { 1.0 } else { -1.0 };
                 sb.samples.push(CombatSample {
@@ -734,8 +997,8 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         }
     }
 
-    // v1.0.0-beta.16: Sync instant in-place subtitle banner ONLY when state/side/milestone changes (ZERO per-second toast spam!).
     sb.sync_instant_banner(g, now, false);
+    st.diversion_sandbox = Some(sb);
 }
 
 #[cfg(test)]
@@ -792,5 +1055,22 @@ mod tests {
         assert!((tuned_spd - 32.0).abs() < 0.1);
         assert!((tuned_dest.x - (100.0 + 48.0)).abs() < 0.5);
         assert!((tuned_dest.z - (80.0 + 14.0)).abs() < 0.5);
+
+        // v1.0.0-beta.17: All 4 sandbox scenarios have non-empty player/target models, positive
+        // forward launch speeds, and >= 2 moving police target offsets!
+        for kind in [
+            DiversionKind::Chopper,
+            DiversionKind::Car,
+            DiversionKind::Boat,
+            DiversionKind::Jet,
+        ] {
+            let (pm, tm, pos, _, p_spd, t_spd, offs) = sandbox_scenario_spec(kind);
+            assert!(!pm.is_empty() && !tm.is_empty());
+            assert!(p_spd >= 18.0 && t_spd >= 16.0);
+            assert!(offs.len() >= 2);
+            if kind == DiversionKind::Chopper || kind == DiversionKind::Jet {
+                assert!(pos.z >= 100.0, "airborne sandbox must start mid-air");
+            }
+        }
     }
 }

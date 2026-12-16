@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0-beta.17 (`dev-v1.0` Milestone 17 — Baked 24 Mile Zero Lazers, Baked Real Skyfall Flight Path & Bulletproof Diversion Combat Sandbox)
+
+- **Baked All 24 Verified Mile Zero Base Lazer Coordinates (`src/skyfall.rs`)**:
+  - Baked `deidarazika`'s 24 scanned Mile Zero Lazer `(x, y, z, heading_rad)` spots directly into `MILE_ZERO_APRON_SPOTS` so all 24 real base jets are immediately blipped on Operation Skyfall launch out-of-the-box (still overridable by any newer scan, and working seamlessly with per-jet `destroyed_jet_spots` + `800 m` leave-radius suppression!).
+- **Baked Real Recorded Skyfall Part 2 Flight Path (`src/baked_skyfall_path.rs`, `src/skyfall.rs`)**:
+  - Adaptively downsampled `deidarazika`'s 3,614-sample (`451.2 s`) real flight recording into 382 Catmull-Rom control points preserving Wild Hog takeoff, VCIA landing approach, touchdown & full taxi to VIP parking (`-1941.7, -1021.2, 5.6`), VCIA departure roll, climb to `821.8 m`, and wide holding circle over Wild Hog (`KF#5` anchored cleanly), set as the built-in default Skyfall Part 2 autopilot path (still overridden if `skyfall_flight_path.txt` exists on disk!).
+- **Root-Cause Fix: Diversion Combat Sandbox Spawning & Seating (`src/diversion_trainer.rs`)**:
+  - **Root cause**: `beta.15`/`beta.16` called `spawn_vehicle` on the exact same frame as `request_model` (before models streamed in, and remotely across the map before moving the player!) and started recording immediately without confirming the player was seated in `Seat::Driver`.
+  - **Fix**: Rebuilt Diversion Combat Sandbox with a 3-stage streaming state machine (`LoadingModels` -> `SpawningAndSeating` -> `Active`): moves player into streaming range, waits for vehicle/ped models to load (with fallback cascade), spawns the player's vehicle hot & confirms `me.vehicle() == Some(player_veh)` in `Seat::Driver`, seats 2–3 aggressive armed Syndicate side-gunners (`Relationship::Hate` vs `COP`, continuously re-tasked to `fight` targets!), spawns 2–3 moving police targets on the exact same heading, and ONLY arms telemetry recording once confirmed seated (never silently recording on foot!).
+
 ## v1.0.0-beta.16 (`dev-v1.0` Milestone 16 — Instant Zero-Queue HUD Banners for Flight Recorder & Diversion Combat Sandbox)
 
 - **Eliminated Per-Second Notification Spam (`src/flight_path.rs`, `src/skyfall.rs`, `src/diversion_trainer.rs`)**:

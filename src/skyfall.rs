@@ -585,15 +585,34 @@ pub(crate) fn format_skyfall_target_hud(destroyed: usize, target_count: usize, t
 pub(crate) const SKYFALL_TARGET_BLIP_KIND: BlipType = BlipType::LOCATION;
 pub(crate) const SKYFALL_TARGET_BLIP_STYLE: BlipType = BlipType::RED;
 
-/// Verified Mile Zero tarmac apron coordinates used ONLY as a fallback if fewer than the required
-/// native Lazers streamed in by the time the player reaches `< 450 m` of the base.
-const MILE_ZERO_APRON_SPOTS: &[(f32, f32, f32, f32)] = &[
-    (-6968.0, -6638.0, 24.0, 1.55),
-    (-6945.0, -6648.0, 24.0, 1.55),
-    (-6922.0, -6660.0, 24.0, 1.55),
-    (-6988.0, -6678.0, 24.0, 0.25),
-    (-6960.0, -6692.0, 24.0, 0.25),
-    (-6932.0, -6705.0, 24.0, 0.25),
+/// v1.0.0-beta.17: All **24 verified Mile Zero Base Lazer coordinates** scanned live in-game by
+/// `deidarazika` (`telemetry-imports/skyfall_lazer_coords.txt`). Used immediately for launch-time
+/// target blips (unless overridden by a newer user scan) and fallback apron spawns!
+pub(crate) const MILE_ZERO_APRON_SPOTS: &[(f32, f32, f32, f32)] = &[
+    (-7253.7, -6400.1, 4.0, -0.388), // #1
+    (-6991.7, -6812.6, 4.5, -2.810), // #2
+    (-6870.1, -6136.9, 4.0, 1.890),  // #3
+    (-6759.4, -6512.8, 4.0, 2.662),  // #4
+    (-6770.8, -6534.3, 4.0, 2.660),  // #5
+    (-6734.1, -6463.3, 4.0, 1.957),  // #6
+    (-6752.9, -6531.0, 4.0, 2.663),  // #7
+    (-6971.7, -6806.8, 4.4, -2.847), // #8
+    (-7011.1, -6818.8, 4.4, -2.809), // #9
+    (-7188.8, -6870.7, 4.5, -1.252), // #10
+    (-6783.1, -6493.9, 3.9, 2.694),  // #11
+    (-6742.2, -6443.3, 4.0, 2.013),  // #12
+    (-6771.4, -6472.1, 3.9, 2.662),  // #13
+    (-6764.3, -6551.8, 4.0, 2.662),  // #14
+    (-6777.7, -6452.4, 3.9, 2.663),  // #15
+    (-6789.2, -6474.8, 3.8, 2.632),  // #16
+    (-7307.8, -6432.8, 4.0, -0.356), // #17
+    (-7290.8, -6439.6, 4.0, -0.404), // #18
+    (-6765.3, -6492.2, 4.0, 2.662),  // #19
+    (-6927.0, -6015.0, 4.0, -2.825), // #20
+    (-7269.3, -6388.0, 4.0, -0.374), // #21
+    (-6897.8, -6051.8, 4.0, 1.896),  // #22
+    (-7271.0, -6441.7, 4.0, -0.374), // #23
+    (-6776.7, -6513.6, 3.9, 2.657),  // #24
 ];
 
 /// v1.0.0-beta.12: Deduplicate & merge newly discovered Mile Zero Lazer coordinates `(x, y, z, hdg)`
@@ -1739,12 +1758,16 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
             let _ = g.request_model(Model::from_hash(h));
         }
     }
-    // v1.0.0-beta.13: Auto-load player-recorded `skyfall_flight_path.txt` if present so any
-    // newly recorded flight path is immediately used live on the very next Skyfall Part 2 run!
-    let recorded_path = g
+    // v1.0.0-beta.17: Auto-load player-recorded `skyfall_flight_path.txt` if present on disk,
+    // otherwise use `deidarazika`'s baked real in-game flight recording (Wild Hog -> VCIA ->
+    // Taxi -> Departure -> 821m Wide Circle -> Wild Hog overflight) as the built-in default!
+    let custom_on_disk = g
         .read_mod_file(SKYFALL_FLIGHT_PATH_FILE)
         .ok()
         .and_then(|bytes| core::str::from_utf8(&bytes).ok().and_then(FlightRecording::deserialize));
+    let recorded_path = Some(
+        custom_on_disk.unwrap_or_else(crate::baked_skyfall_path::baked_skyfall_flight_recording),
+    );
     let has_recorded = recorded_path.is_some();
 
     let (mut vcia_pos, mut vcia_hdg) = st.skyfall.effective_vcia_spot();
@@ -3951,5 +3974,25 @@ mod tests {
         assert!(p0.distance(wh) < 300.0);
         assert!(p3.distance(wh) < 250.0);
         assert!(p1.distance(wh) > 500.0);
+    }
+
+    #[test]
+    fn v1_beta17_baked_24_mile_zero_lazers_and_real_skyfall_flight_path() {
+        // 1. All 24 verified Mile Zero Base Lazers are baked and immediately blipped on launch!
+        assert_eq!(MILE_ZERO_APRON_SPOTS.len(), 24);
+        assert_eq!(launch_blip_spots(&[]).len(), 24);
+
+        // 2. Baked Skyfall Part 2 flight recording has all 6 keyframes & valid segments!
+        let baked = crate::baked_skyfall_path::baked_skyfall_flight_recording();
+        assert_eq!(baked.keyframes.len(), 6);
+        assert!(baked.samples.len() >= 250 && baked.samples.len() <= 450);
+        let (spawn_pos, _) = baked.initial_spawn_pose().expect("KF#0 initial_position");
+        assert!((spawn_pos.x - (-7151.3)).abs() < 1.0);
+        assert!(baked.leg1_range().is_some());
+        assert!(baked.leg2_range().is_some());
+        let (wc_s, wc_e) = baked.wide_circle_range().expect("KF#5 wide_circle_path");
+        let pose = crate::flight_path::sample_segment_spline(&baked.samples, wc_s, wc_e, 15_000.0, true).unwrap();
+        assert!(!pose.finished);
+        assert!(pose.pos.z > 500.0);
     }
 }
