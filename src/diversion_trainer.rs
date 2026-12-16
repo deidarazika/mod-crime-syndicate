@@ -293,6 +293,50 @@ pub(crate) struct DiversionSandbox {
     pub(crate) markers: Vec<(&'static str, usize)>,
     pub(crate) next_marker: usize,
     pub(crate) samples: Vec<CombatSample>,
+    /// v1.0.0-beta.16: Instant in-place subtitle banner (ZERO queued feed notification spam!).
+    pub(crate) banner_sub: Option<viper::Subtitle>,
+    pub(crate) last_banner_text: String,
+    pub(crate) flash_msg: Option<(String, u64)>,
+}
+
+impl DiversionSandbox {
+    pub(crate) fn instant_banner_text(&self, now_ms: u64) -> String {
+        let next_m = SANDBOX_MARKERS
+            .get(self.next_marker)
+            .copied()
+            .unwrap_or("done");
+        if let Some((ref flash, exp)) = self.flash_msg {
+            if now_ms < exp {
+                return format!(
+                    "{flash}  |  Next [PgUp]: {next_m}  |  [PgDn] Undo  |  [Ins] Save"
+                );
+            }
+        }
+        let rec_tag = if self.recording { "REC" } else { "PAUSED" };
+        let side = self
+            .samples
+            .last()
+            .map_or("--", |s| if s.side_sign >= 0.0 { "RIGHT" } else { "LEFT" });
+        let pts_bucket = (self.samples.len() / 50) * 50;
+        format!(
+            "SANDBOX [{} {rec_tag}]  |  Side:{side}  |  {pts_bucket}+ pts  |  Next [PgUp]: {next_m}  |  [Ins] Save",
+            self.kind.label()
+        )
+    }
+
+    pub(crate) fn sync_instant_banner(&mut self, g: &Game<'_>, now_ms: u64, force: bool) {
+        let text = self.instant_banner_text(now_ms);
+        if !force && text == self.last_banner_text {
+            return;
+        }
+        if let Some(old) = self.banner_sub.take() {
+            g.remove_subtitle(old);
+        }
+        if let Ok(sub) = g.subtitle(&text, 60_000) {
+            self.banner_sub = Some(sub);
+            self.last_banner_text = text;
+        }
+    }
 }
 
 /// Loads `diversion_ai_profile.txt` into `ModState::diversion_ai` on startup.
@@ -307,6 +351,9 @@ pub(crate) fn load_diversion_ai_profiles(g: &Game<'_>, st: &mut ModState) {
 /// Cleans up every sandbox vehicle, ped, and blip immediately.
 pub(crate) fn cleanup_sandbox(g: &Game<'_>, st: &mut ModState) {
     let Some(mut sb) = st.diversion_sandbox.take() else { return };
+    if let Some(old) = sb.banner_sub.take() {
+        g.remove_subtitle(old);
+    }
     for (vh, ph, bl) in sb.targets.drain(..) {
         if let Some(b) = bl {
             let _ = g.remove_blip(b);
@@ -500,7 +547,7 @@ pub(crate) fn action_start_sandbox(
 
     {
         let mut st = state.borrow_mut();
-        st.diversion_sandbox = Some(DiversionSandbox {
+        let mut sb = DiversionSandbox {
             kind,
             player_veh: pv_h,
             gunners,
@@ -515,23 +562,14 @@ pub(crate) fn action_start_sandbox(
             markers: Vec::new(),
             next_marker: 0,
             samples: Vec::new(),
-        });
+            banner_sub: None,
+            last_banner_text: String::new(),
+            flash_msg: Some((format!("SANDBOX [{}] LIVE!", kind.label()), now + 1_800)),
+        };
+        sb.sync_instant_banner(g, now, true);
+        st.diversion_sandbox = Some(sb);
     }
-
-    let _ = g.help_text(
-        &format!(
-            "DIVERSION SANDBOX [{}] LIVE! Telemetry recording ON — fly/drive combat passes, [PgUp] Mark | [PgDn] Undo | [Ins] Stop & Save AI Profile!",
-            kind.label()
-        ),
-        6_000,
-    );
-    cs_notify(
-        g,
-        &format!(
-            "Diversion Sandbox [{}] LIVE! Moving targets ahead + telemetry armed ([Insert] Stop & Save -> diversion_ai_profile.txt)!",
-            kind.label()
-        ),
-    )
+    Ok(())
 }
 
 /// Stops & distills the active Diversion Sandbox recording into `diversion_ai_profile.txt`
@@ -544,17 +582,23 @@ pub(crate) fn action_sandbox_save_toggle(g: &Game<'_>, state: &RefCell<ModState>
             return cs_notify(g, "No active Diversion Combat Sandbox.");
         };
         if !sb.recording {
+            let now = g.now_ms();
             sb.recording = true;
             sb.samples.clear();
             sb.markers.clear();
             sb.next_marker = 0;
             let lbl = sb.kind.label();
-            drop(st);
-            return cs_notify(g, &format!("Diversion Sandbox [{lbl}] telemetry restarted! Press [Insert] to Save."));
+            sb.flash_msg = Some((format!("REC RESTARTED [{lbl}]"), now + 1_500));
+            sb.sync_instant_banner(g, now, true);
+            return Ok(());
         }
         sb.recording = false;
         let kind = sb.kind;
         let distilled = distill_combat_samples(kind, &sb.samples);
+        if let Some(old) = sb.banner_sub.take() {
+            g.remove_subtitle(old);
+        }
+        sb.last_banner_text.clear();
         if let Some(params) = distilled {
             st.diversion_ai.set(kind, params);
         }
@@ -578,10 +622,9 @@ pub(crate) fn action_sandbox_save_toggle(g: &Game<'_>, state: &RefCell<ModState>
                 DIVERSION_AI_PROFILE_FILE
             ));
         }
-        cs_notify(
-            g,
+        let _ = g.subtitle(
             &format!(
-                "Saved {} AI profile ({} pts: {:.0}m, {:+.0}m alt, {:.0}m/s, {} total saved -> {})! Live Diversion AI updated!",
+                "SAVED {} AI ({} pts: {:.0}m, {:+.0}m alt, {:.0}m/s, {}/4 saved -> {})!",
                 kind.label(),
                 p.sample_count,
                 p.preferred_standoff_m,
@@ -590,34 +633,40 @@ pub(crate) fn action_sandbox_save_toggle(g: &Game<'_>, state: &RefCell<ModState>
                 total_profiles,
                 if wrote { DIVERSION_AI_PROFILE_FILE } else { "memory" }
             ),
-        )
+            4_000,
+        );
+        Ok(())
     } else {
-        cs_notify(g, "Not enough combat samples yet — fly/drive near the targets first, then press [Insert]!")
+        let _ = g.subtitle("Not enough combat samples yet — fly/drive near targets first!", 2_600);
+        Ok(())
     }
 }
 
 pub(crate) fn action_sandbox_mark(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let now = g.now_ms();
     let mut st = state.borrow_mut();
     let Some(ref mut sb) = st.diversion_sandbox else { return Ok(()) };
     let idx = sb.next_marker.min(SANDBOX_MARKERS.len() - 1);
     let name = SANDBOX_MARKERS[idx];
     sb.markers.push((name, sb.samples.len()));
     sb.next_marker = (sb.next_marker + 1).min(SANDBOX_MARKERS.len());
-    drop(st);
-    cs_notify(g, &format!("Marked combat maneuver: `{name}`!"))
+    sb.flash_msg = Some((format!("MARKED: {name}"), now + 1_500));
+    sb.sync_instant_banner(g, now, true);
+    Ok(())
 }
 
 pub(crate) fn action_sandbox_undo(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let now = g.now_ms();
     let mut st = state.borrow_mut();
     let Some(ref mut sb) = st.diversion_sandbox else { return Ok(()) };
     if let Some((name, _)) = sb.markers.pop() {
         sb.next_marker = sb.next_marker.saturating_sub(1);
-        drop(st);
-        cs_notify(g, &format!("Undid combat marker `{name}`."))
+        sb.flash_msg = Some((format!("UNDONE: {name}"), now + 1_400));
     } else {
-        drop(st);
-        cs_notify(g, "No combat markers to undo.")
+        sb.flash_msg = Some((String::from("NOTHING TO UNDO"), now + 1_200));
     }
+    sb.sync_instant_banner(g, now, true);
+    Ok(())
 }
 
 /// Every-frame (`g.every(0)`) Diversion Sandbox stepper: keeps target police vehicles moving
@@ -685,21 +734,8 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         }
     }
 
-    if now.saturating_sub(sb.last_hud_ms) >= 900 {
-        sb.last_hud_ms = now;
-        if let Some(last) = sb.samples.last() {
-            let side = if last.side_sign >= 0.0 { "RIGHT" } else { "LEFT" };
-            let hud = format!(
-                "SANDBOX [{}] Dist:{:.0}m Alt:{:+.0}m Spd:{:.0}m/s Side:{side} | {} pts | [Ins] Save",
-                sb.kind.label(),
-                last.standoff_m,
-                last.alt_offset_m,
-                last.speed_mps,
-                sb.samples.len()
-            );
-            let _ = g.help_text(&hud, 1_100);
-        }
-    }
+    // v1.0.0-beta.16: Sync instant in-place subtitle banner ONLY when state/side/milestone changes (ZERO per-second toast spam!).
+    sb.sync_instant_banner(g, now, false);
 }
 
 #[cfg(test)]

@@ -478,6 +478,12 @@ pub(crate) struct FlightRecorder {
     pub(crate) last_hud_ms: u64,
     pub(crate) next_phase: u8,
     pub(crate) recording: FlightRecording,
+    /// v1.0.0-beta.16: Instant in-place subtitle banner handle (replaced via `remove_subtitle` —
+    /// ZERO queued feed notifications, ZERO per-second toast spam!).
+    pub(crate) banner_sub: Option<viper::Subtitle>,
+    pub(crate) last_banner_text: String,
+    /// Instant flash message `(text, expires_ms)` shown immediately on `PageUp` / `PageDown` / `Insert`.
+    pub(crate) flash_msg: Option<(String, u64)>,
 }
 
 impl FlightRecorder {
@@ -507,6 +513,66 @@ impl FlightRecorder {
             keyframes: Vec::new(),
             samples: Vec::new(),
         };
+        self.last_banner_text.clear();
+        self.flash_msg = None;
+    }
+
+    /// Sets an instant flash message (shown immediately on the in-place banner for `dur_ms`,
+    /// replacing any prior flash immediately with zero queue!).
+    pub(crate) fn set_flash(&mut self, msg: String, now_ms: u64, dur_ms: u64) {
+        self.flash_msg = Some((msg, now_ms.saturating_add(dur_ms)));
+    }
+
+    /// Formats the instant in-place HUD banner text (steady-state OR snappy keyframe flash!).
+    /// Notice: does NOT embed per-second ticking clocks so the banner stays rock-steady and
+    /// only updates on real state/keyframe transitions — ZERO per-second toast spam!
+    pub(crate) fn instant_banner_text(&self, now_ms: u64) -> String {
+        let marked = self.recording.keyframes.len();
+        let total = self.profile.phase_count();
+        let next = self.next_phase_label();
+        if let Some((ref flash, exp)) = self.flash_msg {
+            if now_ms < exp {
+                return format!(
+                    "{flash}  |  KF {marked}/{total}  |  Next [PgUp]: {next}  |  [PgDn] Undo  |  [Ins] Save"
+                );
+            }
+        }
+        format!(
+            "REC [{}]  |  KF {marked}/{total}  |  Next [PgUp]: {next}  |  [PgDn] Undo  |  [Ins] Save",
+            self.profile.short_label()
+        )
+    }
+
+    /// Immediately updates the in-place GTA VI subtitle banner if its text changed (or `force`),
+    /// calling `remove_subtitle` on the previous line first so updates are 100% instant with ZERO
+    /// notification queue lag!
+    pub(crate) fn sync_instant_banner(&mut self, g: &viper::Game<'_>, now_ms: u64, force: bool) {
+        if !self.active {
+            if let Some(old) = self.banner_sub.take() {
+                g.remove_subtitle(old);
+            }
+            self.last_banner_text.clear();
+            return;
+        }
+        let text = self.instant_banner_text(now_ms);
+        if !force && text == self.last_banner_text {
+            return;
+        }
+        if let Some(old) = self.banner_sub.take() {
+            g.remove_subtitle(old);
+        }
+        if let Ok(sub) = g.subtitle(&text, 60_000) {
+            self.banner_sub = Some(sub);
+            self.last_banner_text = text;
+        }
+    }
+
+    pub(crate) fn clear_instant_banner(&mut self, g: &viper::Game<'_>) {
+        if let Some(old) = self.banner_sub.take() {
+            g.remove_subtitle(old);
+        }
+        self.last_banner_text.clear();
+        self.flash_msg = None;
     }
 
     pub(crate) fn current_phase_id(&self) -> u8 {
@@ -923,5 +989,44 @@ mod tests {
         assert!(s1 < 1.0 && !rot1);
         let (s2, rot2) = default_takeoff_roll_speed(43.0, 0.016);
         assert!(s2 > 43.0 && rot2);
+    }
+
+    #[test]
+    fn v1_beta16_instant_banner_has_zero_per_second_churn_and_snappy_rapid_keyframes() {
+        let mut rec = FlightRecorder::default();
+        rec.set_profile(RecorderProfile::SkyfallJet);
+        rec.start(10_000);
+
+        // Steady-state banner text MUST stay identical across consecutive seconds (ZERO per-second spam!).
+        let t1 = rec.instant_banner_text(12_000);
+        let t2 = rec.instant_banner_text(13_000);
+        let t3 = rec.instant_banner_text(25_000);
+        assert_eq!(t1, t2);
+        assert_eq!(t2, t3);
+        assert!(t1.contains("KF 0/6"));
+        assert!(t1.contains("initial_position"));
+
+        // Rapid 5x PageUp presses within 2 seconds: every single press immediately updates banner!
+        for i in 0..5u64 {
+            let ts = 15_000 + i * 350;
+            let kf = rec.mark_next_keyframe(ts, [0.0; 3], [0.0; 3], 0.0).unwrap();
+            rec.set_flash(format!("MARKED #{}: {}", i + 1, kf.phase_name), ts, 1_600);
+            let txt = rec.instant_banner_text(ts);
+            assert!(txt.contains(&format!("MARKED #{}: {}", i + 1, kf.phase_name)));
+            assert!(txt.contains(&format!("KF {}/6", i + 1)));
+        }
+
+        // After flash expires, banner settles cleanly back to steady status without ticking seconds.
+        let settled = rec.instant_banner_text(20_000);
+        assert!(settled.starts_with("REC [SKYFALL JET]"));
+        assert!(settled.contains("KF 5/6"));
+        assert!(settled.contains("wide_circle_path"));
+
+        // Undo immediately flashes UNDONE and steps back to KF 4/6!
+        let undone = rec.undo_last_keyframe().unwrap();
+        rec.set_flash(format!("UNDONE: {}", undone.phase_name), 21_000, 1_500);
+        let u_txt = rec.instant_banner_text(21_000);
+        assert!(u_txt.contains("UNDONE: takeoff_start_vcia"));
+        assert!(u_txt.contains("KF 4/6"));
     }
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.0-beta.16 (`dev-v1.0` Milestone 16 — Instant Zero-Queue HUD Banners for Flight Recorder & Diversion Combat Sandbox)
+
+- **Eliminated Per-Second Notification Spam (`src/flight_path.rs`, `src/skyfall.rs`, `src/diversion_trainer.rs`)**:
+  - Removed ALL periodic `g.help_text(...)` and `cs_notify(...)` calls during active Flight Telemetry Recording (all 3 profiles: `Skyfall Jet`, `Prison Break Chopper`, `Skyfall Soldier Sortie`) AND Diversion Combat Sandbox recording (all 4 scenarios: `Chopper`, `Car`, `Boat`, `Jet`).
+- **100% Instant, Zero-Queue In-Place HUD Banner (`remove_subtitle` + `subtitle`)**:
+  - Live recording status renders in-place via `g.remove_subtitle(old)` + `g.subtitle(...)` and ONLY updates on actual state transitions (never every second!), eliminating GTA VI's queued feed notification backlog completely.
+  - Pressing **`PageUp` (Mark)**, **`PageDown` (Undo)**, or **`Insert` (Start / Stop & Save)** tears down the prior banner and flashes snappy confirmation on the **EXACT same frame** (even if pressed 5 times in 2 seconds!) before settling cleanly back to the steady status line.
+
 ## v1.0.0-beta.15 (`dev-v1.0` Milestone 15 — Diversion Combat Sandbox & Live Combat AI Telemetry Trainer)
 
 - **4 Instant Diversion Combat Sandbox Scenarios (`src/diversion_trainer.rs`, `src/phone.rs`, `src/phone_ui.html`)**:

@@ -1017,28 +1017,20 @@ pub(crate) fn action_flight_rec_toggle(g: &Game<'_>, state: &RefCell<ModState>) 
     };
     if !was_active {
         let mut st = state.borrow_mut();
+        st.flight_recorder.clear_instant_banner(g);
         st.flight_recorder.start(now);
-        let first = prof.phase_name(0).unwrap_or("start");
-        let total = prof.phase_count();
-        drop(st);
-        let _ = g.help_text(
-            &format!(
-                "REC [{}] STARTED ({total} KFs)! [PgUp] Mark #1 {first} | [PgDn] Undo | [Ins] Stop & Save",
-                prof.short_label()
-            ),
-            6_000,
+        st.flight_recorder.set_flash(
+            format!("REC STARTED [{}]", prof.short_label()),
+            now,
+            1_800,
         );
-        crate::cs_notify(
-            g,
-            &format!(
-                "Flight Recorder STARTED [{}] (20 Hz -> {})! Press [PageUp] to mark each keyframe, [PageDown] Undo, [Insert] Save.",
-                prof.label(),
-                prof.file_name()
-            ),
-        )
+        // v1.0.0-beta.16: 100% instant in-place subtitle banner — ZERO queued feed notifications!
+        st.flight_recorder.sync_instant_banner(g, now, true);
+        Ok(())
     } else {
         let rec = {
             let mut st = state.borrow_mut();
+            st.flight_recorder.clear_instant_banner(g);
             st.flight_recorder.stop_and_take()
         };
         let file_name = rec.profile.file_name();
@@ -1046,10 +1038,8 @@ pub(crate) fn action_flight_rec_toggle(g: &Game<'_>, state: &RefCell<ModState>) 
         let total_kf = rec.profile.phase_count();
         let samp_n = rec.samples.len();
         if samp_n == 0 && kf_n == 0 {
-            return crate::cs_notify(
-                g,
-                "Flight Recorder stopped (0 samples — be seated in an aircraft while recording!).",
-            );
+            let _ = g.subtitle("REC STOPPED (0 samples — sit in an aircraft while recording!)", 3_000);
+            return Ok(());
         }
         let text = rec.serialize();
         let wrote = g.write_mod_file(file_name, text.as_bytes()).is_ok();
@@ -1060,30 +1050,25 @@ pub(crate) fn action_flight_rec_toggle(g: &Game<'_>, state: &RefCell<ModState>) 
                 rec.profile.label()
             ));
         }
-        if wrote {
-            crate::cs_notify(
-                g,
-                &format!(
-                    "Saved {} ({kf_n}/{total_kf} KFs, {samp_n} samples) -> {file_name}! Auto-loads on next run!",
-                    rec.profile.label()
-                ),
+        let summary = if wrote {
+            format!(
+                "SAVED {} ({kf_n}/{total_kf} KFs, {samp_n} pts) -> {file_name}!",
+                rec.profile.label()
             )
         } else {
-            crate::cs_notify(
-                g,
-                &format!("Recorded {kf_n}/{total_kf} KFs & {samp_n} samples (file write unavailable)."),
-            )
-        }
+            format!("RECORDED {kf_n}/{total_kf} KFs & {samp_n} pts (file write unavailable).")
+        };
+        let _ = g.subtitle(&summary, 4_000);
+        Ok(())
     }
 }
 
-/// v1.0.0-beta.13: Mark the next sequential keyframe (`PageUp` or SYNDICATE OS button).
+/// v1.0.0-beta.16: Instant, snappy keyframe mark (`PageUp` or SYNDICATE OS button) —
+/// replaces the in-place banner on the EXACT frame pressed with ZERO notification queue lag!
 pub(crate) fn action_flight_rec_mark(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     if !state.borrow().flight_recorder.active {
-        return crate::cs_notify(
-            g,
-            "Flight Recorder is not active — press [Insert] (or Start Recording in SYNDICATE OS) first!",
-        );
+        let _ = g.subtitle("Flight Recorder is OFF — press [Ins] to start recording!", 2_200);
+        return Ok(());
     }
     let me = g.player()?;
     let (pos, rot, speed) = if let Ok(Some(v)) = me.vehicle() {
@@ -1097,59 +1082,52 @@ pub(crate) fn action_flight_rec_mark(g: &Game<'_>, state: &RefCell<ModState>) ->
         ([p.x, p.y, p.z], [0.0, 0.0, h], 0.0)
     };
     let now = g.now_ms();
-    let (marked, next_lbl, total_kf, max_kf) = {
-        let mut st = state.borrow_mut();
-        let m = st.flight_recorder.mark_next_keyframe(now, pos, rot, speed);
-        let nl = st.flight_recorder.next_phase_label();
+    let mut st = state.borrow_mut();
+    if let Some(kf) = st.flight_recorder.mark_next_keyframe(now, pos, rot, speed) {
         let n = st.flight_recorder.recording.keyframes.len();
-        let mx = st.flight_recorder.profile.phase_count();
-        (m, nl, n, mx)
-    };
-    if let Some(kf) = marked {
-        let _ = g.help_text(
-            &format!("Marked KF {total_kf}/{max_kf}: {} | Next [PgUp]: {next_lbl}", kf.phase_name),
-            4_200,
+        st.flight_recorder.set_flash(
+            format!("MARKED #{n}: {}", kf.phase_name),
+            now,
+            1_600,
         );
-        crate::cs_notify(
-            g,
-            &format!("Marked Keyframe {total_kf}/{max_kf}: {} -> Next: {next_lbl}", kf.phase_name),
-        )
     } else {
-        crate::cs_notify(
-            g,
-            "All keyframes already marked! Press [Insert] to Stop & Save.",
-        )
+        st.flight_recorder.set_flash(
+            String::from("ALL KFs MARKED — Press [Ins] to Save!"),
+            now,
+            1_800,
+        );
     }
+    st.flight_recorder.sync_instant_banner(g, now, true);
+    Ok(())
 }
 
-/// v1.0.0-beta.13: Undo the most recent keyframe (`PageDown` or SYNDICATE OS button).
+/// v1.0.0-beta.16: Instant, snappy keyframe undo (`PageDown` or SYNDICATE OS button) —
+/// replaces the in-place banner on the EXACT frame pressed with ZERO notification queue lag!
 pub(crate) fn action_flight_rec_undo(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     if !state.borrow().flight_recorder.active {
-        return crate::cs_notify(g, "Flight Recorder is not active.");
+        return Ok(());
     }
-    let (undone, next_lbl, total_kf, max_kf) = {
-        let mut st = state.borrow_mut();
-        let u = st.flight_recorder.undo_last_keyframe();
-        let nl = st.flight_recorder.next_phase_label();
-        let n = st.flight_recorder.recording.keyframes.len();
-        let mx = st.flight_recorder.profile.phase_count();
-        (u, nl, n, mx)
-    };
-    if let Some(kf) = undone {
-        let _ = g.help_text(
-            &format!("Undid KF: {} ({total_kf}/{max_kf}) | Next [PgUp]: {next_lbl}", kf.phase_name),
-            3_800,
+    let now = g.now_ms();
+    let mut st = state.borrow_mut();
+    if let Some(kf) = st.flight_recorder.undo_last_keyframe() {
+        st.flight_recorder.set_flash(
+            format!("UNDONE: {}", kf.phase_name),
+            now,
+            1_500,
         );
-        crate::cs_notify(
-            g,
-            &format!("Undid keyframe `{}` — press [PageUp] to re-mark `{next_lbl}`!", kf.phase_name),
-        )
     } else {
-        crate::cs_notify(g, "No keyframes to undo yet.")
+        st.flight_recorder.set_flash(
+            String::from("NOTHING TO UNDO"),
+            now,
+            1_200,
+        );
     }
+    st.flight_recorder.sync_instant_banner(g, now, true);
+    Ok(())
 }
 
-/// v1.0.0-beta.13: Every-frame (`g.every(0)`) 20 Hz aircraft telemetry sampler + live compact HUD.
+/// v1.0.0-beta.16: Every-frame (`g.every(0)`) 20 Hz aircraft telemetry sampler + zero-queue
+/// instant banner sync (ONLY updates when flash expires or state changes — ZERO per-second spam!).
 pub(crate) fn tick_flight_recorder(g: &Game<'_>, st: &mut ModState) {
     if !st.flight_recorder.active {
         return;
@@ -1177,11 +1155,8 @@ pub(crate) fn tick_flight_recorder(g: &Game<'_>, st: &mut ModState) {
             }
         }
     }
-    if now.saturating_sub(st.flight_recorder.last_hud_ms) >= 900 {
-        st.flight_recorder.last_hud_ms = now;
-        let line = st.flight_recorder.hud_line(now);
-        let _ = g.help_text(&line, 1_100);
-    }
+    // Syncs ONLY when text changes (e.g., when a 1.6s flash settles back to steady status) — ZERO spam!
+    st.flight_recorder.sync_instant_banner(g, now, false);
 }
 
 /// v1.0.0-beta.12: Manual **Scan Base Lazers** action — scans the active vehicle pool across
