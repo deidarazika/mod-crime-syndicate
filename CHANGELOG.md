@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.0.0-beta.13 (`dev-v1.0` Milestone 13 — Skyfall Part 2 Flight Telemetry Recorder, Dead-Center Runway Spawn & Zero-Jitter Hybrid Flight AI)
+
+- **In-Game Skyfall Flight Telemetry & 6-Phase Sequential Keyframe Recorder (`src/flight_path.rs`, `src/skyfall.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a 20 Hz (`50 ms`, up to 12,000 samples / 10 min) aircraft telemetry recorder controlled via clean non-conflicting hotkeys (**`Insert`** Start/Stop & Save, **`PageUp`** Mark Next Keyframe, **`PageDown`** Undo Last Keyframe — never touching `F7`/`F10`!) AND clickable buttons in SYNDICATE OS **Settings -> Tools -> Skyfall Flight Recorder**.
+  - Auto-advances through the exact 6 sequential phases (`initial_position` -> `takeoff_start` -> `landing_sequence` -> `taxiing` -> `takeoff_start_vcia` -> `wide_circle_path`), with instant **Undo** rewind and a compact live HUD showing elapsed time, samples, marked keyframes, and next phase!
+  - Exports **`skyfall_flight_path.txt`** into the mod folder and **immediately auto-loads** it on the very next Operation Skyfall Part 2 launch!
+- **Fixed Skyfall Part 2 Private Jet Spawn, Takeoff & Jitter (`src/empire.rs`, `src/skyfall.rs`)**:
+  - **Dead-Center Wild Hog Runway Spawn**: Moved `AIRSTRIP_PAD_SKYFALL_JET` out of the grass (`(-7102.0, 3435.0, 6.3)`) onto dead-center Wild Hog concrete runway (`(-7190.9, 3438.3, 6.3)`, `>= 34 m` clear of Lazer/Garage Plane/Prison Exfil, ~500 m straight runway ahead) — or uses your exact recorded `initial_position` when `skyfall_flight_path.txt` is present!
+  - **Every-Frame (`g.every(0)`) Zero-Jitter Hybrid Flight Autopilot**: Moved `tick_kidnap_jet_fast` from `100 ms` (`10 Hz`) to every single frame (`g.every(0)`) with Catmull-Rom spline + PD velocity + smooth heading tracking (and seamless endless `wide_circle_path` looping!), plus realistic default runway acceleration roll (`0 -> 56 m/s`, rotate at `42 m/s`, zero instant teleport-into-air!).
+- **Real Pilot AI Obstacle & Traffic Handling (`src/flight_path.rs`, `src/skyfall.rs`)**:
+  - **Proactive Off-Screen ATC Clearance**: Clears unseen runway blockers when still `450–900 m` out.
+  - **Live ATC Go-Around AI**: If the active VCIA runway is blocked within `< 350 m` in view, Vega calls out *"Traffic on the active runway — executing go-around!"*, climbs `+80 m` and re-enters approach instead of pop-despawning objects in front of you!
+  - **Taxiing Obstacle Yield**: Smoothly brakes to `0` (`"Holding short for ramp traffic..."`) when a vehicle is within `< 22 m` ahead on the ramp until clear.
+- **Root-Cause Fix: Phone UI Jumping to Crew Tab After Unlocking Skyfall (`src/phone.rs`, `src/phone_ui.html`)**:
+  - `tick_skyfall` set `st.auto_open_inbox = true` while the phone was already open, and `push_state()` never consumed the flag (`on_open()` was the only place clearing it!) — causing every subsequent state push to force `activeTab = "crew"`. Now `push_state()` immediately consumes `auto_open_inbox = false`, and JS only honors `autoInbox` on `firstOpen`!
+- **Always-Visible `Scan Base Lazers`, `Export Locations` & `Flight Recorder` (`src/phone_ui.html`)**:
+  - Surfaced all three tools ungated right at the top of **SYNDICATE OS -> Heists (Operation Skyfall)** AND **SYNDICATE OS -> Settings** (never hidden behind a collapsed Debug drawer or accordion!).
+- **Fixed Called P-996 LAZER Closed-Canopy Entry Lockout (`src/empire.rs`)**:
+  - Armed a Lazer-only `1.2 s` fallback on `pending_board(Seat::Driver)`: tries unlocked animated `TASK_ENTER_VEHICLE` first, and if GTA VI's closed Lazer canopy rejects on-foot entry while you're standing beside it (`< 7.5 m`), seats you cleanly into `Seat::Driver` (keeping pure animated boarding for SUVs, choppers, boats, and motorcycles!).
+
 ## v1.0.0-beta.12 (`dev-v1.0` Milestone 12 — Operation Skyfall Base Lazer Scanner, Immediate Launch Blips & Per-Jet Leave-Radius Persistence)
 
 - **Manual "Scan Base Lazers" + Coordinate Export & Immediate Launch Blips (`src/skyfall.rs`, `src/phone.rs`, `src/phone_ui.html`)**:

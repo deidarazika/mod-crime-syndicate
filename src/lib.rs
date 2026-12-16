@@ -109,6 +109,7 @@ mod boss;
 mod diversion;
 /// v0.8.0: Operation Skyfall (P-996 LAZER Airbase Strike + Standing Jet Crew + Senator Armstrong Midair Kidnapping).
 mod skyfall;
+mod flight_path;
 /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Option A Starry Stratosphere + News Wire).
 mod debt_ceiling;
 /// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).
@@ -2925,6 +2926,7 @@ struct ModState {
     pub(crate) skyfall: skyfall::SkyfallState,
     pub(crate) skyfall_airbase: Option<skyfall::AirbaseStrikeScene>,
     pub(crate) skyfall_kidnap: Option<skyfall::KidnapJetScene>,
+    pub(crate) flight_recorder: flight_path::FlightRecorder,
     /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer + Option A Stratosphere + News + Aftermath).
     pub(crate) debt_ceiling: debt_ceiling::DebtCeilingState,
     pub(crate) debt_ceiling_scene: Option<debt_ceiling::DebtCeilingScene>,
@@ -3111,6 +3113,7 @@ impl Default for ModState {
             skyfall: skyfall::SkyfallState::default(),
             skyfall_airbase: None,
             skyfall_kidnap: None,
+            flight_recorder: flight_path::FlightRecorder::default(),
             debt_ceiling: debt_ceiling::DebtCeilingState::default(),
             debt_ceiling_scene: None,
             strato_fx: debt_ceiling::StratosphereFx::default(),
@@ -13971,6 +13974,26 @@ fn register(m: &mut Mod) {
             }
         });
     }
+    // v1.0.0-beta.13: Skyfall Part 2 Flight Telemetry Recorder hotkeys (NEVER F7 or F10!).
+    // Insert = Start / Stop & Save | PageUp = Mark Next Keyframe | PageDown = Undo Last Keyframe.
+    {
+        let st = Rc::clone(&state);
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_toggle", Chord::new(Key::Insert), move |g| {
+            skyfall::action_flight_rec_toggle(g, &st)
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_mark", Chord::new(Key::PageUp), move |g| {
+            skyfall::action_flight_rec_mark(g, &st)
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_undo", Chord::new(Key::PageDown), move |g| {
+            skyfall::action_flight_rec_undo(g, &st)
+        });
+    }
 
     // v0.3.12: answering a crew request: D-pad right / Y says yes, D-pad left / N says no (only
     // while the request's prompt is up; the Crew Requests page answers it any time).
@@ -13999,6 +14022,12 @@ fn register(m: &mut Mod) {
             g.every(0, move |g| {
                 poll_boat_boarding(g, &enter_st);
                 poll_friendly_aim_block(g, &enter_st);
+                {
+                    let mut st_ref = enter_st.borrow_mut();
+                    // v1.0.0-beta.13: Every-frame smooth Hybrid Flight Autopilot + 20 Hz Flight Recorder!
+                    skyfall::tick_kidnap_jet_fast(g, &mut st_ref);
+                    skyfall::tick_flight_recorder(g, &mut st_ref);
+                }
                 let phone_open = enter_st.borrow().talk.phone_open;
                 let wanted = g.player().ok().and_then(|p| p.wanted_level().ok()).unwrap_or(0);
                 speech_ui::step(g, phone_open, wanted);
@@ -14011,7 +14040,6 @@ fn register(m: &mut Mod) {
                 keep_crew_loyal(g, &mut st_ref);
                 update_heli_passenger_cam(g, &st_ref);
                 specialists::enforce_politician_six_star_immunity(g, &st_ref);
-                skyfall::tick_kidnap_jet_fast(g, &mut st_ref);
                 debt_ceiling::tick_high_altitude_lazer_fast(g, &mut st_ref);
                 empire::tick_heli_landing_stabilizer(g, &st_ref);
                 empire::tick_pickup_braking(g, &mut st_ref);

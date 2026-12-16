@@ -136,6 +136,9 @@ pub(crate) enum PhoneAction {
     ResetPropertyPin(usize),
     ExportLocations,
     SkyfallScanLazers,
+    SkyfallFlightRecToggle,
+    SkyfallFlightRecMark,
+    SkyfallFlightRecUndo,
     SkyfallRoute,
     SkyfallTargetCount,
     SkyfallTrainJet,
@@ -282,6 +285,9 @@ impl PhoneAction {
             "reset_prop_pin" => Some(Self::ResetPropertyPin(idx()?)),
             "export_locs" => Some(Self::ExportLocations),
             "skyfall_scan_lazers" => Some(Self::SkyfallScanLazers),
+            "skyfall_rec_toggle" => Some(Self::SkyfallFlightRecToggle),
+            "skyfall_rec_mark" => Some(Self::SkyfallFlightRecMark),
+            "skyfall_rec_undo" => Some(Self::SkyfallFlightRecUndo),
             "skyfall_route" => Some(Self::SkyfallRoute),
             "skyfall_targets" => Some(Self::SkyfallTargetCount),
             "skyfall_train_jet" => Some(Self::SkyfallTrainJet),
@@ -1260,7 +1266,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             }
         };
         j.push_str(&format!(
-            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{},\"scanned\":{},\"destroyedSpots\":{}}}",
+            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{},\"scanned\":{},\"destroyedSpots\":{},\"recActive\":{},\"recKf\":{},\"recPts\":{},\"recNext\":\"{}\"}}",
             pr.all_met(),
             pr.met_count(),
             json_escape(&pr.missing_summary()),
@@ -1287,6 +1293,10 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             sf.force_unlocked,
             sf.scanned_base_lazers.len(),
             sf.destroyed_jet_spots.len(),
+            st.flight_recorder.active,
+            st.flight_recorder.recording.keyframes.len(),
+            st.flight_recorder.recording.samples.len(),
+            json_escape(st.flight_recorder.next_phase_label()),
         ));
     }
 
@@ -1384,6 +1394,11 @@ impl SyndicatePhone {
             st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
         }
         let json = build_phone_state_json(&self.state.borrow());
+        // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
+        // unlocks (like Operation Skyfall!) NEVER keep yanking the user back to the Crew tab!
+        if self.state.borrow().auto_open_inbox {
+            self.state.borrow_mut().auto_open_inbox = false;
+        }
         if !force && json == self.last_sent_json {
             return;
         }
@@ -1895,6 +1910,9 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::ResetPropertyPin(idx) => properties::action_reset_property_pin(g, &self.state, idx),
             PhoneAction::ExportLocations => properties::action_export_locations(g, &self.state),
             PhoneAction::SkyfallScanLazers => skyfall::action_scan_base_lazers(g, &self.state),
+            PhoneAction::SkyfallFlightRecToggle => skyfall::action_flight_rec_toggle(g, &self.state),
+            PhoneAction::SkyfallFlightRecMark => skyfall::action_flight_rec_mark(g, &self.state),
+            PhoneAction::SkyfallFlightRecUndo => skyfall::action_flight_rec_undo(g, &self.state),
             PhoneAction::SkyfallRoute => {
                 let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
                     skyfall::AirbaseRoute::FlyYourself
@@ -2156,6 +2174,9 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"reset_prop_pin","idx":2}"#), Some(PhoneAction::ResetPropertyPin(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"export_locs"}"#), Some(PhoneAction::ExportLocations));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_scan_lazers"}"#), Some(PhoneAction::SkyfallScanLazers));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_toggle"}"#), Some(PhoneAction::SkyfallFlightRecToggle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_mark"}"#), Some(PhoneAction::SkyfallFlightRecMark));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_undo"}"#), Some(PhoneAction::SkyfallFlightRecUndo));
         assert_eq!(PhoneAction::parse(r#"{"action":"debug_reset_diversion"}"#), Some(PhoneAction::DebugResetDiversion));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));

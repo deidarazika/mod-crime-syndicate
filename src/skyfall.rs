@@ -35,6 +35,9 @@ use viper_rt::engine;
 
 use crate::chute;
 use crate::empire::{self, paint};
+use crate::flight_path::{
+    self, FlightPhase, FlightRecording, SKYFALL_FLIGHT_PATH_FILE,
+};
 use crate::heist::{sin_cos, GAME_DAY_MIN, LAZER_MODELS};
 use crate::natives;
 use crate::specialists;
@@ -790,13 +793,26 @@ pub(crate) struct KidnapJetScene {
     pub(crate) blip: Option<Blip>,
     pub(crate) senator_blip: Option<Blip>,
     pub(crate) drop_blip: Option<Blip>,
+    /// v1.0.0-beta.13: Auto-loaded player-recorded flight telemetry (`skyfall_flight_path.txt`)
+    /// + every-frame (`g.every(0)`) zero-jitter Hybrid Flight AI & Live ATC Go-Around state!
+    pub(crate) recorded_path: Option<FlightRecording>,
+    pub(crate) last_frame_ms: u64,
+    pub(crate) playback_t_ms: f32,
+    pub(crate) playback_stage: KidnapStage,
+    pub(crate) leg1_finished: bool,
+    pub(crate) leg2_finished: bool,
+    pub(crate) roll_speed: f32,
+    pub(crate) go_around_active: bool,
+    pub(crate) go_around_until_ms: u64,
+    pub(crate) last_atc_callout_ms: u64,
+    pub(crate) offscreen_atc_done: bool,
 }
 
 /// v0.9.5: Streaming range around Wild Hog Airstrip before spawning the Part 2 Private Jet on the tarmac.
 pub(crate) const PART2_AIRSTRIP_SPAWN_RANGE_M: f32 = 450.0;
 
-/// v1.0.0-beta.1: Canonical Part 2 Private Jet spawn pose — ALWAYS its own disjoint Wild Hog
-/// Airstrip SE tarmac pad (`AIRSTRIP_PAD_SKYFALL_JET`, >= 30 m clear of Lazer & Garage Plane)!
+/// v1.0.0-beta.13: Canonical Part 2 Private Jet spawn pose — dead-center on Wild Hog concrete
+/// runway (`AIRSTRIP_PAD_SKYFALL_JET`), or the exact `initial_position` from a recorded flight path!
 pub(crate) fn part2_jet_spawn_pose() -> (Vec3, f32) {
     (
         Vec3::new(
@@ -806,6 +822,11 @@ pub(crate) fn part2_jet_spawn_pose() -> (Vec3, f32) {
         ),
         empire::AIRSTRIP_HEADING,
     )
+}
+
+pub(crate) fn part2_jet_spawn_pose_for(rec: Option<&FlightRecording>) -> (Vec3, f32) {
+    rec.and_then(|r| r.initial_spawn_pose())
+        .unwrap_or_else(part2_jet_spawn_pose)
 }
 
 /// v0.9.5: Pure one-shot parachute gate — NEVER re-spawns a parachute pack every tick!
@@ -834,6 +855,166 @@ pub(crate) fn should_detonate_kidnap_jet(
 // -------------------------------------------------------------------------------------------------
 // Actions: Scouting Pins, Route Selection, Jet Crew Training, Preps, Launch & Live Controls
 // -------------------------------------------------------------------------------------------------
+
+/// v1.0.0-beta.13: Start or Stop & Save the **Skyfall Part 2 Flight Telemetry Recorder**
+/// (`Insert` / `Numpad 7` or SYNDICATE OS button). On Stop & Save, exports `skyfall_flight_path.txt`
+/// so Part 2 immediately auto-loads your recorded flight on the very next run!
+pub(crate) fn action_flight_rec_toggle(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let now = g.now_ms();
+    let was_active = state.borrow().flight_recorder.active;
+    if !was_active {
+        let mut st = state.borrow_mut();
+        st.flight_recorder.start(now);
+        drop(st);
+        let _ = g.help_text(
+            "FLIGHT REC STARTED! Press [PgUp] to mark #1 initial_position -> takeoff_start -> landing_sequence -> taxiing -> takeoff_start_vcia -> wide_circle_path. [PgDn] Undo | [Ins] Save",
+            6_500,
+        );
+        crate::cs_notify(
+            g,
+            "Skyfall Flight Recorder STARTED (20 Hz)! Fly your plane & press [PageUp] to mark each keyframe ([PageDown] Undo, [Insert] Stop & Save).",
+        )
+    } else {
+        let rec = {
+            let mut st = state.borrow_mut();
+            st.flight_recorder.stop_and_take()
+        };
+        let kf_n = rec.keyframes.len();
+        let samp_n = rec.samples.len();
+        if samp_n == 0 && kf_n == 0 {
+            return crate::cs_notify(
+                g,
+                "Flight Recorder stopped (0 samples — be seated in an aircraft while recording!).",
+            );
+        }
+        let text = rec.serialize();
+        let wrote = g.write_mod_file(SKYFALL_FLIGHT_PATH_FILE, text.as_bytes()).is_ok();
+        {
+            let mut st = state.borrow_mut();
+            st.push_log(format!(
+                "[SKYFALL] Saved flight path ({kf_n}/6 keyframes, {samp_n} samples) -> {SKYFALL_FLIGHT_PATH_FILE}"
+            ));
+        }
+        if wrote {
+            crate::cs_notify(
+                g,
+                &format!(
+                    "Saved Skyfall flight path ({kf_n}/6 keyframes, {samp_n} samples) to {SKYFALL_FLIGHT_PATH_FILE}! Auto-loads on next Skyfall Part 2 launch!"
+                ),
+            )
+        } else {
+            crate::cs_notify(
+                g,
+                &format!("Recorded {kf_n}/6 keyframes & {samp_n} samples (file write unavailable)."),
+            )
+        }
+    }
+}
+
+/// v1.0.0-beta.13: Mark the next sequential keyframe (`PageUp` / `Numpad 8` or SYNDICATE OS button).
+pub(crate) fn action_flight_rec_mark(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    if !state.borrow().flight_recorder.active {
+        return crate::cs_notify(
+            g,
+            "Flight Recorder is not active — press [Insert] (or Start Recording in SYNDICATE OS) first!",
+        );
+    }
+    let me = g.player()?;
+    let (pos, rot, speed) = if let Ok(Some(v)) = me.vehicle() {
+        let p = v.position()?;
+        let r = v.rotation().map(|r| [r.pitch, r.roll, r.yaw]).unwrap_or([0.0, 0.0, v.heading().unwrap_or(0.0)]);
+        let spd = v.speed().unwrap_or(0.0);
+        ([p.x, p.y, p.z], r, spd)
+    } else {
+        let p = me.position()?;
+        let h = me.heading().unwrap_or(0.0);
+        ([p.x, p.y, p.z], [0.0, 0.0, h], 0.0)
+    };
+    let now = g.now_ms();
+    let (marked, next_lbl, total_kf) = {
+        let mut st = state.borrow_mut();
+        let m = st.flight_recorder.mark_next_keyframe(now, pos, rot, speed);
+        let nl = st.flight_recorder.next_phase_label();
+        let n = st.flight_recorder.recording.keyframes.len();
+        (m, nl, n)
+    };
+    if let Some(kf) = marked {
+        let _ = g.help_text(
+            &format!("Marked KF {total_kf}/6: {} | Next [PgUp]: {next_lbl}", kf.phase.key_name()),
+            4_200,
+        );
+        crate::cs_notify(
+            g,
+            &format!("Marked Keyframe {total_kf}/6: {} -> Next: {next_lbl}", kf.phase.key_name()),
+        )
+    } else {
+        crate::cs_notify(
+            g,
+            "All 6 keyframes already marked! Keep flying your wide circle loop, then press [Insert] to Stop & Save.",
+        )
+    }
+}
+
+/// v1.0.0-beta.13: Undo the most recent keyframe (`PageDown` / `Numpad 9` or SYNDICATE OS button).
+pub(crate) fn action_flight_rec_undo(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    if !state.borrow().flight_recorder.active {
+        return crate::cs_notify(g, "Flight Recorder is not active.");
+    }
+    let (undone, next_lbl, total_kf) = {
+        let mut st = state.borrow_mut();
+        let u = st.flight_recorder.undo_last_keyframe();
+        let nl = st.flight_recorder.next_phase_label();
+        let n = st.flight_recorder.recording.keyframes.len();
+        (u, nl, n)
+    };
+    if let Some(kf) = undone {
+        let _ = g.help_text(
+            &format!("Undid KF: {} ({total_kf}/6) | Next [PgUp]: {next_lbl}", kf.phase.key_name()),
+            3_800,
+        );
+        crate::cs_notify(
+            g,
+            &format!("Undid keyframe `{}` — press [PageUp] to re-mark `{next_lbl}`!", kf.phase.key_name()),
+        )
+    } else {
+        crate::cs_notify(g, "No keyframes to undo yet.")
+    }
+}
+
+/// v1.0.0-beta.13: Every-frame (`g.every(0)`) 20 Hz aircraft telemetry sampler + live compact HUD.
+pub(crate) fn tick_flight_recorder(g: &Game<'_>, st: &mut ModState) {
+    if !st.flight_recorder.active {
+        return;
+    }
+    let now = g.now_ms();
+    if let Ok(me) = g.player() {
+        if let Ok(Some(v)) = me.vehicle() {
+            if let Ok(p) = v.position() {
+                let vel = v.velocity().unwrap_or(Vec3::ZERO);
+                let rot = v
+                    .rotation()
+                    .map(|r| [r.pitch, r.roll, r.yaw])
+                    .unwrap_or([0.0, 0.0, v.heading().unwrap_or(0.0)]);
+                let spd = vel.length();
+                let hag = natives::vehicle_height_above_ground(g, &v).unwrap_or(0.0);
+                let on_ground = hag < 2.5;
+                st.flight_recorder.push_sample(
+                    now,
+                    [p.x, p.y, p.z],
+                    [vel.x, vel.y, vel.z],
+                    rot,
+                    spd,
+                    on_ground,
+                );
+            }
+        }
+    }
+    if now.saturating_sub(st.flight_recorder.last_hud_ms) >= 900 {
+        st.flight_recorder.last_hud_ms = now;
+        let line = st.flight_recorder.hud_line(now);
+        let _ = g.help_text(&line, 1_100);
+    }
+}
 
 /// v1.0.0-beta.12: Manual **Scan Base Lazers** action — scans the active vehicle pool across
 /// Mile Zero Air Station for every Lazer/fighter currently streamed in, deduplicates & persists
@@ -1350,9 +1531,26 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
             let _ = g.request_model(Model::from_hash(h));
         }
     }
-    let (vcia_pos, vcia_hdg) = st.skyfall.effective_vcia_spot();
+    // v1.0.0-beta.13: Auto-load player-recorded `skyfall_flight_path.txt` if present so any
+    // newly recorded flight path is immediately used live on the very next Skyfall Part 2 run!
+    let recorded_path = g
+        .read_mod_file(SKYFALL_FLIGHT_PATH_FILE)
+        .ok()
+        .and_then(|bytes| core::str::from_utf8(&bytes).ok().and_then(FlightRecording::deserialize));
+    let has_recorded = recorded_path.is_some();
+
+    let (mut vcia_pos, mut vcia_hdg) = st.skyfall.effective_vcia_spot();
+    if let Some(ref rec) = recorded_path {
+        if let Some(kf) = rec
+            .keyframe(FlightPhase::TakeoffStartVcia)
+            .or_else(|| rec.keyframe(FlightPhase::Taxiing))
+        {
+            vcia_pos = Vec3::new(kf.pos[0], kf.pos[1], kf.pos[2]);
+            vcia_hdg = kf.rot[2];
+        }
+    }
     let drop_zone = st.skyfall.effective_drop_zone();
-    let (airstrip_pos, _) = part2_jet_spawn_pose();
+    let (airstrip_pos, _) = part2_jet_spawn_pose_for(recorded_path.as_ref());
     let now = g.now_ms();
     let airstrip_blip = g.add_blip(BlipType::OBJECTIVE, airstrip_pos).ok();
     if let Some(b) = airstrip_blip {
@@ -1394,9 +1592,21 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         blip: airstrip_blip,
         senator_blip: None,
         drop_blip: None,
+        recorded_path,
+        last_frame_ms: now,
+        playback_t_ms: 0.0,
+        playback_stage: KidnapStage::BoardAndFlyToVcia,
+        leg1_finished: false,
+        leg2_finished: false,
+        roll_speed: 0.0,
+        go_around_active: false,
+        go_around_until_ms: 0,
+        last_atc_callout_ms: 0,
+        offscreen_atc_done: false,
     });
     st.push_log(format!(
-        "[SKYFALL] Part 2 LIVE (Player Required): Private Jet parked at Wild Hog Airstrip -> VCIA ({:.0},{:.0}) -> midair bailout over Drop Zone ({:.0},{:.0})!",
+        "[SKYFALL] Part 2 LIVE (Player Required, {}): Private Jet parked dead-center on Wild Hog runway -> VCIA ({:.0},{:.0}) -> Drop Zone ({:.0},{:.0})!",
+        if has_recorded { "Custom Recorded Path" } else { "Hybrid Spline AI" },
         vcia_pos.x, vcia_pos.y, drop_zone.x, drop_zone.y
     ));
     save_store(g, &st);
@@ -2064,71 +2274,332 @@ pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
 // Part 2 Live Execution: Senator Armstrong Midair Private-Jet Kidnapping (Full Midair Version!)
 // -------------------------------------------------------------------------------------------------
 
-/// Fast 100 ms flight autopilot tick so the Private Jet (`Nimbus`) climbs smoothly & flies level
-/// over the Drop Zone with zero building collisions or nose-dives!
+/// v1.0.0-beta.13: Every-frame (`g.every(0)`) smooth Hybrid Flight Autopilot for Skyfall Part 2!
+/// - Zero 10 Hz jitter & zero teleport-into-air: uses real frame `dt`, Catmull-Rom spline playback
+///   when `skyfall_flight_path.txt` is loaded (or smooth runway acceleration roll -> rotation ->
+///   glideslope -> 280 m banked holding circle by default).
+/// - Real Pilot AI traffic handling: proactive off-screen ATC clearance (450–900 m out), live
+///   **ATC Go-Around** if the active VCIA runway is blocked in view (NO weird pop-despawning!),
+///   and smooth **Taxiing Obstacle Yield** on the ramp!
 pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
-    let Some(ref sc) = st.skyfall_kidnap else { return };
+    let Some(ref mut sc) = st.skyfall_kidnap else { return };
     if !sc.jet_settled || sc.jet_detonated {
         return;
     }
     let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) else { return };
     let Ok(jp) = jet.position() else { return };
+    let now = g.now_ms();
+    let dt_ms = now.saturating_sub(sc.last_frame_ms).clamp(1, 50);
+    sc.last_frame_ms = now;
+    let dt_s = (dt_ms as f32) * 0.001;
+
+    // Reset segment playback timer when advancing between major flight stages.
+    if sc.playback_stage != sc.stage {
+        sc.playback_stage = sc.stage;
+        sc.playback_t_ms = 0.0;
+        sc.roll_speed = 0.0;
+        sc.go_around_active = false;
+    }
+
+    let jet_addr = jet.address();
+    let cur_hdg = jet.heading().unwrap_or(empire::AIRSTRIP_HEADING);
+
+    // Helper: gather nearby non-self vehicles for live ATC Go-Around / Taxi Yield checks.
+    let gather_obstacles = |radius_m: f32| -> Vec<Vec3> {
+        let mut obs = Vec::new();
+        for v in g.vehicles() {
+            if v.address() == jet_addr {
+                continue;
+            }
+            if let Ok(vp) = v.position() {
+                if vp.distance(jp) <= radius_m {
+                    obs.push(vp);
+                }
+            }
+        }
+        obs
+    };
+
+    // Helper: smooth PD velocity + shortest-angle heading tracking toward a spline pose.
+    let apply_spline_pose = |pose: flight_path::FlightPlaybackPose, dt_s: f32| {
+        let err = Vec3::new(pose.pos.x - jp.x, pose.pos.y - jp.y, pose.pos.z - jp.z);
+        let err_len = err.length();
+        // Gentle PD velocity correction (never hard-teleporting every tick!)
+        let kp = if pose.on_ground { 1.8 } else { 1.35 };
+        let mut cmd = Vec3::new(
+            pose.vel.x + err.x * kp,
+            pose.vel.y + err.y * kp,
+            pose.vel.z + err.z * kp,
+        );
+        let max_spd = if pose.on_ground { 58.0 } else { 115.0 };
+        let cmd_len = cmd.length();
+        if cmd_len > max_spd && cmd_len > 0.01 {
+            let s = max_spd / cmd_len;
+            cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
+        }
+        let max_turn = 1.6 * dt_s;
+        let dh = flight_path::angle_diff(cur_hdg, pose.heading).clamp(-max_turn, max_turn);
+        let _ = jet.set_engine_on(true, true, false);
+        let _ = jet.set_heading(cur_hdg + dh);
+        let _ = jet.set_velocity(cmd);
+        // Only softly re-center if extreme physics knockback caused > 14 m drift.
+        if err_len > 14.0 {
+            let blend = Vec3::new(jp.x + err.x * 0.15, jp.y + err.y * 0.15, jp.z + err.z * 0.15);
+            let _ = jet.set_position(blend);
+        }
+    };
 
     match sc.stage {
         KidnapStage::BoardAndFlyToVcia => {
-            // Once Boss is aboard, smoothly cruise toward VCIA apron!
             let boss_in = g
                 .player()
                 .ok()
-                .is_some_and(|m| m.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address()));
-            if boss_in {
+                .is_some_and(|m| m.vehicle().ok().flatten().is_some_and(|v| v.address() == jet_addr));
+            if !boss_in {
+                // Keep parked Private Jet 100% stationary with engines OFF until Boss boards!
+                let _ = jet.set_engine_on(false, true, true);
+                let _ = jet.set_velocity(Vec3::ZERO);
+                return;
+            }
+
+            let vdx = sc.vcia_pos.x - jp.x;
+            let vdy = sc.vcia_pos.y - jp.y;
+            let flat_vcia = sqrt_f32(vdx * vdx + vdy * vdy);
+
+            // 1. Proactive Off-Screen ATC Runway Clearance (450–900 m out — invisible to player!).
+            if !sc.offscreen_atc_done && flat_vcia <= 900.0 && flat_vcia >= 450.0 {
+                sc.offscreen_atc_done = true;
+                for v in g.vehicles() {
+                    if v.address() == jet_addr {
+                        continue;
+                    }
+                    if let Ok(vp) = v.position() {
+                        if vp.distance(sc.vcia_pos) <= 120.0 && vp.distance(jp) >= 420.0 {
+                            let is_unoccupied = v.occupants().unwrap_or_default().is_empty();
+                            if is_unoccupied {
+                                let _ = v.delete();
+                            } else {
+                                // Nudge airborne/taxiing ambient traffic smoothly up and away off-screen.
+                                let _ = v.set_velocity(Vec3::new(0.0, 0.0, 18.0));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Live ATC Go-Around execution if active (climb +80 m & circle back — zero pop-despawn!).
+            if sc.go_around_active {
+                if now >= sc.go_around_until_ms {
+                    sc.go_around_active = false;
+                    // Re-enter recorded LandingSequence if present!
+                    if let Some(ref rec) = sc.recorded_path {
+                        if let (Some((start, _)), Some(kf)) =
+                            (rec.leg1_range(), rec.keyframe(FlightPhase::LandingSequence))
+                        {
+                            let t0 = rec.samples[start].t_ms as f32;
+                            sc.playback_t_ms = (kf.t_ms as f32 - t0).max(0.0);
+                        }
+                    }
+                } else {
+                    let (s, c) = sin_cos(cur_hdg);
+                    let turn = 0.42 * dt_s;
+                    let _ = jet.set_engine_on(true, true, false);
+                    let _ = jet.set_heading(cur_hdg + turn);
+                    let _ = jet.set_velocity(Vec3::new(-s * 48.0, c * 48.0, 9.5));
+                    return;
+                }
+            }
+
+            // 3. Recorded Flight Path Playback (Leg 1: TakeoffStart -> LandingSequence -> Taxiing)
+            if let Some(ref rec) = sc.recorded_path {
+                if let Some((start, end)) = rec.leg1_range() {
+                    if let Some(pose) = flight_path::sample_segment_spline(
+                        &rec.samples,
+                        start,
+                        end,
+                        sc.playback_t_ms,
+                        false,
+                    ) {
+                        // Live ATC Go-Around check during LandingSequence (< 350 m from VCIA)!
+                        if pose.phase_id == FlightPhase::LandingSequence.id() {
+                            let obs = gather_obstacles(230.0);
+                            if flight_path::should_trigger_go_around(jp, cur_hdg, sc.vcia_pos, &obs) {
+                                sc.go_around_active = true;
+                                sc.go_around_until_ms = now + 9_500;
+                                if now.saturating_sub(sc.last_atc_callout_ms) >= 5_000 {
+                                    sc.last_atc_callout_ms = now;
+                                    let _ = crate::cs_subtitle(
+                                        g,
+                                        "Vega: Traffic on the active runway — executing go-around!",
+                                        4_200,
+                                    );
+                                }
+                                return;
+                            }
+                        }
+                        // Live Taxiing Obstacle Yield (< 22 m forward cone)!
+                        if pose.phase_id == FlightPhase::Taxiing.id() && pose.on_ground {
+                            let obs = gather_obstacles(30.0);
+                            if flight_path::should_yield_taxi(jp, cur_hdg, &obs) {
+                                let _ = jet.set_velocity(Vec3::ZERO);
+                                if now.saturating_sub(sc.last_atc_callout_ms) >= 5_000 {
+                                    sc.last_atc_callout_ms = now;
+                                    let _ = crate::cs_subtitle(
+                                        g,
+                                        "Vega: Holding short for ramp traffic...",
+                                        3_000,
+                                    );
+                                }
+                                return;
+                            }
+                        }
+                        sc.playback_t_ms += dt_ms as f32;
+                        apply_spline_pose(pose, dt_s);
+                        if pose.finished {
+                            sc.leg1_finished = true;
+                        }
+                        return;
+                    }
+                }
+            }
+
+            // 4. Default Zero-Jitter Smooth Hybrid Flight Mode (no recorded file yet):
+            //    Smooth runway acceleration roll -> rotation at 42 m/s -> climb -> glideslope!
+            let hag = natives::vehicle_height_above_ground(g, &jet).unwrap_or(0.0);
+            if hag < 4.0 && flat_vcia > 350.0 && sc.roll_speed < 44.0 {
+                // Realistic runway takeoff roll along runway heading (ZERO teleport-into-air!)
+                let (next_spd, can_rotate) = flight_path::default_takeoff_roll_speed(sc.roll_speed, dt_s);
+                sc.roll_speed = next_spd;
+                let (s, c) = sin_cos(cur_hdg);
+                let vz = if can_rotate { 6.5 } else { 0.0 };
+                let _ = jet.set_engine_on(true, true, false);
+                let _ = jet.set_velocity(Vec3::new(-s * next_spd, c * next_spd, vz));
+                return;
+            }
+
+            // Live ATC Go-Around check on default VCIA final approach!
+            if flat_vcia <= 350.0 && flat_vcia >= 25.0 && hag >= 6.0 {
+                let obs = gather_obstacles(230.0);
+                if flight_path::should_trigger_go_around(jp, cur_hdg, sc.vcia_pos, &obs) {
+                    sc.go_around_active = true;
+                    sc.go_around_until_ms = now + 9_500;
+                    if now.saturating_sub(sc.last_atc_callout_ms) >= 5_000 {
+                        sc.last_atc_callout_ms = now;
+                        let _ = crate::cs_subtitle(
+                            g,
+                            "Vega: Traffic on the active runway — executing go-around!",
+                            4_200,
+                        );
+                    }
+                    return;
+                }
+            }
+
+            if flat_vcia > 24.0 {
                 let gz = engine::ground_z(Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 30.0))
                     .unwrap_or(sc.vcia_pos.z);
                 let dx = sc.vcia_pos.x - jp.x;
                 let dy = sc.vcia_pos.y - jp.y;
-                let flat = sqrt_f32(dx * dx + dy * dy);
-                if flat > 28.0 {
-                    let target_z = if flat > 240.0 {
-                        (gz + 160.0).max(jp.z)
-                    } else {
-                        gz + 1.5 + (flat / 240.0) * 140.0
-                    };
-                    let dz = (target_z - jp.z).clamp(-14.0, 16.0);
-                    let spd = if flat > 180.0 { 58.0 } else { 28.0 };
-                    let hdg = crate::heading_toward(jp, sc.vcia_pos);
-                    let _ = jet.set_engine_on(true, true, false);
-                    let _ = jet.set_heading(hdg);
-                    let _ = jet.set_velocity(Vec3::new((dx / flat) * spd, (dy / flat) * spd, dz * 0.45));
-                }
+                let target_z = if flat_vcia > 420.0 {
+                    (gz + 175.0).max(jp.z)
+                } else {
+                    // Smooth ~6-degree glideslope down to runway surface
+                    gz + 1.4 + (flat_vcia / 420.0) * 165.0
+                };
+                let target_spd = if flat_vcia > 320.0 {
+                    58.0
+                } else if flat_vcia > 120.0 {
+                    34.0
+                } else {
+                    14.0
+                };
+                sc.roll_speed = sc.roll_speed + (target_spd - sc.roll_speed) * (2.2 * dt_s).min(1.0);
+                let target_hdg = crate::heading_toward(jp, sc.vcia_pos);
+                let max_turn = 1.15 * dt_s;
+                let dh = flight_path::angle_diff(cur_hdg, target_hdg).clamp(-max_turn, max_turn);
+                let vz = ((target_z - jp.z) * 0.45).clamp(-10.0, 12.0);
+                let _ = jet.set_engine_on(true, true, false);
+                let _ = jet.set_heading(cur_hdg + dh);
+                let _ = jet.set_velocity(Vec3::new(
+                    (dx / flat_vcia) * sc.roll_speed,
+                    (dy / flat_vcia) * sc.roll_speed,
+                    vz,
+                ));
             } else {
-                // v0.9.5: Keep the parked Private Jet 100% stationary with engines OFF until Boss boards!
-                let _ = jet.set_engine_on(false, true, true);
                 let _ = jet.set_velocity(Vec3::ZERO);
             }
         }
         KidnapStage::ClimbToDropZone => {
-            // Smooth runway takeoff + steady climb to 420 m AGL directly over the Drop Zone!
+            if let Some(ref rec) = sc.recorded_path {
+                if let Some((start, end)) = rec.leg2_range() {
+                    if let Some(pose) = flight_path::sample_segment_spline(
+                        &rec.samples,
+                        start,
+                        end,
+                        sc.playback_t_ms,
+                        false,
+                    ) {
+                        sc.playback_t_ms += dt_ms as f32;
+                        apply_spline_pose(pose, dt_s);
+                        if pose.finished {
+                            sc.leg2_finished = true;
+                        }
+                        return;
+                    }
+                }
+            }
+            // Default smooth VCIA takeoff roll -> climb to 420 m AGL toward Drop Zone!
+            let hag = natives::vehicle_height_above_ground(g, &jet).unwrap_or(0.0);
+            if hag < 4.0 && sc.roll_speed < 44.0 {
+                let (next_spd, can_rotate) = flight_path::default_takeoff_roll_speed(sc.roll_speed, dt_s);
+                sc.roll_speed = next_spd;
+                let (s, c) = sin_cos(cur_hdg);
+                let vz = if can_rotate { 7.5 } else { 0.0 };
+                let _ = jet.set_engine_on(true, true, false);
+                let _ = jet.set_velocity(Vec3::new(-s * next_spd, c * next_spd, vz));
+                return;
+            }
             let gz = engine::ground_z(Vec3::new(jp.x, jp.y, jp.z + 60.0)).unwrap_or(10.0);
             let target_alt = gz + 420.0;
             let dx = sc.drop_zone.x - jp.x;
             let dy = sc.drop_zone.y - jp.y;
             let flat = sqrt_f32(dx * dx + dy * dy).max(1.0);
-            let dz = (target_alt - jp.z).clamp(-6.0, 22.0);
-            let hdg = crate::heading_toward(jp, sc.drop_zone);
+            let vz = ((target_alt - jp.z) * 0.45).clamp(-5.0, 16.0);
+            let target_hdg = crate::heading_toward(jp, sc.drop_zone);
+            let max_turn = 1.0 * dt_s;
+            let dh = flight_path::angle_diff(cur_hdg, target_hdg).clamp(-max_turn, max_turn);
+            sc.roll_speed = sc.roll_speed + (54.0 - sc.roll_speed) * (1.8 * dt_s).min(1.0);
             let _ = jet.set_engine_on(true, true, false);
-            let _ = jet.set_heading(hdg);
-            let _ = jet.set_velocity(Vec3::new((dx / flat) * 54.0, (dy / flat) * 54.0, dz * 0.55));
+            let _ = jet.set_heading(cur_hdg + dh);
+            let _ = jet.set_velocity(Vec3::new((dx / flat) * sc.roll_speed, (dy / flat) * sc.roll_speed, vz));
         }
         KidnapStage::MidairPitch | KidnapStage::StickyBombAndBailout => {
-            // Steady, smooth level orbit at 420 m over the Drop Zone while confronting Senator & arming sticky bomb!
+            if let Some(ref rec) = sc.recorded_path {
+                if let Some((start, end)) = rec.wide_circle_range() {
+                    if let Some(pose) = flight_path::sample_segment_spline(
+                        &rec.samples,
+                        start,
+                        end,
+                        sc.playback_t_ms,
+                        true, // Seamless endless Wide Circle loop!
+                    ) {
+                        sc.playback_t_ms += dt_ms as f32;
+                        apply_spline_pose(pose, dt_s);
+                        return;
+                    }
+                }
+            }
+            // Default smooth 280 m-radius wide holding circle at 420 m over the Drop Zone!
             let gz = engine::ground_z(Vec3::new(sc.drop_zone.x, sc.drop_zone.y, sc.drop_zone.z + 60.0))
                 .unwrap_or(10.0);
             let target_alt = gz + 420.0;
-            let hdg = jet.heading().unwrap_or(0.0);
-            let (s, c) = sin_cos(hdg);
-            let dz = (target_alt - jp.z).clamp(-5.0, 5.0);
+            let turn_rate = 44.0 / 280.0; // ~0.157 rad/s wide gentle circle
+            let next_hdg = cur_hdg + turn_rate * dt_s;
+            let (s, c) = sin_cos(next_hdg);
+            let vz = ((target_alt - jp.z) * 0.35).clamp(-4.0, 4.0);
             let _ = jet.set_engine_on(true, true, false);
-            let _ = jet.set_velocity(Vec3::new(-s * 44.0, c * 44.0, dz * 0.4));
+            let _ = jet.set_heading(next_hdg);
+            let _ = jet.set_velocity(Vec3::new(-s * 44.0, c * 44.0, vz));
         }
         _ => {}
     }
@@ -2176,7 +2647,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         // STAGE 1: Spawn Garage Private Jet (`Nimbus`) with Vega + 2 cabin crew -> Boss boards -> VCIA
         // -----------------------------------------------------------------------------------------
         KidnapStage::BoardAndFlyToVcia => {
-            let (airstrip_pos, airstrip_hdg) = part2_jet_spawn_pose();
+            let (airstrip_pos, airstrip_hdg) = part2_jet_spawn_pose_for(sc.recorded_path.as_ref());
             if sc.jet.is_none() {
                 // v0.9.5: ALWAYS spawn the Part 2 Private Jet at Wild Hog Airstrip once the player
                 // enters streaming range (450 m) — NEVER spawn it in front of the player!
@@ -2254,7 +2725,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
                     let boss_in = me.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
                     let jp = jet.position().unwrap_or(me_pos);
-                    if boss_in && jp.distance(sc.vcia_pos) <= 42.0 {
+                    if boss_in && (sc.leg1_finished || jp.distance(sc.vcia_pos) <= 42.0) {
                         let gz = crate::resolve_ground_z(g, sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 20.0);
                         let _ = jet.set_position(Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, gz + 1.2));
                         let _ = jet.set_heading(sc.vcia_hdg);
@@ -2354,7 +2825,12 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let dx = sc.drop_zone.x - jp.x;
                 let dy = sc.drop_zone.y - jp.y;
                 let flat = sqrt_f32(dx * dx + dy * dy);
-                if (agl >= 310.0 && flat <= 480.0) || now.saturating_sub(sc.stage_ms) >= 32_000 {
+                let ready_for_pitch = if sc.recorded_path.is_some() {
+                    sc.leg2_finished || now.saturating_sub(sc.stage_ms) >= 120_000
+                } else {
+                    (agl >= 310.0 && flat <= 480.0) || now.saturating_sub(sc.stage_ms) >= 45_000
+                };
+                if ready_for_pitch {
                     sc.stage = KidnapStage::MidairPitch;
                     sc.stage_ms = now;
                     sc.pitch_step = 0;

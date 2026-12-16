@@ -639,7 +639,7 @@ let state = {
   },
   unreadMsgs: 0,
   specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0, accountantUnlocked: false, accountantHired: false, lawyerUnlocked: false, lawyerHired: false, polUnlocked: false, polHired: false, polFlipped: false, polDue: "", polWarn: 0 },
-  skyfall: { ready: false, met: 0, missing: "", accepted: false, route: "Train Jet Crew", targets: "5 Jets", pilots: 0, crewOdds: 42, trainTxt: "", p1Done: false, p1Active: false, p1Stage: "", p2Done: false, p2Active: false, p2Stage: "", p2Armed: false, p2Cabin: false, p2Preps: 0, prep1: "$140K", prep2: "$90K", prep3: "$110K", pinVcia: false, pinDrop: false, dbg: false, scanned: 0, destroyedSpots: 0 },
+  skyfall: { ready: false, met: 0, missing: "", accepted: false, route: "Train Jet Crew", targets: "5 Jets", pilots: 0, crewOdds: 42, trainTxt: "", p1Done: false, p1Active: false, p1Stage: "", p2Done: false, p2Active: false, p2Stage: "", p2Armed: false, p2Cabin: false, p2Preps: 0, prep1: "$140K", prep2: "$90K", prep3: "$110K", pinVcia: false, pinDrop: false, dbg: false, scanned: 0, destroyedSpots: 0, recActive: false, recKf: 0, recPts: 0, recNext: "initial_position" },
   messages: [],
   gangBases: [],
   props: { owned: 0, fronts: 0, tower: false, guards: true, gym: 0, pawn: 0, launder: "$0", rev: "$0", totL: "$0", totR: "$0", ward: [0, 0, 0], near: null, cat: [], cust: [] },
@@ -1477,6 +1477,13 @@ function renderHeists() {
   const skyfallBlock = `
     <div class="sec-title">Op 4: Operation Skyfall <span class="sec-sub">${esc(sfStatus)}</span></div>
     <div class="card violet">
+      <div class="grid2" style="margin-bottom:6px">
+        <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${sf.scanned || 0})</button>
+        <button class="btn sm gold" data-act="export_locs">Export Locations</button>
+        <button class="btn sm ${sf.recActive ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${sf.recActive ? "Stop &amp; Save Rec [Ins]" : "Flight Rec [Ins]"}</button>
+        <button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp] (${sf.recKf || 0}/6)</button>
+      </div>
+      ${sf.recActive ? `<div class="grid2" style="margin-bottom:6px"><button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button><div class="btn-sub" style="align-self:center">Next: ${esc(sf.recNext || "initial_position")} (${sf.recPts || 0} pts)</div></div>` : ""}
       ${!sf.ready ? `<div class="btn-sub" style="margin-bottom:6px">Late-Game Finale (4/4 reqs) &mdash; Missing: ${esc(sf.missing || "Lazer, Soviet, Hacker, Private Jet")}</div>` : `
       <div class="btn-sub" style="margin-bottom:6px">Part 1: Wipe Mile Zero's jets (High-Stakes Lazer rule!). Part 2: Midair Senator Armstrong Private-Jet Kidnapping &rarr; Politician Associate!</div>
       <div class="grid2" style="margin-bottom:6px">
@@ -1707,6 +1714,17 @@ function renderComms() {
       }).join("");
 
   return `
+    <div class="sec-title">Skyfall Scanner, Export &amp; Flight Recorder <span class="sec-sub">${(state.skyfall && state.skyfall.recActive) ? `REC ${(state.skyfall.recKf || 0)}/6 (${state.skyfall.recPts || 0} pts)` : "Ins / PgUp / PgDn"}</span></div>
+    <div class="card">
+      <div class="grid2">
+        <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${(state.skyfall && state.skyfall.scanned) || 0})</button>
+        <button class="btn sm gold" data-act="export_locs">Export Locations</button>
+        <button class="btn sm ${(state.skyfall && state.skyfall.recActive) ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${(state.skyfall && state.skyfall.recActive) ? "Stop &amp; Save [Ins]" : "Start Flight Rec [Ins]"}</button>
+        <button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp]: ${esc((state.skyfall && state.skyfall.recNext) || "initial_position")}</button>
+        <button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button>
+      </div>
+    </div>
+
     <div class="sec-title">Settings &amp; Directives</div>
     <div class="card">
       <button class="btn sm rowbtn" data-act="toggle_phone_mode"><span>Phone Mode (Y/Tab Switches)</span><span class="btn-val gold">${s.phoneUiDefault ? "Syndicate OS" : "Stock GTA Phone"}</span></button>
@@ -1788,6 +1806,13 @@ function renderComms() {
       <button class="btn sm" data-act="dbg" data-idx="24">Reset Daily Caps</button>
       <button class="btn sm gold" data-act="export_locs">Export Coords</button>
       <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${(state.skyfall && state.skyfall.scanned) || 0})</button>
+    </div>
+
+    <div class="sec-title">Skyfall Flight Recorder <span class="sec-sub">${(state.skyfall && state.skyfall.recActive) ? `REC ${(state.skyfall.recKf || 0)}/6 (${state.skyfall.recPts || 0} pts)` : "Ins / PgUp / PgDn"}</span></div>
+    <div class="grid2">
+      <button class="btn sm ${(state.skyfall && state.skyfall.recActive) ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${(state.skyfall && state.skyfall.recActive) ? "Stop &amp; Save [Ins]" : "Start Flight Rec [Ins]"}</button>
+      <button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp]: ${esc((state.skyfall && state.skyfall.recNext) || "initial_position")}</button>
+      <button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button>
     </div>
 
     <div class="sec-title">Reset Progression <span class="sec-sub">Playtest / Showcase</span></div>
@@ -2272,7 +2297,7 @@ function onHostMessage(raw) {
       const firstOpen = !lastBodySig;
       state = Object.assign(state, msg);
       applyGangTheme();
-      if (autoInbox) {
+      if (autoInbox && firstOpen) {
         homeMode = false;
         chaseMode = false;
         activeTab = "crew";

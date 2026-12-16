@@ -1195,7 +1195,10 @@ pub(crate) const AIRSTRIP: (f32, f32, f32) = (-7151.3, 3476.8, 6.3);
 /// sitting 100% on concrete & >= 30 m clear of Garage Plane (`AIRSTRIP`).
 pub(crate) const AIRSTRIP_PAD_LAZER: (f32, f32, f32) = (-7181.3, 3471.0, 6.3);
 pub(crate) const AIRSTRIP_PAD_PRISON_EXFIL: (f32, f32, f32) = (-7178.0, 3499.0, 6.3);
-pub(crate) const AIRSTRIP_PAD_SKYFALL_JET: (f32, f32, f32) = (-7102.0, 3435.0, 6.3);
+/// v1.0.0-beta.13: Dead-center on Wild Hog concrete runway (+5 m right to exact centerline, +55 m
+/// forward along `AIRSTRIP_HEADING = 2.433` -> `(-7190.9, 3438.3, 6.3)`), >= 34 m clear of Lazer,
+/// Garage Plane & Prison Exfil, with ~500 m of straight open runway ahead for smooth takeoff!
+pub(crate) const AIRSTRIP_PAD_SKYFALL_JET: (f32, f32, f32) = (-7190.9, 3438.3, 6.3);
 /// Facing SW (139.4 degrees), in radians.
 pub(crate) const AIRSTRIP_HEADING: f32 = 2.433;
 const AIRSTRIP_PLACE_M: f32 = 300.0;
@@ -5886,12 +5889,13 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             if let Some(v) = g.vehicle_from_handle(pvh) {
                 if boss_veh.as_ref().is_some_and(|cv| cv.address() == v.address()) {
                     // If the player somehow ended up in Seat::Driver while a syndicate driver belongs
-                    // there, move them cleanly into `pseat` and re-seat the driver!
-                    let in_driver = v
-                        .driver()
-                        .ok()
-                        .flatten()
-                        .is_some_and(|p| p.address() == me.address());
+                    // there (passenger board only — NEVER when `pseat == Seat::Driver` like our Lazer!),
+                    // move them cleanly into `pseat` and re-seat the driver!
+                    let in_driver = pseat != Seat::Driver
+                        && v.driver()
+                            .ok()
+                            .flatten()
+                            .is_some_and(|p| p.address() == me.address());
                     if in_driver {
                         let _ = me.clear_tasks();
                         let _ = me.put_in_vehicle(&v, pseat);
@@ -5916,12 +5920,27 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         }
                     }
                     state.borrow_mut().pending_board = None;
-                } else if now.saturating_sub(started_ms) >= 7_500 {
-                    // v1.0.0-beta.11: Let the real animated `TASK_ENTER_VEHICLE` finish naturally
-                    // (up to 7.5 s) — ONLY use seat fallback if completely stuck outside after 7.5 s!
-                    let res = me.put_in_vehicle(&v, pseat);
-                    state.borrow_mut().pending_board = None;
-                    viper::log!("crime-syndicate: pending animated passenger board fallback ({pseat:?}) -> {res:?}");
+                } else {
+                    // v1.0.0-beta.13: Owned P-996 LAZER closed-canopy fallback — try animated entry
+                    // first, and if still standing beside the Lazer (< 7.5 m) after 1.2 s, seat into
+                    // Seat::Driver cleanly so closed-canopy Lazers NEVER lock the player out!
+                    // Keep the full 7.5 s animated window for SUVs, choppers, boats, and motorcycles.
+                    let timeout_ms = if pseat == Seat::Driver { 1_200 } else { 7_500 };
+                    if now.saturating_sub(started_ms) >= timeout_ms {
+                        let near = me
+                            .position()
+                            .ok()
+                            .and_then(|mp| v.position().ok().map(|vp| mp.distance(vp)))
+                            .unwrap_or(0.0);
+                        if pseat != Seat::Driver || near <= 7.5 {
+                            let res = me.put_in_vehicle(&v, pseat);
+                            if pseat == Seat::Driver {
+                                let _ = v.set_engine_on(true, true, false);
+                            }
+                            viper::log!("crime-syndicate: pending board fallback ({pseat:?}) -> {res:?}");
+                        }
+                        state.borrow_mut().pending_board = None;
+                    }
                 }
             } else {
                 state.borrow_mut().pending_board = None;
@@ -6357,6 +6376,7 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         let just_pressed = (held_now && !was) || latched || ctrl_enter_just;
         if just_pressed {
             st.boss_in_car_ms = now;
+            st.pending_board = Some((lazer_h, Seat::Driver, now));
             register_owned_vehicle(&mut st, Some(lazer_h));
             drop(st);
             if let Some(lazer) = g.vehicle_from_handle(lazer_h) {
@@ -6364,9 +6384,10 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 let _ = natives::set_vehicle_doors_locked(g, &lazer, 1);
                 let _ = me.clear_tasks();
                 let res = me.enter_vehicle(&lazer, Seat::Driver, viper::Gait::Run, Some(8_000));
-                viper::log!("crime-syndicate: animated boarding into owned P-996 LAZER -> {res:?}");
+                viper::log!("crime-syndicate: animated boarding into owned P-996 LAZER (1.2s canopy fallback armed) -> {res:?}");
                 if res.is_err() {
                     let _ = seat_at_wheel(g, lazer_h, 0);
+                    state.borrow_mut().pending_board = None;
                 }
             }
         }
