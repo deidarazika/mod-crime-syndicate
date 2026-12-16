@@ -6275,7 +6275,25 @@ fn update_heli_passenger_cam(g: &Game<'_>, st: &ModState) {
         }
         None => (false, false, false),
     };
-    let enable = helicam::should_enable_outside_cam(st.heli_outside_cam, in_npc_aircraft, is_driver, bailing_out);
+    // v1.0.0-beta.22: When the player toggles into First-Person camera inside an aircraft passenger
+    // cabin, immediately release `PROP_USE_OUTSIDE_VEH_CAM (0x57A93D1E)` so GTA VI's seat-shuffle
+    // flag NEVER locks first-person head look (`INPUT_LOOK_LR`/`INPUT_LOOK_UD`)!
+    let is_fp = if in_npc_aircraft && !is_driver {
+        let vm = natives::follow_vehicle_cam_view_mode(g);
+        let cam_dist = me
+            .position()
+            .map_or(99.0, |mp| g.gameplay_camera().position.distance(mp));
+        helicam::is_first_person_view(vm, cam_dist)
+    } else {
+        false
+    };
+    let enable = helicam::should_enable_outside_cam_for_view(
+        st.heli_outside_cam,
+        in_npc_aircraft,
+        is_driver,
+        bailing_out,
+        is_fp,
+    );
     helicam::set_outside_cam(&me, enable);
 }
 
@@ -14048,6 +14066,9 @@ fn register(m: &mut Mod) {
                     // v1.0.0-beta.13/14: Every-frame smooth Hybrid Flight Autopilot + Prison Break
                     // recorded chopper playback + live Soldier Sortie + 20 Hz Flight Recorder!
                     skyfall::tick_kidnap_jet_fast(g, &mut st_ref);
+                    if st_ref.skyfall_kidnap.is_some() {
+                        update_heli_passenger_cam(g, &st_ref);
+                    }
                     heist::tick_prison_break_heli_fast(g, &mut st_ref);
                     skyfall::tick_soldier_sortie_fast(g, &mut st_ref);
                     skyfall::tick_flight_recorder(g, &mut st_ref);

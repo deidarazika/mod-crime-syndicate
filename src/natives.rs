@@ -1058,6 +1058,10 @@ const CONTROL_LANDING_GEAR: u64 = 0xCFC8_BE9A_5E1F_E575;
 const SET_HELI_BLADES_FULL_SPEED: u64 = 0xA178_472E_BB8A_E60D;
 /// v1.0.0-beta.21: `VEHICLE::SET_VEHICLE_FORWARD_SPEED(veh, speed)` — clean initial cruise speed.
 const SET_VEHICLE_FORWARD_SPEED: u64 = 0xAB54_A438_726D_25D5;
+/// v1.0.0-beta.22: `VEHICLE::SET_VEHICLE_HANDBRAKE(veh, toggle)` — release idle/parking brake during runway rolls.
+const SET_VEHICLE_HANDBRAKE: u64 = 0x6847_8556_8EF2_6A22;
+/// v1.0.0-beta.22: `CAM::GET_FOLLOW_VEHICLE_CAM_VIEW_MODE()` — `4` = First Person view.
+const GET_FOLLOW_VEHICLE_CAM_VIEW_MODE: u64 = 0xA4FF_579A_C0E3_AAAE;
 
 pub(crate) fn control_landing_gear(g: &Game<'_>, v: &Vehicle<'_>, state: i32) -> bool {
     let Ok(vh) = v.handle() else { return false };
@@ -1081,6 +1085,18 @@ pub(crate) fn set_vehicle_forward_speed(g: &Game<'_>, v: &Vehicle<'_>, speed_mps
     let mut a = Args::new();
     a.handle(vh).f32(speed_mps);
     call(g, SET_VEHICLE_FORWARD_SPEED, &a, 0).is_some()
+}
+
+pub(crate) fn set_vehicle_handbrake(g: &Game<'_>, v: &Vehicle<'_>, on: bool) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).bool(on);
+    call(g, SET_VEHICLE_HANDBRAKE, &a, 0).is_some()
+}
+
+pub(crate) fn follow_vehicle_cam_view_mode(g: &Game<'_>) -> Option<i32> {
+    let a = Args::new();
+    call(g, GET_FOLLOW_VEHICLE_CAM_VIEW_MODE, &a, 1).map(|r| r.i32())
 }
 
 pub(crate) fn set_can_attack_friendly(g: &Game<'_>, p: &Ped<'_>, can: bool) -> bool {

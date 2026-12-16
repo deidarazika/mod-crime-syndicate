@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.0-beta.22 (`dev-v1.0` Milestone 22 — Skyfall Part 2 Pickup SUV, Cabin First-Person Free-Look Unlock & Fluid Takeoff/Landing Rollout)
+
+- **Added Real Skyfall Part 2 Pickup SUV to Wild Hog Airstrip (`src/skyfall.rs`)**:
+  - **Root cause**: Launching Operation Skyfall Part 2 away from Wild Hog Airstrip previously jumped straight to `BoardAndFlyToVcia` without dispatching a Syndicate SUV to pick up Jason.
+  - **Fix**: Launching Part 2 more than `220 m` from Wild Hog on solid ground now immediately dispatches your Gang-Color **Syndicate Pickup SUV** + Chauffeur on the nearest open road node (`Syndicate SUV (To Wild Hog)` green blip), pulls up to a rock-solid full stop (`hold_vehicle_full_stop`), drives Jason smoothly to Wild Hog Airstrip apron right beside the Private Jet (never blocking the runway!), and cleans up cleanly if you choose to drive yourself.
+- **Unlocked First-Person Camera Free-Look Inside Aircraft Passenger Cabins (`src/helicam.rs`, `src/lib.rs`, `src/natives.rs`)**:
+  - **Root cause**: `helicam::set_outside_cam(&me, true)` held GTA VI's seat-shuffle property (`PROP_USE_OUTSIDE_VEH_CAM = 0x57A93D1E`) active even when toggling into First-Person camera, causing RAGE's seat-shuffle state to lock first-person head look (`INPUT_LOOK_LR`/`INPUT_LOOK_UD`) inside the Nimbus/Luxor cabin!
+  - **Fix**: Added `natives::follow_vehicle_cam_view_mode` (`GET_FOLLOW_VEHICLE_CAM_VIEW_MODE = 0xA4FF579AC0E3AAAE`) + `helicam::is_first_person_view` & `should_enable_outside_cam_for_view`, synced every frame during Skyfall: toggling into First-Person immediately clears `0x57A93D1E` so you can freely look around inside the cabin, and toggling back to 3rd-person restores outside orbit seamlessly!
+- **Eliminated Takeoff Stutter & Abrupt "On-Rails" Landing Rollout (`src/flight_path.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: (1) `apply_spline_pose` clamped `max_spd` from `115 m/s -> 58 m/s` the exact frame `pose.on_ground` flipped `true` during `65.8 m/s` touchdown and `63.3 m/s` takeoff rotation (creating an instant `-8 m/s` wall slam!), (2) `err.z * 1.45` jammed the landing gear suspension into the tarmac during takeoff roll while idle parking brakes weren't released, and (3) arrival at VCIA called `set_position`/`set_heading` teleport snaps.
+  - **Fix**: Replaced with `compute_smooth_flight_velocity` (continuous `115 m/s` ceiling, soft bounded position feedback `kp = 0.55/0.72`, exponential velocity low-pass filter, handbrake release `SET_VEHICLE_HANDBRAKE(false)`, natural wheel-suspension Z preservation while rolling on wheels, and zero VCIA arrival teleport snap!).
+
 ## v1.0.0-beta.21 (`dev-v1.0` Milestone 21 — Diversion Sandbox Pilot-Seated-Before-Launch Fix Across All 4 Modes, Jet Mixed Heli+Jet 4★ & Zero AI Overrides)
 
 - **Root-Cause Fix: Target Pilots Spawning Outside Vehicles & Falling to Their Death (ALL 4 Diversion Sandbox Modes — `src/diversion_trainer.rs`, `src/natives.rs`)**:

@@ -140,6 +140,28 @@ pub(crate) fn should_enable_outside_cam(setting_on: bool, in_gang_heli: bool, is
     setting_on && in_gang_heli && !is_driver && !bailing_out
 }
 
+/// v1.0.0-beta.22: Detects whether the player is currently in First-Person vehicle camera
+/// (`GET_FOLLOW_VEHICLE_CAM_VIEW_MODE() == 4`, or geometric fallback `cam_dist <= 1.05 m`).
+pub(crate) fn is_first_person_view(view_mode: Option<i32>, cam_to_ped_dist_m: f32) -> bool {
+    match view_mode {
+        Some(vm) => vm == 4,
+        None => cam_to_ped_dist_m <= 1.05,
+    }
+}
+
+/// v1.0.0-beta.22: Automatically disables `PROP_USE_OUTSIDE_VEH_CAM (0x57A93D1E)` whenever the
+/// player toggles into First-Person camera inside a passenger cabin so GTA VI's seat-shuffle flag
+/// NEVER locks first-person head look (`INPUT_LOOK_LR`/`INPUT_LOOK_UD`)!
+pub(crate) fn should_enable_outside_cam_for_view(
+    setting_on: bool,
+    in_gang_heli: bool,
+    is_driver: bool,
+    bailing_out: bool,
+    is_first_person: bool,
+) -> bool {
+    !is_first_person && should_enable_outside_cam(setting_on, in_gang_heli, is_driver, bailing_out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +173,13 @@ mod tests {
         assert!(!should_enable_outside_cam(true, false, false, false));
         assert!(!should_enable_outside_cam(true, true, true, false));
         assert!(!should_enable_outside_cam(true, true, false, true));
+
+        // v1.0.0-beta.22: First-person view disables PROP_USE_OUTSIDE_VEH_CAM so cabin free-look works!
+        assert!(is_first_person_view(Some(4), 12.0));
+        assert!(!is_first_person_view(Some(1), 0.7));
+        assert!(is_first_person_view(None, 0.8));
+        assert!(!is_first_person_view(None, 8.5));
+        assert!(!should_enable_outside_cam_for_view(true, true, false, false, true));
+        assert!(should_enable_outside_cam_for_view(true, true, false, false, false));
     }
 }

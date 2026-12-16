@@ -922,9 +922,61 @@ pub(crate) fn compute_smooth_flight_torques(
     (yaw_lateral, pitch_vertical, roll_wingtip)
 }
 
-/// v1.0.0-beta.19: Applies smooth physics velocity + nose/wingtip torque steering to an aircraft
-/// WITHOUT EVER calling `set_heading(...)` or `set_position(...)`, preserving RAGE's native
-/// 60–240 Hz entity interpolation buffer with ZERO stutter!
+/// v1.0.0-beta.22: Pure blended velocity calculation for fluid takeoff rollout, airborne cruise,
+/// and touchdown rollout with ZERO abrupt `on_ground` speed cliff and ZERO wheel-jamming `err.z`!
+pub(crate) fn compute_smooth_flight_velocity(
+    cur_pos: Vec3,
+    cur_vel: Vec3,
+    target_pos: Vec3,
+    target_vel: Vec3,
+    on_ground: bool,
+    max_spd: f32,
+) -> Vec3 {
+    let err = Vec3::new(
+        target_pos.x - cur_pos.x,
+        target_pos.y - cur_pos.y,
+        target_pos.z - cur_pos.z,
+    );
+    // Soft, bounded position feedback so the jet flows smoothly instead of snapping "on rails"!
+    let kp = if on_ground { 0.55 } else { 0.72 };
+    let max_corr = if on_ground { 10.0 } else { 14.0 };
+    let corr_xy_len = sqrt_f32(err.x * err.x + err.y * err.y) * kp;
+    let corr_scale = if corr_xy_len > max_corr && corr_xy_len > 0.01 {
+        max_corr / corr_xy_len
+    } else {
+        1.0
+    };
+    let want_x = target_vel.x + err.x * kp * corr_scale;
+    let want_y = target_vel.y + err.y * kp * corr_scale;
+    // On the runway (rolling/taxiing, NOT rotating for liftoff), preserve RAGE's natural
+    // wheel-suspension Z velocity instead of jamming the gear into the tarmac with `err.z`!
+    let rolling_on_wheels = on_ground && target_vel.z <= 0.5;
+    let want_z = if rolling_on_wheels {
+        cur_vel.z.clamp(-2.0, 1.0)
+    } else {
+        let ez = (err.z * kp).clamp(-6.0, 8.0);
+        target_vel.z + ez
+    };
+
+    // Smooth exponential velocity low-pass filter so runway & touchdown speed changes have zero jerk!
+    let alpha = if rolling_on_wheels { 0.28 } else { 0.35 };
+    let mut cmd = Vec3::new(
+        cur_vel.x + (want_x - cur_vel.x) * alpha,
+        cur_vel.y + (want_y - cur_vel.y) * alpha,
+        if rolling_on_wheels { want_z } else { cur_vel.z + (want_z - cur_vel.z) * alpha },
+    );
+    let cmd_len = cmd.length();
+    if cmd_len > max_spd && cmd_len > 0.01 {
+        let s = max_spd / cmd_len;
+        cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
+    }
+    cmd
+}
+
+/// v1.0.0-beta.22: Applies fluid physics velocity + nose/wingtip torque steering to an aircraft
+/// WITHOUT EVER calling `set_heading(...)` or `set_position(...)`, releasing handbrake on ground
+/// rolls and preserving wheel-suspension Z so takeoff rollout, cruise, and touchdown rollout are
+/// 100% seamless with zero stutter and zero "on rails" snap!
 pub(crate) fn drive_aircraft_smooth_physics(
     g: &viper::Game<'_>,
     v: &viper::Vehicle<'_>,
@@ -935,22 +987,8 @@ pub(crate) fn drive_aircraft_smooth_physics(
     on_ground: bool,
     max_spd: f32,
 ) {
-    let err = Vec3::new(
-        target_pos.x - cur_pos.x,
-        target_pos.y - cur_pos.y,
-        target_pos.z - cur_pos.z,
-    );
-    let kp = if on_ground { 1.45 } else { 1.15 };
-    let mut cmd = Vec3::new(
-        target_vel.x + err.x * kp,
-        target_vel.y + err.y * kp,
-        target_vel.z + err.z * kp,
-    );
-    let cmd_len = cmd.length();
-    if cmd_len > max_spd && cmd_len > 0.01 {
-        let s = max_spd / cmd_len;
-        cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
-    }
+    let cur_vel = v.velocity().unwrap_or(target_vel);
+    let cmd = compute_smooth_flight_velocity(cur_pos, cur_vel, target_pos, target_vel, on_ground, max_spd);
 
     let rot = v.rotation().ok();
     let cur_hdg = rot.map_or_else(|| v.heading().unwrap_or(target_hdg), |r| r.yaw);
@@ -979,6 +1017,9 @@ pub(crate) fn drive_aircraft_smooth_physics(
         on_ground,
     );
     let _ = v.set_engine_on(true, true, false);
+    if on_ground {
+        let _ = crate::natives::set_vehicle_handbrake(g, v, false);
+    }
     let _ = v.set_velocity(cmd);
     let _ = crate::natives::apply_force_to_vehicle(
         g,

@@ -834,7 +834,30 @@ pub(crate) struct KidnapJetScene {
     pub(crate) wide_circle_progress: f32,
     /// v1.0.0-beta.20: One-shot radio callout while flying the wide circle back toward Wild Hog.
     pub(crate) wide_circle_callout_done: bool,
+    /// v1.0.0-beta.22: Optional Syndicate Pickup SUV dispatched to drive Jason straight to Wild Hog
+    /// Airstrip whenever Part 2 is launched away from the airstrip (> 220 m & on solid ground)!
+    pub(crate) pickup_suv: Option<ScriptHandle>,
+    pub(crate) pickup_driver: Option<ScriptHandle>,
+    pub(crate) pickup_blip: Option<Blip>,
+    pub(crate) pickup_suv_model: Model,
+    pub(crate) pickup_dispatched: bool,
+    pub(crate) pickup_spawned_ms: u64,
+    pub(crate) pickup_settled: bool,
+    pub(crate) pickup_waiting: bool,
+    pub(crate) pickup_boarded: bool,
+    pub(crate) pickup_arrived_wild_hog: bool,
+    pub(crate) pickup_enroute_order_ms: u64,
 }
+
+/// v1.0.0-beta.22: Pure helper — should Skyfall Part 2 dispatch a Syndicate Pickup SUV to drive
+/// Jason to Wild Hog Airstrip? True when launching > 220 m from Wild Hog on/near solid ground!
+pub(crate) fn should_dispatch_part2_pickup_suv(dist_to_wild_hog_m: f32, player_agl_m: f32) -> bool {
+    dist_to_wild_hog_m > 220.0 && player_agl_m <= 15.0
+}
+
+/// Wild Hog Airstrip apron drop-off spot beside the Private Jet (~26 m off runway centerline so
+/// the pickup SUV NEVER blocks the jet's takeoff roll!).
+pub(crate) const WILD_HOG_SUV_APRON: Vec3 = Vec3::new(-7132.0, 3495.0, 6.3);
 
 /// v1.0.0-beta.19: Reserves rear passenger cabin seat (`Seat::Passenger(1)`) for Jason on the
 /// Skyfall Private Jet (NEVER co-pilot cockpit `Seat::Passenger(0)`!).
@@ -1839,6 +1862,20 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
     let drop_zone = st.skyfall.effective_drop_zone();
     let (airstrip_pos, _) = part2_jet_spawn_pose_for(recorded_path.as_ref());
     let now = g.now_ms();
+    let me_pos = me.position().unwrap_or(airstrip_pos);
+    let me_agl = me
+        .vehicle()
+        .ok()
+        .flatten()
+        .and_then(|v| natives::vehicle_height_above_ground(g, &v))
+        .unwrap_or(0.0);
+    let pickup_dispatched = should_dispatch_part2_pickup_suv(me_pos.distance(airstrip_pos), me_agl);
+    let pickup_suv_model = resolve_vehicle_model(g, &["Baller ST-D", "Rebla GTS", "Dubsta", "Baller"])
+        .unwrap_or_else(|| Model::from_hash(viper_rt::hash::joaat("baller") as u64));
+    if pickup_dispatched {
+        let _ = g.request_model(pickup_suv_model);
+        let _ = g.request_model(Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash));
+    }
     let airstrip_blip = g.add_blip(BlipType::OBJECTIVE, airstrip_pos).ok();
     if let Some(b) = airstrip_blip {
         let _ = g.set_blip_style(b, BlipType::YELLOW, true);
@@ -1893,6 +1930,17 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         gear_state: 0,
         wide_circle_progress: 0.0,
         wide_circle_callout_done: false,
+        pickup_suv: None,
+        pickup_driver: None,
+        pickup_blip: None,
+        pickup_suv_model,
+        pickup_dispatched,
+        pickup_spawned_ms: 0,
+        pickup_settled: false,
+        pickup_waiting: false,
+        pickup_boarded: false,
+        pickup_arrived_wild_hog: false,
+        pickup_enroute_order_ms: 0,
     });
     st.push_log(format!(
         "[SKYFALL] Part 2 LIVE (Player Required, {}): Private Jet parked dead-center on Wild Hog runway -> VCIA ({:.0},{:.0}) -> Drop Zone ({:.0},{:.0})!",
@@ -2841,9 +2889,9 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
         }
     };
 
-    // v1.0.0-beta.19: Zero-stutter physics steering — NEVER calls `set_heading` or `set_position`!
+    // v1.0.0-beta.22: Fluid zero-stutter physics steering — NEVER calls `set_heading` or `set_position`,
+    // and keeps continuous `max_spd = 115.0` across ground/air (NO 115 -> 58 m/s touchdown wall slam!).
     let apply_spline_pose = |pose: flight_path::FlightPlaybackPose, gear_state: &mut i32| {
-        let max_spd = if pose.on_ground { 58.0 } else { 115.0 };
         flight_path::drive_aircraft_smooth_physics(
             g,
             &jet,
@@ -2852,7 +2900,7 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
             pose.vel,
             pose.heading,
             pose.on_ground,
-            max_spd,
+            115.0,
         );
         sync_gear(gear_state, pose.on_ground, pose.phase_id);
     };
@@ -3161,6 +3209,160 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         // -----------------------------------------------------------------------------------------
         KidnapStage::BoardAndFlyToVcia => {
             let (airstrip_pos, airstrip_hdg) = part2_jet_spawn_pose_for(sc.recorded_path.as_ref());
+            // v1.0.0-beta.22: Syndicate Pickup SUV driving Jason to Wild Hog Airstrip!
+            let boss_in_jet_now = sc
+                .jet
+                .and_then(|h| g.vehicle_from_handle(h))
+                .is_some_and(|jv| me.vehicle().ok().flatten().is_some_and(|v| v.address() == jv.address()));
+            if sc.pickup_dispatched && !boss_in_jet_now {
+                if sc.pickup_suv.is_none() {
+                    let _ = g.request_model(sc.pickup_suv_model);
+                    let _ = g.request_model(Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash));
+                    if g.is_model_loaded(sc.pickup_suv_model).unwrap_or(false) {
+                        let (sp, shdg) = natives::road_node_near(
+                            g,
+                            Vec3::new(me_pos.x + 35.0, me_pos.y + 25.0, me_pos.z),
+                        )
+                        .or_else(|| natives::road_node_near(g, me_pos))
+                        .map(|(p, h)| (Vec3::new(p.x, p.y, p.z + 0.5), h))
+                        .unwrap_or_else(|| {
+                            let gz = crate::resolve_ground_z(g, me_pos.x + 28.0, me_pos.y + 18.0, me_pos.z + 10.0);
+                            (Vec3::new(me_pos.x + 28.0, me_pos.y + 18.0, gz + 0.5), crate::heading_toward(Vec3::new(me_pos.x + 28.0, me_pos.y + 18.0, gz), me_pos))
+                        });
+                        if let Ok(suv) = g.spawn_vehicle(sc.pickup_suv_model, sp, shdg) {
+                            let _ = suv.set_engine_on(true, true, false);
+                            let _ = natives::set_vehicle_doors_locked(g, &suv, 1);
+                            let _ = paint(st, &suv);
+                            if let Ok(sh) = suv.handle() {
+                                sc.pickup_suv = Some(sh);
+                                sc.pickup_spawned_ms = now;
+                                if let Ok(b) = g.add_blip_on_vehicle(BlipType::LOCATION, &suv) {
+                                    let _ = g.set_blip_style(b, BlipType::FRIENDLY, true);
+                                    let _ = g.set_blip_style(b, BlipType::GREEN, true);
+                                    let _ = g.set_blip_name(b, "Syndicate SUV (To Wild Hog)");
+                                    sc.pickup_blip = Some(b);
+                                }
+                            }
+                        }
+                    }
+                } else if !sc.pickup_settled && now.saturating_sub(sc.pickup_spawned_ms) >= 350 {
+                    if let Some(suv) = sc.pickup_suv.and_then(|h| g.vehicle_from_handle(h)) {
+                        let sp = suv.position().unwrap_or(me_pos);
+                        let dm = Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash);
+                        let use_dm = if g.is_model_loaded(dm).unwrap_or(false) {
+                            dm
+                        } else {
+                            pick_loaded_pilot_model(g)
+                        };
+                        if let Ok(drv) = g.spawn_ped(use_dm, sp + Vec3::new(1.5, 0.0, 0.5), 0.0) {
+                            crate::make_crew(g, &drv);
+                            natives::keep_calm(g, &drv);
+                            empire::protect_driver_from_jack(&drv, true);
+                            let _ = drv.put_in_vehicle(&suv, Seat::Driver);
+                            let _ = natives::drive_on_roads_flags(
+                                g,
+                                &drv,
+                                &suv,
+                                me_pos,
+                                20.0,
+                                10.0,
+                                natives::ROAD_DRIVING_PICKUP,
+                            );
+                            sc.pickup_driver = drv.handle().ok();
+                        }
+                        sc.pickup_settled = true;
+                        sc.pickup_enroute_order_ms = now;
+                        let _ = crate::cs_subtitle(
+                            g,
+                            "Syndicate SUV dispatched to pick you up and drive you to the Private Jet at Wild Hog Airstrip!",
+                            4_200,
+                        );
+                    }
+                } else if sc.pickup_settled {
+                    if let Some(suv) = sc.pickup_suv.and_then(|h| g.vehicle_from_handle(h)) {
+                        let sp = suv.position().unwrap_or(me_pos);
+                        let in_suv = me.vehicle().ok().flatten().is_some_and(|v| v.address() == suv.address());
+                        if !sc.pickup_boarded {
+                            if in_suv {
+                                sc.pickup_boarded = true;
+                                sc.pickup_waiting = false;
+                                empire::release_vehicle_full_stop(g, &suv);
+                                if let Some(drv) = sc.pickup_driver.and_then(|h| g.ped_from_handle(h)) {
+                                    let _ = natives::drive_on_roads_flags(
+                                        g,
+                                        &drv,
+                                        &suv,
+                                        WILD_HOG_SUV_APRON,
+                                        28.0,
+                                        14.0,
+                                        natives::ROAD_DRIVING_PICKUP,
+                                    );
+                                }
+                                sc.pickup_enroute_order_ms = now;
+                                let _ = crate::cs_subtitle(
+                                    g,
+                                    "Chauffeur: Heading straight to Wild Hog Airstrip — Vega's warming up the Private Jet!",
+                                    4_200,
+                                );
+                            } else if sp.distance(me_pos) <= 16.0 {
+                                let first_wait = !sc.pickup_waiting;
+                                sc.pickup_waiting = true;
+                                empire::hold_vehicle_full_stop(g, &suv, sc.pickup_driver, true, first_wait);
+                                if first_wait {
+                                    let _ = crate::cs_subtitle(
+                                        g,
+                                        "Chauffeur: Pulled up, boss — hop in the SUV to ride to Wild Hog Airstrip!",
+                                        4_200,
+                                    );
+                                }
+                            } else if now.saturating_sub(sc.pickup_enroute_order_ms) >= 3_000 {
+                                sc.pickup_enroute_order_ms = now;
+                                empire::release_vehicle_full_stop(g, &suv);
+                                if let Some(drv) = sc.pickup_driver.and_then(|h| g.ped_from_handle(h)) {
+                                    let _ = natives::drive_on_roads_flags(
+                                        g,
+                                        &drv,
+                                        &suv,
+                                        me_pos,
+                                        20.0,
+                                        10.0,
+                                        natives::ROAD_DRIVING_PICKUP,
+                                    );
+                                }
+                            }
+                        } else if !sc.pickup_arrived_wild_hog {
+                            if sp.distance(WILD_HOG_SUV_APRON) <= 28.0 {
+                                sc.pickup_arrived_wild_hog = true;
+                                empire::hold_vehicle_full_stop(g, &suv, sc.pickup_driver, true, true);
+                                let _ = crate::cs_subtitle(
+                                    g,
+                                    "Chauffeur: We're at Wild Hog Airstrip, boss — Vega's got the Private Jet ready on the tarmac!",
+                                    4_500,
+                                );
+                            } else if now.saturating_sub(sc.pickup_enroute_order_ms) >= 4_000 {
+                                sc.pickup_enroute_order_ms = now;
+                                if let Some(drv) = sc.pickup_driver.and_then(|h| g.ped_from_handle(h)) {
+                                    let _ = natives::drive_on_roads_flags(
+                                        g,
+                                        &drv,
+                                        &suv,
+                                        WILD_HOG_SUV_APRON,
+                                        28.0,
+                                        14.0,
+                                        natives::ROAD_DRIVING_PICKUP,
+                                    );
+                                }
+                            }
+                        } else {
+                            empire::hold_vehicle_full_stop(g, &suv, sc.pickup_driver, true, false);
+                        }
+                    }
+                }
+            } else if boss_in_jet_now && sc.pickup_blip.is_some() {
+                if let Some(b) = sc.pickup_blip.take() {
+                    let _ = g.remove_blip(b);
+                }
+            }
             if sc.jet.is_none() {
                 // v0.9.5: ALWAYS spawn the Part 2 Private Jet at Wild Hog Airstrip once the player
                 // enters streaming range (450 m) — NEVER spawn it in front of the player!
@@ -3240,9 +3442,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let boss_in = me.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
                     let jp = jet.position().unwrap_or(me_pos);
                     if boss_in && (sc.leg1_finished || jp.distance(sc.vcia_pos) <= 42.0) {
-                        let gz = crate::resolve_ground_z(g, sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 20.0);
-                        let _ = jet.set_position(Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, gz + 1.2));
-                        let _ = jet.set_heading(sc.vcia_hdg);
+                        // v1.0.0-beta.22: Roll gently to a stop at VCIA VIP bay — ZERO position/heading teleport snap!
                         let _ = jet.set_velocity(Vec3::ZERO);
                         sc.stage = KidnapStage::VciaSenatorBoarding;
                         sc.stage_ms = now;
@@ -3735,6 +3935,16 @@ pub(crate) fn cleanup_kidnap_scene(g: &Game<'_>, sc: &mut KidnapJetScene) {
     if let Some(b) = sc.drop_blip.take() {
         let _ = g.remove_blip(b);
     }
+    if let Some(b) = sc.pickup_blip.take() {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(drv) = sc.pickup_driver.take().and_then(|h| g.ped_from_handle(h)) {
+        let _ = drv.delete();
+    }
+    if let Some(suv) = sc.pickup_suv.take().and_then(|h| g.vehicle_from_handle(h)) {
+        empire::release_vehicle_full_stop(g, &suv);
+        let _ = suv.delete();
+    }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -4119,5 +4329,22 @@ mod tests {
         // Unrecorded fallback waits until near Drop Zone (<= 420 m):
         assert!(!is_ready_for_wild_hog_bailout(false, 0.0, 1200.0, 20_000));
         assert!(is_ready_for_wild_hog_bailout(false, 0.0, 350.0, 20_000));
+
+        // v1.0.0-beta.22: Pickup SUV dispatches when launching Part 2 away from Wild Hog on ground!
+        assert!(should_dispatch_part2_pickup_suv(1200.0, 0.5));
+        assert!(!should_dispatch_part2_pickup_suv(120.0, 0.5)); // Already at Wild Hog
+        assert!(!should_dispatch_part2_pickup_suv(1200.0, 80.0)); // Airborne
+
+        // v1.0.0-beta.22: Ground rollout preserves wheel-suspension Z & never clamps 65 m/s touchdown!
+        let td = crate::flight_path::compute_smooth_flight_velocity(
+            Vec3::new(0.0, 0.0, 8.2),
+            Vec3::new(65.0, 0.0, -0.4),
+            Vec3::new(10.0, 0.0, 5.9), // 2.3m below -> must NOT jam Z into tarmac!
+            Vec3::new(65.8, 0.0, -0.2),
+            true,
+            115.0,
+        );
+        assert!(td.x > 64.0, "touchdown speed must not slam into a 58 m/s wall (got {})", td.x);
+        assert!((td.z - (-0.4)).abs() < 0.01, "ground rollout must preserve natural wheel-suspension Z (got {})", td.z);
     }
 }
