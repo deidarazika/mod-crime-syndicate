@@ -399,6 +399,20 @@
     border-color: rgba(255, 46, 99, 0.65);
     color: #fff;
   }
+  /* v1.0.0-beta.19: High-specificity Text Size scaling (overrides .btn.sm / .btn-sub / .sec-title!) */
+  body.fs-lg { font-size: 114% !important; }
+  body.fs-lg .btn, body.fs-lg .btn.sm { font-size: 18px !important; padding: 11px 12px !important; }
+  body.fs-lg .btn-sub, body.fs-lg .home-tile .sub { font-size: 14px !important; }
+  body.fs-lg .sec-title { font-size: 15px !important; }
+  body.fs-lg .home-tile { font-size: 19px !important; }
+  body.fs-lg .card, body.fs-lg .chat-msg { font-size: 15.5px !important; }
+
+  body.fs-xl { font-size: 128% !important; }
+  body.fs-xl .btn, body.fs-xl .btn.sm { font-size: 20px !important; padding: 13px 14px !important; }
+  body.fs-xl .btn-sub, body.fs-xl .home-tile .sub { font-size: 16px !important; }
+  body.fs-xl .sec-title { font-size: 17px !important; }
+  body.fs-xl .home-tile { font-size: 21px !important; }
+  body.fs-xl .card, body.fs-xl .chat-msg { font-size: 17.5px !important; }
 </style>
 </head>
 <body>
@@ -1993,6 +2007,36 @@ function moveFocus(dir) {
   setFocused(best.el, true);
 }
 
+let lastReportedDepth = -1;
+function reportNavDepth() {
+  const onHome = homeMode && !chaseMode && !crewInboxOpen;
+  const depth = onHome ? 0 : 1;
+  if (depth !== lastReportedDepth) {
+    lastReportedDepth = depth;
+    send({ action: "ui_nav_depth", idx: depth });
+  }
+}
+
+function handleBackAction() {
+  if (crewInboxOpen) {
+    crewInboxOpen = false;
+    lastFocusKey = null;
+    lastFocusIdx = 0;
+    render(false);
+    return true;
+  }
+  if (!homeMode || chaseMode) {
+    homeMode = true;
+    chaseMode = false;
+    crewInboxOpen = false;
+    lastFocusKey = null;
+    lastFocusIdx = 0;
+    render(false);
+    return true;
+  }
+  return false;
+}
+
 function applyGangTheme() {
   const root = document.documentElement.style;
   if (state.colourHex) {
@@ -2073,6 +2117,7 @@ function render(preserveFocus) {
   else if (activeTab === "heists") view.innerHTML = renderHeists();
   else if (activeTab === "garage") view.innerHTML = renderGarage();
   else view.innerHTML = renderComms();
+  reportNavDepth();
 
   const btns = viewButtons();
   btns.forEach(b => {
@@ -2211,24 +2256,11 @@ window.addEventListener("viper-nav", (e) => {
       lastBackMs = 0;
       return;
     }
-    if (crewInboxOpen) {
+    if (handleBackAction()) {
       e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
       lastBackMs = now;
-      crewInboxOpen = false;
-      lastFocusKey = null;
-      lastFocusIdx = 0;
-      render(false);
-      return;
-    }
-    if (!homeMode || chaseMode) {
-      e.preventDefault();
-      lastBackMs = now;
-      homeMode = true;
-      chaseMode = false;
-      crewInboxOpen = false;
-      lastFocusKey = null;
-      lastFocusIdx = 0;
-      render(false);
       return;
     }
     // Already on Home Screen -> let native host put phone away!
@@ -2289,6 +2321,7 @@ function onHostInput(ev) {
   if (code === "down" || code === 1) { moveFocus("down"); return; }
   if (code === "left" || code === 2) { moveFocus("left"); return; }
   if (code === "right" || code === 3) { moveFocus("right"); return; }
+  if (code === "back" || code === 5) { handleBackAction(); return; }
   if (code === "select" || code === 4) {
     const btns = viewButtons();
     const target = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
@@ -2310,6 +2343,10 @@ function onHostMessage(raw) {
   try {
     const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!msg) return;
+    if (msg.type === "nav" && msg.dir === "back") {
+      handleBackAction();
+      return;
+    }
     if (msg.type === "state") {
       const autoInbox = !!msg.autoOpenInbox;
       const firstOpen = !lastBodySig;

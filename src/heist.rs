@@ -5396,29 +5396,17 @@ pub(crate) fn tick_prison_break_heli_fast(g: &Game<'_>, st: &mut ModState) {
     };
     sc.playback_t_ms += dt_ms as f32;
 
-    let err = Vec3::new(pose.pos.x - hpos.x, pose.pos.y - hpos.y, pose.pos.z - hpos.z);
-    let err_len = err.length();
-    let kp = if pose.on_ground { 1.8 } else { 1.4 };
-    let mut cmd = Vec3::new(
-        pose.vel.x + err.x * kp,
-        pose.vel.y + err.y * kp,
-        pose.vel.z + err.z * kp,
+    // v1.0.0-beta.19: Zero-stutter physics steering — NEVER calls set_heading or set_position!
+    crate::flight_path::drive_aircraft_smooth_physics(
+        g,
+        &hv,
+        hpos,
+        pose.pos,
+        pose.vel,
+        pose.heading,
+        pose.on_ground,
+        72.0,
     );
-    let max_spd = 72.0;
-    let cmd_len = cmd.length();
-    if cmd_len > max_spd && cmd_len > 0.01 {
-        let s = max_spd / cmd_len;
-        cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
-    }
-    let max_turn = 1.8 * dt_s;
-    let dh = crate::flight_path::angle_diff(cur_hdg, pose.heading).clamp(-max_turn, max_turn);
-    let _ = hv.set_engine_on(true, true, false);
-    let _ = hv.set_heading(cur_hdg + dh);
-    let _ = hv.set_velocity(cmd);
-    if err_len > 14.0 {
-        let blend = Vec3::new(hpos.x + err.x * 0.15, hpos.y + err.y * 0.15, hpos.z + err.z * 0.15);
-        let _ = hv.set_position(blend);
-    }
 
     if pose.finished {
         let _ = hv.set_velocity(Vec3::ZERO);

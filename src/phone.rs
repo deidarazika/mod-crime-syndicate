@@ -144,6 +144,7 @@ pub(crate) enum PhoneAction {
     DivSandboxStart(usize),
     DivSandboxSaveToggle,
     DivSandboxCleanup,
+    UiNavDepth(usize),
     SkyfallRoute,
     SkyfallTargetCount,
     SkyfallTrainJet,
@@ -298,6 +299,7 @@ impl PhoneAction {
             "div_sandbox_start" => Some(Self::DivSandboxStart(idx()?)),
             "div_sandbox_save" => Some(Self::DivSandboxSaveToggle),
             "div_sandbox_clean" => Some(Self::DivSandboxCleanup),
+            "ui_nav_depth" => Some(Self::UiNavDepth(idx()?)),
             "skyfall_route" => Some(Self::SkyfallRoute),
             "skyfall_targets" => Some(Self::SkyfallTargetCount),
             "skyfall_train_jet" => Some(Self::SkyfallTrainJet),
@@ -1394,6 +1396,10 @@ pub(crate) struct SyndicatePhone {
     /// Ensures the persisted `phone_ui_default = false` preference hands off to Stock GTA Phone on
     /// first open without blocking the player from switching back to SYNDICATE OS with `Y / Tab`!
     synced_default_pref: bool,
+    /// v1.0.0-beta.19: `true` while SYNDICATE OS is inside a tab/subscreen (not on Home Screen),
+    /// so Circle (`○`) / `B` / `Backspace` intercepts `INPUT_CELLPHONE_CANCEL` and returns to Home!
+    in_subtab: bool,
+    back_held: bool,
 }
 
 impl SyndicatePhone {
@@ -1403,6 +1409,8 @@ impl SyndicatePhone {
             last_push_ms: 0,
             last_sent_json: String::new(),
             synced_default_pref: false,
+            in_subtab: false,
+            back_held: false,
         }
     }
 
@@ -1945,6 +1953,10 @@ impl PhoneApp for SyndicatePhone {
             }
             PhoneAction::DivSandboxSaveToggle => crate::diversion_trainer::action_sandbox_save_toggle(g, &self.state),
             PhoneAction::DivSandboxCleanup => crate::diversion_trainer::action_cleanup_sandbox(g, &self.state),
+            PhoneAction::UiNavDepth(depth) => {
+                self.in_subtab = depth > 0;
+                return Ok(());
+            }
             PhoneAction::SkyfallRoute => {
                 let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
                     skyfall::AirbaseRoute::FlyYourself
@@ -1980,6 +1992,28 @@ impl PhoneApp for SyndicatePhone {
 
     fn on_tick(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
         let now = g.now_ms();
+        // v1.0.0-beta.19: Intercept Circle (`○`) / `B` / `Backspace` while inside a tab/app so it
+        // returns to the SYNDICATE OS Home Screen instead of closing the phone!
+        if self.in_subtab {
+            let cancel_cell = viper::controls::Control::named("INPUT_CELLPHONE_CANCEL");
+            let cancel_fe = viper::controls::Control::named("INPUT_FRONTEND_CANCEL");
+            let cancel_just = viper::controls::just_pressed(g, cancel_cell)
+                || viper::controls::just_pressed(g, cancel_fe);
+            viper::controls::disable(g, cancel_cell);
+            viper::controls::disable(g, cancel_fe);
+            let pad_b = (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_B != 0)
+                || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_B != 0);
+            let kb = viper_rt::keys::read_game_keyboard();
+            let key_back = kb.vk_down(0x08) || kb.vk_down(0x1B);
+            let held = pad_b || key_back;
+            let pressed = cancel_just || (held && !self.back_held);
+            self.back_held = held;
+            if pressed {
+                phone.send_json(r#"{"type":"nav","dir":"back"}"#);
+            }
+        } else {
+            self.back_held = false;
+        }
         if now.saturating_sub(self.last_push_ms) >= MENU_REFRESH_MS {
             self.push_state(g, phone, false);
         }
@@ -1988,6 +2022,8 @@ impl PhoneApp for SyndicatePhone {
 
     fn on_close(&mut self, _g: &Game<'_>) -> Result<()> {
         self.state.borrow_mut().talk.phone_open = false;
+        self.in_subtab = false;
+        self.back_held = false;
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone closed");
         Ok(())
     }
@@ -2214,6 +2250,7 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_start","idx":0}"#), Some(PhoneAction::DivSandboxStart(0)));
         assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_save"}"#), Some(PhoneAction::DivSandboxSaveToggle));
         assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_clean"}"#), Some(PhoneAction::DivSandboxCleanup));
+        assert_eq!(PhoneAction::parse(r#"{"action":"ui_nav_depth","idx":1}"#), Some(PhoneAction::UiNavDepth(1)));
         assert_eq!(PhoneAction::parse(r#"{"action":"debug_reset_diversion"}"#), Some(PhoneAction::DebugResetDiversion));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));

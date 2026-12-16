@@ -1023,6 +1023,45 @@ pub(crate) fn nudge_story_temperament(
 }
 
 /// Sets whether `p` is allowed to attack friendly/companion peds (`SET_CAN_ATTACK_FRIENDLY`).
+/// v1.0.0-beta.19: `ENTITY::APPLY_FORCE_TO_ENTITY` (verified 1.0.2.1 `viper-layout/game.rs:2833`).
+const APPLY_FORCE_TO_ENTITY: u64 = 0xCCC0_F63B_0EA1_70A2;
+
+pub(crate) fn apply_force_to_vehicle(
+    g: &Game<'_>,
+    v: &Vehicle<'_>,
+    force: Vec3,
+    offset: Vec3,
+    relative: bool,
+) -> bool {
+    if !force.is_finite() || !offset.is_finite() {
+        return false;
+    }
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh)
+        .u32(0) // Force::Force
+        .vec3(force)
+        .vec3(offset)
+        .i32(0)
+        .bool(relative)
+        .bool(false)
+        .bool(relative)
+        .bool(false)
+        .bool(true);
+    call(g, APPLY_FORCE_TO_ENTITY, &a, 0).is_some()
+}
+
+/// v1.0.0-beta.19: `VEHICLE::CONTROL_LANDING_GEAR(veh, state)` — `1` = retract, `2` = deploy.
+/// Safely returns `false` if hash is absent on a build.
+const CONTROL_LANDING_GEAR: u64 = 0xCFC8_BE9A_5E1F_E575;
+
+pub(crate) fn control_landing_gear(g: &Game<'_>, v: &Vehicle<'_>, state: i32) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).i32(state);
+    call(g, CONTROL_LANDING_GEAR, &a, 0).is_some()
+}
+
 pub(crate) fn set_can_attack_friendly(g: &Game<'_>, p: &Ped<'_>, can: bool) -> bool {
     let Ok(h) = p.handle() else { return false };
     let mut a = Args::new();

@@ -5776,8 +5776,9 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
             }
         }
     }
-    // 4. v0.8.0: Check active Operation Skyfall Private Jet (`Nimbus`) so Boss boards cabin
-    //    `Seat::Passenger(0)` peacefully without ever shoving Pilot Vega out of the cockpit!
+    // 4. v1.0.0-beta.19: Check active Operation Skyfall Private Jet (`Nimbus`) so Boss uses REAL
+    //    animated boarding into REAR PASSENGER CABIN `Seat::Passenger(1)` (NEVER teleporting into
+    //    co-pilot cockpit `Seat::Passenger(0)`!).
     if let Some(ref sc) = st.skyfall_kidnap {
         if sc.jet_settled && !sc.jet_detonated {
             if let (Some(jh), Some(ph)) = (sc.jet, sc.pilot) {
@@ -5791,10 +5792,11 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
                         }
                         let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
                         let spd = v.speed().unwrap_or(0.0);
-                        let free_seat = v.is_seat_free(Seat::Passenger(0)).unwrap_or(true);
+                        let cabin_seat = crate::skyfall::boss_cabin_seat(v.passenger_seats().unwrap_or(4) as usize);
+                        let free_seat = v.is_seat_free(cabin_seat).unwrap_or(true);
                         if should_lockout_enter(true, dist, 14.0, spd, true, free_seat) {
                             if best.map_or(true, |(bd, _, _, _)| dist < bd) {
-                                best = Some((dist, jh, true, "Syndicate Private Jet"));
+                                best = Some((dist, jh, false, "Syndicate Private Jet"));
                             }
                         }
                     }
@@ -6675,11 +6677,21 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     let Some(v) = g.vehicle_from_handle(vh) else { return };
     let Ok(me) = g.player() else { return };
     let is_meeting = state.borrow().meeting.as_ref().is_some_and(|m| m.vehicle == Some(vh));
+    let is_skyfall_jet = state.borrow().skyfall_kidnap.as_ref().is_some_and(|sc| sc.jet == Some(vh));
     let item = state.borrow().deliveries.iter().find(|d| d.vehicle == Some(vh)).map(|d| d.item);
     let is_sea_heli = item.is_some_and(|i| GARAGE[i].label == "Sea helicopter");
     let n_seats = rideable_seats(&v);
-    let Some(seat) = pick_boss_passenger_seat(n_seats, is_meeting, is_sea_heli, |s| {
-        v.is_seat_free(s).unwrap_or(false)
+    let Some(seat) = (if is_skyfall_jet {
+        let preferred = crate::skyfall::boss_cabin_seat(n_seats as usize);
+        if v.is_seat_free(preferred).unwrap_or(true) {
+            Some(preferred)
+        } else {
+            pick_boss_passenger_seat(n_seats, false, false, |s| v.is_seat_free(s).unwrap_or(false))
+        }
+    } else {
+        pick_boss_passenger_seat(n_seats, is_meeting, is_sea_heli, |s| {
+            v.is_seat_free(s).unwrap_or(false)
+        })
     }) else {
         return;
     };

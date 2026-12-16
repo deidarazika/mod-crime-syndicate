@@ -883,6 +883,121 @@ pub(crate) fn default_takeoff_roll_speed(cur_speed: f32, dt_s: f32) -> (f32, boo
     (next_speed, can_rotate)
 }
 
+/// v1.0.0-beta.19: Pure landing-gear state selector (`1` = retract, `2` = deploy).
+/// Retracts gear cleanly once airborne (`agl_m > 14.0`) outside `LandingSequence` / `Taxiing`,
+/// and deploys gear on final approach, landing, and ground taxiing!
+pub(crate) fn desired_landing_gear_state(agl_m: f32, on_ground: bool, phase_id: u8) -> i32 {
+    if on_ground
+        || agl_m <= 14.0
+        || phase_id == FlightPhase::LandingSequence.id()
+        || phase_id == FlightPhase::Taxiing.id()
+        || phase_id == FlightPhase::InitialPosition.id()
+    {
+        2 // deploy
+    } else {
+        1 // retract
+    }
+}
+
+/// v1.0.0-beta.19: Pure torque forces `(yaw_lateral_n, pitch_vertical_n, roll_wingtip_n)` for
+/// zero-stutter physics-driven aircraft steering via `Entity::apply_force(Force::Force, ...)`
+/// — **ZERO `set_heading(...)` and ZERO `set_position(...)` calls while moving/flying!**
+pub(crate) fn compute_smooth_flight_torques(
+    cur_hdg: f32,
+    target_hdg: f32,
+    cur_pitch: f32,
+    target_pitch: f32,
+    cur_roll: f32,
+    target_roll: f32,
+    on_ground: bool,
+) -> (f32, f32, f32) {
+    let yaw_err = angle_diff(cur_hdg, target_hdg).clamp(-1.2, 1.2);
+    // Lateral force at nose (+Y local): positive yaw_err (CCW left turn) -> negative X force at nose!
+    let yaw_gain = if on_ground { 18.0 } else { 14.0 };
+    let yaw_lateral = (-yaw_err * yaw_gain).clamp(-26.0, 26.0);
+    let pitch_err = (target_pitch - cur_pitch).clamp(-0.6, 0.6);
+    let pitch_vertical = if on_ground { 0.0 } else { (pitch_err * 16.0).clamp(-18.0, 18.0) };
+    let roll_err = (target_roll - cur_roll).clamp(-0.8, 0.8);
+    let roll_wingtip = if on_ground { 0.0 } else { (roll_err * 14.0).clamp(-18.0, 18.0) };
+    (yaw_lateral, pitch_vertical, roll_wingtip)
+}
+
+/// v1.0.0-beta.19: Applies smooth physics velocity + nose/wingtip torque steering to an aircraft
+/// WITHOUT EVER calling `set_heading(...)` or `set_position(...)`, preserving RAGE's native
+/// 60–240 Hz entity interpolation buffer with ZERO stutter!
+pub(crate) fn drive_aircraft_smooth_physics(
+    g: &viper::Game<'_>,
+    v: &viper::Vehicle<'_>,
+    cur_pos: Vec3,
+    target_pos: Vec3,
+    target_vel: Vec3,
+    target_hdg: f32,
+    on_ground: bool,
+    max_spd: f32,
+) {
+    let err = Vec3::new(
+        target_pos.x - cur_pos.x,
+        target_pos.y - cur_pos.y,
+        target_pos.z - cur_pos.z,
+    );
+    let kp = if on_ground { 1.45 } else { 1.15 };
+    let mut cmd = Vec3::new(
+        target_vel.x + err.x * kp,
+        target_vel.y + err.y * kp,
+        target_vel.z + err.z * kp,
+    );
+    let cmd_len = cmd.length();
+    if cmd_len > max_spd && cmd_len > 0.01 {
+        let s = max_spd / cmd_len;
+        cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
+    }
+
+    let rot = v.rotation().ok();
+    let cur_hdg = rot.map_or_else(|| v.heading().unwrap_or(target_hdg), |r| r.yaw);
+    let cur_pitch = rot.map_or(0.0, |r| r.pitch);
+    let cur_roll = rot.map_or(0.0, |r| r.roll);
+    let flat_spd = sqrt_f32(cmd.x * cmd.x + cmd.y * cmd.y).max(1.0);
+    let target_pitch = if on_ground {
+        0.0
+    } else {
+        (cmd.z / flat_spd).clamp(-0.35, 0.35)
+    };
+    let yaw_err = angle_diff(cur_hdg, target_hdg);
+    let target_roll = if on_ground {
+        0.0
+    } else {
+        (-yaw_err * 0.85).clamp(-0.55, 0.55)
+    };
+
+    let (yaw_f, pitch_f, roll_f) = compute_smooth_flight_torques(
+        cur_hdg,
+        target_hdg,
+        cur_pitch,
+        target_pitch,
+        cur_roll,
+        target_roll,
+        on_ground,
+    );
+    let _ = v.set_engine_on(true, true, false);
+    let _ = v.set_velocity(cmd);
+    let _ = crate::natives::apply_force_to_vehicle(
+        g,
+        v,
+        Vec3::new(yaw_f, 0.0, pitch_f),
+        Vec3::new(0.0, 7.0, 0.0),
+        true,
+    );
+    if !on_ground && roll_f.abs() > 0.05 {
+        let _ = crate::natives::apply_force_to_vehicle(
+            g,
+            v,
+            Vec3::new(0.0, 0.0, roll_f),
+            Vec3::new(5.5, 0.0, 0.0),
+            true,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1028,5 +1143,22 @@ mod tests {
         let u_txt = rec.instant_banner_text(21_000);
         assert!(u_txt.contains("UNDONE: takeoff_start_vcia"));
         assert!(u_txt.contains("KF 4/6"));
+    }
+
+    #[test]
+    fn v1_beta19_zero_stutter_torques_and_landing_gear_retract_deploy() {
+        // Landing gear deploys on ground, low AGL, and LandingSequence/Taxiing; retracts airborne!
+        assert_eq!(desired_landing_gear_state(2.0, true, FlightPhase::TakeoffStart.id()), 2);
+        assert_eq!(desired_landing_gear_state(10.0, false, FlightPhase::TakeoffStart.id()), 2);
+        assert_eq!(desired_landing_gear_state(45.0, false, FlightPhase::TakeoffStart.id()), 1);
+        assert_eq!(desired_landing_gear_state(120.0, false, FlightPhase::LandingSequence.id()), 2);
+        assert_eq!(desired_landing_gear_state(1.5, true, FlightPhase::Taxiing.id()), 2);
+        assert_eq!(desired_landing_gear_state(400.0, false, FlightPhase::WideCirclePath.id()), 1);
+
+        // Physics torque steering produces smooth bounded forces without set_heading/set_position!
+        let (yaw_l, pitch_v, roll_w) = compute_smooth_flight_torques(0.0, 0.5, 0.0, 0.15, 0.0, -0.25, false);
+        assert!(yaw_l < 0.0 && yaw_l.abs() <= 26.0);
+        assert!(pitch_v > 0.0 && pitch_v.abs() <= 18.0);
+        assert!(roll_w < 0.0 && roll_w.abs() <= 18.0);
     }
 }

@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.0.0-beta.19 (`dev-v1.0` Milestone 19 — Zero-Stutter Physics Flight, Landing Gear, Rear Cabin Animated Boarding & Phone OS Circle/Text-Size Fixes)
+
+- **Eliminated Stuttery / Laggy Flight Across Skyfall Jet, Soldier Sortie & Prison Break Chopper (`src/flight_path.rs`, `src/skyfall.rs`, `src/heist.rs`)**:
+  - **Root cause**: Calling `set_heading(...)` and `set_position(...)` on moving aircraft every frame wiped RAGE's 60–240 Hz entity interpolation buffer and snapped pitch/roll to 0.
+  - **Fix**: Replaced all per-frame `set_heading`/`set_position` calls with `flight_path::drive_aircraft_smooth_physics` (`set_velocity` + nose/wingtip `apply_force(Force::Force, ...)` torque steering) — **ZERO `set_heading` and ZERO `set_position` while moving/flying**, giving buttery-smooth banked flight!
+- **Landing Gear Retract & Deploy (`src/natives.rs`, `src/flight_path.rs`, `src/skyfall.rs`)**:
+  - Added `natives::control_landing_gear` (`CONTROL_LANDING_GEAR = 0xCFC8BE9A5E1FE575`): retracts gear cleanly once `AGL > 14 m` after Wild Hog takeoff & VCIA departure, and deploys gear on VCIA final approach & ground taxiing!
+- **Skyfall Jet Rear Passenger Cabin Animated Boarding (`src/skyfall.rs`, `src/empire.rs`)**:
+  - Reserved **`Seat::Passenger(1)` (Rear Passenger Cabin)** for Jason (moving crew to seats `2` & `3`, NEVER co-pilot cockpit `Seat::Passenger(0)`!) and switched Skyfall Private Jet boarding from instant warp to real animated `TASK_ENTER_VEHICLE` (`instant = false`) so Jason opens the airstair door and walks into the passenger cabin!
+- **Phone OS Circle (`○`) Back-to-Home Regression Fix (`src/phone.rs`, `src/phone_ui.html`)**:
+  - `phone_ui.html` now reports navigation depth (`ui_nav_depth`) to Rust; while inside any tab/subscreen, `SyndicatePhone::on_tick` suppresses `INPUT_CELLPHONE_CANCEL` / `INPUT_FRONTEND_CANCEL` and sends `{"type":"nav","dir":"back"}` so pressing Circle (`○` / `B` / `Backspace`) cleanly returns to the SYNDICATE OS Home Screen, and pressing Circle on the Home Screen closes the phone!
+- **Phone OS Text Size Fix (`src/phone_ui.html`)**:
+  - Added high-specificity `.fs-lg` & `.fs-xl` rules at the end of `<style>` covering `.btn.sm`, `.btn-sub`, `.sec-title`, `.home-tile`, `.card`, and `.chat-msg` (previously overridden by later `.btn.sm` fixed `px` rules!).
+
 ## v1.0.0-beta.18 (`dev-v1.0` Milestone 18 — Diversion Sandbox Police Pilots, 3★ Natural Engagement & Firing Side-Door Gunners)
 
 - **Fixed Enemy Helicopter Pilots Bailing Out Mid-Air (`src/diversion_trainer.rs`)**:

@@ -826,6 +826,18 @@ pub(crate) struct KidnapJetScene {
     pub(crate) go_around_until_ms: u64,
     pub(crate) last_atc_callout_ms: u64,
     pub(crate) offscreen_atc_done: bool,
+    /// v1.0.0-beta.19: Last applied landing gear state (`1` = retracted, `2` = deployed, `0` = unset).
+    pub(crate) gear_state: i32,
+}
+
+/// v1.0.0-beta.19: Reserves rear passenger cabin seat (`Seat::Passenger(1)`) for Jason on the
+/// Skyfall Private Jet (NEVER co-pilot cockpit `Seat::Passenger(0)`!).
+pub(crate) fn boss_cabin_seat(pass_seats: usize) -> Seat {
+    if pass_seats >= 2 {
+        Seat::Passenger(1)
+    } else {
+        Seat::Passenger(0)
+    }
 }
 
 /// v0.9.5: Streaming range around Wild Hog Airstrip before spawning the Part 2 Private Jet on the tarmac.
@@ -1834,6 +1846,7 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         go_around_until_ms: 0,
         last_atc_callout_ms: 0,
         offscreen_atc_done: false,
+        gear_state: 0,
     });
     st.push_log(format!(
         "[SKYFALL] Part 2 LIVE (Player Required, {}): Private Jet parked dead-center on Wild Hog runway -> VCIA ({:.0},{:.0}) -> Drop Zone ({:.0},{:.0})!",
@@ -2545,31 +2558,17 @@ pub(crate) fn tick_soldier_sortie_fast(g: &Game<'_>, st: &mut ModState) {
     if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
         if jet.is_alive() {
             if let Ok(jp) = jet.position() {
-                let cur_hdg = jet.heading().unwrap_or(target_hdg);
-                let err = Vec3::new(target_pos.x - jp.x, target_pos.y - jp.y, target_pos.z - jp.z);
-                let err_len = err.length();
-                let mut cmd = Vec3::new(
-                    target_vel.x + err.x * 1.4,
-                    target_vel.y + err.y * 1.4,
-                    target_vel.z + err.z * 1.4,
+                // v1.0.0-beta.19: Zero-stutter physics steering — NEVER calls set_heading or set_position!
+                flight_path::drive_aircraft_smooth_physics(
+                    g,
+                    &jet,
+                    jp,
+                    target_pos,
+                    target_vel,
+                    target_hdg,
+                    false,
+                    135.0,
                 );
-                let cl = cmd.length();
-                if cl > 135.0 && cl > 0.01 {
-                    let s = 135.0 / cl;
-                    cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
-                }
-                let max_turn = 1.9 * dt_s;
-                let dh = flight_path::angle_diff(cur_hdg, target_hdg).clamp(-max_turn, max_turn);
-                let _ = jet.set_engine_on(true, true, false);
-                let _ = jet.set_heading(cur_hdg + dh);
-                let _ = jet.set_velocity(cmd);
-                if err_len > 28.0 {
-                    let _ = jet.set_position(Vec3::new(
-                        jp.x + err.x * 0.25,
-                        jp.y + err.y * 0.25,
-                        jp.z + err.z * 0.25,
-                    ));
-                }
             }
         }
     }
@@ -2787,33 +2786,29 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
         obs
     };
 
-    // Helper: smooth PD velocity + shortest-angle heading tracking toward a spline pose.
-    let apply_spline_pose = |pose: flight_path::FlightPlaybackPose, dt_s: f32| {
-        let err = Vec3::new(pose.pos.x - jp.x, pose.pos.y - jp.y, pose.pos.z - jp.z);
-        let err_len = err.length();
-        // Gentle PD velocity correction (never hard-teleporting every tick!)
-        let kp = if pose.on_ground { 1.8 } else { 1.35 };
-        let mut cmd = Vec3::new(
-            pose.vel.x + err.x * kp,
-            pose.vel.y + err.y * kp,
-            pose.vel.z + err.z * kp,
-        );
+    let hag_now = natives::vehicle_height_above_ground(g, &jet).unwrap_or(0.0);
+    let sync_gear = |gear_state: &mut i32, on_ground: bool, phase_id: u8| {
+        let want = flight_path::desired_landing_gear_state(hag_now, on_ground, phase_id);
+        if want != *gear_state {
+            *gear_state = want;
+            let _ = natives::control_landing_gear(g, &jet, want);
+        }
+    };
+
+    // v1.0.0-beta.19: Zero-stutter physics steering — NEVER calls `set_heading` or `set_position`!
+    let apply_spline_pose = |pose: flight_path::FlightPlaybackPose, gear_state: &mut i32| {
         let max_spd = if pose.on_ground { 58.0 } else { 115.0 };
-        let cmd_len = cmd.length();
-        if cmd_len > max_spd && cmd_len > 0.01 {
-            let s = max_spd / cmd_len;
-            cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
-        }
-        let max_turn = 1.6 * dt_s;
-        let dh = flight_path::angle_diff(cur_hdg, pose.heading).clamp(-max_turn, max_turn);
-        let _ = jet.set_engine_on(true, true, false);
-        let _ = jet.set_heading(cur_hdg + dh);
-        let _ = jet.set_velocity(cmd);
-        // Only softly re-center if extreme physics knockback caused > 14 m drift.
-        if err_len > 14.0 {
-            let blend = Vec3::new(jp.x + err.x * 0.15, jp.y + err.y * 0.15, jp.z + err.z * 0.15);
-            let _ = jet.set_position(blend);
-        }
+        flight_path::drive_aircraft_smooth_physics(
+            g,
+            &jet,
+            jp,
+            pose.pos,
+            pose.vel,
+            pose.heading,
+            pose.on_ground,
+            max_spd,
+        );
+        sync_gear(gear_state, pose.on_ground, pose.phase_id);
     };
 
     match sc.stage {
@@ -2868,11 +2863,19 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                         }
                     }
                 } else {
+                    let target_hdg = cur_hdg + 0.35;
                     let (s, c) = sin_cos(cur_hdg);
-                    let turn = 0.42 * dt_s;
-                    let _ = jet.set_engine_on(true, true, false);
-                    let _ = jet.set_heading(cur_hdg + turn);
-                    let _ = jet.set_velocity(Vec3::new(-s * 48.0, c * 48.0, 9.5));
+                    flight_path::drive_aircraft_smooth_physics(
+                        g,
+                        &jet,
+                        jp,
+                        jp + Vec3::new(-s * 48.0, c * 48.0, 10.0),
+                        Vec3::new(-s * 48.0, c * 48.0, 9.5),
+                        target_hdg,
+                        false,
+                        60.0,
+                    );
+                    sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStart.id());
                     return;
                 }
             }
@@ -2921,7 +2924,7 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                             }
                         }
                         sc.playback_t_ms += dt_ms as f32;
-                        apply_spline_pose(pose, dt_s);
+                        apply_spline_pose(pose, &mut sc.gear_state);
                         if pose.finished {
                             sc.leg1_finished = true;
                         }
@@ -2982,16 +2985,11 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                 };
                 sc.roll_speed = sc.roll_speed + (target_spd - sc.roll_speed) * (2.2 * dt_s).min(1.0);
                 let target_hdg = crate::heading_toward(jp, sc.vcia_pos);
-                let max_turn = 1.15 * dt_s;
-                let dh = flight_path::angle_diff(cur_hdg, target_hdg).clamp(-max_turn, max_turn);
                 let vz = ((target_z - jp.z) * 0.45).clamp(-10.0, 12.0);
-                let _ = jet.set_engine_on(true, true, false);
-                let _ = jet.set_heading(cur_hdg + dh);
-                let _ = jet.set_velocity(Vec3::new(
-                    (dx / flat_vcia) * sc.roll_speed,
-                    (dy / flat_vcia) * sc.roll_speed,
-                    vz,
-                ));
+                let vel = Vec3::new((dx / flat_vcia) * sc.roll_speed, (dy / flat_vcia) * sc.roll_speed, vz);
+                flight_path::drive_aircraft_smooth_physics(g, &jet, jp, jp + vel, vel, target_hdg, hag < 2.5, 65.0);
+                let phase = if flat_vcia <= 420.0 { FlightPhase::LandingSequence.id() } else { FlightPhase::TakeoffStart.id() };
+                sync_gear(&mut sc.gear_state, hag < 2.5, phase);
             } else {
                 let _ = jet.set_velocity(Vec3::ZERO);
             }
@@ -3007,7 +3005,7 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                         false,
                     ) {
                         sc.playback_t_ms += dt_ms as f32;
-                        apply_spline_pose(pose, dt_s);
+                        apply_spline_pose(pose, &mut sc.gear_state);
                         if pose.finished {
                             sc.leg2_finished = true;
                         }
@@ -3033,12 +3031,10 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
             let flat = sqrt_f32(dx * dx + dy * dy).max(1.0);
             let vz = ((target_alt - jp.z) * 0.45).clamp(-5.0, 16.0);
             let target_hdg = crate::heading_toward(jp, sc.drop_zone);
-            let max_turn = 1.0 * dt_s;
-            let dh = flight_path::angle_diff(cur_hdg, target_hdg).clamp(-max_turn, max_turn);
             sc.roll_speed = sc.roll_speed + (54.0 - sc.roll_speed) * (1.8 * dt_s).min(1.0);
-            let _ = jet.set_engine_on(true, true, false);
-            let _ = jet.set_heading(cur_hdg + dh);
-            let _ = jet.set_velocity(Vec3::new((dx / flat) * sc.roll_speed, (dy / flat) * sc.roll_speed, vz));
+            let vel = Vec3::new((dx / flat) * sc.roll_speed, (dy / flat) * sc.roll_speed, vz);
+            flight_path::drive_aircraft_smooth_physics(g, &jet, jp, jp + vel, vel, target_hdg, false, 65.0);
+            sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStartVcia.id());
         }
         KidnapStage::MidairPitch | KidnapStage::StickyBombAndBailout => {
             if let Some(ref rec) = sc.recorded_path {
@@ -3051,7 +3047,7 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                         true, // Seamless endless Wide Circle loop!
                     ) {
                         sc.playback_t_ms += dt_ms as f32;
-                        apply_spline_pose(pose, dt_s);
+                        apply_spline_pose(pose, &mut sc.gear_state);
                         return;
                     }
                 }
@@ -3060,13 +3056,12 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
             let gz = engine::ground_z(Vec3::new(sc.drop_zone.x, sc.drop_zone.y, sc.drop_zone.z + 60.0))
                 .unwrap_or(10.0);
             let target_alt = gz + 420.0;
-            let turn_rate = 44.0 / 280.0; // ~0.157 rad/s wide gentle circle
-            let next_hdg = cur_hdg + turn_rate * dt_s;
-            let (s, c) = sin_cos(next_hdg);
+            let target_hdg = cur_hdg + 0.25;
+            let (s, c) = sin_cos(cur_hdg);
             let vz = ((target_alt - jp.z) * 0.35).clamp(-4.0, 4.0);
-            let _ = jet.set_engine_on(true, true, false);
-            let _ = jet.set_heading(next_hdg);
-            let _ = jet.set_velocity(Vec3::new(-s * 44.0, c * 44.0, vz));
+            let vel = Vec3::new(-s * 44.0, c * 44.0, vz);
+            flight_path::drive_aircraft_smooth_physics(g, &jet, jp, jp + vel, vel, target_hdg, false, 55.0);
+            sync_gear(&mut sc.gear_state, false, FlightPhase::WideCirclePath.id());
         }
         _ => {}
     }
@@ -3168,11 +3163,18 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         chute::give(&pilot);
                         sc.pilot = pilot.handle().ok();
                     }
-                    // Seat 2 armed Syndicate crew inside cabin seats 1 & 2 (leaving Seat::Passenger(0)
-                    // open for Boss and Seat::Passenger(3) open for Senator Armstrong!).
+                    // v1.0.0-beta.19: Reserve `Seat::Passenger(1)` (Rear Passenger Cabin!) for Jason!
+                    // Seat Syndicate crew in `Seat::Passenger(2)` & `Seat::Passenger(3)` so Jason
+                    // boards the REAR CABIN (NEVER co-pilot cockpit Seat::Passenger(0)!).
                     let pass_seats = jet.passenger_seats().unwrap_or(4);
-                    let crew_count = if pass_seats >= 4 { 2usize } else if pass_seats >= 3 { 1 } else { 0 };
-                    for i in 0..crew_count {
+                    let crew_seats: &[Seat] = if pass_seats >= 5 {
+                        &[Seat::Passenger(2), Seat::Passenger(3)]
+                    } else if pass_seats >= 3 {
+                        &[Seat::Passenger(2)]
+                    } else {
+                        &[]
+                    };
+                    for (i, &seat) in crew_seats.iter().enumerate() {
                         let cm = Model::from_hash(gang_model_hash(0x5F1A + i as u64));
                         let _ = g.request_model(cm);
                         let use_m = if g.is_model_loaded(cm).unwrap_or(false) { cm } else { pm };
@@ -3180,7 +3182,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             crate::make_crew(g, &cp);
                             natives::keep_calm(g, &cp);
                             chute::give(&cp);
-                            let _ = cp.put_in_vehicle(&jet, Seat::Passenger((i + 1) as u8));
+                            let _ = cp.put_in_vehicle(&jet, seat);
                             if let Ok(ch) = cp.handle() {
                                 sc.crew.push(ch);
                             }
@@ -3994,5 +3996,11 @@ mod tests {
         let pose = crate::flight_path::sample_segment_spline(&baked.samples, wc_s, wc_e, 15_000.0, true).unwrap();
         assert!(!pose.finished);
         assert!(pose.pos.z > 500.0);
+
+        // v1.0.0-beta.19: Skyfall business jet ALWAYS reserves rear passenger cabin Seat::Passenger(1)
+        // for Jason (NEVER co-pilot cockpit Seat::Passenger(0)!).
+        assert_eq!(boss_cabin_seat(4), Seat::Passenger(1));
+        assert_eq!(boss_cabin_seat(6), Seat::Passenger(1));
+        assert_eq!(boss_cabin_seat(2), Seat::Passenger(1));
     }
 }
