@@ -36,7 +36,8 @@ use viper_rt::engine;
 use crate::chute;
 use crate::empire::{self, paint};
 use crate::flight_path::{
-    self, FlightPhase, FlightRecording, SKYFALL_FLIGHT_PATH_FILE,
+    self, FlightPhase, FlightRecording, RecorderProfile, SKYFALL_FLIGHT_PATH_FILE,
+    SKYFALL_SOLDIER_PATH_FILE,
 };
 use crate::heist::{sin_cos, GAME_DAY_MIN, LAZER_MODELS};
 use crate::natives;
@@ -856,30 +857,193 @@ pub(crate) fn should_detonate_kidnap_jet(
 // Actions: Scouting Pins, Route Selection, Jet Crew Training, Preps, Launch & Live Controls
 // -------------------------------------------------------------------------------------------------
 
+/// v1.0.0-beta.14: Live watchable & followable Dispatched Soldier Sortie in Operation Skyfall!
+/// Spawns your named soldier in a Syndicate P-996 LAZER (following `skyfall_soldier_path.txt` if
+/// recorded, or a smooth Wild Hog -> Mile Zero -> Attack Orbit -> RTB path by default) so you can
+/// fly wingman beside them, watch them strike base jets, and follow them back — while ALSO
+/// progressing reliably on simulated timeline if you stay across the map!
+pub(crate) struct SoldierSortieScene {
+    pub(crate) pilot_name: String,
+    pub(crate) pilot_id: u32,
+    pub(crate) pilot_model_hash: u64,
+    pub(crate) jet: Option<ScriptHandle>,
+    pub(crate) pilot: Option<ScriptHandle>,
+    pub(crate) blip: Option<Blip>,
+    pub(crate) started_ms: u64,
+    pub(crate) last_frame_ms: u64,
+    pub(crate) playback_t_ms: f32,
+    pub(crate) total_dur_ms: f32,
+    pub(crate) recorded_path: Option<FlightRecording>,
+    pub(crate) attack_window_ms: (f32, f32),
+    pub(crate) targets_hit: usize,
+    pub(crate) target_quota: usize,
+    pub(crate) last_strike_ms: u64,
+    pub(crate) radio_stage: u8,
+    pub(crate) sim_pos: Vec3,
+    pub(crate) sim_hdg: f32,
+    pub(crate) finished: bool,
+}
+
+/// Default 120-second live soldier sortie timeline (Wild Hog -> Mile Zero -> Attack Orbit -> RTB)
+/// used whenever `skyfall_soldier_path.txt` has not been recorded yet.
+pub(crate) fn evaluate_default_sortie_pose(t_ms: f32, total_dur_ms: f32) -> (Vec3, Vec3, f32, u8) {
+    let dur = total_dur_ms.max(10_000.0);
+    let frac = (t_ms / dur).clamp(0.0, 1.0);
+    let wh = Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2);
+    let mz = Vec3::new(MILE_ZERO_BASE.x, MILE_ZERO_BASE.y, MILE_ZERO_BASE.z + 95.0);
+    let (s0, c0) = sin_cos(empire::AIRSTRIP_HEADING);
+    let fwd0 = Vec3::new(-s0, c0, 0.0);
+
+    if frac < 0.12 {
+        // Phase 1: Takeoff roll & climb out of Wild Hog
+        let u = frac / 0.12;
+        let dist = u * u * 520.0;
+        let alt = if u > 0.45 { ((u - 0.45) / 0.55) * 210.0 } else { 0.0 };
+        let pos = Vec3::new(wh.x + fwd0.x * dist, wh.y + fwd0.y * dist, wh.z + alt);
+        let spd = (u * 88.0).max(6.0);
+        let vel = Vec3::new(fwd0.x * spd, fwd0.y * spd, if u > 0.45 { 18.0 } else { 0.0 });
+        (pos, vel, empire::AIRSTRIP_HEADING, 1)
+    } else if frac < 0.46 {
+        // Phase 2: High-speed ingress from Wild Hog to Mile Zero
+        let u = (frac - 0.12) / 0.34;
+        let p0 = Vec3::new(wh.x + fwd0.x * 520.0, wh.y + fwd0.y * 520.0, wh.z + 210.0);
+        let p1 = Vec3::new(mz.x + 260.0, mz.y, mz.z);
+        let pos = Vec3::new(
+            p0.x + (p1.x - p0.x) * u,
+            p0.y + (p1.y - p0.y) * u,
+            p0.z + (p1.z - p0.z) * u,
+        );
+        let hdg = crate::heading_toward(p0, p1);
+        let (s, c) = sin_cos(hdg);
+        (pos, Vec3::new(-s * 110.0, c * 110.0, 0.0), hdg, 2)
+    } else if frac < 0.74 {
+        // Phase 3: Attack Run orbit right over Mile Zero Air Station!
+        let u = (frac - 0.46) / 0.28;
+        let ang = u * core::f32::consts::TAU * 1.5;
+        let (sa, ca) = sin_cos(ang);
+        let radius = 260.0;
+        let pos = Vec3::new(mz.x + ca * radius, mz.y + sa * radius, mz.z);
+        let vx = -sa * 85.0;
+        let vy = ca * 85.0;
+        let hdg = crate::heading_toward(pos, Vec3::new(pos.x + vx, pos.y + vy, pos.z));
+        (pos, Vec3::new(vx, vy, 0.0), hdg, 3)
+    } else {
+        // Phase 4: Egress & RTB back to Wild Hog Airstrip
+        let u = (frac - 0.74) / 0.26;
+        let p0 = Vec3::new(mz.x - 260.0, mz.y, mz.z + 120.0);
+        let p1 = Vec3::new(wh.x, wh.y, wh.z + 4.0);
+        let pos = Vec3::new(
+            p0.x + (p1.x - p0.x) * u,
+            p0.y + (p1.y - p0.y) * u,
+            p0.z + (p1.z - p0.z) * u,
+        );
+        let hdg = crate::heading_toward(p0, p1);
+        let (s, c) = sin_cos(hdg);
+        let spd = 95.0 * (1.0 - 0.65 * u);
+        (pos, Vec3::new(-s * spd, c * spd, -6.0), hdg, 4)
+    }
+}
+
+pub(crate) fn cleanup_soldier_sortie_scene(g: &Game<'_>, sc: &mut SoldierSortieScene) {
+    if let Some(b) = sc.blip.take() {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(ph) = sc.pilot.take() {
+        if let Some(p) = g.ped_from_handle(ph) {
+            let _ = p.delete();
+        }
+    }
+    if let Some(jh) = sc.jet.take() {
+        if let Some(v) = g.vehicle_from_handle(jh) {
+            let _ = v.delete();
+        }
+    }
+}
+
+/// v1.0.0-beta.14: Cycle or select the active Flight Recorder profile (`Skyfall Jet`,
+/// `Prison Break Chopper`, or `Skyfall Soldier Sortie`).
+pub(crate) fn action_flight_rec_cycle_profile(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if st.flight_recorder.active {
+        drop(st);
+        return crate::cs_notify(g, "Stop & save the current recording before switching recorder profiles!");
+    }
+    let next = st.flight_recorder.cycle_profile();
+    drop(st);
+    crate::cs_notify(
+        g,
+        &format!(
+            "Flight Recorder profile: {} ({} phases -> {})",
+            next.label(),
+            next.phase_count(),
+            next.file_name()
+        ),
+    )
+}
+
+pub(crate) fn action_flight_rec_set_profile(
+    g: &Game<'_>,
+    state: &RefCell<ModState>,
+    prof_idx: usize,
+) -> Result<()> {
+    let Some(prof) = RecorderProfile::from_u8(prof_idx as u8) else {
+        return Ok(());
+    };
+    let mut st = state.borrow_mut();
+    if !st.flight_recorder.set_profile(prof) {
+        drop(st);
+        return crate::cs_notify(g, "Stop & save the current recording before switching recorder profiles!");
+    }
+    drop(st);
+    crate::cs_notify(
+        g,
+        &format!(
+            "Flight Recorder profile set to {} ({} phases -> {})!",
+            prof.label(),
+            prof.phase_count(),
+            prof.file_name()
+        ),
+    )
+}
+
 /// v1.0.0-beta.13: Start or Stop & Save the **Skyfall Part 2 Flight Telemetry Recorder**
 /// (`Insert` / `Numpad 7` or SYNDICATE OS button). On Stop & Save, exports `skyfall_flight_path.txt`
 /// so Part 2 immediately auto-loads your recorded flight on the very next run!
 pub(crate) fn action_flight_rec_toggle(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     let now = g.now_ms();
-    let was_active = state.borrow().flight_recorder.active;
+    let (was_active, prof) = {
+        let st = state.borrow();
+        (st.flight_recorder.active, st.flight_recorder.profile)
+    };
     if !was_active {
         let mut st = state.borrow_mut();
         st.flight_recorder.start(now);
+        let first = prof.phase_name(0).unwrap_or("start");
+        let total = prof.phase_count();
         drop(st);
         let _ = g.help_text(
-            "FLIGHT REC STARTED! Press [PgUp] to mark #1 initial_position -> takeoff_start -> landing_sequence -> taxiing -> takeoff_start_vcia -> wide_circle_path. [PgDn] Undo | [Ins] Save",
-            6_500,
+            &format!(
+                "REC [{}] STARTED ({total} KFs)! [PgUp] Mark #1 {first} | [PgDn] Undo | [Ins] Stop & Save",
+                prof.short_label()
+            ),
+            6_000,
         );
         crate::cs_notify(
             g,
-            "Skyfall Flight Recorder STARTED (20 Hz)! Fly your plane & press [PageUp] to mark each keyframe ([PageDown] Undo, [Insert] Stop & Save).",
+            &format!(
+                "Flight Recorder STARTED [{}] (20 Hz -> {})! Press [PageUp] to mark each keyframe, [PageDown] Undo, [Insert] Save.",
+                prof.label(),
+                prof.file_name()
+            ),
         )
     } else {
         let rec = {
             let mut st = state.borrow_mut();
             st.flight_recorder.stop_and_take()
         };
+        let file_name = rec.profile.file_name();
         let kf_n = rec.keyframes.len();
+        let total_kf = rec.profile.phase_count();
         let samp_n = rec.samples.len();
         if samp_n == 0 && kf_n == 0 {
             return crate::cs_notify(
@@ -888,30 +1052,32 @@ pub(crate) fn action_flight_rec_toggle(g: &Game<'_>, state: &RefCell<ModState>) 
             );
         }
         let text = rec.serialize();
-        let wrote = g.write_mod_file(SKYFALL_FLIGHT_PATH_FILE, text.as_bytes()).is_ok();
+        let wrote = g.write_mod_file(file_name, text.as_bytes()).is_ok();
         {
             let mut st = state.borrow_mut();
             st.push_log(format!(
-                "[SKYFALL] Saved flight path ({kf_n}/6 keyframes, {samp_n} samples) -> {SKYFALL_FLIGHT_PATH_FILE}"
+                "[RECORDER] Saved {} ({kf_n}/{total_kf} KFs, {samp_n} samples) -> {file_name}",
+                rec.profile.label()
             ));
         }
         if wrote {
             crate::cs_notify(
                 g,
                 &format!(
-                    "Saved Skyfall flight path ({kf_n}/6 keyframes, {samp_n} samples) to {SKYFALL_FLIGHT_PATH_FILE}! Auto-loads on next Skyfall Part 2 launch!"
+                    "Saved {} ({kf_n}/{total_kf} KFs, {samp_n} samples) -> {file_name}! Auto-loads on next run!",
+                    rec.profile.label()
                 ),
             )
         } else {
             crate::cs_notify(
                 g,
-                &format!("Recorded {kf_n}/6 keyframes & {samp_n} samples (file write unavailable)."),
+                &format!("Recorded {kf_n}/{total_kf} KFs & {samp_n} samples (file write unavailable)."),
             )
         }
     }
 }
 
-/// v1.0.0-beta.13: Mark the next sequential keyframe (`PageUp` / `Numpad 8` or SYNDICATE OS button).
+/// v1.0.0-beta.13: Mark the next sequential keyframe (`PageUp` or SYNDICATE OS button).
 pub(crate) fn action_flight_rec_mark(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     if !state.borrow().flight_recorder.active {
         return crate::cs_notify(
@@ -931,50 +1097,52 @@ pub(crate) fn action_flight_rec_mark(g: &Game<'_>, state: &RefCell<ModState>) ->
         ([p.x, p.y, p.z], [0.0, 0.0, h], 0.0)
     };
     let now = g.now_ms();
-    let (marked, next_lbl, total_kf) = {
+    let (marked, next_lbl, total_kf, max_kf) = {
         let mut st = state.borrow_mut();
         let m = st.flight_recorder.mark_next_keyframe(now, pos, rot, speed);
         let nl = st.flight_recorder.next_phase_label();
         let n = st.flight_recorder.recording.keyframes.len();
-        (m, nl, n)
+        let mx = st.flight_recorder.profile.phase_count();
+        (m, nl, n, mx)
     };
     if let Some(kf) = marked {
         let _ = g.help_text(
-            &format!("Marked KF {total_kf}/6: {} | Next [PgUp]: {next_lbl}", kf.phase.key_name()),
+            &format!("Marked KF {total_kf}/{max_kf}: {} | Next [PgUp]: {next_lbl}", kf.phase_name),
             4_200,
         );
         crate::cs_notify(
             g,
-            &format!("Marked Keyframe {total_kf}/6: {} -> Next: {next_lbl}", kf.phase.key_name()),
+            &format!("Marked Keyframe {total_kf}/{max_kf}: {} -> Next: {next_lbl}", kf.phase_name),
         )
     } else {
         crate::cs_notify(
             g,
-            "All 6 keyframes already marked! Keep flying your wide circle loop, then press [Insert] to Stop & Save.",
+            "All keyframes already marked! Press [Insert] to Stop & Save.",
         )
     }
 }
 
-/// v1.0.0-beta.13: Undo the most recent keyframe (`PageDown` / `Numpad 9` or SYNDICATE OS button).
+/// v1.0.0-beta.13: Undo the most recent keyframe (`PageDown` or SYNDICATE OS button).
 pub(crate) fn action_flight_rec_undo(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     if !state.borrow().flight_recorder.active {
         return crate::cs_notify(g, "Flight Recorder is not active.");
     }
-    let (undone, next_lbl, total_kf) = {
+    let (undone, next_lbl, total_kf, max_kf) = {
         let mut st = state.borrow_mut();
         let u = st.flight_recorder.undo_last_keyframe();
         let nl = st.flight_recorder.next_phase_label();
         let n = st.flight_recorder.recording.keyframes.len();
-        (u, nl, n)
+        let mx = st.flight_recorder.profile.phase_count();
+        (u, nl, n, mx)
     };
     if let Some(kf) = undone {
         let _ = g.help_text(
-            &format!("Undid KF: {} ({total_kf}/6) | Next [PgUp]: {next_lbl}", kf.phase.key_name()),
+            &format!("Undid KF: {} ({total_kf}/{max_kf}) | Next [PgUp]: {next_lbl}", kf.phase_name),
             3_800,
         );
         crate::cs_notify(
             g,
-            &format!("Undid keyframe `{}` — press [PageUp] to re-mark `{next_lbl}`!", kf.phase.key_name()),
+            &format!("Undid keyframe `{}` — press [PageUp] to re-mark `{next_lbl}`!", kf.phase_name),
         )
     } else {
         crate::cs_notify(g, "No keyframes to undo yet.")
@@ -1411,9 +1579,74 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
             names.push(s.codename.clone());
         }
         st.skyfall.jet_sortie_end_min = end_min;
-        st.skyfall.jet_sortie_pilot_ids = ids;
+        st.skyfall.jet_sortie_pilot_ids = ids.clone();
+        // v1.0.0-beta.14: Launch a LIVE watchable & followable in-world Soldier Sortie!
+        // Auto-loads `skyfall_soldier_path.txt` if recorded, or uses our smooth default Wild Hog ->
+        // Mile Zero -> Attack Orbit -> RTB timeline so you can literally escort & watch your soldier!
+        let lead_name = names.first().cloned().unwrap_or_else(|| String::from("Viper-01"));
+        let lead_id = ids.first().copied().unwrap_or(0);
+        let lead_model_hash = st
+            .soldiers
+            .iter()
+            .find(|s| s.id == lead_id)
+            .map_or(gang_model_hash(0x5F1A), |s| s.model_hash);
+        let recorded_path = g
+            .read_mod_file(SKYFALL_SOLDIER_PATH_FILE)
+            .ok()
+            .and_then(|b| core::str::from_utf8(&b).ok().and_then(FlightRecording::deserialize));
+        let (spawn_pos, spawn_hdg) = recorded_path
+            .as_ref()
+            .and_then(|r| r.sortie_spawn_pose())
+            .unwrap_or_else(|| {
+                (
+                    Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2),
+                    empire::AIRSTRIP_HEADING,
+                )
+            });
+        let total_dur_ms = recorded_path
+            .as_ref()
+            .and_then(|r| {
+                let (s, e) = r.sortie_full_range()?;
+                Some(((r.samples[e].t_ms.saturating_sub(r.samples[s].t_ms)) as f32).max(15_000.0))
+            })
+            .unwrap_or(120_000.0);
+        let attack_window_ms = recorded_path
+            .as_ref()
+            .and_then(|r| r.sortie_attack_window_ms())
+            .unwrap_or((total_dur_ms * 0.46, total_dur_ms * 0.74));
+        let now_ms = g.now_ms();
+        let blip = g.add_blip(BlipType::LOCATION, spawn_pos).ok();
+        if let Some(b) = blip {
+            let _ = g.set_blip_style(b, BlipType::BLUE, true);
+            let _ = g.set_blip_name(b, &format!("Skyfall Sortie: {lead_name}"));
+        }
+        if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
+            let _ = g.request_model(lm);
+        }
+        let target_quota = st.skyfall.effective_target_count();
+        st.skyfall_soldier_sortie = Some(SoldierSortieScene {
+            pilot_name: lead_name.clone(),
+            pilot_id: lead_id,
+            pilot_model_hash: lead_model_hash,
+            jet: None,
+            pilot: None,
+            blip,
+            started_ms: now_ms,
+            last_frame_ms: now_ms,
+            playback_t_ms: 0.0,
+            total_dur_ms,
+            recorded_path,
+            attack_window_ms,
+            targets_hit: 0,
+            target_quota,
+            last_strike_ms: 0,
+            radio_stage: 0,
+            sim_pos: spawn_pos,
+            sim_hdg: spawn_hdg,
+            finished: false,
+        });
         st.push_log(format!(
-            "[SKYFALL] Deployed Jet Crew ({}) on Mile Zero Airbase Strike ({odds}% odds; HIGH-STAKES Lazer risk!)",
+            "[SKYFALL] Deployed LIVE Jet Crew sortie ({}) to Mile Zero ({odds}% odds; follow their blue blip from Wild Hog!)",
             names.join(", ")
         ));
         save_store(g, &st);
@@ -1421,8 +1654,8 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         return crate::cs_notify(
             g,
             &format!(
-                "Jet Crew ({}) scrambled to Mile Zero ({odds}% odds, 3h)! WARNING: Losing your Lazer on this sortie revokes ownership!",
-                names.join(", ")
+                "LIVE SORTIE: {} scrambled from Wild Hog in your P-996 LAZER! Follow their blue blip to Mile Zero to watch the strike (or let them complete it remotely)!",
+                lead_name
             ),
         );
     }
@@ -1869,6 +2102,9 @@ pub(crate) fn tick_skyfall(g: &Game<'_>, st: &mut ModState, now: u64) {
     // 5. Live Part 2 Senator Armstrong Midair Private-Jet Kidnapping scene.
     tick_kidnap_jet_scene(g, st, now);
 
+    // 5b. v1.0.0-beta.14: Live watchable & followable Dispatched Soldier Sortie (1 Hz manager).
+    tick_soldier_sortie_scene(g, st, now);
+
     // 6. v1.0.0-beta.12: Leave-radius arming gate & per-jet post-Skyfall persistence — NEVER
     // despawns any jet while player is still within 800 m; after leaving > 800 m and revisiting,
     // suppresses ONLY ambient unoccupied Lazers at the exact coordinates of destroyed jets!
@@ -2268,6 +2504,239 @@ pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
             }
         }
     }
+}
+
+/// v1.0.0-beta.14: Every-frame (`g.every(0)`) smooth flight controller for the live watchable
+/// Dispatched Soldier Sortie! Advances along `skyfall_soldier_path.txt` (or smooth default
+/// Wild Hog -> Mile Zero -> Attack Orbit -> RTB timeline) continuously whether the player is
+/// flying wingman beside them OR across the map!
+pub(crate) fn tick_soldier_sortie_fast(g: &Game<'_>, st: &mut ModState) {
+    let Some(ref mut sc) = st.skyfall_soldier_sortie else { return };
+    if sc.finished {
+        return;
+    }
+    let now = g.now_ms();
+    let dt_ms = now.saturating_sub(sc.last_frame_ms).clamp(1, 50);
+    sc.last_frame_ms = now;
+    let dt_s = (dt_ms as f32) * 0.001;
+    sc.playback_t_ms += dt_ms as f32;
+
+    let (target_pos, target_vel, target_hdg, finished) = if let Some(ref rec) = sc.recorded_path {
+        if let Some((s, e)) = rec.sortie_full_range() {
+            if let Some(pose) = flight_path::sample_segment_spline(&rec.samples, s, e, sc.playback_t_ms, false) {
+                (pose.pos, pose.vel, pose.heading, pose.finished)
+            } else {
+                let (p, v, h, _) = evaluate_default_sortie_pose(sc.playback_t_ms, sc.total_dur_ms);
+                (p, v, h, sc.playback_t_ms >= sc.total_dur_ms)
+            }
+        } else {
+            let (p, v, h, _) = evaluate_default_sortie_pose(sc.playback_t_ms, sc.total_dur_ms);
+            (p, v, h, sc.playback_t_ms >= sc.total_dur_ms)
+        }
+    } else {
+        let (p, v, h, _) = evaluate_default_sortie_pose(sc.playback_t_ms, sc.total_dur_ms);
+        (p, v, h, sc.playback_t_ms >= sc.total_dur_ms)
+    };
+
+    sc.sim_pos = target_pos;
+    sc.sim_hdg = target_hdg;
+    if finished {
+        sc.finished = true;
+    }
+
+    if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
+        if jet.is_alive() {
+            if let Ok(jp) = jet.position() {
+                let cur_hdg = jet.heading().unwrap_or(target_hdg);
+                let err = Vec3::new(target_pos.x - jp.x, target_pos.y - jp.y, target_pos.z - jp.z);
+                let err_len = err.length();
+                let mut cmd = Vec3::new(
+                    target_vel.x + err.x * 1.4,
+                    target_vel.y + err.y * 1.4,
+                    target_vel.z + err.z * 1.4,
+                );
+                let cl = cmd.length();
+                if cl > 135.0 && cl > 0.01 {
+                    let s = 135.0 / cl;
+                    cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
+                }
+                let max_turn = 1.9 * dt_s;
+                let dh = flight_path::angle_diff(cur_hdg, target_hdg).clamp(-max_turn, max_turn);
+                let _ = jet.set_engine_on(true, true, false);
+                let _ = jet.set_heading(cur_hdg + dh);
+                let _ = jet.set_velocity(cmd);
+                if err_len > 28.0 {
+                    let _ = jet.set_position(Vec3::new(
+                        jp.x + err.x * 0.25,
+                        jp.y + err.y * 0.25,
+                        jp.z + err.z * 0.25,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// v1.0.0-beta.14: 1 Hz manager for live Soldier Sortie — spawns/streams the soldier's P-996 LAZER
+/// when player is within 1,200 m, updates map blip when far away, plays radio callouts, detonates
+/// tracked Mile Zero jets during `attack_run` (recording `destroyed_jet_spots`!), and completes!
+fn tick_soldier_sortie_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
+    let Some(mut sc) = st.skyfall_soldier_sortie.take() else { return };
+    let Ok(me) = g.player() else {
+        st.skyfall_soldier_sortie = Some(sc);
+        return;
+    };
+    let me_pos = me.position().unwrap_or(sc.sim_pos);
+    let dist_me = me_pos.distance(sc.sim_pos);
+
+    // 1. Spawn live P-996 LAZER + soldier pilot if player is within streaming range (< 1,200 m).
+    if dist_me <= 1_200.0 && sc.jet.and_then(|h| g.vehicle_from_handle(h)).is_none() {
+        if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
+            let _ = g.request_model(lm);
+            let pm = Model::from_hash(sc.pilot_model_hash);
+            let _ = g.request_model(pm);
+            if g.is_model_loaded(lm).unwrap_or(false) {
+                if let Ok(jet) = g.spawn_vehicle(lm, sc.sim_pos, sc.sim_hdg) {
+                    let _ = jet.set_engine_on(true, true, false);
+                    let _ = paint(st, &jet);
+                    if let Ok(jh) = jet.handle() {
+                        sc.jet = Some(jh);
+                        if let Some(old_b) = sc.blip.take() {
+                            let _ = g.remove_blip(old_b);
+                        }
+                        if let Ok(b) = g.add_blip_on_vehicle(BlipType::LOCATION, &jet) {
+                            let _ = g.set_blip_style(b, BlipType::BLUE, true);
+                            let _ = g.set_blip_name(b, &format!("Skyfall Sortie: {}", sc.pilot_name));
+                            sc.blip = Some(b);
+                        }
+                        let use_pm = if g.is_model_loaded(pm).unwrap_or(false) {
+                            pm
+                        } else {
+                            pick_loaded_pilot_model(g)
+                        };
+                        if let Ok(p) = g.spawn_ped(use_pm, sc.sim_pos + Vec3::new(0.0, 0.0, 2.0), sc.sim_hdg) {
+                            crate::make_crew(g, &p);
+                            natives::keep_calm(g, &p);
+                            let _ = p.put_in_vehicle(&jet, Seat::Driver);
+                            sc.pilot = p.handle().ok();
+                        }
+                    }
+                }
+            }
+        }
+    } else if dist_me > 1_200.0 {
+        // Keep map blip tracking `sim_pos` across Leonida when player stays far away!
+        if let Some(old_b) = sc.blip.take() {
+            let _ = g.remove_blip(old_b);
+        }
+        if let Ok(b) = g.add_blip(BlipType::LOCATION, sc.sim_pos) {
+            let _ = g.set_blip_style(b, BlipType::BLUE, true);
+            let _ = g.set_blip_name(b, &format!("Skyfall Sortie: {}", sc.pilot_name));
+            sc.blip = Some(b);
+        }
+    }
+
+    // 2. Radio callouts & live Mile Zero airstrike hits during `attack_run` window!
+    let in_attack = sc.playback_t_ms >= sc.attack_window_ms.0 && sc.playback_t_ms <= sc.attack_window_ms.1;
+    if sc.radio_stage == 0 && sc.playback_t_ms >= 3_000.0 {
+        sc.radio_stage = 1;
+        let _ = crate::cs_subtitle(
+            g,
+            &format!("{}: Wheels up from Wild Hog — inbound to Mile Zero. Form up on my wing if you want a front-row seat!", sc.pilot_name),
+            4_500,
+        );
+    } else if sc.radio_stage == 1 && in_attack {
+        sc.radio_stage = 2;
+        let _ = crate::cs_subtitle(
+            g,
+            &format!("{}: Feet dry over Mile Zero — rolling in hot on the parked Lazers!", sc.pilot_name),
+            4_500,
+        );
+    } else if sc.radio_stage == 2 && sc.playback_t_ms > sc.attack_window_ms.1 {
+        sc.radio_stage = 3;
+        let _ = crate::cs_subtitle(
+            g,
+            &format!("{}: Targets splashed ({}/{})! Breaking off — RTB to Wild Hog!", sc.pilot_name, sc.targets_hit.max(sc.target_quota), sc.target_quota),
+            4_500,
+        );
+    }
+
+    // Actually blow up nearby native Mile Zero fighters during the attack run when streamed in!
+    if in_attack && sc.targets_hit < sc.target_quota && now.saturating_sub(sc.last_strike_ms) >= 4_500 {
+        sc.last_strike_ms = now;
+        let player_veh_addr = me.vehicle().ok().flatten().map(|v| v.address());
+        let sortie_jet_addr = sc.jet.and_then(|h| g.vehicle_from_handle(h)).map(|v| v.address());
+        let mut fighter_hashes: Vec<u64> = g
+            .vehicle_models()
+            .iter()
+            .filter(|vm| is_base_fighter_name(&vm.label()) || is_base_fighter_name(&vm.name))
+            .map(|vm| vm.model.hash())
+            .collect();
+        let lazer_joaat = viper_rt::hash::joaat("lazer") as u64;
+        if !fighter_hashes.contains(&lazer_joaat) {
+            fighter_hashes.push(lazer_joaat);
+        }
+        let mut hit_live = false;
+        for v in g.vehicles() {
+            let addr = v.address();
+            if Some(addr) == player_veh_addr || Some(addr) == sortie_jet_addr {
+                continue;
+            }
+            if !v.is_alive() {
+                continue;
+            }
+            let Ok(vp) = v.position() else { continue };
+            if vp.distance(MILE_ZERO_BASE) > 1_250.0 {
+                continue;
+            }
+            if v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash())) {
+                let _ = g.add_explosion(vp, EXPLOSION_PLANE, 2.8, true, false, 0.8);
+                record_destroyed_jet_spot(&mut st.skyfall.destroyed_jet_spots, [vp.x, vp.y, vp.z]);
+                sc.targets_hit += 1;
+                hit_live = true;
+                break;
+            }
+        }
+        if !hit_live {
+            // Player is out of streaming range — advance simulated strike count cleanly!
+            sc.targets_hit += 1;
+        }
+    }
+
+    // 3. Complete live sortie cleanly on RTB!
+    if sc.finished {
+        let pilot_name = sc.pilot_name.clone();
+        cleanup_soldier_sortie_scene(g, &mut sc);
+        // Clear pending game-clock sortie timer & release pilots back to Available!
+        let ids = core::mem::take(&mut st.skyfall.jet_sortie_pilot_ids);
+        st.skyfall.jet_sortie_end_min = 0;
+        st.skyfall.jet_crew_sorties = st.skyfall.jet_crew_sorties.saturating_add(1);
+        for sid in &ids {
+            if let Some(s) = st.soldiers.iter_mut().find(|s| s.id == *sid) {
+                if matches!(s.status, SoldierStatus::OnMission { .. }) {
+                    s.status = SoldierStatus::Available;
+                }
+                s.missions_done = s.missions_done.saturating_add(1);
+            }
+        }
+        st.skyfall.part1_done = true;
+        st.skyfall.base_jets_destroyed = true;
+        st.skyfall.suppression_armed = false;
+        let pay = st.specialists.apply_payout_bonus(SKYFALL_PART1_CREW_BONUS);
+        st.dirty_cash = st.dirty_cash.saturating_add(pay as u64);
+        st.rep = st.rep.saturating_add(400);
+        st.successful_ops = st.successful_ops.saturating_add(1);
+        let msg = format!(
+            "Part 1 COMPLETE! {pilot_name} returned safely from Mile Zero (+{} Dirty Cash)! Part 2 (Senator Armstrong Kidnapping) is now open!",
+            fmt_money(pay as u64)
+        );
+        st.push_log(format!("[SKYFALL] {msg}"));
+        save_store(g, st);
+        crate::cs_notify_or_defer(g, st, msg);
+        return;
+    }
+
+    st.skyfall_soldier_sortie = Some(sc);
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -3489,5 +3958,23 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn v1_beta14_live_soldier_sortie_default_timeline_covers_takeoff_ingress_attack_and_rtb() {
+        let dur = 120_000.0;
+        let (p0, _, _, ph0) = evaluate_default_sortie_pose(2_000.0, dur);
+        let (p1, _, _, ph1) = evaluate_default_sortie_pose(35_000.0, dur);
+        let (p2, _, _, ph2) = evaluate_default_sortie_pose(70_000.0, dur);
+        let (p3, _, _, ph3) = evaluate_default_sortie_pose(120_000.0, dur);
+        assert_eq!(ph0, 1); // Takeoff
+        assert_eq!(ph1, 2); // Ingress
+        assert_eq!(ph2, 3); // Attack Run over Mile Zero!
+        assert_eq!(ph3, 4); // Egress & RTB to Wild Hog
+        assert!(p2.distance(MILE_ZERO_BASE) < 350.0, "attack orbit must be right over Mile Zero!");
+        let wh = Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2);
+        assert!(p0.distance(wh) < 300.0);
+        assert!(p3.distance(wh) < 250.0);
+        assert!(p1.distance(wh) > 500.0);
     }
 }

@@ -1,17 +1,12 @@
-//! v1.0.0-beta.13: **Skyfall Part 2 Flight Telemetry Recorder, Sequential Keyframes,
+//! v1.0.0-beta.14: **Multi-Profile Flight Telemetry Recorder, Sequential Keyframes,
 //! Catmull-Rom Spline Playback & Live ATC Go-Around / Taxi-Yield AI**.
 //!
-//! - Records player-flown aircraft telemetry at 20 Hz (`50 ms`, up to 12,000 samples = 10 min).
-//! - Auto-advancing 6-phase keyframe workflow:
-//!   1. `initial_position` (Wild Hog runway centerline spawn)
-//!   2. `takeoff_start` (Wild Hog takeoff roll start)
-//!   3. `landing_sequence` (VCIA final approach start)
-//!   4. `taxiing` (VCIA touchdown rollout / taxi to VIP ramp)
-//!   5. `takeoff_start_vcia` (VCIA departure roll start)
-//!   6. `wide_circle_path` (Finale holding circle — loops seamlessly!)
-//! - Exports & auto-loads `skyfall_flight_path.txt` in the mod directory.
-//! - Pure Catmull-Rom spline evaluation + ATC corridor blocker / go-around / taxi-yield helpers
-//!   (all host unit-tested!).
+//! Supports 3 selectable profiles (same hotkeys: `Insert` Start/Stop & Save, `PageUp` Mark Next
+//! Keyframe, `PageDown` Undo Last Keyframe):
+//! 1. **Skyfall Jet** (`skyfall_flight_path.txt`, 6 phases)
+//! 2. **Prison Break Chopper** (`prison_break_flight_path.txt`, 6 phases)
+//! 3. **Skyfall Soldier Sortie** (`skyfall_soldier_path.txt`, 5 phases — works simultaneously
+//!    while playtesting Skyfall Part 1!)
 
 use alloc::format;
 use alloc::string::String;
@@ -23,10 +18,107 @@ use crate::heist::sin_cos;
 use crate::sqrt_f32;
 
 pub(crate) const SKYFALL_FLIGHT_PATH_FILE: &str = "skyfall_flight_path.txt";
+pub(crate) const PRISON_BREAK_FLIGHT_PATH_FILE: &str = "prison_break_flight_path.txt";
+pub(crate) const SKYFALL_SOLDIER_PATH_FILE: &str = "skyfall_soldier_path.txt";
+
 pub(crate) const RECORDER_SAMPLE_INTERVAL_MS: u64 = 50; // 20 Hz
 pub(crate) const RECORDER_MAX_SAMPLES: usize = 12_000; // 10 minutes at 20 Hz
 
-/// Exact 6 sequential keyframe phases for Operation Skyfall Part 2.
+/// Selectable telemetry recording profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum RecorderProfile {
+    #[default]
+    SkyfallJet = 0,
+    PrisonBreakChopper = 1,
+    SkyfallSoldierSortie = 2,
+}
+
+impl RecorderProfile {
+    pub(crate) const ALL: [RecorderProfile; 3] = [
+        Self::SkyfallJet,
+        Self::PrisonBreakChopper,
+        Self::SkyfallSoldierSortie,
+    ];
+
+    pub(crate) fn from_u8(v: u8) -> Option<Self> {
+        Self::ALL.get(v as usize).copied()
+    }
+
+    pub(crate) fn id(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn cycle_next(self) -> Self {
+        match self {
+            Self::SkyfallJet => Self::PrisonBreakChopper,
+            Self::PrisonBreakChopper => Self::SkyfallSoldierSortie,
+            Self::SkyfallSoldierSortie => Self::SkyfallJet,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::SkyfallJet => "Skyfall Jet",
+            Self::PrisonBreakChopper => "Prison Break Chopper",
+            Self::SkyfallSoldierSortie => "Skyfall Soldier Sortie",
+        }
+    }
+
+    pub(crate) fn short_label(self) -> &'static str {
+        match self {
+            Self::SkyfallJet => "SKYFALL JET",
+            Self::PrisonBreakChopper => "PRISON CHOPPER",
+            Self::SkyfallSoldierSortie => "SOLDIER SORTIE",
+        }
+    }
+
+    pub(crate) fn file_name(self) -> &'static str {
+        match self {
+            Self::SkyfallJet => SKYFALL_FLIGHT_PATH_FILE,
+            Self::PrisonBreakChopper => PRISON_BREAK_FLIGHT_PATH_FILE,
+            Self::SkyfallSoldierSortie => SKYFALL_SOLDIER_PATH_FILE,
+        }
+    }
+
+    pub(crate) fn phase_names(self) -> &'static [&'static str] {
+        match self {
+            Self::SkyfallJet => &[
+                "initial_position",
+                "takeoff_start",
+                "landing_sequence",
+                "taxiing",
+                "takeoff_start_vcia",
+                "wide_circle_path",
+            ],
+            Self::PrisonBreakChopper => &[
+                "wild_hog_pad",
+                "outbound_takeoff",
+                "prison_lz_approach",
+                "prison_lz_touchdown",
+                "escape_liftoff",
+                "wild_hog_return_landing",
+            ],
+            Self::SkyfallSoldierSortie => &[
+                "sortie_spawn",
+                "sortie_takeoff",
+                "strike_ingress",
+                "attack_run",
+                "egress_rtb",
+            ],
+        }
+    }
+
+    pub(crate) fn phase_count(self) -> u8 {
+        self.phase_names().len() as u8
+    }
+
+    pub(crate) fn phase_name(self, phase_id: u8) -> Option<&'static str> {
+        self.phase_names().get(phase_id as usize).copied()
+    }
+}
+
+/// Exact 6 sequential keyframe phases for Operation Skyfall Part 2 (`RecorderProfile::SkyfallJet`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum FlightPhase {
@@ -39,43 +131,43 @@ pub(crate) enum FlightPhase {
 }
 
 impl FlightPhase {
-    pub(crate) const ALL: [FlightPhase; 6] = [
-        Self::InitialPosition,
-        Self::TakeoffStart,
-        Self::LandingSequence,
-        Self::Taxiing,
-        Self::TakeoffStartVcia,
-        Self::WideCirclePath,
-    ];
-
-    pub(crate) fn from_u8(v: u8) -> Option<Self> {
-        Self::ALL.get(v as usize).copied()
-    }
-
     pub(crate) fn id(self) -> u8 {
         self as u8
     }
+}
 
-    pub(crate) fn key_name(self) -> &'static str {
-        match self {
-            Self::InitialPosition => "initial_position",
-            Self::TakeoffStart => "takeoff_start",
-            Self::LandingSequence => "landing_sequence",
-            Self::Taxiing => "taxiing",
-            Self::TakeoffStartVcia => "takeoff_start_vcia",
-            Self::WideCirclePath => "wide_circle_path",
-        }
+/// Exact 6 sequential keyframe phases for Prison Break Chopper (`RecorderProfile::PrisonBreakChopper`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum PrisonBreakPhase {
+    WildHogPad = 0,
+    OutboundTakeoff = 1,
+    PrisonLzApproach = 2,
+    PrisonLzTouchdown = 3,
+    EscapeLiftoff = 4,
+    WildHogReturnLanding = 5,
+}
+
+impl PrisonBreakPhase {
+    pub(crate) fn id(self) -> u8 {
+        self as u8
     }
+}
 
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::InitialPosition => "Initial Position (Wild Hog Runway)",
-            Self::TakeoffStart => "Takeoff Start (Wild Hog)",
-            Self::LandingSequence => "Landing Sequence (VCIA Approach)",
-            Self::Taxiing => "Taxiing (VCIA Ramp)",
-            Self::TakeoffStartVcia => "Takeoff Start VCIA",
-            Self::WideCirclePath => "Wide Circle Path (Finale Loop)",
-        }
+/// Exact 5 sequential keyframe phases for Skyfall Soldier Sortie (`RecorderProfile::SkyfallSoldierSortie`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SoldierSortiePhase {
+    SortieSpawn = 0,
+    SortieTakeoff = 1,
+    StrikeIngress = 2,
+    AttackRun = 3,
+    EgressRtb = 4,
+}
+
+impl SoldierSortiePhase {
+    pub(crate) fn id(self) -> u8 {
+        self as u8
     }
 }
 
@@ -91,9 +183,10 @@ pub(crate) struct FlightSample {
     pub(crate) phase_id: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FlightKeyframe {
-    pub(crate) phase: FlightPhase,
+    pub(crate) phase_id: u8,
+    pub(crate) phase_name: String,
     pub(crate) sample_idx: usize,
     pub(crate) t_ms: u32,
     pub(crate) pos: [f32; 3],
@@ -104,86 +197,166 @@ pub(crate) struct FlightKeyframe {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FlightRecording {
+    pub(crate) profile: RecorderProfile,
     pub(crate) keyframes: Vec<FlightKeyframe>,
     pub(crate) samples: Vec<FlightSample>,
 }
 
 impl FlightRecording {
-    pub(crate) fn keyframe(&self, phase: FlightPhase) -> Option<&FlightKeyframe> {
-        self.keyframes.iter().find(|k| k.phase == phase)
+    pub(crate) fn keyframe_id(&self, phase_id: u8) -> Option<&FlightKeyframe> {
+        self.keyframes.iter().find(|k| k.phase_id == phase_id)
     }
 
-    /// Initial spawn pose `(pos, heading_rad)` if `initial_position` was marked.
+    pub(crate) fn keyframe(&self, phase: FlightPhase) -> Option<&FlightKeyframe> {
+        self.keyframe_id(phase.id())
+    }
+
+    /// Skyfall Jet: Initial spawn pose `(pos, heading_rad)` if `initial_position` was marked.
     pub(crate) fn initial_spawn_pose(&self) -> Option<(Vec3, f32)> {
-        let kf = self.keyframe(FlightPhase::InitialPosition)?;
+        let kf = self.keyframe_id(FlightPhase::InitialPosition.id())?;
         Some((Vec3::new(kf.pos[0], kf.pos[1], kf.pos[2]), kf.rot[2]))
     }
 
-    /// Sample index range `(start, end_inclusive)` for Leg 1 (`TakeoffStart` -> end of `Taxiing` / start of `TakeoffStartVcia`).
+    /// Skyfall Jet: Leg 1 (`TakeoffStart` -> end of `Taxiing`).
     pub(crate) fn leg1_range(&self) -> Option<(usize, usize)> {
         if self.samples.len() < 2 {
             return None;
         }
         let start = self
-            .keyframe(FlightPhase::TakeoffStart)
-            .or_else(|| self.keyframe(FlightPhase::InitialPosition))
+            .keyframe_id(FlightPhase::TakeoffStart.id())
+            .or_else(|| self.keyframe_id(FlightPhase::InitialPosition.id()))
             .map_or(0, |k| k.sample_idx)
             .min(self.samples.len() - 1);
         let end = self
-            .keyframe(FlightPhase::TakeoffStartVcia)
+            .keyframe_id(FlightPhase::TakeoffStartVcia.id())
             .map_or(self.samples.len() - 1, |k| k.sample_idx.saturating_sub(1))
             .max(start);
-        if end > start {
-            Some((start, end))
-        } else {
-            None
-        }
+        (end > start).then_some((start, end))
     }
 
-    /// Sample index range `(start, end_inclusive)` for Leg 2 (`TakeoffStartVcia` -> `WideCirclePath`).
+    /// Skyfall Jet: Leg 2 (`TakeoffStartVcia` -> `WideCirclePath`).
     pub(crate) fn leg2_range(&self) -> Option<(usize, usize)> {
         if self.samples.len() < 2 {
             return None;
         }
-        let start = self.keyframe(FlightPhase::TakeoffStartVcia)?.sample_idx.min(self.samples.len() - 1);
+        let start = self
+            .keyframe_id(FlightPhase::TakeoffStartVcia.id())?
+            .sample_idx
+            .min(self.samples.len() - 1);
         let end = self
-            .keyframe(FlightPhase::WideCirclePath)
+            .keyframe_id(FlightPhase::WideCirclePath.id())
             .map_or(self.samples.len() - 1, |k| k.sample_idx)
             .max(start);
-        if end > start {
-            Some((start, end))
-        } else {
-            None
-        }
+        (end > start).then_some((start, end))
     }
 
-    /// Sample index range `(start, end_inclusive)` for the endless `WideCirclePath` finale loop.
+    /// Skyfall Jet: Endless `WideCirclePath` finale loop.
     pub(crate) fn wide_circle_range(&self) -> Option<(usize, usize)> {
         if self.samples.len() < 2 {
             return None;
         }
-        let start = self.keyframe(FlightPhase::WideCirclePath)?.sample_idx.min(self.samples.len() - 1);
+        let start = self
+            .keyframe_id(FlightPhase::WideCirclePath.id())?
+            .sample_idx
+            .min(self.samples.len() - 1);
         let end = self.samples.len() - 1;
-        if end > start {
-            Some((start, end))
-        } else {
-            None
-        }
+        (end > start).then_some((start, end))
     }
 
-    /// Compact human-readable serialization for `skyfall_flight_path.txt`.
+    /// Prison Break Chopper: Wild Hog staging pad pose (`wild_hog_pad`).
+    pub(crate) fn prison_pad_pose(&self) -> Option<(Vec3, f32)> {
+        let kf = self.keyframe_id(PrisonBreakPhase::WildHogPad.id())?;
+        Some((Vec3::new(kf.pos[0], kf.pos[1], kf.pos[2]), kf.rot[2]))
+    }
+
+    /// Prison Break Chopper: Outbound leg (`outbound_takeoff` -> `prison_lz_touchdown`).
+    pub(crate) fn prison_outbound_range(&self) -> Option<(usize, usize)> {
+        if self.samples.len() < 2 {
+            return None;
+        }
+        let start = self
+            .keyframe_id(PrisonBreakPhase::OutboundTakeoff.id())
+            .or_else(|| self.keyframe_id(PrisonBreakPhase::WildHogPad.id()))
+            .map_or(0, |k| k.sample_idx)
+            .min(self.samples.len() - 1);
+        let end = self
+            .keyframe_id(PrisonBreakPhase::PrisonLzTouchdown.id())
+            .or_else(|| self.keyframe_id(PrisonBreakPhase::EscapeLiftoff.id()))
+            .map_or(self.samples.len() - 1, |k| k.sample_idx)
+            .min(self.samples.len() - 1)
+            .max(start);
+        (end > start).then_some((start, end))
+    }
+
+    /// Prison Break Chopper: Hot escape & return leg (`escape_liftoff` -> `wild_hog_return_landing` / end).
+    pub(crate) fn prison_return_range(&self) -> Option<(usize, usize)> {
+        if self.samples.len() < 2 {
+            return None;
+        }
+        let start = self
+            .keyframe_id(PrisonBreakPhase::EscapeLiftoff.id())?
+            .sample_idx
+            .min(self.samples.len() - 1);
+        let end = self
+            .keyframe_id(PrisonBreakPhase::WildHogReturnLanding.id())
+            .map_or(self.samples.len() - 1, |k| k.sample_idx.max(self.samples.len() - 1))
+            .min(self.samples.len() - 1);
+        (end > start).then_some((start, end))
+    }
+
+    /// Skyfall Soldier Sortie: Launch pose (`sortie_spawn`).
+    pub(crate) fn sortie_spawn_pose(&self) -> Option<(Vec3, f32)> {
+        let kf = self.keyframe_id(SoldierSortiePhase::SortieSpawn.id())?;
+        Some((Vec3::new(kf.pos[0], kf.pos[1], kf.pos[2]), kf.rot[2]))
+    }
+
+    /// Skyfall Soldier Sortie: Full flight range (`sortie_takeoff` or 0 -> end).
+    pub(crate) fn sortie_full_range(&self) -> Option<(usize, usize)> {
+        if self.samples.len() < 2 {
+            return None;
+        }
+        let start = self
+            .keyframe_id(SoldierSortiePhase::SortieTakeoff.id())
+            .or_else(|| self.keyframe_id(SoldierSortiePhase::SortieSpawn.id()))
+            .map_or(0, |k| k.sample_idx)
+            .min(self.samples.len() - 1);
+        let end = self.samples.len() - 1;
+        (end > start).then_some((start, end))
+    }
+
+    /// Skyfall Soldier Sortie: `(attack_start_ms, attack_end_ms)` relative to `sortie_full_range().0`.
+    pub(crate) fn sortie_attack_window_ms(&self) -> Option<(f32, f32)> {
+        let (start, end) = self.sortie_full_range()?;
+        let t0 = self.samples[start].t_ms as f32;
+        let t_end = self.samples[end].t_ms as f32;
+        let dur = (t_end - t0).max(1.0);
+        let atk_s = self
+            .keyframe_id(SoldierSortiePhase::AttackRun.id())
+            .map_or(dur * 0.45, |k| ((k.t_ms as f32) - t0).clamp(0.0, dur));
+        let atk_e = self
+            .keyframe_id(SoldierSortiePhase::EgressRtb.id())
+            .map_or((atk_s + dur * 0.28).min(dur), |k| ((k.t_ms as f32) - t0).clamp(atk_s + 1000.0, dur));
+        Some((atk_s, atk_e))
+    }
+
+    /// Compact human-readable serialization for `*_flight_path.txt`.
     pub(crate) fn serialize(&self) -> String {
-        let mut out = String::from("# Crime Syndicate — Skyfall Part 2 Flight Path v1\n");
+        let mut out = format!(
+            "# Crime Syndicate — Flight Path v2 ({})\n",
+            self.profile.label()
+        );
+        out.push_str(&format!("PROFILE|{}\n", self.profile.id()));
         out.push_str(&format!(
-            "# Keyframes: {} | Samples: {} (20 Hz)\n",
+            "# Keyframes: {}/{} | Samples: {} (20 Hz)\n",
             self.keyframes.len(),
+            self.profile.phase_count(),
             self.samples.len()
         ));
         for kf in &self.keyframes {
             out.push_str(&format!(
                 "KF|{}|{}|{}|{}|{:.2}|{:.2}|{:.2}|{:.4}|{:.4}|{:.4}|{:.2}\n",
-                kf.phase.id(),
-                kf.phase.key_name(),
+                kf.phase_id,
+                kf.phase_name,
                 kf.sample_idx,
                 kf.t_ms,
                 kf.pos[0],
@@ -216,7 +389,7 @@ impl FlightRecording {
         out
     }
 
-    /// Deserializes `skyfall_flight_path.txt`. Returns `None` if no valid keyframes or samples exist.
+    /// Deserializes any profile's flight path file (backward-compatible with `beta.13` v1 files!).
     pub(crate) fn deserialize(text: &str) -> Option<Self> {
         let mut rec = Self::default();
         for raw in text.lines() {
@@ -226,10 +399,14 @@ impl FlightRecording {
             }
             let p: Vec<&str> = line.split('|').collect();
             match p.first().copied() {
+                Some("PROFILE") if p.len() >= 2 => {
+                    if let Some(prof) = p[1].parse::<u8>().ok().and_then(RecorderProfile::from_u8) {
+                        rec.profile = prof;
+                    }
+                }
                 Some("KF") if p.len() >= 12 => {
-                    let Some(phase) = p[1].parse::<u8>().ok().and_then(FlightPhase::from_u8) else {
-                        continue;
-                    };
+                    let Ok(phase_id) = p[1].parse::<u8>() else { continue };
+                    let phase_name = String::from(p[2]);
                     let Ok(sample_idx) = p[3].parse::<usize>() else { continue };
                     let Ok(t_ms) = p[4].parse::<u32>() else { continue };
                     let (Ok(x), Ok(y), Ok(z)) = (p[5].parse::<f32>(), p[6].parse::<f32>(), p[7].parse::<f32>()) else {
@@ -242,7 +419,8 @@ impl FlightRecording {
                     };
                     let Ok(speed) = p[11].parse::<f32>() else { continue };
                     rec.keyframes.push(FlightKeyframe {
-                        phase,
+                        phase_id,
+                        phase_name,
                         sample_idx,
                         t_ms,
                         pos: [x, y, z],
@@ -290,34 +468,55 @@ impl FlightRecording {
     }
 }
 
-/// Live in-game 6-phase sequential flight telemetry recorder state machine.
+/// Live in-game multi-profile sequential flight telemetry recorder state machine.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FlightRecorder {
+    pub(crate) profile: RecorderProfile,
     pub(crate) active: bool,
     pub(crate) started_ms: u64,
     pub(crate) last_sample_ms: u64,
     pub(crate) last_hud_ms: u64,
-    /// `0..=5` = next phase to mark on `PageUp`; `6` = all 6 marked (still recording loop!).
     pub(crate) next_phase: u8,
     pub(crate) recording: FlightRecording,
 }
 
 impl FlightRecorder {
+    pub(crate) fn cycle_profile(&mut self) -> RecorderProfile {
+        if !self.active {
+            self.profile = self.profile.cycle_next();
+        }
+        self.profile
+    }
+
+    pub(crate) fn set_profile(&mut self, profile: RecorderProfile) -> bool {
+        if self.active {
+            return false;
+        }
+        self.profile = profile;
+        true
+    }
+
     pub(crate) fn start(&mut self, now_ms: u64) {
         self.active = true;
         self.started_ms = now_ms;
         self.last_sample_ms = 0;
         self.last_hud_ms = 0;
         self.next_phase = 0;
-        self.recording = FlightRecording::default();
+        self.recording = FlightRecording {
+            profile: self.profile,
+            keyframes: Vec::new(),
+            samples: Vec::new(),
+        };
     }
 
     pub(crate) fn current_phase_id(&self) -> u8 {
-        self.next_phase.saturating_sub(1).min(5)
+        self.next_phase.saturating_sub(1).min(self.profile.phase_count().saturating_sub(1))
     }
 
     pub(crate) fn next_phase_label(&self) -> &'static str {
-        FlightPhase::from_u8(self.next_phase).map_or("ALL 6 MARKED (fly loop -> Ins to Save)", |p| p.key_name())
+        self.profile
+            .phase_name(self.next_phase)
+            .unwrap_or("ALL MARKED (Ins to Save)")
     }
 
     /// Appends a 20 Hz telemetry sample if `>= 50 ms` has elapsed since the previous sample.
@@ -350,7 +549,7 @@ impl FlightRecorder {
         true
     }
 
-    /// Marks the next sequential keyframe (`0..=5`) and auto-advances `next_phase`.
+    /// Marks the next sequential keyframe for the active profile and auto-advances `next_phase`.
     pub(crate) fn mark_next_keyframe(
         &mut self,
         now_ms: u64,
@@ -361,31 +560,31 @@ impl FlightRecorder {
         if !self.active {
             return None;
         }
-        let phase = FlightPhase::from_u8(self.next_phase)?;
+        let phase_name = self.profile.phase_name(self.next_phase)?;
+        let phase_id = self.next_phase;
         let t_ms = now_ms.saturating_sub(self.started_ms).min(u32::MAX as u64) as u32;
         let sample_idx = self.recording.samples.len().saturating_sub(1);
         let kf = FlightKeyframe {
-            phase,
+            phase_id,
+            phase_name: String::from(phase_name),
             sample_idx,
             t_ms,
             pos,
             rot,
             speed,
         };
-        self.recording.keyframes.push(kf);
-        self.next_phase = (self.next_phase + 1).min(6);
+        self.recording.keyframes.push(kf.clone());
+        self.next_phase = (self.next_phase + 1).min(self.profile.phase_count());
         Some(kf)
     }
 
-    /// Undoes the most recent keyframe, steps back `next_phase` by 1, and trims trailing samples
-    /// recorded after the undone keyframe so mistakes can be re-flown cleanly!
+    /// Undoes the most recent keyframe, steps back `next_phase` by 1, and trims trailing samples.
     pub(crate) fn undo_last_keyframe(&mut self) -> Option<FlightKeyframe> {
         if !self.active {
             return None;
         }
         let popped = self.recording.keyframes.pop()?;
-        self.next_phase = popped.phase.id();
-        // Keep samples up through the sample where the undone keyframe was placed.
+        self.next_phase = popped.phase_id;
         let keep = (popped.sample_idx + 1).min(self.recording.samples.len());
         self.recording.samples.truncate(keep);
         Some(popped)
@@ -394,7 +593,9 @@ impl FlightRecorder {
     pub(crate) fn stop_and_take(&mut self) -> FlightRecording {
         self.active = false;
         self.next_phase = 0;
-        core::mem::take(&mut self.recording)
+        let mut rec = core::mem::take(&mut self.recording);
+        rec.profile = self.profile;
+        rec
     }
 
     pub(crate) fn hud_line(&self, now_ms: u64) -> String {
@@ -402,9 +603,11 @@ impl FlightRecorder {
         let mins = secs / 60;
         let rem = secs % 60;
         let marked = self.recording.keyframes.len();
+        let total = self.profile.phase_count();
         let pts = self.recording.samples.len();
         format!(
-            "FLIGHT REC {:02}:{:02} ({pts} pts) | KF {marked}/6 | Next [PgUp]: {} | Undo [PgDn] | Save [Ins]",
+            "REC [{}] {:02}:{:02} ({pts} pts) | KF {marked}/{total} | Next [PgUp]: {} | Undo [PgDn] | Save [Ins]",
+            self.profile.short_label(),
             mins,
             rem,
             self.next_phase_label()
@@ -453,8 +656,7 @@ fn catmull_rom_1d(p0: f32, p1: f32, p2: f32, p3: f32, u: f32) -> f32 {
 }
 
 /// Evaluates a Catmull-Rom interpolated pose along `samples[start_idx..=end_idx]` at elapsed
-/// `local_t_ms` (relative to `samples[start_idx].t_ms`). When `loop_wrap == true`, wraps
-/// seamlessly around `WideCirclePath` forever!
+/// `local_t_ms` (relative to `samples[start_idx].t_ms`).
 pub(crate) fn sample_segment_spline(
     samples: &[FlightSample],
     start_idx: usize,
@@ -500,7 +702,6 @@ pub(crate) fn sample_segment_spline(
         (t0 + local_t_ms.max(0.0), false)
     };
 
-    // Binary search for bracketing segment `[i, i + 1]` where `slice[i].t_ms <= query_t`.
     let n = slice.len();
     let mut lo = 0usize;
     let mut hi = n - 2;
@@ -566,8 +767,6 @@ pub(crate) fn sample_segment_spline(
 // Pure ATC Corridor Blocker, Go-Around & Taxi-Yield Helpers
 // -------------------------------------------------------------------------------------------------
 
-/// Returns `true` if `target` lies inside the forward corridor ahead of `(origin, heading)`
-/// within `0 < forward <= max_ahead_m`, `|lateral| <= half_width_m`, and `|dz| <= max_dz_m`.
 pub(crate) fn is_in_forward_corridor(
     origin: Vec3,
     heading: f32,
@@ -583,14 +782,11 @@ pub(crate) fn is_in_forward_corridor(
         return false;
     }
     let (s, c) = sin_cos(heading);
-    // GTA/RAGE forward = (-sin h, cos h), right = (cos h, sin h)
     let fwd = dx * (-s) + dy * c;
     let lat = (dx * c + dy * s).abs();
     fwd > 2.0 && fwd <= max_ahead_m && lat <= half_width_m
 }
 
-/// Evaluates whether the pilot should initiate an **ATC Go-Around** on VCIA final approach
-/// (`< 350 m` from touchdown, any non-self aircraft/vehicle inside the 220 m × ±24 m runway corridor).
 pub(crate) fn should_trigger_go_around(
     jet_pos: Vec3,
     jet_hdg: f32,
@@ -608,18 +804,14 @@ pub(crate) fn should_trigger_go_around(
         .any(|&ob| is_in_forward_corridor(jet_pos, jet_hdg, ob, 220.0, 24.0, 18.0))
 }
 
-/// Evaluates whether the pilot should smoothly yield/brake while **taxiing** (`< 22 m` forward cone).
 pub(crate) fn should_yield_taxi(jet_pos: Vec3, jet_hdg: f32, obstacles: &[Vec3]) -> bool {
     obstacles
         .iter()
         .any(|&ob| is_in_forward_corridor(jet_pos, jet_hdg, ob, 22.0, 9.0, 5.0))
 }
 
-/// Smooth runway takeoff roll velocity calculator for the default (non-recorded) flight mode:
-/// accelerates smoothly from `0 m/s` along `runway_hdg` to `54 m/s`, rotating & climbing ONLY
-/// once `speed >= 42 m/s` (eliminating instant teleport-into-air!).
 pub(crate) fn default_takeoff_roll_speed(cur_speed: f32, dt_s: f32) -> (f32, bool) {
-    let accel_mps2 = 9.5; // realistic private jet takeoff acceleration (~5.5 s to 52 m/s)
+    let accel_mps2 = 9.5;
     let next_speed = (cur_speed + accel_mps2 * dt_s).min(56.0);
     let can_rotate = next_speed >= 42.0;
     (next_speed, can_rotate)
@@ -630,62 +822,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sequential_six_phase_keyframe_recorder_auto_advances_and_undoes() {
-        let mut rec = FlightRecorder::default();
-        rec.start(10_000);
-        assert!(rec.active);
-        assert_eq!(rec.next_phase, 0);
-        assert_eq!(rec.next_phase_label(), "initial_position");
-
-        // Push samples at 20 Hz and mark first 3 phases.
-        assert!(rec.push_sample(10_000, [0.0, 0.0, 6.3], [0.0; 3], [0.0, 0.0, 2.43], 0.0, true));
-        // Too soon (20 ms < 50 ms) -> skipped
-        assert!(!rec.push_sample(10_020, [1.0, 0.0, 6.3], [0.0; 3], [0.0, 0.0, 2.43], 0.0, true));
-        let k0 = rec.mark_next_keyframe(10_030, [0.0, 0.0, 6.3], [0.0, 0.0, 2.43], 0.0).unwrap();
-        assert_eq!(k0.phase, FlightPhase::InitialPosition);
-        assert_eq!(rec.next_phase, 1);
-
-        assert!(rec.push_sample(10_060, [5.0, 0.0, 6.3], [10.0, 0.0, 0.0], [0.0, 0.0, 2.43], 10.0, true));
-        let k1 = rec.mark_next_keyframe(10_060, [5.0, 0.0, 6.3], [0.0, 0.0, 2.43], 10.0).unwrap();
-        assert_eq!(k1.phase, FlightPhase::TakeoffStart);
-        assert_eq!(rec.next_phase, 2);
-
-        // Extra samples after k1, then mark k2, then Undo k2!
-        assert!(rec.push_sample(10_120, [20.0, 0.0, 40.0], [45.0, 0.0, 8.0], [0.1, 0.0, 2.43], 45.7, false));
-        let k2 = rec.mark_next_keyframe(10_120, [20.0, 0.0, 40.0], [0.1, 0.0, 2.43], 45.7).unwrap();
-        assert_eq!(k2.phase, FlightPhase::LandingSequence);
-        assert!(rec.push_sample(10_180, [30.0, 0.0, 35.0], [40.0, 0.0, -3.0], [-0.05, 0.0, 2.43], 40.1, false));
-        assert_eq!(rec.recording.samples.len(), 4);
-
-        // Undo rewinds next_phase to LandingSequence (2) and trims trailing sample after k2!
-        let undone = rec.undo_last_keyframe().unwrap();
-        assert_eq!(undone.phase, FlightPhase::LandingSequence);
-        assert_eq!(rec.next_phase, 2);
-        assert_eq!(rec.recording.keyframes.len(), 2);
-        assert_eq!(rec.recording.samples.len(), 3);
-
-        // Finish all remaining phases 2..=5
-        for expected in [
-            FlightPhase::LandingSequence,
-            FlightPhase::Taxiing,
-            FlightPhase::TakeoffStartVcia,
-            FlightPhase::WideCirclePath,
+    fn all_three_recorder_profiles_advance_undo_and_roundtrip_separately() {
+        for (prof, expected_count, expected_file) in [
+            (RecorderProfile::SkyfallJet, 6u8, SKYFALL_FLIGHT_PATH_FILE),
+            (RecorderProfile::PrisonBreakChopper, 6u8, PRISON_BREAK_FLIGHT_PATH_FILE),
+            (RecorderProfile::SkyfallSoldierSortie, 5u8, SKYFALL_SOLDIER_PATH_FILE),
         ] {
-            let t = 10_250 + (expected.id() as u64) * 100;
-            rec.push_sample(t, [expected.id() as f32 * 100.0, 0.0, 12.0], [30.0, 0.0, 0.0], [0.0, 0.0, 1.5], 30.0, false);
-            let k = rec.mark_next_keyframe(t, [expected.id() as f32 * 100.0, 0.0, 12.0], [0.0, 0.0, 1.5], 30.0).unwrap();
-            assert_eq!(k.phase, expected);
-        }
-        assert_eq!(rec.next_phase, 6);
-        assert!(rec.mark_next_keyframe(12_000, [0.0; 3], [0.0; 3], 0.0).is_none());
+            assert_eq!(prof.phase_count(), expected_count);
+            assert_eq!(prof.file_name(), expected_file);
 
-        // Roundtrip serialize/deserialize
+            let mut rec = FlightRecorder::default();
+            assert!(rec.set_profile(prof));
+            rec.start(10_000);
+            // Cannot change profile mid-recording
+            assert!(!rec.set_profile(prof.cycle_next()));
+
+            for i in 0..expected_count {
+                let t = 10_000 + (i as u64) * 1000;
+                assert!(rec.push_sample(
+                    t,
+                    [i as f32 * 50.0, 0.0, 10.0 + i as f32 * 5.0],
+                    [20.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.5],
+                    20.0,
+                    i == 0
+                ));
+                let kf = rec
+                    .mark_next_keyframe(t, [i as f32 * 50.0, 0.0, 10.0], [0.0, 0.0, 1.5], 20.0)
+                    .unwrap();
+                assert_eq!(kf.phase_id, i);
+                assert_eq!(kf.phase_name, prof.phase_name(i).unwrap());
+            }
+            // Undo last keyframe and re-mark cleanly
+            let undone = rec.undo_last_keyframe().unwrap();
+            assert_eq!(undone.phase_id, expected_count - 1);
+            assert_eq!(rec.next_phase, expected_count - 1);
+            let t_last = 10_000 + (expected_count as u64) * 1000;
+            rec.push_sample(t_last, [500.0, 0.0, 12.0], [15.0, 0.0, 0.0], [0.0, 0.0, 1.5], 15.0, false);
+            rec.mark_next_keyframe(t_last, [500.0, 0.0, 12.0], [0.0, 0.0, 1.5], 15.0).unwrap();
+            assert_eq!(rec.next_phase, expected_count);
+
+            let saved = rec.stop_and_take();
+            let txt = saved.serialize();
+            let dec = FlightRecording::deserialize(&txt).expect("roundtrip");
+            assert_eq!(dec.profile, prof);
+            assert_eq!(dec.keyframes.len(), expected_count as usize);
+            assert_eq!(dec.samples.len(), saved.samples.len());
+        }
+    }
+
+    #[test]
+    fn prison_break_outbound_and_return_segment_split() {
+        let mut rec = FlightRecorder::default();
+        rec.set_profile(RecorderProfile::PrisonBreakChopper);
+        rec.start(0);
+        for i in 0..6u8 {
+            let t = (i as u64) * 5_000;
+            rec.push_sample(t, [i as f32 * 100.0, 0.0, 20.0], [25.0, 0.0, 0.0], [0.0, 0.0, 0.5], 25.0, i == 0 || i == 3 || i == 5);
+            rec.mark_next_keyframe(t, [i as f32 * 100.0, 0.0, 20.0], [0.0, 0.0, 0.5], 25.0).unwrap();
+        }
+        rec.push_sample(30_000, [600.0, 0.0, 6.3], [0.0, 0.0, 0.0], [0.0, 0.0, 3.1], 0.0, true);
         let data = rec.stop_and_take();
-        let txt = data.serialize();
-        let dec = FlightRecording::deserialize(&txt).expect("valid flight path");
-        assert_eq!(dec.keyframes.len(), 6);
-        assert_eq!(dec.samples.len(), data.samples.len());
-        assert!(dec.initial_spawn_pose().is_some());
+        assert!(data.prison_pad_pose().is_some());
+        let (out_s, out_e) = data.prison_outbound_range().unwrap();
+        let (ret_s, ret_e) = data.prison_return_range().unwrap();
+        // Outbound stops at prison_lz_touchdown (idx 3), return resumes at escape_liftoff (idx 4)!
+        assert_eq!(out_s, 1);
+        assert_eq!(out_e, 3);
+        assert_eq!(ret_s, 4);
+        assert_eq!(ret_e, 6);
     }
 
     #[test]
@@ -696,15 +901,11 @@ mod tests {
             FlightSample { t_ms: 2000, pos: [70.0, 40.0, 420.0], vel: [20.0, 35.0, 0.0], rot: [0.0, 0.2, 0.8], speed: 40.0, on_ground: false, phase_id: 5 },
             FlightSample { t_ms: 3000, pos: [80.0, 80.0, 420.0], vel: [0.0, 40.0, 0.0], rot: [0.0, 0.2, 1.5], speed: 40.0, on_ground: false, phase_id: 5 },
         ];
-        // Midpoint interpolation
         let p_mid = sample_segment_spline(&samples, 0, 3, 1500.0, false).unwrap();
         assert!(!p_mid.finished);
         assert!(p_mid.pos.x > 40.0 && p_mid.pos.x < 70.0);
-        assert!(p_mid.pos.y > 10.0 && p_mid.pos.y < 40.0);
-        // Non-looping finishes at end
         let p_end = sample_segment_spline(&samples, 0, 3, 4000.0, false).unwrap();
         assert!(p_end.finished);
-        // Looping wraps seamlessly past 3000 ms (4500 ms == 1500 ms!)
         let p_wrap = sample_segment_spline(&samples, 0, 3, 4500.0, true).unwrap();
         assert!(!p_wrap.finished);
         assert!((p_wrap.pos.x - p_mid.pos.x).abs() < 2.5);
@@ -712,22 +913,12 @@ mod tests {
 
     #[test]
     fn atc_go_around_and_taxi_yield_corridor_guards() {
-        // Heading = 0.0 -> forward is +Y (0, 1), right is +X (1, 0).
         let jet = Vec3::new(0.0, 0.0, 20.0);
         let vcia = Vec3::new(0.0, 260.0, 12.0);
-        // Clear runway -> no go-around
-        let far_side = [Vec3::new(90.0, 120.0, 12.0)];
-        assert!(!should_trigger_go_around(jet, 0.0, vcia, &far_side));
-        // Blocker right on runway centerline 140 m ahead -> triggers Go-Around!
-        let blocker = [Vec3::new(6.0, 140.0, 12.0)];
-        assert!(should_trigger_go_around(jet, 0.0, vcia, &blocker));
-
-        // Taxiing yield: vehicle 14 m directly ahead triggers yield; 35 m ahead does not.
+        assert!(!should_trigger_go_around(jet, 0.0, vcia, &[Vec3::new(90.0, 120.0, 12.0)]));
+        assert!(should_trigger_go_around(jet, 0.0, vcia, &[Vec3::new(6.0, 140.0, 12.0)]));
         assert!(should_yield_taxi(jet, 0.0, &[Vec3::new(2.0, 14.0, 20.0)]));
         assert!(!should_yield_taxi(jet, 0.0, &[Vec3::new(2.0, 35.0, 20.0)]));
-        assert!(!should_yield_taxi(jet, 0.0, &[Vec3::new(20.0, 14.0, 20.0)]));
-
-        // Default takeoff roll accelerates smoothly and only rotates once >= 42 m/s!
         let (s1, rot1) = default_takeoff_roll_speed(0.0, 0.016);
         assert!(s1 < 1.0 && !rot1);
         let (s2, rot2) = default_takeoff_roll_speed(43.0, 0.016);

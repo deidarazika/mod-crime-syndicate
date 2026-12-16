@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.0-beta.14 (`dev-v1.0` Milestone 14 — 3-Profile Flight Telemetry Recorder, Prison Break Recorded Chopper Playback & Live Watchable Skyfall Soldier Sortie)
+
+- **Multi-Profile Flight Telemetry & Keyframe Recorder (`src/flight_path.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Generalized the 20 Hz flight recorder into **3 selectable profiles** switchable in 1 click inside SYNDICATE OS **Settings -> Flight Telemetry Recorder** and on the **Heists** tab (same non-conflicting hotkeys: **`Insert`** Start/Stop & Save, **`PageUp`** Mark Next Keyframe, **`PageDown`** Undo Last Keyframe):
+    1. **`Skyfall Jet`** (`skyfall_flight_path.txt`, 6 phases)
+    2. **`Prison Break Chopper`** (`prison_break_flight_path.txt`, 6 phases: `wild_hog_pad`, `outbound_takeoff`, `prison_lz_approach`, `prison_lz_touchdown`, `escape_liftoff`, `wild_hog_return_landing`)
+    3. **`Skyfall Soldier Sortie`** (`skyfall_soldier_path.txt`, 5 phases: `sortie_spawn`, `sortie_takeoff`, `strike_ingress`, `attack_run`, `egress_rtb` — works simultaneously while playtesting Skyfall Part 1!)
+- **Prison Break Recorded Chopper Auto-Load & Every-Frame Playback (`src/heist.rs`, `src/lib.rs`)**:
+  - Automatically loads `prison_break_flight_path.txt` when present and flies Vega's extraction chopper smoothly every frame (`g.every(0)`) for BOTH the outbound leg (`outbound_takeoff -> prison_lz_touchdown`) and hot escape leg (`escape_liftoff -> wild_hog_return_landing`), while keeping the full default autopilot fallback when unrecorded.
+- **Live Watchable & Followable Dispatched Soldier Sortie in Operation Skyfall (`src/skyfall.rs`, `src/lib.rs`)**:
+  - Dispatching your Jet Crew on Skyfall Part 1 now spawns your named soldier in a Syndicate **P-996 LAZER** with a friendly blue map blip (`"Skyfall Sortie: <Name>"`), flying `skyfall_soldier_path.txt` (or a smooth default Wild Hog -> Mile Zero -> Attack Orbit -> RTB timeline) every frame so you can take off beside them, escort them to Mile Zero, watch them blow up base jets during `attack_run` (recording `destroyed_jet_spots` cleanly!), and follow them back to Wild Hog — while ALSO completing reliably via simulated timeline if you stay across the map!
+
 ## v1.0.0-beta.13 (`dev-v1.0` Milestone 13 — Skyfall Part 2 Flight Telemetry Recorder, Dead-Center Runway Spawn & Zero-Jitter Hybrid Flight AI)
 
 - **In-Game Skyfall Flight Telemetry & 6-Phase Sequential Keyframe Recorder (`src/flight_path.rs`, `src/skyfall.rs`, `src/phone.rs`, `src/phone_ui.html`)**:

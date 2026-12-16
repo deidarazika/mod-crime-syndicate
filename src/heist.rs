@@ -5095,6 +5095,14 @@ pub(crate) struct PrisonBreakScene {
     pub(crate) cover_gunner: Option<ScriptHandle>,
     pub(crate) cover_gunner2: Option<ScriptHandle>,
     pub(crate) cover_blip: Option<Blip>,
+    /// v1.0.0-beta.14: Auto-loaded player-recorded `prison_break_flight_path.txt` + every-frame
+    /// smooth Catmull-Rom playback state for outbound (`FlightToPrison`) & return (`EscapeChopper`).
+    pub(crate) recorded_path: Option<crate::flight_path::FlightRecording>,
+    pub(crate) last_frame_ms: u64,
+    pub(crate) playback_t_ms: f32,
+    pub(crate) playback_stage: PrisonBreakStage,
+    pub(crate) outbound_finished: bool,
+    pub(crate) return_finished: bool,
 }
 
 pub(crate) fn cleanup_prison_break_scene(g: &Game<'_>, scene: &mut Option<PrisonBreakScene>) {
@@ -5317,6 +5325,15 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
         cover_gunner: None,
         cover_gunner2: None,
         cover_blip: None,
+        recorded_path: g
+            .read_mod_file(crate::flight_path::PRISON_BREAK_FLIGHT_PATH_FILE)
+            .ok()
+            .and_then(|b| core::str::from_utf8(&b).ok().and_then(crate::flight_path::FlightRecording::deserialize)),
+        last_frame_ms: now,
+        playback_t_ms: 0.0,
+        playback_stage: PrisonBreakStage::SuvDropoff,
+        outbound_finished: false,
+        return_finished: false,
     });
     st.push_log(format!(
         "[PRISON BREAK] Cinematic extraction launched for {} — SUV strike team inbound!",
@@ -5335,6 +5352,82 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
             "PRISON BREAK LIVE! Your armored strike squad is rolling up in the SUV — hop in to gear up and roll to Wild Hog Helipad for {captive_name}!"
         ),
     )
+}
+
+/// v1.0.0-beta.14: Every-frame (`g.every(0)`) smooth Catmull-Rom flight playback for Prison Break's
+/// extraction chopper whenever `prison_break_flight_path.txt` exists in the mod folder!
+/// Flies outbound (`outbound_takeoff -> prison_lz_touchdown`) during `FlightToPrison` and return
+/// (`escape_liftoff -> wild_hog_return_landing`) during `EscapeChopper`. No-op when unrecorded!
+pub(crate) fn tick_prison_break_heli_fast(g: &Game<'_>, st: &mut ModState) {
+    let Some(ref mut sc) = st.prison_break_scene else { return };
+    let Some(ref rec) = sc.recorded_path else { return };
+    let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) else { return };
+    if !hv.is_alive() {
+        return;
+    }
+    let range = match sc.stage {
+        PrisonBreakStage::FlightToPrison => rec.prison_outbound_range(),
+        PrisonBreakStage::EscapeChopper => rec.prison_return_range(),
+        _ => None,
+    };
+    let Some((start, end)) = range else { return };
+
+    let now = g.now_ms();
+    if sc.playback_stage != sc.stage {
+        sc.playback_stage = sc.stage;
+        sc.playback_t_ms = 0.0;
+        sc.last_frame_ms = now;
+    }
+    let dt_ms = now.saturating_sub(sc.last_frame_ms).clamp(1, 50);
+    sc.last_frame_ms = now;
+    let dt_s = (dt_ms as f32) * 0.001;
+
+    let Ok(hpos) = hv.position() else { return };
+    let cur_hdg = hv.heading().unwrap_or(0.0);
+
+    let Some(pose) = crate::flight_path::sample_segment_spline(
+        &rec.samples,
+        start,
+        end,
+        sc.playback_t_ms,
+        false,
+    ) else {
+        return;
+    };
+    sc.playback_t_ms += dt_ms as f32;
+
+    let err = Vec3::new(pose.pos.x - hpos.x, pose.pos.y - hpos.y, pose.pos.z - hpos.z);
+    let err_len = err.length();
+    let kp = if pose.on_ground { 1.8 } else { 1.4 };
+    let mut cmd = Vec3::new(
+        pose.vel.x + err.x * kp,
+        pose.vel.y + err.y * kp,
+        pose.vel.z + err.z * kp,
+    );
+    let max_spd = 72.0;
+    let cmd_len = cmd.length();
+    if cmd_len > max_spd && cmd_len > 0.01 {
+        let s = max_spd / cmd_len;
+        cmd = Vec3::new(cmd.x * s, cmd.y * s, cmd.z * s);
+    }
+    let max_turn = 1.8 * dt_s;
+    let dh = crate::flight_path::angle_diff(cur_hdg, pose.heading).clamp(-max_turn, max_turn);
+    let _ = hv.set_engine_on(true, true, false);
+    let _ = hv.set_heading(cur_hdg + dh);
+    let _ = hv.set_velocity(cmd);
+    if err_len > 14.0 {
+        let blend = Vec3::new(hpos.x + err.x * 0.15, hpos.y + err.y * 0.15, hpos.z + err.z * 0.15);
+        let _ = hv.set_position(blend);
+    }
+
+    if pose.finished {
+        let _ = hv.set_velocity(Vec3::ZERO);
+        if sc.stage == PrisonBreakStage::FlightToPrison {
+            sc.outbound_finished = true;
+        } else if sc.stage == PrisonBreakStage::EscapeChopper {
+            sc.return_finished = true;
+        }
+    }
 }
 
 /// Helper: maintains reliable sprint-following + fence-climb / gate-warp recovery for any on-foot
@@ -6523,7 +6616,12 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     sc.yard_approach_ms = now;
                 }
 
-                if pilot_driving {
+                let using_rec_outbound = sc
+                    .recorded_path
+                    .as_ref()
+                    .and_then(|r| r.prison_outbound_range())
+                    .is_some();
+                if pilot_driving && !using_rec_outbound {
                     if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
                         if sc.detour_queue.is_empty() && flat_yard <= 220.0 {
                             // v0.9.3: Transition early (at 220 m) into crisp native landing (`22 m/s`)
@@ -6574,7 +6672,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                 // Clean natural touchdown near the prison yard (or player jumped out over prison) — ZERO teleports!
                 let spd = hv.velocity().map(|v| crate::sqrt_f32(v.x * v.x + v.y * v.y + v.z * v.z)).unwrap_or(0.0);
                 let boss_on_foot_in_prison = me.vehicle().ok().flatten().is_none() && me_pos.distance(PRISON_COMPOUND) <= 180.0;
-                if (flat_yard <= 55.0 && agl <= 4.0 && spd <= 4.5) || boss_on_foot_in_prison {
+                if sc.outbound_finished || (flat_yard <= 55.0 && agl <= 4.0 && spd <= 4.5) || boss_on_foot_in_prison {
                     ensure_prison_captive_spawned(g, &mut sc, true);
                     let _ = hv.set_engine_on(true, true, false);
                     // v0.9.3 [Item #8]: Reinforce extraction chopper while parked in the yard + immediately
@@ -6954,7 +7052,12 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                 }
                 // v0.9.4 / v1.0.0-beta.9: Precise dead-center descent onto WILD_HOG_HELIPAD
                 // (-7320.2, 3224.5, 6.3, hdg -2 deg) with strong sideways drift damping!
-                if pilot_driving && sc.heli_climbed && wanted == 0 {
+                let using_rec_return = sc
+                    .recorded_path
+                    .as_ref()
+                    .and_then(|r| r.prison_return_range())
+                    .is_some();
+                if pilot_driving && sc.heli_climbed && wanted == 0 && !using_rec_return {
                     let hdist_exfil = crate::sqrt_f32(
                         (hpos.x - WILD_HOG_HELIPAD.x) * (hpos.x - WILD_HOG_HELIPAD.x)
                             + (hpos.y - WILD_HOG_HELIPAD.y) * (hpos.y - WILD_HOG_HELIPAD.y),
@@ -6968,7 +7071,8 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
 
                 // Transition to Debrief & SUV Pickup once safely landed with 0 stars far from prison (ZERO ground-snap teleport!).
                 let spd = hv.velocity().map(|v| crate::sqrt_f32(v.x * v.x + v.y * v.y + v.z * v.z)).unwrap_or(0.0);
-                let landed_clean = dist_prison >= PRISON_ESCAPE_RADIUS_M && wanted == 0 && agl <= 4.2 && spd <= 4.0;
+                let landed_clean = sc.return_finished
+                    || (dist_prison >= PRISON_ESCAPE_RADIUS_M && wanted == 0 && agl <= 4.2 && spd <= 4.0);
                 if landed_clean {
                     let _ = hv.set_velocity(Vec3::ZERO);
                     if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {

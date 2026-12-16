@@ -139,6 +139,8 @@ pub(crate) enum PhoneAction {
     SkyfallFlightRecToggle,
     SkyfallFlightRecMark,
     SkyfallFlightRecUndo,
+    SkyfallFlightRecCycleProfile,
+    SkyfallFlightRecSetProfile(usize),
     SkyfallRoute,
     SkyfallTargetCount,
     SkyfallTrainJet,
@@ -288,6 +290,8 @@ impl PhoneAction {
             "skyfall_rec_toggle" => Some(Self::SkyfallFlightRecToggle),
             "skyfall_rec_mark" => Some(Self::SkyfallFlightRecMark),
             "skyfall_rec_undo" => Some(Self::SkyfallFlightRecUndo),
+            "skyfall_rec_profile" => Some(Self::SkyfallFlightRecCycleProfile),
+            "skyfall_rec_set_profile" => Some(Self::SkyfallFlightRecSetProfile(idx()?)),
             "skyfall_route" => Some(Self::SkyfallRoute),
             "skyfall_targets" => Some(Self::SkyfallTargetCount),
             "skyfall_train_jet" => Some(Self::SkyfallTrainJet),
@@ -1266,7 +1270,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             }
         };
         j.push_str(&format!(
-            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{},\"scanned\":{},\"destroyedSpots\":{},\"recActive\":{},\"recKf\":{},\"recPts\":{},\"recNext\":\"{}\"}}",
+            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{},\"scanned\":{},\"destroyedSpots\":{},\"recActive\":{},\"recKf\":{},\"recMaxKf\":{},\"recPts\":{},\"recNext\":\"{}\",\"recProf\":\"{}\",\"recProfIdx\":{}}}",
             pr.all_met(),
             pr.met_count(),
             json_escape(&pr.missing_summary()),
@@ -1277,7 +1281,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             odds,
             json_escape(&train_txt),
             sf.part1_done,
-            st.skyfall_airbase.is_some() || sf.jet_sortie_end_min > 0,
+            st.skyfall_airbase.is_some() || sf.jet_sortie_end_min > 0 || st.skyfall_soldier_sortie.is_some(),
             json_escape(&p1_stage),
             sf.part2_done,
             st.skyfall_kidnap.is_some(),
@@ -1295,8 +1299,11 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             sf.destroyed_jet_spots.len(),
             st.flight_recorder.active,
             st.flight_recorder.recording.keyframes.len(),
+            st.flight_recorder.profile.phase_count(),
             st.flight_recorder.recording.samples.len(),
             json_escape(st.flight_recorder.next_phase_label()),
+            json_escape(st.flight_recorder.profile.label()),
+            st.flight_recorder.profile.id(),
         ));
     }
 
@@ -1913,6 +1920,8 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::SkyfallFlightRecToggle => skyfall::action_flight_rec_toggle(g, &self.state),
             PhoneAction::SkyfallFlightRecMark => skyfall::action_flight_rec_mark(g, &self.state),
             PhoneAction::SkyfallFlightRecUndo => skyfall::action_flight_rec_undo(g, &self.state),
+            PhoneAction::SkyfallFlightRecCycleProfile => skyfall::action_flight_rec_cycle_profile(g, &self.state),
+            PhoneAction::SkyfallFlightRecSetProfile(idx) => skyfall::action_flight_rec_set_profile(g, &self.state, idx),
             PhoneAction::SkyfallRoute => {
                 let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
                     skyfall::AirbaseRoute::FlyYourself
@@ -2177,6 +2186,8 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_toggle"}"#), Some(PhoneAction::SkyfallFlightRecToggle));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_mark"}"#), Some(PhoneAction::SkyfallFlightRecMark));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_undo"}"#), Some(PhoneAction::SkyfallFlightRecUndo));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_profile"}"#), Some(PhoneAction::SkyfallFlightRecCycleProfile));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_set_profile","idx":1}"#), Some(PhoneAction::SkyfallFlightRecSetProfile(1)));
         assert_eq!(PhoneAction::parse(r#"{"action":"debug_reset_diversion"}"#), Some(PhoneAction::DebugResetDiversion));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));

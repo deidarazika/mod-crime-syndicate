@@ -2926,6 +2926,7 @@ struct ModState {
     pub(crate) skyfall: skyfall::SkyfallState,
     pub(crate) skyfall_airbase: Option<skyfall::AirbaseStrikeScene>,
     pub(crate) skyfall_kidnap: Option<skyfall::KidnapJetScene>,
+    pub(crate) skyfall_soldier_sortie: Option<skyfall::SoldierSortieScene>,
     pub(crate) flight_recorder: flight_path::FlightRecorder,
     /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer + Option A Stratosphere + News + Aftermath).
     pub(crate) debt_ceiling: debt_ceiling::DebtCeilingState,
@@ -3113,6 +3114,7 @@ impl Default for ModState {
             skyfall: skyfall::SkyfallState::default(),
             skyfall_airbase: None,
             skyfall_kidnap: None,
+            skyfall_soldier_sortie: None,
             flight_recorder: flight_path::FlightRecorder::default(),
             debt_ceiling: debt_ceiling::DebtCeilingState::default(),
             debt_ceiling_scene: None,
@@ -14024,8 +14026,11 @@ fn register(m: &mut Mod) {
                 poll_friendly_aim_block(g, &enter_st);
                 {
                     let mut st_ref = enter_st.borrow_mut();
-                    // v1.0.0-beta.13: Every-frame smooth Hybrid Flight Autopilot + 20 Hz Flight Recorder!
+                    // v1.0.0-beta.13/14: Every-frame smooth Hybrid Flight Autopilot + Prison Break
+                    // recorded chopper playback + live Soldier Sortie + 20 Hz Flight Recorder!
                     skyfall::tick_kidnap_jet_fast(g, &mut st_ref);
+                    heist::tick_prison_break_heli_fast(g, &mut st_ref);
+                    skyfall::tick_soldier_sortie_fast(g, &mut st_ref);
                     skyfall::tick_flight_recorder(g, &mut st_ref);
                 }
                 let phone_open = enter_st.borrow().talk.phone_open;
