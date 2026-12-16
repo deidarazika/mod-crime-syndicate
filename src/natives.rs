@@ -881,3 +881,111 @@ pub(crate) fn vehicle_height_above_ground(g: &Game<'_>, v: &Vehicle<'_>) -> Opti
     let r = call(g, GET_ENTITY_HEIGHT_ABOVE_GROUND, &a, 1)?;
     Some(r.f32())
 }
+
+// v1.0.0-beta.6: Verified GTA VI 1.0.2.1 real story character Criminal Profile / Temperament natives
+// (from noburuboer/gta6-honor-editor & fartcannon420/karma-control).
+const GET_CURRENT_PLAYER_ID: u64 = 0x726F_FB79_50D1_EB82;
+const GET_STORY_CHARACTER_TEMPERAMENT_VALUE: u64 = 0xDBC5_FD94_E329_B1B7;
+const SET_STORY_CHARACTER_TEMPERAMENT_VALUE: u64 = 0x4FA3_A918_D3A6_2600;
+const GET_STORY_CHARACTER_TEMPERAMENT_CONDITION: u64 = 0x8E7E_5529_D775_CC9F;
+const SET_STORY_CHARACTER_TEMPERAMENT_CONDITION: u64 = 0xB99B_A0E3_611E_FFBB;
+const GET_STORY_CHARACTER_TEMPERAMENT_LEVEL: u64 = 0x6FD0_83FF_CF8D_1155;
+const SET_CAN_ATTACK_FRIENDLY: u64 = 0xB3B1_CB34_9FF9_C75D;
+
+/// Pure GTA VI 1.0.2.1 criminal profile tier label from real temperament score (`-100..=4`) and
+/// breaking points (`0..=3`, where `3` = Irredeemable).
+pub(crate) fn temperament_tier_label(score: f32, breaks: i32) -> &'static str {
+    if breaks >= 3 {
+        "Irredeemable"
+    } else if score <= -71.0 {
+        "Psycho"
+    } else if score <= -41.0 {
+        "Violent"
+    } else if score <= -11.0 {
+        "Hardened"
+    } else {
+        "Professional"
+    }
+}
+
+/// Pure helper computing the next real GTA VI temperament `(score, breaks)` after a Syndicate
+/// alignment delta (`+delta` = more ruthless/psycho -> lowers GTA VI temperament score; `-delta` =
+/// more professional/clean -> raises GTA VI temperament score).
+/// Returns `(new_score, new_breaks, old_label, new_label, tier_changed)`.
+pub(crate) fn compute_temperament_nudge(
+    cur_score: f32,
+    cur_breaks: i32,
+    syndicate_delta: i32,
+) -> (f32, i32, &'static str, &'static str, bool) {
+    let old_label = temperament_tier_label(cur_score, cur_breaks);
+    // Gentle real-world scaling: a +10 ransom op nudges real GTA VI temperament by -6.5 pts
+    // (across the 104-pt scale -100..=4), so criminal profile shifts gradually & authentically.
+    let step = -(syndicate_delta as f32) * 0.65;
+    let new_score = (cur_score + step).clamp(-100.0, 4.0);
+    let mut new_breaks = cur_breaks.clamp(0, 3);
+    // Only escalate a breaking point when already deep in Psycho (<= -95) on a ruthless action,
+    // or recover from Irredeemable when cleaning up significantly toward Professional.
+    if syndicate_delta >= 8 && cur_score <= -95.0 && new_breaks < 3 {
+        new_breaks += 1;
+    } else if syndicate_delta <= -8 && cur_score >= -5.0 && new_breaks > 0 {
+        new_breaks -= 1;
+    }
+    let new_label = temperament_tier_label(new_score, new_breaks);
+    let changed = old_label != new_label;
+    (new_score, new_breaks, old_label, new_label, changed)
+}
+
+/// Reads the active story protagonist's real GTA VI criminal profile `(score, breaks, tier_label)`.
+pub(crate) fn read_story_temperament(g: &Game<'_>) -> Option<(f32, i32, &'static str)> {
+    let empty = Args::new();
+    let char_id = call(g, GET_CURRENT_PLAYER_ID, &empty, 1)?.i32();
+    let mut a = Args::new();
+    a.i32(char_id);
+    let score = call(g, GET_STORY_CHARACTER_TEMPERAMENT_VALUE, &a, 1)?.f32();
+    if !score.is_finite() {
+        return None;
+    }
+    let mut b = Args::new();
+    b.i32(char_id);
+    let breaks = call(g, GET_STORY_CHARACTER_TEMPERAMENT_CONDITION, &b, 1)
+        .map(|r| r.i32().clamp(0, 3))
+        .unwrap_or(0);
+    let mut c = Args::new();
+    c.i32(char_id);
+    let _level = call(g, GET_STORY_CHARACTER_TEMPERAMENT_LEVEL, &c, 1);
+    Some((score.clamp(-100.0, 4.0), breaks, temperament_tier_label(score, breaks)))
+}
+
+/// Nudges the active story protagonist's real GTA VI criminal profile gradually based on a
+/// Syndicate action (`syndicate_delta > 0` = ruthless/ransom -> Psycho; `< 0` = clean -> Professional).
+/// Returns `(new_score, new_breaks, new_label, tier_changed)`.
+pub(crate) fn nudge_story_temperament(
+    g: &Game<'_>,
+    syndicate_delta: i32,
+) -> Option<(f32, i32, &'static str, bool)> {
+    let empty = Args::new();
+    let char_id = call(g, GET_CURRENT_PLAYER_ID, &empty, 1)?.i32();
+    let (cur_score, cur_breaks, _) = read_story_temperament(g)?;
+    if syndicate_delta == 0 {
+        return Some((cur_score, cur_breaks, temperament_tier_label(cur_score, cur_breaks), false));
+    }
+    let (new_score, new_breaks, _old_lbl, new_lbl, changed) =
+        compute_temperament_nudge(cur_score, cur_breaks, syndicate_delta);
+    let mut a = Args::new();
+    a.i32(char_id).f32(new_score);
+    let _ = call(g, SET_STORY_CHARACTER_TEMPERAMENT_VALUE, &a, 0);
+    if new_breaks != cur_breaks {
+        let mut b = Args::new();
+        b.i32(char_id).i32(new_breaks);
+        let _ = call(g, SET_STORY_CHARACTER_TEMPERAMENT_CONDITION, &b, 0);
+    }
+    Some((new_score, new_breaks, new_lbl, changed))
+}
+
+/// Sets whether `p` is allowed to attack friendly/companion peds (`SET_CAN_ATTACK_FRIENDLY`).
+pub(crate) fn set_can_attack_friendly(g: &Game<'_>, p: &Ped<'_>, can: bool) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(can).bool(false);
+    call(g, SET_CAN_ATTACK_FRIENDLY, &a, 0).is_some()
+}

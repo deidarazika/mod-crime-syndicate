@@ -5436,23 +5436,82 @@ fn find_open_road_spawn(g: &Game<'_>, me_pos: Vec3, hdg: f32) -> (Vec3, f32) {
     (Vec3::new(fb.x, fb.y, gz + 0.5), crate::heading_toward(fb, me_pos))
 }
 
-/// v0.9.3: Arms a Prison Break strike soldier with Carbine Rifle (+ optional spare Shotgun for
-/// soldier #0), forces the weapon visibly into their right hand (`SET_CURRENT_PED_WEAPON` with
-/// `bForceInHand = true`), and sets aggressive combat attributes so they visibly hold rifles and
-/// actively engage prison guards!
-fn arm_prison_strike_ped(g: &Game<'_>, sp: &viper::Ped<'_>, idx: usize) {
-    let rifle = viper::Weapon::from_hash(PRISON_SPARE_RIFLE_HASH);
-    let shotgun = viper::Weapon::from_hash(PRISON_SHOTGUN_HASH);
-    let _ = g.give_weapon(sp, rifle, 360);
-    if idx == 0 {
-        let _ = g.give_weapon(sp, shotgun, 64);
+/// v1.0.0-beta.6: Resolves a real GTA VI 1.0.2.1 live-catalog big arm (Assault Rifle / Shotgun)
+/// instead of a stale GTA V weapon hash so Prison Break strike crew & rescued captives ALWAYS
+/// visibly hold and fire heavy rifles/shotguns!
+fn resolve_prison_big_arm(g: &Game<'_>, secondary_shotgun: bool) -> viper::Weapon {
+    if secondary_shotgun {
+        if let Some((w, _)) = find_weapon_by_candidates(g, BigArmCategory::Shotgun.weapon_candidates()) {
+            return w;
+        }
     }
-    let _ = sp.select_weapon(rifle);
-    let _ = natives::force_weapon_in_hand(g, sp, PRISON_SPARE_RIFLE_HASH);
+    if let Some((w, _)) = find_weapon_by_candidates(g, BigArmCategory::AssaultRifle.weapon_candidates()) {
+        return w;
+    }
+    if let Some((w, _)) = find_weapon_by_candidates(g, BigArmCategory::Shotgun.weapon_candidates()) {
+        return w;
+    }
+    viper::Weapon::from_hash(if secondary_shotgun { PRISON_SHOTGUN_HASH } else { PRISON_SPARE_RIFLE_HASH })
+}
+
+/// v1.0.0-beta.6: Sets mutual `Hate` between `RelationshipGroup::PLAYER` (our strike crew) and
+/// Leonida law enforcement / prison guard / military groups so crew aggressively open fire on
+/// prison guards & cops during the Prison Break yard shootout!
+fn set_prison_hostile_relationships(g: &Game<'_>) {
+    for grp_name in ["COP", "SECURITY_GUARD", "PRIVATE_SECURITY", "ARMY", "PRISONER"] {
+        let grp = viper::RelationshipGroup::from_hash(viper_rt::hash::joaat(grp_name));
+        let _ = g.set_relationship(viper::RelationshipGroup::PLAYER, grp, viper::Relationship::Hate);
+    }
+}
+
+/// v1.0.0-beta.6: Triggers panic & scatter (`flee_from_point`) on any non-crew, non-captive,
+/// non-player ambient NPCs standing inside the chopper landing zone (`radius_m <= 40 m`) so
+/// bystanders run clear instead of standing idly under descending rotors!
+fn panic_bystanders_near_lz(g: &Game<'_>, sc: &PrisonBreakScene, me: &viper::Ped<'_>, lz: Vec3) {
+    let me_addr = me.address();
+    let mut protected: Vec<usize> = Vec::with_capacity(10);
+    protected.push(me_addr);
+    for h_opt in [sc.suv_driver, sc.pilot, sc.captive, sc.cover_pilot, sc.cover_gunner, sc.cover_gunner2] {
+        if let Some(p) = h_opt.and_then(|h| g.ped_from_handle(h)) {
+            protected.push(p.address());
+        }
+    }
+    for &sh in &sc.strike_crew {
+        if let Some(p) = g.ped_from_handle(sh) {
+            protected.push(p.address());
+        }
+    }
+    for p in g.peds_near(lz, 40.0) {
+        if !is_ped_living(&p) || protected.contains(&p.address()) {
+            continue;
+        }
+        if p.vehicle().ok().flatten().is_some() {
+            continue;
+        }
+        let _ = p.flee_from_point(lz);
+    }
+}
+
+/// v0.9.3 / v1.0.0-beta.6: Arms a Prison Break strike soldier with real GTA VI catalog heavy big
+/// arms (Assault Rifle + Combat/Pump Shotgun), forces the rifle visibly into their right hand,
+/// clears `keep_calm`, and sets aggressive combat attributes + hostile guard relationships so
+/// they visibly hold rifles and actively fight alongside you in the prison yard!
+fn arm_prison_strike_ped(g: &Game<'_>, sp: &viper::Ped<'_>, idx: usize) {
+    let rifle = resolve_prison_big_arm(g, false);
+    let shotgun = resolve_prison_big_arm(g, true);
+    natives::stop_calm(g, sp);
+    natives::fighter(g, sp);
+    set_prison_hostile_relationships(g);
+    let _ = g.give_weapon(sp, rifle, 480);
+    let _ = g.give_weapon(sp, shotgun, 96);
+    let primary = if idx % 2 == 1 { shotgun } else { rifle };
+    let _ = sp.select_weapon(primary);
+    let _ = natives::force_weapon_in_hand(g, sp, primary.hash());
     let _ = sp.set_combat_attribute(46, true); // BF_AlwaysFight
     let _ = sp.set_combat_attribute(5, true);  // BF_CanFightArmedPedsWhenNotArmed
     let _ = sp.set_combat_attribute(0, true);  // BF_CanUseCover
-    let _ = sp.set_accuracy(75);
+    let _ = sp.set_combat_attribute(42, true); // BF_MoveToLocationBeforeCoverSearch
+    let _ = sp.set_accuracy(82);
 }
 
 /// v0.9.3: Pure atmospheric en-route crew dialogue beats during `FlightToPrison`.
@@ -5879,18 +5938,19 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     if let Some(b) = sc.blip.take() {
                         let _ = g.remove_blip(b);
                     }
-                    if let Some(lead) = sc.strike_crew.first().and_then(|h| g.ped_from_handle(*h)) {
-                        let lead_name = sc.strike_names.first().map_or("Strike-1", |s| s.as_str());
+                    // v1.0.0-beta.6: Bind SUV driver dialogue strictly to `sc.suv_driver` (Seat::Driver),
+                    // NEVER to a passenger soldier that hopped out!
+                    if let Some(drv) = sc.suv_driver.and_then(|h| g.ped_from_handle(h)) {
                         let speech_on = st.speech;
                         let mut talk = core::mem::take(&mut st.talk);
                         talk::say_coordinated_role(
                             g,
                             &mut talk,
                             speech_on,
-                            &lead,
-                            lead_name,
+                            &drv,
+                            "Driver",
                             &format!(
-                                "Strike team's on deck, boss. I packed a spare carbine for {}. Extraction chopper is inbound now!",
+                                "Strike team's out and armed up, boss. Pulling clear while your extraction bird comes in for {}!",
                                 sc.captive_name
                             ),
                             SpeakerRole::Crew,
@@ -6018,6 +6078,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     let agl = hpos.z - gz;
                     if !sc.heli_landed {
                         let d_lz = hpos.distance(sc.heli_pickup_lz);
+                        if d_lz <= 50.0 {
+                            panic_bystanders_near_lz(g, &sc, &me, sc.heli_pickup_lz);
+                        }
                         let spd = hv.velocity().map(|v| crate::sqrt_f32(v.x * v.x + v.y * v.y + v.z * v.z)).unwrap_or(0.0);
                         // v0.9.1: ZERO ground-snap teleport! Wait for natural GTA VI helicopter touchdown (`agl <= 3.8`).
                         if d_lz <= 35.0 && agl <= 3.8 && spd <= 4.0 {
@@ -6204,6 +6267,10 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                 let yx = hpos.x - PRISON_YARD_LZ.x;
                 let yy = hpos.y - PRISON_YARD_LZ.y;
                 let flat_yard = crate::sqrt_f32(yx * yx + yy * yy);
+                // v1.0.0-beta.6: Panic & clear any ambient bystanders standing near the prison LZ as we descend!
+                if flat_yard <= 65.0 {
+                    panic_bystanders_near_lz(g, &sc, &me, PRISON_YARD_LZ);
+                }
                 if sc.detour_queue.is_empty() && flat_yard <= 220.0 && sc.yard_approach_ms == 0 {
                     sc.yard_approach_ms = now;
                 }
@@ -6332,8 +6399,31 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                 ensure_prison_captive_spawned(g, &mut sc, allow_fb);
             }
 
-            // v0.9.3 [Item #8]: Strike crew visibly holds rifles, actively follows boss around the
-            // yard when > 12 m behind, and actively engages prison guards within 65 m!
+            // v0.9.3 / v1.0.0-beta.6: Strike crew visibly holds real GTA VI big arms, actively
+            // follows boss around the yard when > 15 m behind, and DIRECTLY targets & shoots live
+            // prison guards/cops within 70 m (`sp.fight(&hostile)` + `fight_nearby` backup)!
+            set_prison_hostile_relationships(g);
+            let mut friendly_addrs: Vec<usize> = Vec::with_capacity(10);
+            friendly_addrs.push(me.address());
+            for h_opt in [sc.suv_driver, sc.pilot, sc.captive, sc.cover_pilot, sc.cover_gunner, sc.cover_gunner2] {
+                if let Some(p) = h_opt.and_then(|h| g.ped_from_handle(h)) {
+                    friendly_addrs.push(p.address());
+                }
+            }
+            for &sh in &sc.strike_crew {
+                if let Some(p) = g.ped_from_handle(sh) {
+                    friendly_addrs.push(p.address());
+                }
+            }
+            let nearby_hostiles: Vec<viper::Ped<'_>> = g
+                .peds_near(me_pos, 70.0)
+                .into_iter()
+                .filter(|p| {
+                    is_ped_living(p)
+                        && !friendly_addrs.contains(&p.address())
+                        && natives::in_combat(g, p, None)
+                })
+                .collect();
             for (i, &sh) in sc.strike_crew.iter().enumerate() {
                 if let Some(sp) = g.ped_from_handle(sh) {
                     if is_ped_living(&sp) {
@@ -6341,15 +6431,23 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             if let Some(hv) = sc.heli.and_then(|h| g.vehicle_from_handle(h)) {
                                 let _ = sp.leave_vehicle_warp(&hv);
                             }
+                            arm_prison_strike_ped(g, &sp, i);
                         }
-                        let _ = natives::force_weapon_in_hand(g, &sp, PRISON_SPARE_RIFLE_HASH);
+                        natives::stop_calm(g, &sp);
+                        let primary = resolve_prison_big_arm(g, i % 2 == 1);
+                        let _ = natives::force_weapon_in_hand(g, &sp, primary.hash());
                         let dist_boss = sp.position().map_or(0.0, |p| p.distance(me_pos));
-                        if dist_boss > 12.0 {
+                        if dist_boss > 16.0 {
                             let off = Vec3::new(-2.0 + (i as f32) * 2.4, -2.0, 0.0);
                             let (anc, lc) = &mut sc.strike_stuck[i];
                             keep_prison_ally_following(g, &me, me_pos, &sp, off, anc, lc, now);
+                        } else if !nearby_hostiles.is_empty() {
+                            if !natives::in_combat(g, &sp, None) {
+                                let tgt = &nearby_hostiles[i % nearby_hostiles.len()];
+                                let _ = sp.fight(tgt);
+                            }
                         } else if !natives::in_combat(g, &sp, None) {
-                            let _ = sp.fight_nearby(me_pos, 65.0);
+                            let _ = sp.fight_nearby(me_pos, 70.0);
                         }
                     }
                 }
@@ -6365,9 +6463,10 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         crate::make_crew(g, &cp);
                         natives::fighter(g, &cp);
                         crate::masks::equip_robbery_mask(g, &cp, now ^ 0x4341_5054, st.heist_masks);
-                        let rifle = viper::Weapon::from_hash(PRISON_SPARE_RIFLE_HASH);
+                        let rifle = resolve_prison_big_arm(g, false);
                         let _ = g.give_weapon(&cp, rifle, 320);
                         let _ = cp.select_weapon(rifle);
+                        let _ = natives::force_weapon_in_hand(g, &cp, rifle.hash());
                         let _ = cp.follow(&me.entity(), Vec3::new(-1.8, -2.0, 0.0), viper::Gait::Sprint, None);
 
                         // Dialogue: strike soldier hands spare rifle -> captive thanks boss & follows!

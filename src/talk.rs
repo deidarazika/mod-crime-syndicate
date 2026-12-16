@@ -612,11 +612,26 @@ pub(crate) fn tag_colour(colour: u8) -> u32 {
     }
 }
 
-/// Defines (again) all 5 distinct speaker styles in `viper::speech`:
+static CREW_TAG_COLOR: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(COLOR_CREW_DEFAULT);
+
+fn role_color_now(role: SpeakerRole) -> u32 {
+    match role {
+        SpeakerRole::Jason => COLOR_JASON,
+        SpeakerRole::Lucia => COLOR_LUCIA,
+        SpeakerRole::Crew => CREW_TAG_COLOR.load(core::sync::atomic::Ordering::Relaxed),
+        SpeakerRole::Manager => COLOR_MANAGER,
+        SpeakerRole::Specialist => COLOR_SPECIALIST,
+    }
+}
+
+/// Defines (again) all 5 distinct speaker styles in `viper::speech` and updates the active Crew
+/// tag color for our dedicated smooth rounded `speech_ui` renderer:
 /// Jason (sky blue ★), Lucia (rose crimson ♥), Crew (gang colour / emerald ●),
 /// Managers (amber gold ♦), and Specialists (violet ♠).
 pub(crate) fn define(g: &Game<'_>, colour: u8) {
     let crew_col = if colour == 0 { COLOR_CREW_DEFAULT } else { tag_colour(colour) };
+    CREW_TAG_COLOR.store(crew_col, core::sync::atomic::Ordering::Relaxed);
     speech::define_style(g, STYLE_JASON, Style::new(COLOR_JASON).icon(SpeakerRole::Jason.icon()));
     speech::define_style(g, STYLE_LUCIA, Style::new(COLOR_LUCIA).icon(SpeakerRole::Lucia.icon()));
     speech::define_style(g, STYLE, Style::new(crew_col).icon(SpeakerRole::Crew.icon()));
@@ -642,10 +657,12 @@ fn say_raw(
     if g.cutscene_active() || !g.player().is_ok_and(|p| p.is_alive()) {
         return false;
     }
-    // v0.9.2 [MAJOR B3]: Clear any previous active bubble for this exact speaker before emitting
-    // the new chunk so TWO simultaneous bubbles for the same speaker NEVER appear on screen, and
-    // bubble + subtitle stay strictly synchronized!
+    // v0.9.2 / v1.0.0-beta.6: Clear any previous active bubble for this exact speaker before
+    // emitting the new chunk so TWO simultaneous bubbles for the same speaker NEVER appear, and
+    // route through our smooth rounded non-truncated `speech_ui` renderer (with `viper::speech`
+    // fallback if needed)!
     let _ = speech::clear(g, ped);
+    crate::speech_ui::clear_ped(ped);
     let dur_ms = chunk_read_ms(text);
     let dur_secs = dur_ms as f32 / 1000.0;
     if also_subtitle {
@@ -653,6 +670,22 @@ fn say_raw(
     }
     if !on {
         return also_subtitle;
+    }
+    if mode != Mode::Subtitle
+        && crate::speech_ui::push_bubble(
+            g,
+            ped,
+            name,
+            role.icon(),
+            role_color_now(role),
+            text,
+            dur_ms,
+            prio,
+        )
+    {
+        talk.sent += 1;
+        viper::log!("crime-syndicate: speech_ui [{name}/{:?}] ({dur_secs:.1}s) {text:?}", role);
+        return true;
     }
     // When we already drive the game subtitle bar directly in 1:1 lockstep (`also_subtitle`),
     // keep `viper::speech` in `Mode::Bubble` so it never fights over the subtitle bar!
@@ -1583,6 +1616,20 @@ fn say_ambient(g: &Game<'_>, talk: &mut Talk, h: Option<ScriptHandle>, name: &st
     }
     let Some(p) = h.and_then(|h| g.ped_from_handle(h)) else { return };
     let dur_ms = chunk_read_ms(text);
+    if crate::speech_ui::push_bubble(
+        g,
+        &p,
+        name,
+        role.icon(),
+        role_color_now(role),
+        text,
+        dur_ms,
+        Priority::Ambient,
+    ) {
+        talk.sent += 1;
+        viper::log!("crime-syndicate: speech_ui [{name}/{:?}] {text:?} (ride chat)", role);
+        return;
+    }
     let opts = SayOpts::new()
         .style(role.style_key())
         .name(name)
@@ -1793,8 +1840,23 @@ pub(crate) fn manager_chat(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_
         (None, true) => String::from(pick(MANAGER_RECRUITER, now)),
         (None, false) => String::from(pick(MANAGER_IDLE, now)),
     };
-    let opts = SayOpts::new().style(STYLE_MANAGER).name(name).priority(Priority::Ambient);
-    let ok = speech::say(g, ped, &text, opts).is_ok();
+    let dur_ms = chunk_read_ms(&text);
+    let ok = crate::speech_ui::push_bubble(
+        g,
+        ped,
+        name,
+        SpeakerRole::Manager.icon(),
+        role_color_now(SpeakerRole::Manager),
+        &text,
+        dur_ms,
+        Priority::Ambient,
+    ) || speech::say(
+        g,
+        ped,
+        &text,
+        SayOpts::new().style(STYLE_MANAGER).name(name).priority(Priority::Ambient),
+    )
+    .is_ok();
     talk.manager_chat.retain(|(m, _)| *m != id);
     talk.manager_chat.push((id, now));
     if ok {

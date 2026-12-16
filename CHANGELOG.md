@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.0.0-beta.6 (`dev-v1.0` Milestone 6 — Live Playtest Fixes: Prison Break, Speech UI, Friendly Fire, Phone Nav & Real GTA VI Criminal Profile)
+
+- **Dedicated Smooth Rounded Speech-Bubble Renderer (`src/speech_ui/SpeechCs.hx`, `src/speech_ui/mod.rs`, `src/talk.rs`)**:
+  - Built & embedded our own D3D12-safe 9-slice Scaleform speech movie (`cs_speech.gfx`, 12 px rounded corners, zero `graphics.clear()` per frame) driven every render frame (`g.every(0)`).
+  - **Zero jitter**: sub-pixel float coordinates with frame-rate-independent exponential smoothing (snaps cleanly on camera cuts).
+  - **Buttery-smooth continuous fade**: continuous cubic ease-in (220 ms) and ease-out (450 ms) float alpha (`0.0..=100.0`) — zero stepped jumps!
+  - **Zero phrase truncation**: wraps cleanly across up to 8 lines and expands card height dynamically so phrases are never cut short with `…`.
+  - Automatically hides during cutscenes, Photo Mode, Pause Menu, and active SYNDICATE OS phone.
+- **Friendly-Fire Blocked Crosshair Fix (`src/lib.rs`, `src/natives.rs`)**:
+  - Fixed root-cause bug in `poll_friendly_aim_block`: `cam.rotation` is already in **radians**, so calling `.to_radians()` a second time pinned the aim ray near due North! Now uses exact `viper_rt::math::basis_of(cam.rotation)[1]`, checks both torso (`0.72 m`) and head (`0.45 m`) cylinders, sets `SET_CAN_ATTACK_FRIENDLY(false)` + native `set_ped_firing_blocked(true)`, and disables gunfire & melee attack controls while aimed at any friendly crew member.
+- **Prison Break Overhaul (`src/heist.rs`)**:
+  - Bound SUV arrival/drop-off dialogue strictly to `sc.suv_driver` (`Seat::Driver`), never a passenger soldier.
+  - Upgraded strike crew & freed captive weapons from hardcoded GTA V hashes to real GTA VI 1.0.2.1 live-catalog big arms (`AssaultRifle` + `Shotgun`, forced visibly into hand).
+  - Added `panic_bystanders_near_lz` (`p.flee_from_point(lz)`) so any ambient bystanders standing near the chopper landing coords immediately panic and run clear as the bird descends.
+  - Fixed yard shootout AI: `stop_calm`, mutual `Hate` against `COP`/`SECURITY_GUARD`/`PRIVATE_SECURITY`/`ARMY`, aggressive combat attributes, and direct `sp.fight(&hostile)` targeting against live enemies in the yard.
+- **SYNDICATE OS Native Back / Double-Back Navigation (`src/phone_ui.html`)**:
+  - Removed the `"◀ Home"` button from all tabs.
+  - Single-pressing `B` / `○` / `Esc` on any subtab/Chase Mode/Inbox returns to Home; pressing on Home puts the phone away; double-pressing `B` / `○` / `Esc` anywhere within `380 ms` closes the phone immediately. Dynamic `#hintBar` updated to show `Back · 2× Close` vs `Close`.
+- **Real GTA VI 1.0.2.1 Criminal Profile + Per-Manager Standing Orders (`src/natives.rs`, `src/lib.rs`, `src/favours.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Wired directly into GTA VI's real story character temperament natives (`_GET/_SET_STORY_CHARACTER_TEMPERAMENT_VALUE` / `CONDITION`, `-100..=4` + breaking points `0..=3`: `Professional <-> Hardened <-> Violent <-> Psycho <-> Irredeemable`).
+  - Added per-manager/per-squad **Standing Order** toggle in SYNDICATE OS (`Clean. In and out.` -> nudges positively toward Professional; `No witnesses` -> nudges toward Psycho / Irredeemable), persisted cleanly in save data.
+  - Balanced action matrix: paying driver/crew favour requests positively nudges toward Professional (`-4`), while refusing/stiffing nudges gently toward ruthless (`+2`).
+  - Eliminated `"already Psycho"` / `"max psycho level at 100"` notification spam — notifications now fire ONLY on genuine Criminal Profile tier transitions.
+
 ## v1.0.0-beta.5 (`dev-v1.0` Milestone 5 — Polish, Prompts, Blips & Save/Load Audit)
 
 - **Device-Matched Phone UI Prompts (`src/phone.rs`, `src/phone_ui.html`)**:

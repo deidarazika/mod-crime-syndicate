@@ -36,6 +36,7 @@ pub(crate) enum PhoneAction {
     SoldierCut(u32),
     CycleManager(usize),
     CycleManagerSquad(usize),
+    ToggleManagerStandingOrder(usize),
     ToggleFund,
     ThrowParty,
     CycleMission,
@@ -180,6 +181,7 @@ impl PhoneAction {
             "soldier_cut" => Some(Self::SoldierCut(id()?)),
             "cycle_mgr" => Some(Self::CycleManager(idx()?)),
             "cycle_mgr_squad" => Some(Self::CycleManagerSquad(idx()?)),
+            "mgr_standing_order" => Some(Self::ToggleManagerStandingOrder(idx()?)),
             "toggle_fund" => Some(Self::ToggleFund),
             "throw_party" => Some(Self::ThrowParty),
             "cycle_mission" => Some(Self::CycleMission),
@@ -373,8 +375,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"version\":\"{}\"", json_escape(MOD_VERSION)));
     j.push_str(&format!(",\"clock\":\"{}\"", json_escape(&clock)));
     j.push_str(&format!(",\"rep\":{}", st.rep));
-    j.push_str(&format!(",\"alignment\":{}", st.alignment));
-    j.push_str(&format!(",\"alignLabel\":\"{}\"", json_escape(alignment_label(st.alignment))));
+    let (align_num, align_lbl) = st.live_profile.unwrap_or((st.alignment, alignment_label(st.alignment)));
+    j.push_str(&format!(",\"alignment\":{}", align_num));
+    j.push_str(&format!(",\"alignLabel\":\"{}\"", json_escape(align_lbl)));
     j.push_str(&format!(",\"totalEarned\":\"{}\"", json_escape(&fmt_money(st.total_earned))));
     j.push_str(&format!(",\"totalOps\":{}", st.total_ops));
     j.push_str(&format!(",\"wins\":{}", st.successful_ops));
@@ -694,7 +697,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             _ => String::from("ready"),
         };
         j.push_str(&format!(
-            "{{\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\"}}",
+            "{{\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\",\"standingOrder\":\"{}\",\"ruthless\":{}}}",
             json_escape(&m.codename),
             json_escape(m.order.label()),
             json_escape(sq),
@@ -702,6 +705,8 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             m.cut_pct,
             m.ops_managed,
             json_escape(&note),
+            json_escape(m.standing_order.label()),
+            m.standing_order == StandingOrder::NoWitnesses,
         ));
     }
     j.push(']');
@@ -1372,6 +1377,7 @@ impl SyndicatePhone {
             let mut st = self.state.borrow_mut();
             st.last_waypoint = g.waypoint();
             st.resolved_style = prompt_style(g);
+            st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
         }
         let json = build_phone_state_json(&self.state.borrow());
         if !force && json == self.last_sent_json {
@@ -1498,6 +1504,20 @@ impl PhoneApp for SyndicatePhone {
                     } else {
                         cs_notify(g, &format!("{name} assigned to {sq_lbl}."))
                     }
+                } else {
+                    Ok(())
+                }
+            }
+            PhoneAction::ToggleManagerStandingOrder(idx) => {
+                let mut st = self.state.borrow_mut();
+                if idx < st.managers.len() {
+                    st.managers[idx].standing_order = st.managers[idx].standing_order.toggle();
+                    let name = st.managers[idx].codename.clone();
+                    let lbl = st.managers[idx].standing_order.label();
+                    st.push_log(format!("[MGR] {name} standing order -> {lbl}"));
+                    save_store(g, &st);
+                    drop(st);
+                    cs_notify(g, &format!("{name} standing order: {lbl}"))
                 } else {
                     Ok(())
                 }

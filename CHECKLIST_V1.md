@@ -18,7 +18,7 @@ Status legend (only `[x]` counts as done):
 
 ## 2. Major Operations (All 6 Ops + Core Reliability)
 
-- [~] **Prison Break** (open-road SUV, full stop before exit, rifles in hand, masked pilot, forward takeoff, faster touchdown, en-route dialogue, yard combat, visible cover chopper, Wild Hog Airstrip LZ) — claimed fixed in `v0.9.1`–`v0.9.4` (untested since `v0.9.2`).
+- [~] **Prison Break** (open-road SUV, full stop before exit, SUV driver speaks own line, real GTA VI catalog rifles/shotguns in hand, LZ bystander panic/flee, aggressive yard shootout AI, masked pilot, forward takeoff, faster touchdown, en-route dialogue, visible cover chopper, Wild Hog Airstrip LZ) — claimed fixed in `v0.9.1`–`v1.0.0-beta.6`.
 - [~] **Operation Skyfall Part 1** (zero fake/stationary spawned jets, track & blip existing native Mile Zero jets with `BlipType::OBJECTIVE` + `RED`, natural 4★ scramble, X/N HUD counter) — claimed fixed in `v0.9.4`.
 - [~] **Operation Skyfall Part 2** (Private Jet always spawns at Wild Hog Airstrip with engines off, one-shot parachute, VCIA boarding, midair confrontation, sticky-bomb bailout & detonation) — claimed fixed in `v0.9.5` (never playtested end-to-end).
 - [~] **Operation Debt Ceiling** (High-Altitude Lazer upgrade, Option A starry stratosphere, orbital satellite strike, Part 3 descent + tank battalion, live `X/N` HUD counter, News wire, friendlier city, shop rebates, billionaire hit squads, Armstrong reassure) — shipped in `v0.9.0`, X/N counter & `WASTED` guard added in `v1.0.0-beta.1` (untested in playtest).
@@ -52,7 +52,7 @@ Status legend (only `[x]` counts as done):
 ## 4. Speech Bubbles Polish
 
 - [~] **Wrap, anti-orphan & single-bubble dedupe**: Claimed fixed in `v0.8.2` / `v0.9.1` / `v0.9.2` (not retested since `v0.8.2`).
-- [ ] **Zero jitter over moving speaker/vehicle/camera** & **Smooth fade in & fade out**: Rendered inside `viper` SDK Scaleform speech renderer (`crates/viper/src/speech/render.rs`) — tracked for SDK update.
+- [~] **Zero jitter over moving speaker/vehicle/camera**, **Smooth fade in & fade out**, **Rounded 12 px corners**, & **Zero phrase truncation** — claimed fixed in `v1.0.0-beta.6` (dedicated D3D12-safe 9-slice `cs_speech.gfx` driven every render frame `g.every(0)` with sub-pixel EMA smoothing, continuous cubic fade-in/out, and dynamic multi-line non-truncating layout).
 - [~] **No overlap with HUD/subtitles/phone + hide in Photo Mode, Pause Menu & cutscenes** — claimed fixed in `v1.0.0-beta.5` (`should_suppress_speech_full` checks `owns_gameplay_pad`, `phone_open`, `cutscene_active`, and ambient chases).
 - [~] **Multi-speaker & long-line sequencing** (Manager SUV briefing) — claimed fixed in `v0.9.2` / `v1.0.0-beta.5` (single-speaker sequencer + wrap check; needs playtest verification).
 
@@ -66,14 +66,15 @@ Status legend (only `[x]` counts as done):
 - [~] **Chase mode** — claimed fixed in `v1.0.0-beta.2`: With a wanted level, phone opens straight to Diversion, Clear Wanted, Pull Over, Call Escape Vehicle.
 - [~] **Contextual heist mode** — claimed fixed in `v1.0.0-beta.2`: Active heist opens directly to Heist controls & locks Yacht teleport.
 - [~] **Debug & rarely used Settings** grouped into one collapsible **Advanced / Debug Tools (Playtest)** drawer (collapsed by default) + Home tile gamepad focus fixed — claimed fixed in `v1.0.0-beta.3`.
-- [~] **Consistent back button + always-visible selection highlight + text-size & high-contrast options** — claimed fixed in `v1.0.0-beta.2`.
+- [~] **Consistent native Back / Double-Back nav (`B`/`○`/`Esc` -> Home -> Close, `2×` -> Instant Close, no `◀ Home` button) + always-visible selection highlight + text-size & high-contrast options** — claimed fixed in `v1.0.0-beta.6`.
 
 ---
 
 ## 6. Core Gameplay Gaps, Consistency & Player-Worthiness
 
 - [ ] **Driver, pilot & passenger behavior**: Stop on approach, waypoint following, two-seaters.
-- [ ] **Crew loyalty & friendly fire**: Verify across all combat & follow scenarios.
+- [~] **Crew loyalty & friendly fire (blocked crosshair)** — claimed fixed in `v1.0.0-beta.6` (fixed radians double-conversion bug in `poll_friendly_aim_block` using `basis_of(cam.rotation)[1]` + torso/head cylinder check + `SET_CAN_ATTACK_FRIENDLY(false)` + melee/fire disable).
+- [~] **Real GTA VI Criminal Profile & Per-Manager Standing Orders (`Clean. In and out.` / `No witnesses`)** — claimed fixed in `v1.0.0-beta.6` (wired directly to GTA VI 1.0.2.1 story temperament natives, balanced positive/negative actions including driver requests, zero cap-spam notifications).
 - [ ] **Diversions (all modes)**: Aircraft, Car, Boat, Jet, Semi Blockade playtest pass.
 - [ ] **Dirty-money, payroll & laundering flows**: Full early-to-endgame money balance pass.
 - [ ] **Safehouse, HQ & front business locations scouted & verified in-world** (1-tap Scout Waypoint + Pin Here + Export Locations helper added in `v1.0.0-beta.2`; awaiting in-world scouting pass).

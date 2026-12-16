@@ -821,6 +821,10 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
     talk::drop_request_lines(&mut st.talk);
     let (up, _) = f.kind.morale();
     add_morale(&mut st, up);
+    // v1.0.0-beta.6: Paying driver/crew requests positively nudges real GTA VI Criminal Profile
+    // toward Professional!
+    st.alignment = apply_alignment_shift(st.alignment, -4);
+    sync_criminal_profile_by(g, &st, -4);
     let paid_via = paid.summary();
     let mut msg = match f.kind {
         FavourKind::Recruit => {
@@ -885,6 +889,9 @@ pub(crate) fn answer_no(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<(
     let (_, down) = f.kind.morale();
     talk::drop_request_lines(&mut st.talk);
     add_morale(&mut st, down);
+    // v1.0.0-beta.6: Refusing/stiffing a driver/crew request gently nudges alignment toward ruthless.
+    st.alignment = apply_alignment_shift(st.alignment, 2);
+    sync_criminal_profile_by(g, &st, 2);
     let m = st.morale;
     st.push_log(format!("[REQUEST] Said no to {}: {} (morale {m})", f.asker, f.kind.summary()));
     let msg = format!("Said no to {}. Morale {} ({down:+}).", f.asker, st.morale);

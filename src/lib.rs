@@ -78,6 +78,7 @@ viper::register!(register);
 mod empire;
 use empire::*;
 mod context;
+mod speech_ui;
 mod talk;
 /// v0.3.12: crew requests (accept / refuse) and crew morale.
 mod favours;
@@ -1590,6 +1591,52 @@ fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usi
     next_manager_order_with(managers, idx, job_slots, recruit_slots, false)
 }
 
+/// v1.0.0-beta.6: Per-manager / per-squad standing operation order driving real GTA VI Criminal
+/// Profile shifts (`Clean. In and out.` -> Professional; `No witnesses` -> Psycho / Irredeemable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum StandingOrder {
+    #[default]
+    CleanInAndOut,
+    NoWitnesses,
+}
+
+impl StandingOrder {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::CleanInAndOut => "Clean. In and out.",
+            Self::NoWitnesses => "No witnesses",
+        }
+    }
+
+    pub(crate) fn toggle(self) -> Self {
+        match self {
+            Self::CleanInAndOut => Self::NoWitnesses,
+            Self::NoWitnesses => Self::CleanInAndOut,
+        }
+    }
+
+    pub(crate) fn to_u8(self) -> u8 {
+        match self {
+            Self::CleanInAndOut => 0,
+            Self::NoWitnesses => 1,
+        }
+    }
+
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::NoWitnesses,
+            _ => Self::CleanInAndOut,
+        }
+    }
+
+    pub(crate) fn lethality(self) -> LethalityDirective {
+        match self {
+            Self::CleanInAndOut => LethalityDirective::LowNonLethal,
+            Self::NoWitnesses => LethalityDirective::HighLethality,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OperationsManager {
     id: u32,
@@ -1603,6 +1650,8 @@ struct OperationsManager {
     /// 1:1 unique per squad; at max capacity (7 managers), managers 1..=6 auto-own Alpha..Foxtrot
     /// and manager 7 auto-owns Recruitment.
     pub(crate) squad: Option<u8>,
+    /// v1.0.0-beta.6: Per-manager standing order (`Clean. In and out.` vs `No witnesses`).
+    pub(crate) standing_order: StandingOrder,
 }
 
 /// Human-readable squad name (`Alpha`..`Foxtrot` or `Unassigned`).
@@ -2128,14 +2177,15 @@ fn encode_managers(managers: &[OperationsManager]) -> String {
             out.push(';');
         }
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}",
             m.id,
             sanitize_field(&m.codename),
             m.cut_pct,
             m.order.to_u8(),
             m.ops_managed,
             m.ready_at_min,
-            m.squad.map_or(255u8, |sq| sq)
+            m.squad.map_or(255u8, |sq| sq),
+            m.standing_order.to_u8(),
         ));
     }
     out
@@ -2161,6 +2211,11 @@ fn decode_managers(raw: &str) -> Vec<OperationsManager> {
             .get(6)
             .and_then(|v| v.parse::<u8>().ok())
             .filter(|&sq| (sq as usize) < MAX_SQUADS);
+        let standing_order = parts
+            .get(7)
+            .and_then(|v| v.parse::<u8>().ok())
+            .map(StandingOrder::from_u8)
+            .unwrap_or_default();
         out.push(OperationsManager {
             id,
             codename,
@@ -2169,6 +2224,7 @@ fn decode_managers(raw: &str) -> Vec<OperationsManager> {
             ready_at_min,
             ops_managed,
             squad,
+            standing_order,
         });
     }
     out
@@ -2660,6 +2716,9 @@ struct ModState {
     keys: KeyNames,
     rep: u32,
     alignment: i32,
+    /// v1.0.0-beta.6: Cached live GTA VI 1.0.2.1 Criminal Profile `(score, tier_label)` read from
+    /// story character temperament natives for display in SYNDICATE OS.
+    pub(crate) live_profile: Option<(i32, &'static str)>,
     lethality: LethalityDirective,
     fences: FenceBook,
     notify: NotifyMode,
@@ -2927,6 +2986,7 @@ impl Default for ModState {
             keys: KeyNames::default(),
             rep: 0,
             alignment: 0,
+            live_profile: None,
             lethality: LethalityDirective::Balanced,
             fences: FenceBook::uniform(FenceDirective::BlackMarketBroker),
             notify: NotifyMode::Digest,
@@ -4189,6 +4249,7 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
                 ready_at_min: 0,
                 ops_managed: 0,
                 squad: None,
+                standing_order: StandingOrder::CleanInAndOut,
             };
             let line = format!(
                 "Recruited Operations Manager {} (Cut {}%). Assign them a squad & order on the Managers page.",
@@ -4282,13 +4343,17 @@ fn start_mission(
         }
     }
     let fence = st.fences.get(kind.loot_kind());
+    let eff_lethality = manager
+        .and_then(|(mid, _)| st.managers.iter().find(|m| m.id == mid))
+        .map(|m| m.standing_order.lethality())
+        .unwrap_or(st.lethality);
     st.active_missions.push(ActiveMission {
         kind,
         target_label,
         soldier_ids: ids,
         manager_id: manager.map(|m| m.0),
         manager_cut_pct: manager.map_or(0, |m| m.1),
-        lethality: st.lethality,
+        lethality: eff_lethality,
         fence,
         distance_m,
         started_min: now_min,
@@ -4752,6 +4817,14 @@ pub(crate) fn camera_forward_dir(pitch_deg: f32, heading_deg: f32) -> Vec3 {
     Vec3::new(-sh * cp, ch * cp, sp)
 }
 
+/// v1.0.0-beta.6: Exact camera forward unit vector from `viper_rt::math::Rotation` (which is in
+/// **radians**, NOT degrees!). Previously `poll_friendly_aim_block` passed radians into
+/// `camera_forward_dir` (which called `.to_radians()` a second time!), pinning the aim ray near due
+/// North and breaking friendly-fire aim-block / blocked crosshair!
+pub(crate) fn camera_forward_from_rotation(rot: viper_rt::math::Rotation) -> Vec3 {
+    viper_rt::math::basis_of(rot)[1]
+}
+
 /// v0.8.1: Per-frame GTA VI native friendly-fire aim-block ("blocked" crosshair dot + zero firing)
 /// across ALL Syndicate NPCs (drivers, pilots, boat captains, escorts — including dismissed ones
 /// until despawn — heist soldiers, diversion crew, rescued prisoner, managers, and loyal specialists).
@@ -4780,8 +4853,8 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         return;
     }
 
-    // Resolve living friendly ped addresses, torso centers, and occupied vehicle addresses!
-    let mut friendly_ped_addrs: Vec<(usize, Vec3)> = Vec::new();
+    // Resolve living friendly ped addresses, torso+head centers, and occupied vehicle addresses!
+    let mut friendly_ped_addrs: Vec<(usize, Vec3, Vec3)> = Vec::new();
     let mut friendly_veh_addrs: Vec<usize> = Vec::new();
     for (h, _) in handles {
         let Some(p) = g.ped_from_handle(h) else { continue };
@@ -4789,7 +4862,8 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             continue;
         }
         let Ok(pp) = p.position() else { continue };
-        friendly_ped_addrs.push((p.address(), Vec3::new(pp.x, pp.y, pp.z + 0.90)));
+        let head = p.head_position().unwrap_or(Vec3::new(pp.x, pp.y, pp.z + 1.50));
+        friendly_ped_addrs.push((p.address(), Vec3::new(pp.x, pp.y, pp.z + 0.90), head));
         if let Ok(Some(v)) = p.vehicle() {
             let va = v.address();
             if !friendly_veh_addrs.contains(&va) {
@@ -4801,8 +4875,9 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let mut aim_blocked = false;
     if !friendly_ped_addrs.is_empty() {
         let cam = g.gameplay_camera();
-        let dir = camera_forward_dir(cam.rotation.pitch, cam.rotation.yaw);
-        let max_dist = 70.0f32;
+        // v1.0.0-beta.6: cam.rotation is in RADIANS — use exact basis_of(cam.rotation)[1]!
+        let dir = camera_forward_from_rotation(cam.rotation);
+        let max_dist = 80.0f32;
         let to = Vec3::new(
             cam.position.x + dir.x * max_dist,
             cam.position.y + dir.y * max_dist,
@@ -4814,7 +4889,7 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             wall_dist = cam.position.distance(rh.position);
             if let Some(ent) = rh.entity {
                 let ea = ent.address();
-                if friendly_ped_addrs.iter().any(|&(pa, _)| pa == ea)
+                if friendly_ped_addrs.iter().any(|&(pa, _, _)| pa == ea)
                     || friendly_veh_addrs.contains(&ea)
                 {
                     aim_blocked = true;
@@ -4822,8 +4897,10 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             }
         }
         if !aim_blocked {
-            for &(_, center) in &friendly_ped_addrs {
-                if ray_hits_ped_cylinder(cam.position, dir, center, max_dist, 0.55, wall_dist) {
+            for &(_, torso, head) in &friendly_ped_addrs {
+                if ray_hits_ped_cylinder(cam.position, dir, torso, max_dist, 0.72, wall_dist)
+                    || ray_hits_ped_cylinder(cam.position, dir, head, max_dist, 0.45, wall_dist)
+                {
                     aim_blocked = true;
                     break;
                 }
@@ -4834,10 +4911,14 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let was_blocked = state.borrow().friendly_aim_blocked;
     if aim_blocked {
         natives::set_ped_firing_blocked(g, &me, true);
+        let _ = natives::set_can_attack_friendly(g, &me, false);
         viper::controls::disable(g, viper::controls::Control::named("INPUT_ATTACK"));
         viper::controls::disable(g, viper::controls::Control::named("INPUT_ATTACK2"));
         viper::controls::disable(g, viper::controls::Control::named("INPUT_VEH_ATTACK"));
         viper::controls::disable(g, viper::controls::Control::named("INPUT_VEH_ATTACK2"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_MELEE_ATTACK_LIGHT"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_MELEE_ATTACK_HEAVY"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_MELEE_ATTACK_ALTERNATE"));
         if !was_blocked {
             state.borrow_mut().friendly_aim_blocked = true;
         }
@@ -12146,6 +12227,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         ready_at_min: 0,
                         ops_managed: 0,
                         squad: None,
+                        standing_order: StandingOrder::CleanInAndOut,
                     }];
                     let res = MissionResolution {
                         succeeded: true,
@@ -12678,6 +12760,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         ready_at_min: 0,
                         ops_managed: 0,
                         squad: None,
+                        standing_order: StandingOrder::CleanInAndOut,
                     });
                 }
                 let now_min = st.clock.minutes;
@@ -13727,32 +13810,57 @@ fn sync_criminal_profile(g: &Game<'_>, st: &ModState) {
 }
 
 fn sync_criminal_profile_by(g: &Game<'_>, st: &ModState, delta: i32) {
+    // v1.0.0-beta.6: Wire directly into GTA VI 1.0.2.1's REAL story character temperament system
+    // (Professional <-> Hardened <-> Violent <-> Psycho <-> Irredeemable) via verified natives.
+    // NEVER spam "already Psycho" / "max psycho level at 100" when already capped — notify ONLY
+    // on an actual criminal profile tier transition!
+    if let Some((new_score, new_breaks, new_lbl, tier_changed)) =
+        natives::nudge_story_temperament(g, delta)
+    {
+        if delta != 0 {
+            viper::log!(
+                "crime-syndicate: GTA VI temperament nudged (delta {:+}) -> {:.1} (breaks={}, tier={})",
+                delta,
+                new_score,
+                new_breaks,
+                new_lbl
+            );
+        }
+        if tier_changed {
+            let now = g.now_ms();
+            let last = ALIGN_NOTE_MS.load(core::sync::atomic::Ordering::Relaxed);
+            if last == 0 || now.saturating_sub(last) >= 30_000 {
+                ALIGN_NOTE_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+                let _ = cs_notify(
+                    g,
+                    &format!("Criminal Profile shifted to {new_lbl} ({new_score:.0})."),
+                );
+            }
+        }
+        return;
+    }
+    // Safe fallback if story temperament natives are unavailable: update criminal status ONLY on
+    // actual tier transitions and NEVER spam notifications when already at the cap!
     let want = criminal_status_for(st.alignment);
     match g.criminal_status() {
         Ok(cur) if cur == want => {
             if delta != 0 {
-                viper::log!("crime-syndicate: alignment {:+} -> {} (criminal profile stays {:?})", delta, st.alignment, cur);
-                let now = g.now_ms();
-                let last = ALIGN_NOTE_MS.load(core::sync::atomic::Ordering::Relaxed);
-                if last == 0 || now.saturating_sub(last) >= 60_000 {
-                    ALIGN_NOTE_MS.store(now, core::sync::atomic::Ordering::Relaxed);
-                    let _ = cs_notify(
-                        g,
-                        &format!(
-                            "Syndicate alignment {:+} (now {}): {}.",
-                            delta,
-                            st.alignment,
-                            next_profile_note(st.alignment, delta)
-                        ),
-                    );
-                }
+                viper::log!(
+                    "crime-syndicate: alignment {:+} -> {} (criminal profile stays {:?})",
+                    delta,
+                    st.alignment,
+                    cur
+                );
             }
         }
         cur => match g.set_criminal_status(want) {
             Ok(()) => {
                 let back = g.criminal_status();
-                viper::log!("crime-syndicate: criminal status {cur:?} -> {want:?} (alignment {}), reads back {back:?}", st.alignment);
-                let _ = cs_notify(g, &format!("Your criminal profile is now {} (Syndicate alignment {}).", want.label(), st.alignment));
+                viper::log!(
+                    "crime-syndicate: criminal status {cur:?} -> {want:?} (alignment {}), reads back {back:?}",
+                    st.alignment
+                );
+                let _ = cs_notify(g, &format!("Criminal Profile shifted to {}.", want.label()));
             }
             Err(e) => viper::log!("crime-syndicate: criminal status not writable here: {e:?}"),
         },
@@ -13890,6 +13998,9 @@ fn register(m: &mut Mod) {
             g.every(0, move |g| {
                 poll_boat_boarding(g, &enter_st);
                 poll_friendly_aim_block(g, &enter_st);
+                let phone_open = enter_st.borrow().talk.phone_open;
+                let wanted = g.player().ok().and_then(|p| p.wanted_level().ok()).unwrap_or(0);
+                speech_ui::step(g, phone_open, wanted);
                 Ok(viper::Flow::Continue)
             });
             let board_st = Rc::clone(&st);
@@ -13969,6 +14080,7 @@ fn register(m: &mut Mod) {
                 helicam::set_outside_cam(&me, false);
                 natives::set_ped_firing_blocked(g, &me, false);
             }
+            speech_ui::shutdown(g);
             if let Some(id) = st.borrow_mut().tick_task.take() {
                 g.cancel(id);
             }
@@ -14388,6 +14500,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: None,
+            standing_order: StandingOrder::CleanInAndOut,
         };
         // One job slot taken: the second manager can only be Idle or the Recruiter.
         let ms = vec![mk(1, ManagerOrder::AutoGangRaids), mk(2, ManagerOrder::Idle)];
@@ -14523,6 +14636,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: None,
+            standing_order: StandingOrder::CleanInAndOut,
         };
         let soldiers = vec![
             sample_soldier(1, 6, 6, 6, 15),
@@ -14578,6 +14692,7 @@ mod tests {
             ready_at_min: 1234,
             ops_managed: 5,
             squad: Some(2),
+            standing_order: StandingOrder::NoWitnesses,
         }];
         let menc = encode_managers(&managers);
         let mdec = decode_managers(&menc);
@@ -14748,6 +14863,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: None,
+            standing_order: StandingOrder::CleanInAndOut,
         };
         // Below max capacity: 1:1 unique squad assignment & cycling.
         let mut pair = vec![mk(1, ManagerOrder::AutoGangRaids), mk(2, ManagerOrder::AutoConvoyHits)];
@@ -14847,7 +14963,7 @@ mod tests {
 
     #[test]
     fn one_recruiter_slot_max_at_high_rep() {
-        let mk = |id, order| OperationsManager { id, codename: String::from("M"), cut_pct: 10, order, ready_at_min: 0, ops_managed: 0, squad: None };
+        let mk = |id, order| OperationsManager { id, codename: String::from("M"), cut_pct: 10, order, ready_at_min: 0, ops_managed: 0, squad: None, standing_order: StandingOrder::CleanInAndOut };
         let ms = vec![mk(1, ManagerOrder::Recruiting), mk(2, ManagerOrder::AutoRansomOps)];
         assert_eq!(next_manager_order(&ms, 1, 6, max_recruiters_for_rep(3000)), ManagerOrder::Idle);
     }
@@ -14904,6 +15020,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: None,
+            standing_order: StandingOrder::CleanInAndOut,
         };
         // With Accountant NOT unlocked (`allow_launder = true`), a manager cycles through Laundering
         // (and at most ONE manager may launder at once).
@@ -14939,6 +15056,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: Some(0),
+            standing_order: StandingOrder::CleanInAndOut,
         };
         let soldiers: Vec<Soldier> = (1..=6u32).map(|id| sample_soldier(id, 9, 9, 9, 10)).collect();
         // With reserve 3 out of 6 total available soldiers, at most 3 soldiers may be dispatched.
@@ -15052,6 +15170,7 @@ mod tests {
             ready_at_min: 100,
             ops_managed: 4,
             squad: Some(0),
+            standing_order: StandingOrder::CleanInAndOut,
         });
         st.specialists.hacker_hired = true;
         st.specialists.dirty_cop_hired = true;
@@ -15454,5 +15573,64 @@ mod tests {
         assert_eq!(heist::prison_heli_descent_nudge(15.0, 20.0, -5.0, 5_000), None);
         let vz = heist::prison_heli_descent_nudge(15.0, 20.0, -0.5, 4_000).expect("expected gentle descent nudge");
         assert!(vz < -0.5 && vz >= -4.8, "unexpected descent nudge: {vz}");
+    }
+
+    #[test]
+    fn v1_beta6_friendly_aim_radians_standing_order_temperament_and_phone_back_nav() {
+        // 1. camera_forward_from_rotation uses RADIANS (not double-.to_radians()!):
+        // yaw = +PI/2 rad (90 deg CCW from North) -> facing West (-1, 0, 0).
+        let west = camera_forward_from_rotation(viper_rt::math::Rotation {
+            pitch: 0.0,
+            roll: 0.0,
+            yaw: core::f32::consts::FRAC_PI_2,
+        });
+        assert!((west.x + 1.0).abs() < 1e-3 && west.y.abs() < 1e-3 && west.z.abs() < 1e-3);
+        let south = camera_forward_from_rotation(viper_rt::math::Rotation {
+            pitch: 0.0,
+            roll: 0.0,
+            yaw: core::f32::consts::PI,
+        });
+        assert!(south.x.abs() < 1e-3 && (south.y + 1.0).abs() < 1e-3);
+
+        // 2. Real GTA VI temperament nudge: positive syndicate_delta (No witnesses / ransom) pushes
+        // toward Psycho; negative delta (Clean. In and out. / paying driver requests) pushes toward
+        // Professional; already capped at Psycho -> tier_changed == false (ZERO spam!).
+        let (sc1, br1, old1, new1, ch1) = natives::compute_temperament_nudge(-10.0, 0, 10);
+        assert!(sc1 < -10.0 && br1 == 0 && old1 == "Professional" && new1 == "Hardened" && ch1);
+        let (sc2, br2, _, new2, ch2) = natives::compute_temperament_nudge(-100.0, 0, 10);
+        assert_eq!(sc2, -100.0);
+        assert_eq!(br2, 1);
+        assert_eq!(new2, "Psycho");
+        assert!(!ch2, "already Psycho must NOT trigger repeated spam notifications!");
+        let (sc3, _, _, new3, ch3) = natives::compute_temperament_nudge(-12.0, 0, -4);
+        assert!(sc3 > -12.0 && new3 == "Professional" && ch3);
+
+        // 3. Per-manager StandingOrder round-trip & lethality mapping.
+        assert_eq!(StandingOrder::CleanInAndOut.label(), "Clean. In and out.");
+        assert_eq!(StandingOrder::NoWitnesses.label(), "No witnesses");
+        assert_eq!(StandingOrder::CleanInAndOut.lethality(), LethalityDirective::LowNonLethal);
+        assert_eq!(StandingOrder::NoWitnesses.lethality(), LethalityDirective::HighLethality);
+        assert_eq!(StandingOrder::CleanInAndOut.toggle(), StandingOrder::NoWitnesses);
+        let m = OperationsManager {
+            id: 42,
+            codename: String::from("Vance"),
+            cut_pct: 12,
+            order: ManagerOrder::AutoGangRaids,
+            ready_at_min: 0,
+            ops_managed: 2,
+            squad: Some(0),
+            standing_order: StandingOrder::NoWitnesses,
+        };
+        let dec = decode_managers(&encode_managers(&[m]));
+        assert_eq!(dec[0].standing_order, StandingOrder::NoWitnesses);
+        // Legacy 7-field manager save defaults cleanly to Clean. In and out.
+        assert_eq!(decode_managers("7|Mgr X|12|2|3|0|0")[0].standing_order, StandingOrder::CleanInAndOut);
+
+        // 4. Phone UI has zero "◀ Home" button, double-back close (380ms), and per-manager standing order toggle.
+        let html = include_str!("phone_ui.html");
+        assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all tabs");
+        assert!(html.contains("DOUBLE_BACK_MS"));
+        assert!(html.contains("Back · 2× Close"));
+        assert!(html.contains("mgr_standing_order"));
     }
 }

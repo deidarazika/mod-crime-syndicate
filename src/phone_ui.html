@@ -474,9 +474,11 @@ let garageCat = "cars";
 let divDropdownOpen = false;
 let debugDrawerOpen = false;
 let lastNavMs = 0;
+let lastBackMs = 0;
 const NAV_DEBOUNCE_MS = 110;
+const DOUBLE_BACK_MS = 380;
 let state = {
-  version: "1.0.0-beta.5",
+  version: "1.0.0-beta.6",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -662,12 +664,16 @@ function renderHintBar() {
   const bar = document.getElementById("hintBar");
   if (!bar) return;
   const dev = (state.resolvedPromptStyle || "Xbox").toLowerCase();
+  const onHome = homeMode && !chaseMode && !crewInboxOpen;
   if (dev.includes("playstation") || dev.includes("ps")) {
-    bar.innerHTML = `<span><b>L1/R1</b> Tabs</span><span><b>✕</b> Select</span><span><b>△</b> Stock Phone</span><span><b>○</b> Close</span>`;
+    const backTxt = onHome ? "Close" : "Back · 2× Close";
+    bar.innerHTML = `<span><b>L1/R1</b> Tabs</span><span><b>✕</b> Select</span><span><b>△</b> Stock Phone</span><span><b>○</b> ${backTxt}</span>`;
   } else if (dev.includes("keyboard") || dev.includes("kb")) {
-    bar.innerHTML = `<span><b>Q/E</b> Tabs</span><span><b>Enter</b> Select</span><span><b>Tab</b> Stock Phone</span><span><b>Esc</b> Close</span>`;
+    const backTxt = onHome ? "Close" : "Back · 2× Close";
+    bar.innerHTML = `<span><b>Q/E</b> Tabs</span><span><b>Enter</b> Select</span><span><b>Tab</b> Stock Phone</span><span><b>Esc</b> ${backTxt}</span>`;
   } else {
-    bar.innerHTML = `<span><b>LB/RB</b> Tabs</span><span><b>A</b> Select</span><span><b>Y</b> Stock Phone</span><span><b>B</b> Close</span>`;
+    const backTxt = onHome ? "Close" : "Back · 2× Close";
+    bar.innerHTML = `<span><b>LB/RB</b> Tabs</span><span><b>A</b> Select</span><span><b>Y</b> Stock Phone</span><span><b>B</b> ${backTxt}</span>`;
   }
 }
 
@@ -1043,7 +1049,8 @@ function renderCrew() {
             <span class="btn-sub">Cut ${m.cut}% &bull; ${m.ops} done &bull; ${esc(m.note)}</span>
             <div class="actions-row">
               <button class="btn sm cyan" data-act="cycle_mgr_squad" data-idx="${i}">${m.locked ? esc(m.squad) : "Squad"}</button>
-              <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Order</button>
+              <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Role</button>
+              <button class="btn sm ${m.ruthless ? "crimson" : "green"}" data-act="mgr_standing_order" data-idx="${i}">${esc(m.standingOrder || "Clean. In and out.")}</button>
             </div>
           </div>
         </div>
@@ -1935,18 +1942,16 @@ function render(preserveFocus) {
     el.classList.toggle("active", !homeMode && !chaseMode && el.dataset.tab === activeTab);
   });
 
-  const backBar = (!homeMode && !chaseMode)
-    ? `<div class="back-bar"><button class="btn sm" data-act="ui_go_home">◀ Home</button></div>`
-    : "";
-
+  // v1.0.0-beta.6: B/○/Esc returns to Home from any tab, closes phone on Home,
+  // and double-pressing B/○/Esc anywhere closes the phone immediately!
   if (chaseMode) view.innerHTML = renderChaseMode();
   else if (homeMode) view.innerHTML = renderHomeGrid();
-  else if (activeTab === "hq") view.innerHTML = backBar + renderHQ();
-  else if (activeTab === "crew") view.innerHTML = backBar + renderCrew();
-  else if (activeTab === "ops") view.innerHTML = backBar + renderOps();
-  else if (activeTab === "heists") view.innerHTML = backBar + renderHeists();
-  else if (activeTab === "garage") view.innerHTML = backBar + renderGarage();
-  else view.innerHTML = backBar + renderComms();
+  else if (activeTab === "hq") view.innerHTML = renderHQ();
+  else if (activeTab === "crew") view.innerHTML = renderCrew();
+  else if (activeTab === "ops") view.innerHTML = renderOps();
+  else if (activeTab === "heists") view.innerHTML = renderHeists();
+  else if (activeTab === "garage") view.innerHTML = renderGarage();
+  else view.innerHTML = renderComms();
 
   const btns = viewButtons();
   btns.forEach(b => {
@@ -2071,11 +2076,44 @@ function cycleTab(dir) {
   render(false);
 }
 
-// v0.5.3 / v1.0.0-beta.2: Intercept CEF bridge's `viper-nav` with 110ms debounce to eliminate Down->Up / L1/R1 bounce!
+// v0.5.3 / v1.0.0-beta.6: Intercept CEF bridge's `viper-nav`:
+// - B/○/Esc (`back`): on any subtab/Chase/Inbox returns to Home; on Home closes phone;
+//   double-press within 380ms anywhere closes the phone immediately!
+// - 110ms debounce on directional/tab nav to eliminate Down->Up / L1/R1 bounce.
 window.addEventListener("viper-nav", (e) => {
   const dir = e && e.detail && e.detail.dir;
-  if (!dir || dir === "back") return;
+  if (!dir) return;
   const now = performance.now();
+  if (dir === "back") {
+    if (lastBackMs > 0 && (now - lastBackMs) <= DOUBLE_BACK_MS) {
+      // Double-press B/○/Esc anywhere -> put phone away immediately!
+      lastBackMs = 0;
+      return;
+    }
+    if (crewInboxOpen) {
+      e.preventDefault();
+      lastBackMs = now;
+      crewInboxOpen = false;
+      lastFocusKey = null;
+      lastFocusIdx = 0;
+      render(false);
+      return;
+    }
+    if (!homeMode || chaseMode) {
+      e.preventDefault();
+      lastBackMs = now;
+      homeMode = true;
+      chaseMode = false;
+      crewInboxOpen = false;
+      lastFocusKey = null;
+      lastFocusIdx = 0;
+      render(false);
+      return;
+    }
+    // Already on Home Screen -> let native host put phone away!
+    lastBackMs = 0;
+    return;
+  }
   if ((dir === "up" || dir === "down" || dir === "left" || dir === "right" || dir === "next" || dir === "prev") && now - lastNavMs < NAV_DEBOUNCE_MS) {
     e.preventDefault();
     return;

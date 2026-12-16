@@ -1826,6 +1826,7 @@ pub(crate) fn action_rehire_associate(g: &Game<'_>, state: &RefCell<ModState>, i
             ready_at_min: 0,
             ops_managed: assoc.missions_done,
             squad: None,
+            standing_order: crate::StandingOrder::CleanInAndOut,
         });
         format!("Manager {}", assoc.codename)
     } else {
