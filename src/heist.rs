@@ -13,7 +13,10 @@ use viper::speech::{Mode, Priority};
 use viper::{Blip, BlipType, DeathState, DrivingStyle, Game, Model, Result, ScriptHandle, Seat, Vec3};
 
 use crate::boss::{self, Who};
-use crate::empire::{self, paint, partner_ped, secure_vehicle, tune, VehicleClass, AIRSTRIP, AIRSTRIP_HEADING, GARAGE, PARTNER_BOARD_M};
+use crate::empire::{
+    self, paint, partner_ped, secure_vehicle, tune, VehicleClass, AIRSTRIP, AIRSTRIP_HEADING,
+    AIRSTRIP_PAD_LAZER, AIRSTRIP_PAD_PRISON_EXFIL, GARAGE, PARTNER_BOARD_M,
+};
 use crate::favours;
 use crate::natives;
 use crate::specialists::{self, SpecialistsState};
@@ -110,6 +113,9 @@ pub(crate) const LAZER_CALL_COST: u32 = 10_000;
 /// Verified deep open-ocean anchorage off Ocean Beach / Vice Beach (`wh=0.3`, `gz=None` across 200 m).
 pub(crate) const YACHT_ANCHOR: Vec3 = Vec3::new(1950.0, -850.0, 0.3);
 pub(crate) const YACHT_HEADING: f32 = 0.65;
+/// v1.0.0-beta.1: Water-surface clearance for the Yacht's moored Sea Sparrow so its pontoons float
+/// cleanly above ocean swells instead of spawning half-submerged!
+pub(crate) const YACHT_SEA_HELI_Z_OFFSET: f32 = 1.95;
 const YACHT_STREAM_M: f32 = 360.0;
 const YACHT_DESPAWN_M: f32 = 520.0;
 
@@ -4418,7 +4424,7 @@ fn tick_yacht_sailing(g: &Game<'_>, st: &mut ModState, now: u64) -> bool {
     for (slot, (rx, fy, dz)) in [
         (st.yacht_world.moored_boat, (-16.0f32, -5.0f32, 0.4f32)),
         (st.yacht_world.moored_jetski, (-13.0, 4.0, 0.4)),
-        (st.yacht_world.sea_heli, (17.0, -5.0, 0.7)),
+        (st.yacht_world.sea_heli, (17.0, -5.0, YACHT_SEA_HELI_Z_OFFSET)),
     ] {
         if let Some(ch) = slot {
             if let Some(cv) = g.vehicle_from_handle(ch) {
@@ -4689,7 +4695,7 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let _ = g.request_model(hm);
                 if g.is_model_loaded(hm).unwrap_or(false) {
                     let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
-                    let heli_pos = rotate_local(Vec3::new(anchor.x, anchor.y, wz + 0.8), YACHT_HEADING, 14.0, -5.0, 0.0);
+                    let heli_pos = rotate_local(Vec3::new(anchor.x, anchor.y, wz + YACHT_SEA_HELI_Z_OFFSET), YACHT_HEADING, 14.0, -5.0, 0.0);
                     if let Ok(hv) = g.spawn_vehicle(hm, heli_pos, YACHT_HEADING) {
                         if let Ok(hh) = hv.handle() {
                             st.yacht_world.sea_heli = Some(hh);
@@ -4709,7 +4715,7 @@ pub(crate) fn tick_yacht_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             if let Some(sh) = st.yacht_world.sea_heli {
                 if let Some(hv) = g.vehicle_from_handle(sh) {
                     let wz = g.water_height(Vec3::new(anchor.x, anchor.y, 1.0)).ok().flatten().unwrap_or(0.0);
-                    let moor = rotate_local(Vec3::new(anchor.x, anchor.y, wz + 0.65), YACHT_HEADING, 16.0, -4.0, 0.0);
+                    let moor = rotate_local(Vec3::new(anchor.x, anchor.y, wz + YACHT_SEA_HELI_Z_OFFSET), YACHT_HEADING, 16.0, -4.0, 0.0);
                     let _ = hv.set_position(moor);
                     let _ = hv.set_heading(YACHT_HEADING);
                     let _ = hv.set_velocity(Vec3::new(0.0, 0.0, 0.0));
@@ -4828,7 +4834,7 @@ pub(crate) fn call_military_jet(g: &Game<'_>, state: &core::cell::RefCell<ModSta
         }
         save_store(g, &st);
     }
-    let dest = Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2);
+    let dest = Vec3::new(AIRSTRIP_PAD_LAZER.0, AIRSTRIP_PAD_LAZER.1, AIRSTRIP_PAD_LAZER.2);
     cleanup_lazer_world(g, &mut st.lazer_world);
     if let Ok(b) = g.add_blip(BlipType::LOCATION, dest) {
         let _ = g.set_blip_style(b, BlipType::GREEN, true);
@@ -4864,7 +4870,7 @@ pub(crate) fn travel_to_military_jet(g: &Game<'_>, state: &core::cell::RefCell<M
     }
     let now = g.now_ms();
     state.borrow_mut().lazer_world.pending_travel_ms = Some(now);
-    let spot = Vec3::new(AIRSTRIP.0 + 16.0, AIRSTRIP.1 - 12.0, AIRSTRIP.2 + 1.0);
+    let spot = Vec3::new(AIRSTRIP_PAD_LAZER.0 + 16.0, AIRSTRIP_PAD_LAZER.1 - 12.0, AIRSTRIP_PAD_LAZER.2 + 1.0);
     if let Ok(me) = g.player() {
         let _ = me.teleport(spot);
     }
@@ -4893,7 +4899,7 @@ pub(crate) fn tick_lazer_world(g: &Game<'_>, st: &mut ModState, now: u64) {
     }
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
-    let dest = Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2);
+    let dest = Vec3::new(AIRSTRIP_PAD_LAZER.0, AIRSTRIP_PAD_LAZER.1, AIRSTRIP_PAD_LAZER.2);
 
     // If player climbed into the Lazer, remove its waiting blip.
     if let Some(vh) = st.lazer_world.vehicle {
@@ -4962,9 +4968,9 @@ pub(crate) const PRISON_YARD_LZ: Vec3 = Vec3::new(-5200.1, 1649.4, 22.7);
 /// South touchdown heading (`180.0°` / `PI` rad) for clean rotor clearance in the prison yard.
 pub(crate) const PRISON_YARD_HEADING_DEG: f32 = 180.0;
 pub(crate) const PRISON_YARD_HEADING_RAD: f32 = core::f32::consts::PI;
-/// v0.9.4: Verified flat, obstacle-free Wild Hog Airstrip tarmac LZ (replaces the old swamp clearing
-/// so the Prison Break extraction chopper ALWAYS touches down cleanly on open runway!).
-pub(crate) const PRISON_EXFIL_LZ: Vec3 = Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2);
+/// v1.0.0-beta.1: Disjoint Wild Hog Airstrip NW tarmac LZ (`AIRSTRIP_PAD_PRISON_EXFIL`, >= 30 m
+/// clear of Garage Plane, Owned Lazer, and Skyfall Part 2 Private Jet!).
+pub(crate) const PRISON_EXFIL_LZ: Vec3 = Vec3::new(AIRSTRIP_PAD_PRISON_EXFIL.0, AIRSTRIP_PAD_PRISON_EXFIL.1, AIRSTRIP_PAD_PRISON_EXFIL.2);
 pub(crate) const PRISON_SPARE_RIFLE_HASH: u32 = crate::diversion::WEAPON_CARBINE_HASH;
 pub(crate) const PRISON_SHOTGUN_HASH: u32 = 0x1D07_3A89; // WEAPON_PUMPSHOTGUN
 

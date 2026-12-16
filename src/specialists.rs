@@ -1050,7 +1050,7 @@ pub(crate) fn bribe_dirty_cop(g: &Game<'_>, state: &RefCell<ModState>) -> Result
         )
     } else {
         format!(
-            "We have an arrangement. Call me to wipe up to 6 stars once cops lose LOS (starts at $5K/star, rises with use), plus misinformation and +15% Prison Break help. Pay my {} weekly bribe on time — don't make me flip.",
+            "We have an arrangement. Call me to wipe up to 5 stars once cops lose LOS (starts at $5K/star, rises with use), plus misinformation and +15% Prison Break help. Pay my {} weekly bribe on time — don't make me flip.",
             fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
         )
     };
@@ -2183,7 +2183,15 @@ pub(crate) fn has_police_los(g: &Game<'_>, me: &Ped<'_>, me_pos: Vec3) -> bool {
     false
 }
 
-/// Manual Specialist call: clears up to 6 wanted stars for an ESCALATING fee when NO cop has direct LOS!
+/// v1.0.0-beta.1: Sgt. Kovacs is unavailable during Operation Debt Ceiling AND Operation Skyfall
+/// raids (so he never shaves Skyfall's 4-star airbase defense heat or clears Debt Ceiling heat!).
+pub(crate) fn blocks_kovacs_for_op(st: &ModState) -> bool {
+    crate::debt_ceiling::blocks_kovacs(st)
+        || st.skyfall_airbase.is_some()
+        || st.skyfall_kidnap.is_some()
+}
+
+/// Manual Specialist call: clears up to 5 wanted stars for an ESCALATING fee when NO cop has direct LOS!
 pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     let me = g.player()?;
     let me_pos = me.position()?;
@@ -2192,11 +2200,11 @@ pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Resu
     let cop_los = if wanted > 0 { has_police_los(g, &me, me_pos) } else { false };
 
     let mut st = state.borrow_mut();
-    if crate::debt_ceiling::blocks_kovacs(&st) {
+    if blocks_kovacs_for_op(&st) {
         drop(st);
         return crate::cs_notify(
             g,
-            "Sgt. Kovacs: \"It's way too hot — federal task force & NORAD are on every channel. You're on your own until Debt Ceiling is over!\"",
+            "Sgt. Kovacs: \"Federal air defense grid is active — I can't touch your stars during this op!\"",
         );
     }
     if let Err(msg) = can_clear_wanted(
@@ -2276,7 +2284,7 @@ pub(crate) fn unlock_and_hire_politician(st: &mut ModState, now_min: u64) {
         st,
         "Senator Armstrong",
         2,
-        "Alright — I signed the federal directives. Your heat ceiling stays locked below 6 stars, my international channels & customs shield are open, and NOOSE air units will drag their feet. Just wire my $50,000 clean weekly retainer on time... and KEEP THAT RECORDING AND HARD DRIVE LOCKED AWAY.",
+        "Alright — I signed the federal directives. Your heat ceiling stays suppressed below max 5-star escalation, my international channels & customs shield are open, and NOOSE air units will drag their feet. Just wire my $50,000 clean weekly retainer on time... and KEEP THAT RECORDING AND HARD DRIVE LOCKED AWAY.",
         MsgAction::PaySenatorPayroll,
     );
 }
@@ -2393,7 +2401,7 @@ pub(crate) fn action_pay_or_threaten_senator(g: &Game<'_>, state: &RefCell<ModSt
     } else {
         let _ = crate::cs_subtitle(
             g,
-            "Senator Armstrong: Clean transfer cleared. 6-star federal ceiling, international routes & customs shield locked in for another 7 days.",
+            "Senator Armstrong: Clean transfer cleared. 5-star federal shield, international routes & customs shield locked in for another 7 days.",
             4_500,
         );
         crate::cs_notify(
@@ -2680,7 +2688,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 crate::cs_notify_or_defer(g, st, format!("Sgt. Kovacs: {body}"));
             }
             DirtyCopBribeEvent::BetrayalFlip => {
-                let body = "You stiffed me. Deal's off — I just dropped your name, plates, and safehouses straight to Federal Dispatch. Enjoy six stars.";
+                let body = "You stiffed me. Deal's off — I just dropped your name, plates, and safehouses straight to Federal Dispatch. Enjoy 5 stars.";
                 st.auto_open_inbox = true;
                 push_inbox(st, "Sgt. Kovacs", 2, body, MsgAction::None);
                 st.push_log(String::from("[DIRTY COP BETRAYAL] Sgt. Kovacs flipped over unpaid weekly bribe — Clear Wanted revoked + 6-STAR APB!"));
@@ -2719,7 +2727,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
             PoliticianPayrollEvent::OverdueGrace => {
                 let body = format!(
-                    "OVERDUE! Wire my {} clean retainer within 12 hours or I cut the leash and call in a 6-star federal crackdown!",
+                    "OVERDUE! Wire my {} clean retainer within 12 hours or I cut the leash and call in a 5-star federal crackdown!",
                     fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
                 );
                 st.auto_open_inbox = true;
@@ -2728,7 +2736,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                 crate::cs_notify_or_defer(g, st, format!("Senator Armstrong: {body}"));
             }
             PoliticianPayrollEvent::BetrayalFlip => {
-                let body = "You missed my clean wire — big mistake! I just authorized a 6-star federal task force on your head and revoked every favor. Pay up AND remind me why I should play ball if you want protection back.";
+                let body = "You missed my clean wire — big mistake! I just authorized a 5-star federal task force on your head and revoked every favor. Pay up AND remind me why I should play ball if you want protection back.";
                 st.auto_open_inbox = true;
                 push_inbox(st, "Senator Armstrong", 2, body, MsgAction::PaySenatorPayroll);
                 st.push_log(String::from("[POLITICIAN BETRAYAL] Senator Armstrong flipped over missed clean payroll — perks REVOKED + instant 6 STARS!"));
@@ -2753,7 +2761,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
         let cur_day = st.clock.minutes / GAME_DAY_MIN;
         let used_today = misinfo_uses_today(st);
         let (should_fire, reset_flag) = eval_dirty_cop_misinfo(
-            st.specialists.dirty_cop_hired && !st.specialists.dirty_cop_flipped && !crate::debt_ceiling::blocks_kovacs(st),
+            st.specialists.dirty_cop_hired && !st.specialists.dirty_cop_flipped && !blocks_kovacs_for_op(st),
             !st.specialists.dirty_cop_passive_disabled,
             wanted,
             st.specialists.misinfo_used_this_pursuit,

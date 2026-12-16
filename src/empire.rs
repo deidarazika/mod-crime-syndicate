@@ -1108,6 +1108,12 @@ impl Delivery {
 /// runway than 0.3.11's spot, which had a cluster of props within a wingspan: 31 objects in the
 /// wingspan box there, none ahead of this one; the ground is flat across the runway here).
 pub(crate) const AIRSTRIP: (f32, f32, f32) = (-7151.3, 3476.8, 6.3);
+/// v1.0.0-beta.1: Disjoint, non-overlapping Wild Hog Airstrip tarmac pads (spaced >= 30 m apart)
+/// so Garage Plane, Owned Lazer, Prison Break Extraction LZ, and Skyfall Part 2 Private Jet NEVER
+/// spawn on top of each other!
+pub(crate) const AIRSTRIP_PAD_LAZER: (f32, f32, f32) = (-7126.0, 3456.0, 6.3);
+pub(crate) const AIRSTRIP_PAD_PRISON_EXFIL: (f32, f32, f32) = (-7178.0, 3499.0, 6.3);
+pub(crate) const AIRSTRIP_PAD_SKYFALL_JET: (f32, f32, f32) = (-7102.0, 3435.0, 6.3);
 /// Facing SW (139.4 degrees), in radians.
 pub(crate) const AIRSTRIP_HEADING: f32 = 2.433;
 const AIRSTRIP_PLACE_M: f32 = 300.0;
@@ -6626,25 +6632,79 @@ pub(crate) fn lead_guard_count(kind: MissionKind, squad: usize) -> usize {
     (3 + kind.difficulty() as usize / 10 + squad / 2).min(10)
 }
 
+/// v1.0.0-beta.1: Distinct scripted mission modes for player-led Syndicate operations.
+/// - `GangBaseRaid` & `JewelryHeist`: ZERO artificial defender/guard spawns!
+/// - `ConvoyHit`: Real moving armored cash van + escort guards on road -> stop & grab marked bills!
+/// - `RansomOp`: Real VIP target + 2 bodyguards + luxury sedan -> capture VIP & deliver to drop-off!
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LeadMissionMode {
+    GangBaseRaid,
+    JewelryHeist,
+    ConvoyHit,
+    RansomOp,
+}
+
+impl LeadMissionMode {
+    pub(crate) fn from_kind(kind: MissionKind) -> Self {
+        match kind {
+            MissionKind::GangBaseRaid => Self::GangBaseRaid,
+            MissionKind::JewelryHeist => Self::JewelryHeist,
+            MissionKind::ArmoredConvoyHit => Self::ConvoyHit,
+            MissionKind::VipRansomOp | MissionKind::InternationalOp => Self::RansomOp,
+        }
+    }
+
+    /// True if this led mode must NEVER artificially spawn fake defender/guard NPCs.
+    pub(crate) fn forbids_artificial_defenders(self) -> bool {
+        matches!(self, Self::GangBaseRaid | Self::JewelryHeist)
+    }
+}
+
+/// Pure helper advancing a smash-and-grab / loot-bag progress bar (`0..=100`).
+pub(crate) fn step_lead_loot_progress(current: u8, in_zone: bool, delta_pct: u8) -> u8 {
+    if in_zone {
+        current.saturating_add(delta_pct).min(100)
+    } else {
+        current
+    }
+}
+
 pub(crate) struct LeadScene {
     /// Index-free key of the job: its start minute and first soldier.
     pub(crate) started_min: u64,
     pub(crate) first_id: u32,
+    pub(crate) mode: LeadMissionMode,
     pub(crate) center: Vec3,
-    /// The enemies: guards placed for the job, or the real gang members of a real base.
+    /// Native gang defenders (GangBaseRaid), convoy escorts (ConvoyHit), or VIP bodyguards (RansomOp).
+    /// Always empty for JewelryHeist (zero artificial guard spawns!).
     pub(crate) guards: Vec<ScriptHandle>,
     pub(crate) guard_blips: Vec<Blip>,
     /// (soldier id, ped).
     pub(crate) crew: Vec<(u32, ScriptHandle)>,
     pub(crate) started_ms: u64,
-    /// A real gang base: nobody was placed, the gang members who live there are the enemy, and the
-    /// crew follows the boss in until the fight starts.
+    /// A real gang base / real jewelry store: ZERO artificial defender NPCs were spawned.
     pub(crate) real_base: bool,
-    /// The fight has started (always for placed guards).
+    /// The fight / heist action has started.
     pub(crate) engaged: bool,
     pub(crate) boss_health: Option<i32>,
     /// The enemies' health added up when last seen (anyone hurt starts the fight).
     pub(crate) enemy_hp: i32,
+    /// Objective vehicle (armored convoy van for ConvoyHit, VIP luxury sedan for RansomOp).
+    pub(crate) target_veh: Option<ScriptHandle>,
+    pub(crate) target_veh_blip: Option<Blip>,
+    /// VIP hostage ped (RansomOp).
+    pub(crate) vip_ped: Option<ScriptHandle>,
+    pub(crate) vip_blip: Option<Blip>,
+    pub(crate) vip_captured: bool,
+    /// Ransom drop-off point & blip (RansomOp) or store objective blip (JewelryHeist).
+    pub(crate) dropoff_pos: Option<Vec3>,
+    pub(crate) dropoff_blip: Option<Blip>,
+    /// Smash-and-grab / marked-bills loot percentage (`0..=100`).
+    pub(crate) loot_pct: u8,
+    pub(crate) heat_triggered: bool,
+    pub(crate) convoy_last_order_ms: u64,
+    pub(crate) site_clear_since_ms: Option<u64>,
+    pub(crate) last_hud_ms: u64,
 }
 
 fn hostile_group(g: &Game<'_>) -> Option<RelationshipGroup> {
@@ -6694,69 +6754,182 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
         return Err(viper::Error::ModelStreaming);
     }
 
-    let real: Vec<ScriptHandle> = if m.kind == MissionKind::GangBaseRaid {
-        gang_members_near(g, st, center, LEAD_BASE_RADIUS_M)
-            .into_iter()
-            .filter_map(|p| p.handle().ok())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let real_base = real.len() >= LEAD_REAL_MIN;
+    let mode = LeadMissionMode::from_kind(m.kind);
+    let real_base = mode.forbids_artificial_defenders();
     let mut guards = Vec::new();
     let mut guard_blips = Vec::new();
-    if real_base {
-        for h in &real {
-            if let Some(p) = g.ped_from_handle(*h) {
-                if let Ok(b) = g.add_blip_on_ped(BlipType::ENEMY, &p) {
-                    let _ = g.set_blip_style(b, BlipType::RED, true);
-                    guard_blips.push(b);
+    let mut target_veh: Option<ScriptHandle> = None;
+    let mut target_veh_blip: Option<Blip> = None;
+    let mut vip_ped: Option<ScriptHandle> = None;
+    let mut vip_blip: Option<Blip> = None;
+    let mut dropoff_pos: Option<Vec3> = None;
+    let mut dropoff_blip: Option<Blip> = None;
+
+    match mode {
+        LeadMissionMode::GangBaseRaid => {
+            // v1.0.0-beta.1: NEVER artificially spawn fake defender waves for Gang Base Raids!
+            // Scan real native gang NPCs defending this base and mark them with verified red OBJECTIVE blips.
+            let real: Vec<ScriptHandle> = gang_members_near(g, st, center, LEAD_BASE_RADIUS_M)
+                .into_iter()
+                .filter_map(|p| p.handle().ok())
+                .collect();
+            for h in &real {
+                if let Some(p) = g.ped_from_handle(*h) {
+                    if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &p) {
+                        let _ = g.set_blip_style(b, BlipType::RED, true);
+                        let _ = g.set_blip_name(b, "Gang Defender");
+                        guard_blips.push(b);
+                    }
                 }
             }
+            guards = real;
         }
-        guards = real;
-    } else {
-        let n_guards = lead_guard_count(m.kind, m.soldier_ids.len());
-        let grp = hostile_group(g);
-        // Guards carry SMGs (the weapon list has no groups: by name, see `LOADOUTS`).
-        let guard_gun = backup_weapon(g, 5, 1);
-        let base_models = crate::context::gang_base_near((tx, ty)).map(|b| b.models);
-        for i in 0..n_guards {
-            let angle = i as f32 * core::f32::consts::TAU / n_guards as f32;
-            let r = 6.0 + (i % 3) as f32 * 4.0;
-            let (x, y) = ring_point(center, angle, r);
-            let z = resolve_ground_z(g, x, y, cz);
-            let model = base_models
-                .and_then(|ms| {
-                    let h = ms[i % ms.len()];
-                    let m = Model::from_hash(h);
-                    let _ = g.request_model(m);
-                    g.is_model_loaded(m).unwrap_or(false).then_some(m)
-                })
-                .unwrap_or_else(|| pick_human_spawn_model(g, center, 0, i + 3));
-            let p = match g.spawn_ped(model, Vec3::new(x, y, z), heading_toward(Vec3::new(x, y, z), me_pos)) {
-                Ok(p) => p,
-                Err(viper::Error::ModelStreaming) if guards.is_empty() => return Err(viper::Error::ModelStreaming),
-                Err(_) => continue,
+        LeadMissionMode::JewelryHeist => {
+            // v1.0.0-beta.1: ZERO artificial guard spawns for Jewelry Heists!
+            // Mark the real jewelry store with a yellow OBJECTIVE blip; crew covers the doors while you loot.
+            if let Ok(b) = g.add_blip(BlipType::OBJECTIVE, center) {
+                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                let _ = g.set_blip_name(b, "Jewelry Display Cases");
+                dropoff_blip = Some(b);
+            }
+        }
+        LeadMissionMode::ConvoyHit => {
+            // v1.0.0-beta.1: Properly scripted Armored Convoy Hit on nearest drivable road!
+            let (road_pos, road_hdg) = natives::road_node_near(g, center)
+                .map(|(p, h)| (Vec3::new(p.x, p.y, resolve_ground_z(g, p.x, p.y, p.z + 2.0) + 0.5), h))
+                .unwrap_or((Vec3::new(center.x, center.y, cz + 0.5), 0.0));
+            const CONVOY_VAN_NAMES: &[&str] = &["Stockade", "Securicar", "Insurgent", "Granger 3600LX", "Baller", "Cavalcade"];
+            let van_model = CONVOY_VAN_NAMES
+                .iter()
+                .find_map(|n| g.find_vehicle_models(n).into_iter().next().map(|vm| vm.model));
+            let grp = hostile_group(g);
+            let guard_gun = backup_weapon(g, 6, 1);
+            if let Some(vm) = van_model {
+                let _ = g.request_model(vm);
+                if !g.is_model_loaded(vm).unwrap_or(false) {
+                    return Err(viper::Error::ModelStreaming);
+                }
+                if let Ok(van) = g.spawn_vehicle(vm, road_pos, road_hdg) {
+                    let _ = van.set_engine_on(true, true, false);
+                    let _ = natives::on_ground_properly(g, &van);
+                    if let Ok(vh) = van.handle() {
+                        target_veh = Some(vh);
+                        if let Ok(vb) = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &van) {
+                            let _ = g.set_blip_style(vb, BlipType::RED, true);
+                            let _ = g.set_blip_name(vb, "Armored Convoy Van");
+                            target_veh_blip = Some(vb);
+                        }
+                    }
+                    // Seat armed convoy driver + 2 armed escorts inside the armored van.
+                    for seat_idx in 0..3usize {
+                        let seat = match seat_idx {
+                            0 => Seat::Driver,
+                            1 => Seat::Passenger(0),
+                            _ => Seat::Passenger(1),
+                        };
+                        let pm = pick_human_spawn_model(g, road_pos, 0, seat_idx + 11);
+                        if let Ok(p) = g.spawn_ped(pm, road_pos + Vec3::new(2.0, seat_idx as f32, 0.2), road_hdg) {
+                            if let Some(gr) = grp {
+                                let _ = p.set_relationship_group(gr);
+                            }
+                            if let Some(w) = guard_gun {
+                                let _ = g.give_weapon(&p, w, 240);
+                            }
+                            let _ = p.set_accuracy(35);
+                            let _ = p.put_in_vehicle(&van, seat);
+                            if seat_idx == 0 {
+                                natives::configure_driver(g, &p, 0.85, 0.65, 0.75);
+                                let (sn, cs) = crate::heist::sin_cos(road_hdg);
+                                let dest = Vec3::new(road_pos.x - sn * 520.0, road_pos.y + cs * 520.0, road_pos.z);
+                                let _ = natives::drive_on_roads_flags(g, &p, &van, dest, 18.0, 12.0, natives::ROAD_DRIVING_FAST);
+                            }
+                            if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &p) {
+                                let _ = g.set_blip_style(b, BlipType::RED, true);
+                                let _ = g.set_blip_name(b, "Convoy Escort");
+                                guard_blips.push(b);
+                            }
+                            if let Ok(h) = p.handle() {
+                                guards.push(h);
+                            }
+                        }
+                    }
+                }
+            }
+            if target_veh.is_none() {
+                return Err(viper::Error::Refused("convoy vehicle could not be placed"));
+            }
+        }
+        LeadMissionMode::RansomOp => {
+            // v1.0.0-beta.1: Properly scripted VIP Kidnap & Ransom Exchange!
+            let (road_pos, road_hdg) = natives::road_node_near(g, center)
+                .map(|(p, h)| (Vec3::new(p.x, p.y, resolve_ground_z(g, p.x, p.y, p.z + 2.0) + 0.4), h))
+                .unwrap_or((Vec3::new(center.x, center.y, cz + 0.4), 0.0));
+            const VIP_CAR_NAMES: &[&str] = &["Super Diamond", "Cognoscenti", "Schafter", "Baller", "Windsor"];
+            if let Some(vm) = VIP_CAR_NAMES
+                .iter()
+                .find_map(|n| g.find_vehicle_models(n).into_iter().next().map(|m| m.model))
+            {
+                let _ = g.request_model(vm);
+                if g.is_model_loaded(vm).unwrap_or(false) {
+                    if let Ok(car) = g.spawn_vehicle(vm, road_pos, road_hdg) {
+                        let _ = natives::on_ground_properly(g, &car);
+                        target_veh = car.handle().ok();
+                    }
+                }
+            }
+            // Spawn the VIP target standing beside their luxury sedan (yellow OBJECTIVE blip).
+            let vip_model = Model::from_hash(crate::skyfall::SENATOR_PED_FALLBACKS[0]);
+            let _ = g.request_model(vip_model);
+            let use_vip_m = if g.is_model_loaded(vip_model).unwrap_or(false) {
+                vip_model
+            } else {
+                pick_human_spawn_model(g, road_pos, 0, 21)
             };
-            if let Some(gr) = grp {
-                let _ = p.set_relationship_group(gr);
+            let vip_pos = Vec3::new(road_pos.x + 3.5, road_pos.y + 1.5, resolve_ground_z(g, road_pos.x + 3.5, road_pos.y + 1.5, road_pos.z + 2.0));
+            if let Ok(vp) = g.spawn_ped(use_vip_m, vip_pos, road_hdg) {
+                natives::keep_calm(g, &vp);
+                let _ = vp.set_health(500);
+                if let Ok(vb) = g.add_blip_on_ped(BlipType::OBJECTIVE, &vp) {
+                    let _ = g.set_blip_style(vb, BlipType::YELLOW, true);
+                    let _ = g.set_blip_name(vb, "VIP Ransom Target");
+                    vip_blip = Some(vb);
+                }
+                vip_ped = vp.handle().ok();
             }
-            if let Some(w) = guard_gun {
-                let _ = g.give_weapon(&p, w, 240);
+            if vip_ped.is_none() {
+                return Err(viper::Error::Refused("VIP ransom target could not be placed"));
             }
-            let _ = p.set_accuracy(30);
-            let _ = p.fight_nearby(center, 90.0);
-            if let Ok(b) = g.add_blip_on_ped(BlipType::ENEMY, &p) {
-                let _ = g.set_blip_style(b, BlipType::RED, true);
-                guard_blips.push(b);
+            // Spawn 2 armed VIP bodyguards protecting the VIP.
+            let grp = hostile_group(g);
+            let guard_gun = backup_weapon(g, 5, 1);
+            for i in 0..2usize {
+                let off_x = if i == 0 { -2.8 } else { 2.8 };
+                let gp = Vec3::new(vip_pos.x + off_x, vip_pos.y + 2.0, resolve_ground_z(g, vip_pos.x + off_x, vip_pos.y + 2.0, vip_pos.z + 2.0));
+                let pm = pick_human_spawn_model(g, gp, 0, i + 25);
+                if let Ok(p) = g.spawn_ped(pm, gp, heading_toward(gp, me_pos)) {
+                    if let Some(gr) = grp {
+                        let _ = p.set_relationship_group(gr);
+                    }
+                    if let Some(w) = guard_gun {
+                        let _ = g.give_weapon(&p, w, 200);
+                    }
+                    let _ = p.set_accuracy(30);
+                    if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &p) {
+                        let _ = g.set_blip_style(b, BlipType::RED, true);
+                        let _ = g.set_blip_name(b, "VIP Bodyguard");
+                        guard_blips.push(b);
+                    }
+                    if let Ok(h) = p.handle() {
+                        guards.push(h);
+                    }
+                }
             }
-            if let Ok(h) = p.handle() {
-                guards.push(h);
-            }
-        }
-        if guards.is_empty() {
-            return Err(viper::Error::Refused("no guards could be placed"));
+            // Precompute a clean road ransom drop-off ~460 m away from the kidnap spot.
+            let raw_drop = Vec3::new(center.x + 360.0, center.y - 290.0, cz);
+            let drop_pt = natives::road_node_near(g, raw_drop)
+                .map(|(p, _)| p)
+                .unwrap_or(raw_drop);
+            dropoff_pos = Some(drop_pt);
         }
     }
     // The squad: the ones who came with the boss, plus any missing shown up beside the boss.
@@ -6837,6 +7010,7 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
     Ok(LeadScene {
         started_min: m.started_min,
         first_id: m.soldier_ids.first().copied().unwrap_or(0),
+        mode,
         center,
         guards,
         guard_blips,
@@ -6846,6 +7020,18 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
         engaged: !real_base,
         boss_health: me.health().ok(),
         enemy_hp: -1,
+        target_veh,
+        target_veh_blip,
+        vip_ped,
+        vip_blip,
+        vip_captured: false,
+        dropoff_pos,
+        dropoff_blip,
+        loot_pct: 0,
+        heat_triggered: false,
+        convoy_last_order_ms: now,
+        site_clear_since_ms: None,
+        last_hud_ms: 0,
     })
 }
 
@@ -6863,8 +7049,34 @@ pub(crate) fn end_scene(g: &Game<'_>, st: &mut ModState, scene: LeadScene, delet
     for b in scene.guard_blips {
         let _ = g.remove_blip(b);
     }
+    if let Some(b) = scene.target_veh_blip {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(b) = scene.vip_blip {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(b) = scene.dropoff_blip {
+        let _ = g.remove_blip(b);
+    }
     for b in st.lead_crew_blips.drain(..) {
         let _ = g.remove_blip(b);
+    }
+    if let Some(vh) = scene.target_veh {
+        if let Some(v) = g.vehicle_from_handle(vh) {
+            if delete {
+                let _ = v.entity().delete();
+            }
+        }
+    }
+    if let Some(vh) = scene.vip_ped {
+        if let Some(p) = g.ped_from_handle(vh) {
+            if delete {
+                let _ = p.entity().delete();
+            } else {
+                let _ = p.clear_tasks();
+                let _ = p.wander();
+            }
+        }
     }
     if delete && !scene.real_base {
         for h in &scene.guards {
@@ -6902,17 +7114,134 @@ pub(crate) fn end_scene(g: &Game<'_>, st: &mut ModState, scene: LeadScene, delet
 /// One second of a running fight: picks up late gang members, starts the fight when it starts,
 /// and keeps every soldier on an enemy (the one attacking the boss first).
 fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_>, me_pos: Vec3, now: u64) {
-    // A real base: gang members who turn up join the enemy.
-    if scene.real_base && now % 5_000 < TICK_INTERVAL_MS {
+    // A real gang base: native gang members who stream in join the enemy with verified red OBJECTIVE blips!
+    if scene.mode == LeadMissionMode::GangBaseRaid && now % 2_000 < TICK_INTERVAL_MS {
         let center = scene.center;
         for p in gang_members_near(g, st, center, LEAD_BASE_RADIUS_M) {
             if let Ok(h) = p.handle() {
                 if !scene.guards.contains(&h) {
                     scene.guards.push(h);
-                    if let Ok(b) = g.add_blip_on_ped(BlipType::ENEMY, &p) {
+                    if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &p) {
                         let _ = g.set_blip_style(b, BlipType::RED, true);
+                        let _ = g.set_blip_name(b, "Gang Defender");
                         scene.guard_blips.push(b);
                     }
+                }
+            }
+        }
+    }
+    // Jewelry Heist: zero artificial guard spawns — crew covers doors & engages responding native cops/security
+    // while player loots the display cases!
+    if scene.mode == LeadMissionMode::JewelryHeist {
+        let in_store = me_pos.distance(scene.center) <= 28.0;
+        if scene.loot_pct < 100 {
+            scene.loot_pct = step_lead_loot_progress(scene.loot_pct, in_store, 6);
+            if scene.loot_pct >= 40 && !scene.heat_triggered {
+                scene.heat_triggered = true;
+                if let Ok(pl) = g.player() {
+                    if pl.wanted_level().unwrap_or(0) < 2 {
+                        let _ = pl.set_wanted_level(2);
+                    }
+                }
+            }
+            if scene.loot_pct >= 100 {
+                if let Some(b) = scene.dropoff_blip.take() {
+                    let _ = g.remove_blip(b);
+                }
+                let _ = g.subtitle("Display cases cleared! Break out of the area (> 180 m) or lose the cops!", 4_500);
+            }
+        }
+        if now.saturating_sub(scene.last_hud_ms) >= 1_500 {
+            scene.last_hud_ms = now;
+            let hud = if scene.loot_pct < 100 {
+                format!("JEWELRY HEIST — Looting Display Cases: {}% (Crew Covering Doors)", scene.loot_pct)
+            } else {
+                String::from("JEWELRY HEIST — Loot Secured! Escape > 180 m from the store!")
+            };
+            let _ = g.help_text(&hud, 2_200);
+        }
+        // Crew follows boss inside and fights any native cops/security who respond.
+        for (i, (_, h)) in scene.crew.iter().enumerate() {
+            let Some(p) = g.ped_from_handle(*h).filter(|p| is_ped_living(p)) else { continue };
+            if !natives::in_combat(g, &p, None) {
+                let off = Formation::Wedge.offset(i, scene.crew.len(), 2.2);
+                let _ = p.follow(&me.entity(), off, Gait::Run, None);
+            }
+        }
+        return;
+    }
+    // Armored Convoy Hit: keep convoy rolling until stopped/disabled, then let player grab marked bills!
+    if scene.mode == LeadMissionMode::ConvoyHit {
+        if let Some(van) = scene.target_veh.and_then(|h| g.vehicle_from_handle(h)) {
+            let vp = van.position().unwrap_or(scene.center);
+            scene.center = vp;
+            let spd = van.velocity().map(|v| sqrt_f32(v.x * v.x + v.y * v.y)).unwrap_or(0.0);
+            let drv_alive = scene.guards.first().and_then(|h| g.ped_from_handle(*h)).is_some_and(|p| is_ped_living(&p));
+            if drv_alive && now.saturating_sub(scene.convoy_last_order_ms) >= 5_000 {
+                scene.convoy_last_order_ms = now;
+                if let Some(drv) = scene.guards.first().and_then(|h| g.ped_from_handle(*h)) {
+                    let hdg = van.heading().unwrap_or(0.0);
+                    let (sn, cs) = crate::heist::sin_cos(hdg);
+                    let ahead = Vec3::new(vp.x - sn * 450.0, vp.y + cs * 450.0, vp.z);
+                    let _ = natives::drive_on_roads_flags(g, &drv, &van, ahead, 20.0, 12.0, natives::ROAD_DRIVING_FAST);
+                }
+            }
+            let stopped = spd < 2.5 && (!drv_alive || !van.is_alive() || van.health().map(|(h, _)| h).unwrap_or(1000.0) < 400.0);
+            if stopped && me_pos.distance(vp) <= 10.0 && scene.loot_pct < 100 {
+                scene.loot_pct = step_lead_loot_progress(scene.loot_pct, true, 20);
+            }
+            if now.saturating_sub(scene.last_hud_ms) >= 1_500 {
+                scene.last_hud_ms = now;
+                let hud = if !stopped {
+                    String::from("CONVOY HIT — Stop the Armored Convoy Van & Neutralize Escorts!")
+                } else if scene.loot_pct < 100 {
+                    format!("CONVOY HIT — Approach Rear Doors to Grab Marked Bills ({}%)", scene.loot_pct)
+                } else {
+                    String::from("CONVOY HIT — Marked Bills Secured!")
+                };
+                let _ = g.help_text(&hud, 2_200);
+            }
+        }
+    }
+    // VIP Ransom Op: neutralize guards -> approach VIP to capture -> escort VIP alive to drop-off!
+    if scene.mode == LeadMissionMode::RansomOp {
+        if let Some(vp_ped) = scene.vip_ped.and_then(|h| g.ped_from_handle(h)) {
+            if is_ped_living(&vp_ped) {
+                let vp_pos = vp_ped.position().unwrap_or(scene.center);
+                if !scene.vip_captured {
+                    if me_pos.distance(vp_pos) <= 7.5 {
+                        scene.vip_captured = true;
+                        make_friendly(g, &vp_ped);
+                        natives::keep_calm(g, &vp_ped);
+                        if let Some(drop_pt) = scene.dropoff_pos {
+                            let _ = g.set_waypoint(drop_pt);
+                            if let Ok(db) = g.add_blip(BlipType::OBJECTIVE, drop_pt) {
+                                let _ = g.set_blip_style(db, BlipType::GREEN, true);
+                                let _ = g.set_blip_name(db, "Ransom Exchange Drop-Off");
+                                scene.dropoff_blip = Some(db);
+                            }
+                        }
+                        let _ = g.subtitle("VIP secured! Escort them alive to the green Ransom Drop-Off!", 4_500);
+                    }
+                } else {
+                    // Keep captured VIP riding in boss's vehicle or following right behind boss!
+                    if let Ok(Some(pv)) = me.vehicle() {
+                        if vp_ped.vehicle().ok().flatten().map(|v| v.address()) != Some(pv.address()) {
+                            let _ = vp_ped.put_in_vehicle(&pv, Seat::Passenger(0));
+                        }
+                    } else if vp_pos.distance(me_pos) > 4.5 {
+                        let _ = vp_ped.follow(&me.entity(), Vec3::new(0.0, -2.2, 0.0), Gait::Run, None);
+                    }
+                    scene.center = me_pos;
+                }
+                if now.saturating_sub(scene.last_hud_ms) >= 1_500 {
+                    scene.last_hud_ms = now;
+                    let hud = if !scene.vip_captured {
+                        String::from("VIP RANSOM — Neutralize Bodyguards & Approach the VIP to Capture!")
+                    } else {
+                        String::from("VIP RANSOM — Deliver the VIP Alive to the Green Drop-Off!")
+                    };
+                    let _ = g.help_text(&hud, 2_200);
                 }
             }
         }
@@ -7018,7 +7347,7 @@ pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
         if !boss_dead {
             run_scene(g, &mut st, &mut scene, &me, me_pos, now);
         }
-        // Down, or gone (fled the base, > LEAD_FLED_M from it), counts as beaten.
+        // Mode-specific win / fail evaluation (ALL modes strictly fail with ZERO payout on boss_dead!).
         let standing = scene
             .guards
             .iter()
@@ -7028,18 +7357,83 @@ pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
         let dx = me_pos.x - scene.center.x;
         let dy = me_pos.y - scene.center.y;
         let far = dx * dx + dy * dy > LEAD_ABANDON_M * LEAD_ABANDON_M;
-        let outcome = if scene.engaged && standing == 0 {
-            Some(LeadOutcome::Won)
-        } else if boss_dead {
+        let outcome = if boss_dead {
             Some(LeadOutcome::Lost("you went down"))
-        } else if far {
-            Some(LeadOutcome::Lost("you left the fight"))
-        } else if !scene.engaged && now.saturating_sub(scene.started_ms) > LEAD_IDLE_MS {
-            Some(LeadOutcome::Idle)
-        } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
-            Some(LeadOutcome::Lost("the fight dragged on and the cops closed in"))
         } else {
-            None
+            match scene.mode {
+                LeadMissionMode::GangBaseRaid => {
+                    if now.saturating_sub(scene.last_hud_ms) >= 2_000 {
+                        scene.last_hud_ms = now;
+                        let hud = if standing > 0 {
+                            format!("GANG BASE RAID — Native Defenders Remaining: {standing} (Crew With You)")
+                        } else {
+                            String::from("GANG BASE RAID — Securing Base...")
+                        };
+                        let _ = g.help_text(&hud, 2_500);
+                    }
+                    if scene.engaged && standing == 0 {
+                        Some(LeadOutcome::Won)
+                    } else if standing == 0 && !far {
+                        let since = *scene.site_clear_since_ms.get_or_insert(now);
+                        if now.saturating_sub(since) >= 12_000 {
+                            Some(LeadOutcome::Won)
+                        } else {
+                            None
+                        }
+                    } else {
+                        scene.site_clear_since_ms = None;
+                        if far {
+                            Some(LeadOutcome::Lost("you left the fight"))
+                        } else if !scene.engaged && now.saturating_sub(scene.started_ms) > LEAD_IDLE_MS {
+                            Some(LeadOutcome::Idle)
+                        } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
+                            Some(LeadOutcome::Lost("the fight dragged on and the cops closed in"))
+                        } else {
+                            None
+                        }
+                    }
+                }
+                LeadMissionMode::JewelryHeist => {
+                    let wanted = me.wanted_level().unwrap_or(0);
+                    let dist = me_pos.distance(scene.center);
+                    if scene.loot_pct >= 100 && (dist >= 180.0 || (wanted == 0 && dist >= 60.0)) {
+                        Some(LeadOutcome::Won)
+                    } else if scene.loot_pct < 100 && far {
+                        Some(LeadOutcome::Lost("you abandoned the jewelry store before looting"))
+                    } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
+                        Some(LeadOutcome::Lost("the heist dragged on and the cops locked down the block"))
+                    } else {
+                        None
+                    }
+                }
+                LeadMissionMode::ConvoyHit => {
+                    if scene.loot_pct >= 100 {
+                        Some(LeadOutcome::Won)
+                    } else if far && scene.target_veh.and_then(|h| g.vehicle_from_handle(h)).is_none() {
+                        Some(LeadOutcome::Lost("the armored convoy escaped"))
+                    } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
+                        Some(LeadOutcome::Lost("the convoy escaped into the city"))
+                    } else {
+                        None
+                    }
+                }
+                LeadMissionMode::RansomOp => {
+                    let vip_alive = scene.vip_ped.and_then(|h| g.ped_from_handle(h)).is_some_and(|p| is_ped_living(&p));
+                    if !vip_alive {
+                        Some(LeadOutcome::Lost("the VIP ransom target died"))
+                    } else if scene.vip_captured
+                        && scene.dropoff_pos.is_some_and(|dp| me_pos.distance(dp) <= 22.0)
+                    {
+                        Some(LeadOutcome::Won)
+                    } else if !scene.vip_captured && far {
+                        Some(LeadOutcome::Lost("you abandoned the ransom op"))
+                    } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
+                        Some(LeadOutcome::Lost("ransom window expired"))
+                    } else {
+                        None
+                    }
+                }
+            }
         };
         match outcome {
             None => st.lead_scene = Some(scene),

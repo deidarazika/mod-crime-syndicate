@@ -446,6 +446,7 @@ const PAGE_GARAGE_BOATS: u32 = 35;
 const PAGE_GARAGE_AIR: u32 = 36;
 const PAGE_SKYFALL: u32 = 37;
 const PAGE_DEBT_CEILING: u32 = 38;
+const PAGE_JEWELRY_STORES: u32 = 39;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -531,6 +532,7 @@ const ROW_DBG_RESET_FULL: usize = 33;
 const ROW_DBG_UNLOCK_DEBT_CEILING: usize = 34;
 const ROW_DBG_FINISH_DEBT_PREPS: usize = 35;
 const ROW_DBG_TRIGGER_AMBUSH: usize = 36;
+const ROW_DBG_SKIP_SKYFALL_P1: usize = 37;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -548,6 +550,7 @@ const ROW_DISP_PREVIEW: usize = 4;
 const ROW_DISP_LAUNCH: usize = 5;
 const ROW_DISP_HIGH_RISK: usize = 6;
 const ROW_DISP_BASES: usize = 7;
+const ROW_DISP_JEWELRY: usize = 8;
 
 // Verified GTA VI 1.0.2.1 protagonist model hashes.
 const JASON_MODEL: Model = Model::from_hash(0xFBF1_DAE4_1545_B75D);
@@ -5806,6 +5809,10 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             drop(st);
             return debt_ceiling::action_debug_trigger_ambush(g, state);
         }
+        ROW_DBG_SKIP_SKYFALL_P1 => {
+            drop(st);
+            return skyfall::action_debug_skip_part1(g, state);
+        }
         _ => return Ok(()),
     };
     st.push_log(msg.clone());
@@ -6905,7 +6912,7 @@ impl SyndicateMenu {
             Row::action("Status")
                 .detail(status)
                 .description(format!(
-                    "Available crew: {avail}/{} required | Counts as an Operation | Once per in-game day | Works on 1–5 stars (not enough for 6-star heat).",
+                    "Available crew: {avail}/{} required | Counts as an Operation | Once per in-game day | Works on 1–5 stars (GTA VI max).",
                     diversion::DIVERSION_CREW_REQUIRED
                 )),
             Row::action("Quick Diversion (Auto — Matches Vehicle)")
@@ -7120,6 +7127,9 @@ impl SyndicateMenu {
             Row::action("Debug: Trigger Billionaire Hit Squad")
                 .detail(if st.billionaire_ambush.is_some() { "Active" } else { "Trigger" })
                 .description("Triggers C. Leek's early warning and spawns the tech billionaire's armored SUV hit squad (~45s)."),
+            Row::action("Debug: Skip Skyfall Part 1")
+                .detail(if st.skyfall.part1_done { "Done" } else { "Skip" })
+                .description("Marks Operation Skyfall Part 1 complete and cleans up any active airbase strike so you can test Part 2 / Debt Ceiling immediately."),
         ]
     }
 
@@ -7442,8 +7452,27 @@ impl SyndicateMenu {
                 .description("Major multi-step heists with real casualty risk: Steal a Luxury Yacht (25 crew, 10 wins) and Steal a Military Jet (50 crew, 30 wins)."),
             Row::submenu("Known Gang Bases (Leonida)")
                 .detail(format!("{} bases", context::KNOWN_GANG_BASES.len()))
-                .description("Browse all known Leonida gang bases across every faction: one-tap Mark on Map for instant Gang Base Raid dispatch."),
+                .description("Browse all known Leonida gang bases across every faction: one-tap Mark on Map for instant Gang Base Raid dispatch (fights native defenders — zero fake spawns!)."),
+            Row::submenu("Known Jewelry Stores (Leonida)")
+                .detail(format!("{} stores", context::KNOWN_JEWELRY_STORES.len()))
+                .description("Browse real Leonida jewelry stores: one-tap Mark on Map for instant Jewelry Heist dispatch (loot with crew cover — zero fake guard spawns!)."),
         ]
+    }
+
+    fn build_jewelry_stores_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let sorted = context::sorted_jewelry_stores(st.last_player_pos);
+        sorted
+            .into_iter()
+            .map(|(_, s, dist_m)| {
+                Row::action(format!("{} ({})", s.name, s.district))
+                    .detail(format!("{:.1} km", dist_m as f32 / 1000.0))
+                    .description(format!(
+                        "{} | ({:.0}, {:.0}). Select to mark map waypoint & switch Dispatch to Jewelry Heist.",
+                        s.district, s.xy.0, s.xy.1
+                    ))
+            })
+            .collect()
     }
 
     fn build_gang_bases_rows(&self) -> Vec<Row> {
@@ -7567,7 +7596,7 @@ impl SyndicateMenu {
                 rows.push(
                     Row::action("Call Clear Wanted (Sgt. Kovacs)")
                         .detail(format!("{} (no LOS)", fmt_money(clear_cost as u64)))
-                        .description("Wipes up to 6 stars immediately (no police LOS) — fee scales with stars and rises with repeat calls!"),
+                        .description("Wipes up to 5 stars immediately (no police LOS) — fee scales with stars and rises with repeat calls!"),
                 );
                 rows.push(
                     Row::action("Pay Kovacs Weekly Bribe (Clean)")
@@ -7628,7 +7657,7 @@ impl SyndicateMenu {
             rows.push(
                 Row::action("Politician (Senator Armstrong)")
                     .detail(det)
-                    .description("Weekly $50K clean payroll: 6-Star Immunity (caps heat at 5), International Syndicate Ops (+25% pay / +12% odds), -3% laundering fees & +10% heist odds / -35% casualties! Miss payroll -> instant 6-star betrayal; Pay & Re-Threaten restores him without redoing Skyfall."),
+                    .description("Weekly $50K clean payroll: 5-Star Federal Shield, International Syndicate Ops (+25% pay / +12% odds), -3% laundering fees & +10% heist odds / -35% casualties! Miss payroll -> instant 5-star betrayal; Pay & Re-Threaten restores him without redoing Skyfall."),
             );
         }
         if st.dirty_cash > 0 {
@@ -8804,6 +8833,7 @@ impl SyndicateMenu {
             PAGE_SKYFALL => self.build_skyfall_rows(),
             PAGE_DEBT_CEILING => self.build_debt_ceiling_rows(),
             PAGE_GANG_BASES => self.build_gang_bases_rows(),
+            PAGE_JEWELRY_STORES => self.build_jewelry_stores_rows(),
             PAGE_YACHT_ARMORY => self.build_yacht_armory_rows(),
             PAGE_SPECIALISTS => self.build_specialists_rows(),
             PAGE_PROPERTIES => self.build_properties_rows(),
@@ -9190,6 +9220,10 @@ impl MenuHandler for SyndicateMenu {
                     m.push(Page::new(PAGE_GANG_BASES, "Leonida Gang Bases", self.build_gang_bases_rows()));
                     return Ok(());
                 }
+                ROW_DISP_JEWELRY => {
+                    m.push(Page::new(PAGE_JEWELRY_STORES, "Leonida Jewelry Stores", self.build_jewelry_stores_rows()));
+                    return Ok(());
+                }
                 _ => {}
             },
             PAGE_GANG_BASES => {
@@ -9202,6 +9236,18 @@ impl MenuHandler for SyndicateMenu {
                     st.last_waypoint = Some(base.xy);
                     drop(st);
                     cs_notify(g, &format!("Waypoint set: {} ({}). Ready to dispatch Gang Base Raid!", base.name, base.faction))?;
+                }
+            }
+            PAGE_JEWELRY_STORES => {
+                let sorted = context::sorted_jewelry_stores(self.state.borrow().last_player_pos);
+                if let Some(&(_, store, _)) = sorted.get(row) {
+                    let _ = g.set_waypoint(Vec3::new(store.xy.0, store.xy.1, 20.0));
+                    let mut st = self.state.borrow_mut();
+                    st.selected_mission = MissionKind::JewelryHeist;
+                    st.selected_target = MissionTarget::MapWaypoint;
+                    st.last_waypoint = Some(store.xy);
+                    drop(st);
+                    cs_notify(g, &format!("Waypoint set: {} ({}). Ready to dispatch Jewelry Heist!", store.name, store.district))?;
                 }
             }
             PAGE_YACHT_ARMORY => match row {
@@ -14759,11 +14805,15 @@ mod tests {
 
     #[test]
     fn v094_wild_hog_exfil_diversion_gunners_heist_silence_and_skyfall_blips() {
-        // 1. Prison Break exfil LZ is Wild Hog Airstrip (NOT the old swamp coordinates!).
-        let airstrip = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
+        // 1. Prison Break exfil LZ is its disjoint Wild Hog Airstrip NW tarmac pad (`AIRSTRIP_PAD_PRISON_EXFIL`).
+        let airstrip_exfil = Vec3::new(
+            empire::AIRSTRIP_PAD_PRISON_EXFIL.0,
+            empire::AIRSTRIP_PAD_PRISON_EXFIL.1,
+            empire::AIRSTRIP_PAD_PRISON_EXFIL.2,
+        );
         assert!(
-            heist::PRISON_EXFIL_LZ.distance(airstrip) < 1.0,
-            "PRISON_EXFIL_LZ must be Wild Hog Airstrip, got {:?}",
+            heist::PRISON_EXFIL_LZ.distance(airstrip_exfil) < 1.0,
+            "PRISON_EXFIL_LZ must be Wild Hog Airstrip NW pad, got {:?}",
             heist::PRISON_EXFIL_LZ
         );
 
@@ -14814,10 +14864,14 @@ mod tests {
 
     #[test]
     fn v095_skyfall_part2_wild_hog_spawn_and_one_shot_parachute() {
-        // 1. Part 2 Private Jet ALWAYS spawns at Wild Hog Airstrip (never in front of player).
+        // 1. Part 2 Private Jet ALWAYS spawns on its disjoint Wild Hog SE tarmac pad (`AIRSTRIP_PAD_SKYFALL_JET`).
         let (pos, hdg) = skyfall::part2_jet_spawn_pose();
-        let airstrip = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
-        assert!(pos.distance(airstrip) < 0.01);
+        let skyfall_pad = Vec3::new(
+            empire::AIRSTRIP_PAD_SKYFALL_JET.0,
+            empire::AIRSTRIP_PAD_SKYFALL_JET.1,
+            empire::AIRSTRIP_PAD_SKYFALL_JET.2,
+        );
+        assert!(pos.distance(skyfall_pad) < 0.01);
         assert!((hdg - empire::AIRSTRIP_HEADING).abs() < 0.001);
 
         // 2. Parachute is given AT MOST ONCE (never endlessly every tick!).
@@ -14825,6 +14879,68 @@ mod tests {
         assert!(!skyfall::should_give_part2_parachute(true, false));
         assert!(!skyfall::should_give_part2_parachute(false, true));
         assert!(!skyfall::should_give_part2_parachute(true, true));
+    }
+
+    #[test]
+    fn v100_beta1_milestone1_raids_jewelry_convoy_ransom_and_audit_invariants() {
+        // 1. Curated real gang bases & real jewelry stores are selectable.
+        assert!(context::KNOWN_GANG_BASES.len() >= 25);
+        assert!(context::KNOWN_JEWELRY_STORES.len() >= 8);
+        assert!(context::jewelry_store_near(context::KNOWN_JEWELRY_STORES[0].xy).is_some());
+        assert_eq!(context::sorted_jewelry_stores(Some((0.0, 0.0))).len(), context::KNOWN_JEWELRY_STORES.len());
+
+        // 2. Lead mission modes: GangBaseRaid & JewelryHeist FORBID artificial defender spawns;
+        // ConvoyHit & RansomOp run dedicated scripted vehicle/VIP missions.
+        assert!(empire::LeadMissionMode::from_kind(MissionKind::GangBaseRaid).forbids_artificial_defenders());
+        assert!(empire::LeadMissionMode::from_kind(MissionKind::JewelryHeist).forbids_artificial_defenders());
+        assert!(!empire::LeadMissionMode::from_kind(MissionKind::ArmoredConvoyHit).forbids_artificial_defenders());
+        assert!(!empire::LeadMissionMode::from_kind(MissionKind::VipRansomOp).forbids_artificial_defenders());
+        assert_eq!(empire::step_lead_loot_progress(0, false, 10), 0);
+        assert_eq!(empire::step_lead_loot_progress(95, true, 10), 100);
+
+        // 3. Wild Hog Airstrip 4-pad separation: every pair is >= 25 m apart so assets never collide!
+        let pads = [
+            Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2),
+            Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2),
+            Vec3::new(empire::AIRSTRIP_PAD_PRISON_EXFIL.0, empire::AIRSTRIP_PAD_PRISON_EXFIL.1, empire::AIRSTRIP_PAD_PRISON_EXFIL.2),
+            Vec3::new(empire::AIRSTRIP_PAD_SKYFALL_JET.0, empire::AIRSTRIP_PAD_SKYFALL_JET.1, empire::AIRSTRIP_PAD_SKYFALL_JET.2),
+        ];
+        for i in 0..pads.len() {
+            for j in (i + 1)..pads.len() {
+                assert!(
+                    pads[i].distance(pads[j]) >= 25.0,
+                    "Wild Hog pads {i} and {j} overlap: {:.1} m",
+                    pads[i].distance(pads[j])
+                );
+            }
+        }
+
+        // 4. Yacht Sea Sparrow water-surface Z clearance prevents half-sunk spawn.
+        assert!(heist::YACHT_SEA_HELI_Z_OFFSET >= 1.8);
+
+        // 5. Skyfall defaults to "All Base Jets" (`part1_target_count == 0`).
+        assert_eq!(skyfall::SkyfallState::default().part1_target_count, 0);
+
+        // 6. Kovacs lockout covers Skyfall Part 1/2 AND Debt Ceiling.
+        let mut st = ModState::default();
+        assert!(!specialists::blocks_kovacs_for_op(&st));
+        st.skyfall_airbase = Some(skyfall::AirbaseStrikeScene {
+            stage: skyfall::AirbaseStage::DestroyJets,
+            started_ms: 0,
+            target_count: 5,
+            destroyed_count: 0,
+            all_mode: true,
+            active_lazer: None,
+            lazer_seen_alive: false,
+            targets: Vec::new(),
+            counted_dead: Vec::new(),
+            targets_seeded: false,
+            base_blip: None,
+            escape_clear_since_ms: None,
+            empty_base_since_ms: None,
+            last_hud_ms: 0,
+        });
+        assert!(specialists::blocks_kovacs_for_op(&st));
     }
 
     #[test]

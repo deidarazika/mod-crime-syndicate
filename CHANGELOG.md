@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.0.0-beta.1 (`dev-v1.0` Milestone 1)
+
+- **Real In-Game Gang Base Raids — Zero Artificial Defender Spawns (`src/empire.rs`, `src/context.rs`)**:
+  - Leading a Gang Base Raid NEVER artificially spawns fake defender waves: your crew follows you into the selected Leonida gang base (`KNOWN_GANG_BASES`) and fights the native GTA VI gang NPCs defending it, with guaranteed long-range red `BlipType::OBJECTIVE` + `RED` blips (fixing the old `BlipType::ENEMY` base-icon bug) and a live `Native Defenders Remaining` HUD counter.
+- **Real In-Game Jewelry Store Heists — Zero Artificial Guard Spawns (`src/context.rs`, `src/empire.rs`, `src/lib.rs`)**:
+  - Added selectable **Known Jewelry Stores (Leonida)** (`KNOWN_JEWELRY_STORES`, 8 curated Vice City / Vice Beach / Starfish Island / Port Gellhorn / Keys stores) right alongside Known Gang Bases.
+  - Leading a Jewelry Heist spawns ZERO fake guards: your crew follows you inside and covers the doors while you smash & grab the display cases (`0% -> 100%` live HUD progress + natural police response) and escape > 180 m!
+- **Properly Scripted Lead Convoy Hits & Lead Ransom Ops (`src/empire.rs`)**:
+  - **Lead Armored Convoy Hit**: Spawns a real moving armored cash van (`Stockade` / `Securicar` / `Insurgent` / `Granger 3600LX`) + armed driver & escorts on the nearest drivable road (`BlipType::OBJECTIVE` + `RED`), stop/disable the van, grab the marked bills, and clean up all entities/blips on win/fail/abort/`WASTED`.
+  - **Lead VIP Ransom Op**: Spawns a real VIP target + 2 armed bodyguards + luxury sedan (`BlipType::OBJECTIVE` yellow VIP blip), neutralize guards & capture the VIP (surrenders peacefully into your vehicle/follow), then escort them alive to the green road drop-off (immediate fail + zero payout if VIP or Boss dies!).
+- **Core Consistency & Audit Fixes (`src/heist.rs`, `src/skyfall.rs`, `src/debt_ceiling.rs`, `src/specialists.rs`, `src/diversion.rs`, `src/lib.rs`)**:
+  - **Uniform `WASTED` Fail Guard & Cleanup**: Dying (`!me.is_alive()`) immediately fails & cleans up with ZERO payout across Skyfall Part 1, Skyfall Part 2, Debt Ceiling, Prison Break, and all Lead Ops.
+  - **Debt Ceiling Live X/N Counter**: Updated Part 3 HUD to display `Jets Destroyed: X/N | Tanks: M | Time: MM:SS` matching Skyfall.
+  - **Wild Hog Airstrip 4-Pad Separation**: Disjoint tarmac pads (`>= 30 m` apart) for Garage Plane, Owned P-996 LAZER, Prison Break Extraction LZ, and Skyfall Part 2 Private Jet so assets never overlap.
+  - **Yacht Sea Sparrow Water-Surface Z Fix**: Raised Yacht moored Sea Sparrow spawn/moor Z clearance (`+1.95 m`) so pontoons float cleanly above swells instead of half-sunk.
+  - **Sgt. Kovacs Skyfall Lockout**: `blocks_kovacs_for_op` now locks out Kovacs during Skyfall Part 1/2 raids as well as Debt Ceiling.
+  - **Skyfall Defaults & Debug Skip**: Default Skyfall Part 1 target count is now `"All Base Jets"` (`0`), and added `Debug: Skip Skyfall Part 1` in the Debug menu.
+  - **5★ Wanted Cap String Consistency**: Cleaned up stale `6-star` / `six stars` UI & dialogue strings across Kovacs, Armstrong, and Diversions to match GTA VI's `5★` max cap.
+
 ## v0.9.5
 
 - **Operation Skyfall Part 2 — Wild Hog Airstrip Spawn & Engines Off (`src/skyfall.rs`)**:

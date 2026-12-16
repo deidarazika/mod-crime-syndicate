@@ -1168,6 +1168,18 @@ fn spawn_part3_ground_convoy(g: &Game<'_>, target_ped: &viper::Ped<'_>) -> Vec<T
 fn tick_debt_ceiling_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
     let Ok(ppos) = me.position() else { return };
+
+    // v1.0.0-beta.1: Uniform WASTED fail guard — dying during Debt Ceiling immediately fails & cleans up (ZERO payout!).
+    if !me.is_alive() {
+        if let Some(mut dead_sc) = st.debt_ceiling_scene.take() {
+            cleanup_scene(g, &mut dead_sc);
+        }
+        cleanup_stratosphere_fx(g, &mut st.strato_fx);
+        st.push_log(String::from("[DEBT CEILING] Operation FAILED — player went down (WASTED). No payout."));
+        save_store(g, st);
+        let _ = g.notify("Operation Debt Ceiling FAILED — you went down! No payout.");
+        return;
+    }
     let lazer_h_opt = player_in_lazer_handle(g);
     let lazer_opt = lazer_h_opt.and_then(|h| g.vehicle_from_handle(h));
 
@@ -1377,16 +1389,18 @@ fn tick_debt_ceiling_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         LandingCheck::NeedClearTanks | LandingCheck::ApproachAirstrip => {}
                     }
 
-                    if !finished_win && now.saturating_sub(sc.last_hud_ms) >= 4_000 {
+                    if !finished_win && now.saturating_sub(sc.last_hud_ms) >= 3_500 {
                         sc.last_hud_ms = now;
                         let secs_left = sc.part3_deadline_ms.saturating_sub(now) / 1000;
+                        let total_jets = sc.enemy_jets.len();
+                        let destroyed_jets = total_jets.saturating_sub(jets_rem);
                         let _ = g.help_text(
                             &format!(
-                                "DEBT CEILING — Jets: {jets_rem} | Tanks: {tanks_rem} | Time: {}:{:02}",
+                                "DEBT CEILING — Jets Destroyed: {destroyed_jets}/{total_jets} | Tanks: {tanks_rem} | Time: {}:{:02}",
                                 secs_left / 60,
                                 secs_left % 60
                             ),
-                            3800,
+                            3_800,
                         );
                     }
                 }

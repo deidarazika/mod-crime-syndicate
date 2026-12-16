@@ -176,6 +176,58 @@ pub(crate) fn sorted_gang_bases(player_xy: Option<(f32, f32)>) -> Vec<(usize, &'
     rows
 }
 
+/// v1.0.0-beta.1: Curated Leonida jewelry & luxury gem store locations for selectable real
+/// Jewelry Heists (zero artificial guard/defender spawns — rob the real store with crew cover!).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct JewelryStore {
+    #[allow(dead_code)]
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) district: &'static str,
+    pub(crate) xy: (f32, f32),
+}
+
+pub(crate) const JEWELRY_STORE_MATCH_M: f32 = 220.0;
+
+pub(crate) const KNOWN_JEWELRY_STORES: &[JewelryStore] = &[
+    JewelryStore { id: "vice_beach_vangelico", name: "Ocean View Fine Jewelers", district: "Vice Beach", xy: (1353.6, 888.8) },
+    JewelryStore { id: "starfish_diamond", name: "Starfish Island Diamond Exchange", district: "Starfish Island", xy: (772.6, 511.7) },
+    JewelryStore { id: "calder_watches", name: "Calder Promenade Watch & Gem", district: "Vice Beach", xy: (1840.2, 347.1) },
+    JewelryStore { id: "downtown_gold", name: "Downtown Vice Gold & Gems", district: "Downtown Vice", xy: (1438.6, 2111.1) },
+    JewelryStore { id: "sunrise_pawn_gems", name: "Sunrise Pawn & Jewelry", district: "Vice City", xy: (-947.4, -930.3) },
+    JewelryStore { id: "little_cuba_gold", name: "Calle Ocho Gold & Coins", district: "Little Cuba", xy: (-1139.6, -971.8) },
+    JewelryStore { id: "gellhorn_jewelers", name: "Port Gellhorn Pawn & Jewelers", district: "Port Gellhorn", xy: (-5338.9, 3504.7) },
+    JewelryStore { id: "key_lento_gems", name: "Key Lento Estate Jewelry", district: "Leonida Keys", xy: (-2214.5, -5454.2) },
+];
+
+pub(crate) fn jewelry_store_near(xy: (f32, f32)) -> Option<&'static JewelryStore> {
+    let max_d2 = JEWELRY_STORE_MATCH_M * JEWELRY_STORE_MATCH_M;
+    KNOWN_JEWELRY_STORES
+        .iter()
+        .filter(|s| dist2(s.xy, xy) <= max_d2)
+        .min_by(|a, b| dist2(a.xy, xy).total_cmp(&dist2(b.xy, xy)))
+}
+
+pub(crate) fn sorted_jewelry_stores(player_xy: Option<(f32, f32)>) -> Vec<(usize, &'static JewelryStore, u32)> {
+    let origin = player_xy.unwrap_or((0.0, 0.0));
+    let mut rows: Vec<(usize, &'static JewelryStore, u32)> = KNOWN_JEWELRY_STORES
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let d = dist2(s.xy, origin);
+            let mut x = if d > 0.0 { d * 0.5 } else { 0.0 };
+            if x > 0.0 {
+                for _ in 0..10 {
+                    x = 0.5 * (x + d / x);
+                }
+            }
+            (i, s, x as u32)
+        })
+        .collect();
+    rows.sort_by_key(|&(_, _, d)| d);
+    rows
+}
+
 /// Relationship groups that are never a gang, whoever sits in them.
 const NOT_GANG_GROUPS: &[&str] = &[
     "PLAYER", "CIVMALE", "CIVFEMALE", "COP", "SECURITY_GUARD", "PRIVATE_SECURITY", "FIREMAN", "MEDIC",
@@ -383,11 +435,12 @@ pub(crate) fn site_check(
             ))
         }
         MissionKind::JewelryHeist => {
-            if in_district {
+            if in_district || jewelry_store_near((x, y)).is_some() {
                 return Ok(());
             }
             Err(format!(
-                "No jewelry store there. Your crew knows the jewelry stores at {}: pick one or mark it.",
+                "No jewelry store within {:.0} m. Open Dispatch > Known Jewelry Stores to mark one, or pick {}.",
+                JEWELRY_STORE_MATCH_M,
                 district_list(kind)
             ))
         }

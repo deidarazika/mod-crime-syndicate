@@ -229,7 +229,7 @@ impl DiversionBlocked {
             Self::AlreadyActive => String::from("A Crew Diversion is already live!"),
             Self::NotWanted => String::from("You are not wanted right now — save your daily diversion for a chase."),
             Self::TooHotSixStars => String::from(
-                "6-star federal heat is too massive for a distraction crew! (Works on 1–5 stars; daily charge preserved.)",
+                "Federal heat above 5 stars is too massive for a distraction crew! (Works on 1–5 stars; daily charge preserved.)",
             ),
             Self::CooldownToday { hours_left } => format!(
                 "Crew Diversion already used today — next diversion ready in ~{hours_left}h (in-game)."

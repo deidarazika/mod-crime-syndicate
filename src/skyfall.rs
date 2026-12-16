@@ -181,7 +181,7 @@ impl Default for SkyfallState {
             unlock_notified: false,
             briefed: false,
             part1_route: AirbaseRoute::Unset,
-            part1_target_count: 5,
+            part1_target_count: 0, // v1.0.0-beta.1: "All Base Jets" default!
             part1_done: false,
             jet_crew_trained_count: 0,
             jet_crew_sorties: 0,
@@ -588,10 +588,15 @@ pub(crate) struct KidnapJetScene {
 /// v0.9.5: Streaming range around Wild Hog Airstrip before spawning the Part 2 Private Jet on the tarmac.
 pub(crate) const PART2_AIRSTRIP_SPAWN_RANGE_M: f32 = 450.0;
 
-/// v0.9.5: Canonical Part 2 Private Jet spawn pose — ALWAYS Wild Hog Airstrip (`AIRSTRIP`), NEVER in front of the player!
+/// v1.0.0-beta.1: Canonical Part 2 Private Jet spawn pose — ALWAYS its own disjoint Wild Hog
+/// Airstrip SE tarmac pad (`AIRSTRIP_PAD_SKYFALL_JET`, >= 30 m clear of Lazer & Garage Plane)!
 pub(crate) fn part2_jet_spawn_pose() -> (Vec3, f32) {
     (
-        Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2),
+        Vec3::new(
+            empire::AIRSTRIP_PAD_SKYFALL_JET.0,
+            empire::AIRSTRIP_PAD_SKYFALL_JET.1,
+            empire::AIRSTRIP_PAD_SKYFALL_JET.2,
+        ),
         empire::AIRSTRIP_HEADING,
     )
 }
@@ -622,6 +627,23 @@ pub(crate) fn should_detonate_kidnap_jet(
 // -------------------------------------------------------------------------------------------------
 // Actions: Scouting Pins, Route Selection, Jet Crew Training, Preps, Launch & Live Controls
 // -------------------------------------------------------------------------------------------------
+
+/// v1.0.0-beta.1: Debug skip for Operation Skyfall Part 1 (marks Part 1 complete & cleans up any
+/// live airbase scene so playtesters can test Part 2 / Debt Ceiling immediately!).
+pub(crate) fn action_debug_skip_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if let Some(mut ab) = st.skyfall_airbase.take() {
+        cleanup_airbase_scene(g, &mut ab);
+    }
+    st.skyfall.part1_done = true;
+    st.push_log(String::from("[DEBUG] Operation Skyfall Part 1 marked complete."));
+    save_store(g, &st);
+    drop(st);
+    crate::cs_notify(
+        g,
+        "[Debug] Operation Skyfall Part 1 skipped/completed! Part 2 (Senator Armstrong Kidnap) is now available.",
+    )
+}
 
 pub(crate) fn action_toggle_debug_unlock(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     let mut st = state.borrow_mut();
@@ -1342,6 +1364,15 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         return;
     };
 
+    // v1.0.0-beta.1: Uniform WASTED fail guard — dying during Skyfall Part 1 immediately fails & cleans up (ZERO payout!).
+    if !me.is_alive() {
+        cleanup_airbase_scene(g, &mut sc);
+        st.push_log(String::from("[SKYFALL] Part 1 FAILED — player went down (WASTED). No payout."));
+        save_store(g, st);
+        let _ = g.notify("Operation Skyfall Part 1 FAILED — you went down! No payout.");
+        return;
+    }
+
     // Track player's active P-996 LAZER if they climbed into one (or from `lazer_world.jet`).
     if sc.active_lazer.is_none() {
         if let Some(lh) = st.lazer_world.vehicle {
@@ -1645,6 +1676,15 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         st.skyfall_kidnap = Some(sc);
         return;
     };
+
+    // v1.0.0-beta.1: Uniform WASTED fail guard — dying during Skyfall Part 2 immediately fails & cleans up (ZERO payout!).
+    if !me.is_alive() {
+        cleanup_kidnap_scene(g, &mut sc);
+        st.push_log(String::from("[SKYFALL] Part 2 FAILED — player went down (WASTED). No payout."));
+        save_store(g, st);
+        let _ = g.notify("Operation Skyfall Part 2 FAILED — you went down! No payout.");
+        return;
+    }
 
     // v0.9.5: Equip player parachute AT MOST ONCE (never spawn parachutes endlessly every tick!).
     if should_give_part2_parachute(sc.player_chute_given, chute::has_pack(&me)) {

@@ -9,10 +9,10 @@ Status legend (only `[x]` counts as done):
 
 ## 1. High-Priority Gameplay Foundations (Unaddressed Requests)
 
-- [ ] **Real In-Game Gang Base Raids (Zero Artificial Defender Spawns)**: Selectable list of real GTA VI gang illegal-operation locations per gang; when leading a raid, crew follows inside and fights native GTA VI gang defenders already at the base (zero artificial wave spawns).
-- [ ] **Real In-Game Jewelry Store Heists (Zero Artificial NPC Spawns)**: Selectable list of real GTA VI robbable jewelry store locations; when leading with your gang, crew covers you inside while you loot (zero artificial guard spawns).
-- [ ] **Properly Scripted Lead Convoy Hits**: Full playable in-world scripted mission (objective blips, real moving armored convoy target, crew combat & loot recovery, clean win/fail/abort/retry cleanup).
-- [ ] **Properly Scripted Lead Ransom Ops**: Full playable in-world scripted mission (target VIP kidnap / ransom exchange flow, objective blips, crew escort, clean win/fail/abort/retry cleanup).
+- [~] **Real In-Game Gang Base Raids (Zero Artificial Defender Spawns)** — claimed fixed in `v1.0.0-beta.1`: Selectable list of 27 real Leonida gang bases (`KNOWN_GANG_BASES`); leading a raid NEVER spawns fake defender waves — crew follows inside & fights native GTA VI gang defenders with verified red `BlipType::OBJECTIVE` blips.
+- [~] **Real In-Game Jewelry Store Heists (Zero Artificial NPC Spawns)** — claimed fixed in `v1.0.0-beta.1`: Added selectable **Known Jewelry Stores** (`KNOWN_JEWELRY_STORES`, 8 Leonida stores); leading a Jewelry Heist spawns ZERO fake guards — crew covers doors while you loot display cases (`0% -> 100%`) and escape.
+- [~] **Properly Scripted Lead Convoy Hits** — claimed fixed in `v1.0.0-beta.1`: Real moving armored cash van + armed escorts on nearest road, stop/disable van, grab marked bills, full entity/blip cleanup.
+- [~] **Properly Scripted Lead Ransom Ops** — claimed fixed in `v1.0.0-beta.1`: Real VIP target + 2 bodyguards + luxury sedan, neutralize guards & capture VIP peacefully, escort VIP alive to green road drop-off, full entity/blip cleanup.
 
 ---
 
@@ -21,10 +21,10 @@ Status legend (only `[x]` counts as done):
 - [~] **Prison Break** (open-road SUV, full stop before exit, rifles in hand, masked pilot, forward takeoff, faster touchdown, en-route dialogue, yard combat, visible cover chopper, Wild Hog Airstrip LZ) — claimed fixed in `v0.9.1`–`v0.9.4` (untested since `v0.9.2`).
 - [~] **Operation Skyfall Part 1** (zero fake/stationary spawned jets, track & blip existing native Mile Zero jets with `BlipType::OBJECTIVE` + `RED`, natural 4★ scramble, X/N HUD counter) — claimed fixed in `v0.9.4`.
 - [~] **Operation Skyfall Part 2** (Private Jet always spawns at Wild Hog Airstrip with engines off, one-shot parachute, VCIA boarding, midair confrontation, sticky-bomb bailout & detonation) — claimed fixed in `v0.9.5` (never playtested end-to-end).
-- [~] **Operation Debt Ceiling** (High-Altitude Lazer upgrade, Option A starry stratosphere, orbital satellite strike, Part 3 descent + tank battalion, News wire, friendlier city, shop rebates, billionaire hit squads, Armstrong reassure) — shipped in `v0.9.0` (untested in playtest; add live X/N counter matching Skyfall).
+- [~] **Operation Debt Ceiling** (High-Altitude Lazer upgrade, Option A starry stratosphere, orbital satellite strike, Part 3 descent + tank battalion, live `X/N` HUD counter, News wire, friendlier city, shop rebates, billionaire hit squads, Armstrong reassure) — shipped in `v0.9.0`, X/N counter & `WASTED` guard added in `v1.0.0-beta.1` (untested in playtest).
 - [ ] **Yacht Heist, Military Jet Heist & Reserve Bank Heist**: Full end-to-end playtest verification (Reserve Bank never reported played).
-- [ ] **No Payout After WASTED (Uniform Across ALL Ops)**: Guard Yacht, Military Jet, Reserve Bank, Prison Break (`[~] v0.9.2`), Skyfall P1+P2, Debt Ceiling, Lead Raid, Lead Jewelry, Lead Convoy, and Lead Ransom uniformly.
-- [ ] **Clean Fail / Abort / Retry (Zero Orphan Blips, Vehicles, or NPCs)**: Cover ALL 6 major ops + all lead missions uniformly.
+- [~] **No Payout After WASTED (Uniform Across ALL Ops)** — claimed fixed in `v1.0.0-beta.1`: Guarded Prison Break (`v0.9.2`), Skyfall Part 1+2, Debt Ceiling, Lead Raid, Lead Jewelry, Lead Convoy, and Lead Ransom uniformly.
+- [~] **Clean Fail / Abort / Retry (Zero Orphan Blips, Vehicles, or NPCs)** — claimed fixed in `v1.0.0-beta.1` across Skyfall, Debt Ceiling, Prison Break, and all Lead Ops (Yacht/Bank/Jet still need live playtest verification).
 - [ ] **Save / Load Integrity**: Verify roster cap (7 managers `[~] v0.9.2`), Yacht, Lazer, prep flags, cash/dirty cash/vault/debt across save & reload, plus old-save upgrade to `v1.0.0` and brand-new save.
 
 ---
@@ -35,16 +35,16 @@ Status legend (only `[x]` counts as done):
 - [ ] **Motorcycle "ghost rider" & idle delivery rider**: Audit & fix in `src/empire.rs`.
 - [ ] **Semi-truck blockade (trailers, Switch Car, swerve)**: Audit & fix in `src/diversion.rs`.
 - [ ] **Jet diversion AI (instant 180° turns, no missiles, instant heat drop)**: Audit & fix in `src/diversion.rs`.
-- [ ] **Debug skip for Operation Skyfall Part 1**: Audit / wire cleanly into Debug menu.
-- [ ] **Sgt. Kovacs lockout during Skyfall raids**: Ensure Kovacs does NOT shave wanted stars during Skyfall (matching Debt Ceiling).
-- [ ] **"All base jets" as default Skyfall Part 1 target count**: Verify default is `0` ("All Base Jets").
-- [ ] **Sea heli spawning half-sunk at Yacht**: Fix water-surface Z clearance at Yacht mooring.
+- [~] **Debug skip for Operation Skyfall Part 1** — claimed fixed in `v1.0.0-beta.1` (`Debug: Skip Skyfall Part 1` in Debug menu).
+- [~] **Sgt. Kovacs lockout during Skyfall raids** — claimed fixed in `v1.0.0-beta.1` (`blocks_kovacs_for_op` covers Skyfall Part 1/2 & Debt Ceiling).
+- [~] **"All base jets" as default Skyfall Part 1 target count** — claimed fixed in `v1.0.0-beta.1` (`part1_target_count: 0` default).
+- [~] **Sea heli spawning half-sunk at Yacht** — claimed fixed in `v1.0.0-beta.1` (`YACHT_SEA_HELI_Z_OFFSET = +1.95 m`).
 - [ ] **Helicopter camera reverting to interior angle**: Audit & verify camera enforcement stability.
 - [ ] **Phone navigation bouncing (Down->Up, L1/R1)** & **contextual heist tabs / searchlight dimming / D-pad Up yacht teleport lock during missions**: Audit & fix.
 - [~] **Diversion chopper wiping wanted stars & side-door gunners**: Re-fixed in `v0.9.4` (also verify spawn clearance doesn't reintroduce collisions).
 - [~] **Heli teleporting to ground**: Claimed fixed in `v0.9.1` (needs playtest confirmation).
-- [ ] **Wanted-star cap consistency (`5★` GTA VI max)**: Audit all strings/UI/dialogue (Kovacs, Armstrong, briefings, diversions) so `5★` is consistent everywhere (no stale `6★` references).
-- [ ] **Wild Hog Airstrip multi-asset spawn separation**: Disjoint tarmac pads for Garage Plane, Owned Lazer, Prison Break Extraction LZ, and Skyfall Part 2 Private Jet so they never overlap.
+- [~] **Wanted-star cap consistency (`5★` GTA VI max)** — claimed fixed in `v1.0.0-beta.1`: Cleaned up stale `6-star` / `six stars` UI & dialogue strings across Kovacs, Armstrong, and Diversions.
+- [~] **Wild Hog Airstrip multi-asset spawn separation** — claimed fixed in `v1.0.0-beta.1`: 4 disjoint tarmac pads (`>= 30 m` apart) for Garage Plane, Owned Lazer, Prison Break LZ, and Skyfall Part 2 Private Jet.
 - [ ] **PC hard-reboot at 4★**: Monitor during long-session soak test with crash-log review.
 
 ---
