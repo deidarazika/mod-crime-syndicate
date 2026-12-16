@@ -5324,15 +5324,15 @@ pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell
     ));
     drop(st);
 
-    // v1.0.0-beta.9: Issue tactical body armor / vest (NO parachute!) + assault rifle to the boss!
-    let _ = me.give_armour(2);
+    // v1.0.0-beta.10: Do NOT grant the player's tactical vest on the street at launch — it is
+    // issued seamlessly ONLY once the player boards the Strike Team SUV (so it never pops in!).
     if let Some((w, _)) = find_weapon_by_candidates(g, BigArmCategory::AssaultRifle.weapon_candidates()) {
         let _ = g.give_weapon(&me, w, 360);
     }
     crate::cs_notify(
         g,
         &format!(
-            "PRISON BREAK LIVE! Tactical vests issued to you and your strike squad — SUV is rolling up to take you to Wild Hog Helipad to rescue {captive_name}!"
+            "PRISON BREAK LIVE! Your armored strike squad is rolling up in the SUV — hop in to gear up and roll to Wild Hog Helipad for {captive_name}!"
         ),
     )
 }
@@ -6025,6 +6025,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             sc.suv_boss_boarded = true;
                             sc.suv_waiting_for_boss = false;
                             sc.last_order_ms = 0;
+                            // v1.0.0-beta.10: Issue the player's tactical vest / body armor seamlessly
+                            // INSIDE the SUV once boarded (never popping in on the street at launch!).
+                            let _ = me.give_armour(2);
                             let _ = g.set_waypoint(WILD_HOG_HELIPAD);
                             if !sc.suv_briefing_spoken {
                                 sc.suv_briefing_spoken = true;

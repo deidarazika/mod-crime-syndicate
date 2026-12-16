@@ -172,6 +172,9 @@ pub(crate) struct SkyfallState {
     /// Player-pinned parachute drop zone `(x, y, z)` (`None` = verified default Vice Beach clearing).
     pub(crate) drop_zone: Option<(f32, f32, f32)>,
     pub(crate) part2_done: bool,
+    /// v1.0.0-beta.10: Persisted world consequence — once Operation Skyfall wipes Mile Zero's air
+    /// wing, unoccupied ambient base Lazers stay permanently cleared when flying over Mile Zero!
+    pub(crate) base_jets_destroyed: bool,
 }
 
 impl Default for SkyfallState {
@@ -197,6 +200,7 @@ impl Default for SkyfallState {
             vcia_spot: None,
             drop_zone: None,
             part2_done: false,
+            base_jets_destroyed: false,
         }
     }
 }
@@ -255,6 +259,7 @@ impl SkyfallState {
         if self.prep_explosives { flags |= 1 << 5; }
         if self.prep_schedule { flags |= 1 << 6; }
         if self.part2_done { flags |= 1 << 7; }
+        if self.base_jets_destroyed { flags |= 1 << 8; }
         let tids: Vec<String> = self.jet_training_ids.iter().map(|id| format!("{id}")).collect();
         let sids: Vec<String> = self.jet_sortie_pilot_ids.iter().map(|id| format!("{id}")).collect();
         let vcia_s = match self.vcia_spot {
@@ -297,6 +302,7 @@ impl SkyfallState {
         out.prep_explosives = flags & (1 << 5) != 0;
         out.prep_schedule = flags & (1 << 6) != 0;
         out.part2_done = flags & (1 << 7) != 0;
+        out.base_jets_destroyed = (flags & (1 << 8) != 0) || out.part1_done;
         if let Some(v) = parts.get(1).and_then(|x| x.parse::<u8>().ok()) {
             out.part1_route = AirbaseRoute::from_u8(v);
         }
@@ -503,15 +509,38 @@ pub(crate) fn format_skyfall_target_hud(destroyed: usize, target_count: usize, t
     }
 }
 
-/// v0.9.4: Canonical blip kind + colour style for hostile Skyfall targets (`BlipType::OBJECTIVE`
-/// layered with `BlipType::RED`). `BlipType::OBJECTIVE` is guaranteed long-range across the full
-/// map/minimap rim in GTA VI (matching working mission blips), without passing style-only
-/// `BlipType::ENEMY` which previously caused base & target blips to fail or disappear!
-pub(crate) const SKYFALL_TARGET_BLIP_KIND: BlipType = BlipType::OBJECTIVE;
+/// v1.0.0-beta.10: Canonical blip kind + colour style for hostile Skyfall base & target jets
+/// (`BlipType::LOCATION` layered with `BlipType::ENEMY` + `BlipType::RED` — matching every verified
+/// working blip across Prison Break, Safehouses, and Debt Ceiling!).
+pub(crate) const SKYFALL_TARGET_BLIP_KIND: BlipType = BlipType::LOCATION;
 pub(crate) const SKYFALL_TARGET_BLIP_STYLE: BlipType = BlipType::RED;
 
-/// v0.9.4: Attaches a guaranteed long-range hostile red blip to a target jet using
-/// `BlipType::OBJECTIVE` + `BlipType::RED` (with coordinate fallback if entity-attach fails).
+/// Verified Mile Zero tarmac apron coordinates used ONLY as a fallback if fewer than the required
+/// native Lazers streamed in by the time the player reaches `< 450 m` of the base.
+const MILE_ZERO_APRON_SPOTS: &[(f32, f32, f32, f32)] = &[
+    (-6968.0, -6638.0, 24.0, 1.55),
+    (-6945.0, -6648.0, 24.0, 1.55),
+    (-6922.0, -6660.0, 24.0, 1.55),
+    (-6988.0, -6678.0, 24.0, 0.25),
+    (-6960.0, -6692.0, 24.0, 0.25),
+    (-6932.0, -6705.0, 24.0, 0.25),
+];
+
+/// v1.0.0-beta.10: Pure predicate deciding whether an ambient parked fighter jet at Mile Zero
+/// should be suppressed after Operation Skyfall has permanently cleared the base air wing.
+/// STRICTLY protects the player's own vehicle, owned Lazer, occupied jets, and active ops!
+pub(crate) fn should_suppress_post_skyfall_base_jet(
+    base_jets_destroyed: bool,
+    is_fighter: bool,
+    dist_from_base_m: f32,
+    is_occupied: bool,
+    is_player_or_owned: bool,
+) -> bool {
+    base_jets_destroyed && is_fighter && dist_from_base_m <= 1_050.0 && !is_occupied && !is_player_or_owned
+}
+
+/// v1.0.0-beta.10: Attaches a guaranteed visible hostile red blip to a target jet using
+/// `BlipType::LOCATION` + `BlipType::ENEMY` + `BlipType::RED` (with coordinate fallback).
 fn attach_hostile_jet_blip(g: &Game<'_>, v: &Vehicle<'_>, label: &str) -> Option<Blip> {
     let bl = g
         .add_blip_on_vehicle(SKYFALL_TARGET_BLIP_KIND, v)
@@ -520,6 +549,7 @@ fn attach_hostile_jet_blip(g: &Game<'_>, v: &Vehicle<'_>, label: &str) -> Option
             g.add_blip(SKYFALL_TARGET_BLIP_KIND, pos)
         })
         .ok()?;
+    let _ = g.set_blip_style(bl, BlipType::ENEMY, true);
     let _ = g.set_blip_style(bl, SKYFALL_TARGET_BLIP_STYLE, true);
     let _ = g.set_blip_name(bl, label);
     Some(bl)
@@ -636,6 +666,7 @@ pub(crate) fn action_debug_skip_part1(g: &Game<'_>, state: &RefCell<ModState>) -
         cleanup_airbase_scene(g, &mut ab);
     }
     st.skyfall.part1_done = true;
+    st.skyfall.base_jets_destroyed = true;
     st.push_log(String::from("[DEBUG] Operation Skyfall Part 1 marked complete."));
     save_store(g, &st);
     drop(st);
@@ -960,6 +991,7 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
     let lazer_h = st.lazer_world.vehicle;
     let base_blip = g.add_blip(SKYFALL_TARGET_BLIP_KIND, MILE_ZERO_BASE).ok();
     if let Some(b) = base_blip {
+        let _ = g.set_blip_style(b, BlipType::ENEMY, true);
         let _ = g.set_blip_style(b, SKYFALL_TARGET_BLIP_STYLE, true);
         let _ = g.set_blip_name(b, "Mile Zero Airbase Targets");
     }
@@ -1286,6 +1318,7 @@ pub(crate) fn tick_skyfall(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
         if roll < odds {
             st.skyfall.part1_done = true;
+    st.skyfall.base_jets_destroyed = true;
             let pay = st.specialists.apply_payout_bonus(SKYFALL_PART1_CREW_BONUS);
             st.dirty_cash = st.dirty_cash.saturating_add(pay as u64);
             st.rep = st.rep.saturating_add(400);
@@ -1347,6 +1380,54 @@ pub(crate) fn tick_skyfall(g: &Game<'_>, st: &mut ModState, now: u64) {
 
     // 5. Live Part 2 Senator Armstrong Midair Private-Jet Kidnapping scene.
     tick_kidnap_jet_scene(g, st, now);
+
+    // 6. v1.0.0-beta.10: Permanent post-Skyfall world consequence — keep Mile Zero aprons visibly
+    // cleared of unoccupied ambient base Lazers when flying over the base after Skyfall!
+    tick_post_skyfall_base_persistence(g, st, now);
+}
+
+static LAST_POST_SKYFALL_SWEEP_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn tick_post_skyfall_base_persistence(g: &Game<'_>, st: &ModState, now: u64) {
+    if !st.skyfall.base_jets_destroyed || st.skyfall_airbase.is_some() || st.debt_ceiling_scene.is_some() {
+        return;
+    }
+    let last = LAST_POST_SKYFALL_SWEEP_MS.load(core::sync::atomic::Ordering::Relaxed);
+    if now.saturating_sub(last) < 3_000 {
+        return;
+    }
+    let Ok(me) = g.player() else { return };
+    let Ok(me_pos) = me.position() else { return };
+    if me_pos.distance(MILE_ZERO_BASE) > 1_250.0 {
+        return;
+    }
+    LAST_POST_SKYFALL_SWEEP_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+
+    let player_veh_addr = me.vehicle().ok().flatten().map(|v| v.address());
+    let owned_lazer_addr = st.lazer_world.vehicle.and_then(|h| g.vehicle_from_handle(h)).map(|v| v.address());
+    let mut fighter_hashes: Vec<u64> = g
+        .vehicle_models()
+        .iter()
+        .filter(|vm| is_base_fighter_name(&vm.label()) || is_base_fighter_name(&vm.name))
+        .map(|vm| vm.model.hash())
+        .collect();
+    let lazer_joaat = viper_rt::hash::joaat("lazer") as u64;
+    if !fighter_hashes.contains(&lazer_joaat) {
+        fighter_hashes.push(lazer_joaat);
+    }
+
+    for v in g.vehicles() {
+        let addr = v.address();
+        let is_player_or_owned = player_veh_addr == Some(addr)
+            || owned_lazer_addr == Some(addr)
+            || crate::empire::is_owned_syndicate_vehicle(g, st, addr);
+        let dist_base = v.position().map_or(f32::MAX, |p| p.distance(MILE_ZERO_BASE));
+        let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
+        let is_occupied = !v.occupants().unwrap_or_default().is_empty();
+        if should_suppress_post_skyfall_base_jet(true, is_fighter, dist_base, is_occupied, is_player_or_owned) {
+            let _ = v.delete();
+        }
+    }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1418,10 +1499,20 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
 
     let dist_base = me_pos.distance(MILE_ZERO_BASE);
 
-    // v0.9.4: NEVER spawn fake target jets or defending interceptor jets in Operation Skyfall!
-    // Continuously scan ALL existing native military jets parked/scrambling at Mile Zero, attach
-    // long-range red blips (`BlipType::OBJECTIVE` + `BlipType::RED`) to every alive native jet,
-    // and ensure a 4-star wanted level inside the base so GTA VI's native defense jets scramble naturally!
+    // v1.0.0-beta.10: Always keep the Military Base map marker alive during ApproachBase/DestroyJets!
+    if sc.stage != AirbaseStage::EscapeAirspace && sc.base_blip.map_or(true, |b| !g.blip_exists(b)) {
+        if let Ok(b) = g.add_blip(SKYFALL_TARGET_BLIP_KIND, MILE_ZERO_BASE) {
+            let _ = g.set_blip_style(b, BlipType::ENEMY, true);
+            let _ = g.set_blip_style(b, SKYFALL_TARGET_BLIP_STYLE, true);
+            let _ = g.set_blip_name(b, "Mile Zero Airbase Targets");
+            sc.base_blip = Some(b);
+        }
+    }
+
+    // v1.0.0-beta.10: Scan the full active vehicle pool (`g.vehicles()`) across Mile Zero for
+    // native military Lazers/fighters, track their live Vehicle entity handles, attach red
+    // `BlipType::LOCATION` blips to every target, and guarantee fallback apron spawns if fewer
+    // than `target_count` native jets streamed in once inside 450 m!
     if dist_base <= MILE_ZERO_SCAN_RADIUS_M && sc.stage != AirbaseStage::EscapeAirspace {
         if sc.stage == AirbaseStage::ApproachBase {
             sc.stage = AirbaseStage::DestroyJets;
@@ -1430,34 +1521,57 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             let _ = me.set_wanted_level(4);
         }
         let player_veh_h = me.vehicle().ok().flatten().and_then(|v| v.handle().ok());
-        // Discover ALL native Mile Zero military jets not yet tracked (excluding player's own vehicle!).
         let catalog = g.vehicle_models();
-        let fighter_hashes: Vec<u64> = catalog
+        let mut fighter_hashes: Vec<u64> = catalog
             .iter()
             .filter(|vm| is_base_fighter_name(&vm.label()) || is_base_fighter_name(&vm.name))
             .map(|vm| vm.model.hash())
             .collect();
-        if let Ok(vehs) = g.nearby_vehicles(MILE_ZERO_SCAN_RADIUS_M) {
-            for v in vehs {
-                let Ok(vh) = v.handle() else { continue };
-                if Some(vh) == sc.active_lazer || Some(vh) == player_veh_h {
-                    continue;
-                }
-                if sc.targets.iter().any(|(h, _, _)| *h == vh) || sc.counted_dead.contains(&vh) {
-                    continue;
-                }
-                let Ok(vp) = v.position() else { continue };
-                if vp.distance(MILE_ZERO_BASE) > 1_250.0 {
-                    continue;
-                }
-                let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
-                if !is_fighter {
-                    continue;
-                }
-                let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
-                if v.is_alive() && hp > 0.0 {
-                    let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
-                    sc.targets.push((vh, b, false));
+        let lazer_joaat = viper_rt::hash::joaat("lazer") as u64;
+        if !fighter_hashes.contains(&lazer_joaat) {
+            fighter_hashes.push(lazer_joaat);
+        }
+        for v in g.vehicles() {
+            let Ok(vh) = v.handle() else { continue };
+            if Some(vh) == sc.active_lazer || Some(vh) == player_veh_h {
+                continue;
+            }
+            if sc.targets.iter().any(|(h, _, _)| *h == vh) || sc.counted_dead.contains(&vh) {
+                continue;
+            }
+            let Ok(vp) = v.position() else { continue };
+            if vp.distance(MILE_ZERO_BASE) > 1_250.0 {
+                continue;
+            }
+            let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
+            if !is_fighter {
+                continue;
+            }
+            let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
+            if v.is_alive() && hp > 0.0 {
+                let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
+                sc.targets.push((vh, b, false));
+                sc.targets_seeded = true;
+            }
+        }
+        // Fallback guarantee: once inside 450 m, if fewer than `target_count` native jets are
+        // present on the base aprons, spawn the remaining target Lazers right on verified apron
+        // spots and immediately bind & blip their live Vehicle handles!
+        if dist_base <= 450.0 && !sc.targets_seeded {
+            if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
+                let _ = g.request_model(lm);
+                if g.is_model_loaded(lm).unwrap_or(false) {
+                    let needed = sc.target_count.saturating_sub(sc.targets.len() + sc.destroyed_count);
+                    for &(ax, ay, az, ahdg) in MILE_ZERO_APRON_SPOTS.iter().take(needed) {
+                        let gz = crate::resolve_ground_z(g, ax, ay, az + 8.0);
+                        if let Ok(v) = g.spawn_vehicle(lm, Vec3::new(ax, ay, gz + 0.4), ahdg) {
+                            let _ = v.set_engine_on(false, true, true);
+                            if let Ok(vh) = v.handle() {
+                                let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
+                                sc.targets.push((vh, b, true));
+                            }
+                        }
+                    }
                     sc.targets_seeded = true;
                 }
             }
@@ -1554,6 +1668,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             if now.saturating_sub(since) >= 2_000 || dist_base >= MILE_ZERO_ESCAPE_M + 150.0 {
                 cleanup_airbase_scene(g, &mut sc);
                 st.skyfall.part1_done = true;
+    st.skyfall.base_jets_destroyed = true;
                 let pay = st.specialists.apply_payout_bonus(SKYFALL_PART1_SOLO_BONUS);
                 st.dirty_cash = st.dirty_cash.saturating_add(pay as u64);
                 st.rep = st.rep.saturating_add(650);

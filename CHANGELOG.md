@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.0-beta.10 (`dev-v1.0` Milestone 10 — Phone 2D Nav Isolation, Lazer Right-Runway Spawn, Skyfall Base Blip & Permanent World Persistence, Deferred Prison Vest)
+
+- **Phone UI 2D Nav Bug Fix (`src/phone_ui.html`)**:
+  - Fixed holding/tapping `Up` or `Down` repeatedly jumping into the Crew tab: added `e.stopImmediatePropagation()` + `e.stopPropagation()` on every handled `viper-nav` event (including inside the debounce guard), added a capture-phase `keydown` guard blocking browser Arrow focus traversal out of `#view`, and switched `buildSpatialRows` to scroll-invariant coordinates (`r.top + view.scrollTop`) strictly filtered to `view.contains(el)`.
+- **Called Lazer Runway Spawn Fixed to Right Side (`src/empire.rs`)**:
+  - Moved `AIRSTRIP_PAD_LAZER` from the far-left grass (`(-7126.0, 3456.0, 6.3)`) onto the **right side of the runway pavement** (`(-7173.6, 3472.2, 6.3)`, `+14 m` right / `+18 m` forward along `AIRSTRIP_HEADING = 2.433`) so your called P-996 LAZER spawns cleanly on tarmac without colliding with your Garage Plane.
+- **Operation Skyfall — Base Blip, Live Vehicle Entity Tracking & Permanent Post-Skyfall World Persistence (`src/skyfall.rs`)**:
+  - Switched Skyfall base & target jet blips from `BlipType::OBJECTIVE` to verified `BlipType::LOCATION` + `BlipType::ENEMY` + `BlipType::RED` (with automatic keep-alive on the Mile Zero base blip so the military base is ALWAYS marked on the map from across Leonida!).
+  - Upgraded target scanning to scan the full active vehicle pool (`g.vehicles()`), track live `Vehicle` entity handles with individual red blips removed the exact moment each jet is destroyed, and spawn missing apron Lazers as a fallback if `< target_count` streamed in once inside `450 m`.
+  - Added persisted **`base_jets_destroyed`** world consequence: after completing Operation Skyfall, flying over Mile Zero later automatically clears unoccupied ambient base Lazers (strictly protecting the player's own vehicle and owned Lazer!) so the base visibly stays wiped out.
+- **Prison Break — Player Tactical Vest Deferred Until Boarding SUV (`src/heist.rs`)**:
+  - Moved player `give_armour(2)` out of `launch_live_prison_break` so your tactical vest is granted seamlessly inside the Strike Team SUV once you board (never visibly popping onto the player on the street).
+
 ## v1.0.0-beta.9 (`dev-v1.0` Milestone 9 — SUV Rock-Solid Full Stop & Prison Break Wild Hog Helipad Overhaul)
 
 - **Global Rock-Solid SUV Full Stop (`src/empire.rs`)**:

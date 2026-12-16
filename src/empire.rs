@@ -1190,7 +1190,10 @@ pub(crate) const AIRSTRIP: (f32, f32, f32) = (-7151.3, 3476.8, 6.3);
 /// v1.0.0-beta.1: Disjoint, non-overlapping Wild Hog Airstrip tarmac pads (spaced >= 30 m apart)
 /// so Garage Plane, Owned Lazer, Prison Break Extraction LZ, and Skyfall Part 2 Private Jet NEVER
 /// spawn on top of each other!
-pub(crate) const AIRSTRIP_PAD_LAZER: (f32, f32, f32) = (-7126.0, 3456.0, 6.3);
+/// v1.0.0-beta.10: Owned P-996 LAZER runway pad cleanly offset onto the **RIGHT** side of the
+/// runway (`+14 m` right, `+24 m` forward along `AIRSTRIP_HEADING = 2.433` -> `(-7177.5, 3467.7, 6.3)`),
+/// staying cleanly on the runway pavement & >= 27 m clear of Garage Plane (`AIRSTRIP`), instead of off the left grass!
+pub(crate) const AIRSTRIP_PAD_LAZER: (f32, f32, f32) = (-7177.5, 3467.7, 6.3);
 pub(crate) const AIRSTRIP_PAD_PRISON_EXFIL: (f32, f32, f32) = (-7178.0, 3499.0, 6.3);
 pub(crate) const AIRSTRIP_PAD_SKYFALL_JET: (f32, f32, f32) = (-7102.0, 3435.0, 6.3);
 /// Facing SW (139.4 degrees), in radians.

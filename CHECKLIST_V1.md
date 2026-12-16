@@ -19,7 +19,7 @@ Status legend (only `[x]` counts as done):
 ## 2. Major Operations (All 6 Ops + Core Reliability)
 
 - [~] **Prison Break** (rock-solid 0 m/s SUV pickup -> drive to exact Wild Hog Helipad `-7320.2, 3224.5, 6.3` hdg `-2°` -> clear ambient helis -> tactical vests instead of parachute -> tight 8 m interior prison following -> dead soldier KIA blips & return mourning dialogue -> exact Wild Hog return landing -> 120s waiting SUV `"You coming, boss?"` with seamless chauffeur handoff) — claimed fixed in `v0.9.1`–`v1.0.0-beta.9`.
-- [~] **Operation Skyfall Part 1** (zero fake/stationary spawned jets, track & blip existing native Mile Zero jets with `BlipType::OBJECTIVE` + `RED`, natural 4★ scramble, X/N HUD counter) — claimed fixed in `v0.9.4`.
+- [~] **Operation Skyfall Part 1** (immediate Mile Zero base map blip with verified `BlipType::LOCATION` + `RED`, full-pool live Vehicle entity tracking + red blips + apron fallback guarantee, natural 4★ scramble, X/N HUD counter, and permanent post-Skyfall base jet clearance persistence) — claimed fixed in `v0.9.4` & `v1.0.0-beta.10`.
 - [~] **Operation Skyfall Part 2** (Private Jet always spawns at Wild Hog Airstrip with engines off, one-shot parachute, VCIA boarding, midair confrontation, sticky-bomb bailout & detonation) — claimed fixed in `v0.9.5` (never playtested end-to-end).
 - [~] **Operation Debt Ceiling** (High-Altitude Lazer upgrade, Option A starry stratosphere, orbital satellite strike, Part 3 Coordinated Ace Squadron + Player Flight Telemetry adaptation + tank battalion, live `X/N` HUD counter, News wire, friendlier city, shop rebates, billionaire hit squads, Armstrong reassure) — shipped in `v0.9.0`, upgraded in `v1.0.0-beta.1` & `v1.0.0-beta.8`.
 - [ ] **Yacht Heist, Military Jet Heist & Reserve Bank Heist**: Full end-to-end playtest verification (Reserve Bank never reported played).
@@ -44,7 +44,7 @@ Status legend (only `[x]` counts as done):
 - [~] **Diversion chopper wiping wanted stars & side-door gunners**: Re-fixed in `v0.9.4` (also verify spawn clearance doesn't reintroduce collisions).
 - [~] **Heli teleporting to ground**: Claimed fixed in `v0.9.1` (needs playtest confirmation).
 - [~] **Wanted-star cap consistency (`5★` GTA VI max)** — claimed fixed in `v1.0.0-beta.1`: Cleaned up stale `6-star` / `six stars` UI & dialogue strings across Kovacs, Armstrong, and Diversions.
-- [~] **Wild Hog Airstrip multi-asset spawn separation** — claimed fixed in `v1.0.0-beta.1`: 4 disjoint tarmac pads (`>= 30 m` apart) for Garage Plane, Owned Lazer, Prison Break LZ, and Skyfall Part 2 Private Jet.
+- [~] **Wild Hog Airstrip multi-asset spawn separation** — claimed fixed in `v1.0.0-beta.1` & `v1.0.0-beta.10`: Owned Lazer cleanly offset onto the **right side** of the runway pavement (`-7173.6, 3472.2, 6.3`), disjoint from Garage Plane, Prison Break Helipad (`-7320.2, 3224.5, 6.3`), and Skyfall Part 2 Private Jet.
 - [ ] **PC hard-reboot at 4★**: Monitor during long-session soak test with crash-log review.
 
 ---

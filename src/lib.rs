@@ -15314,8 +15314,8 @@ mod tests {
         st.heist.active_op = None;
         assert!(!st.is_high_profile_heist_active());
 
-        // 4. Skyfall uses guaranteed long-range BlipType::OBJECTIVE + BlipType::RED (never style-only ENEMY as kind).
-        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::OBJECTIVE);
+        // 4. Skyfall uses verified BlipType::LOCATION + BlipType::RED (never style-only ENEMY as kind).
+        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::LOCATION);
         assert_eq!(skyfall::SKYFALL_TARGET_BLIP_STYLE, viper::BlipType::RED);
         assert!(skyfall::is_base_fighter_name("P-996 LAZER"));
         assert!(skyfall::is_base_fighter_name("F-160 Raiju"));
@@ -15718,5 +15718,37 @@ mod tests {
         assert_eq!(st.deliveries[0].vehicle, Some(vh));
         assert_eq!(st.deliveries[0].driver, Some(dh));
         assert_eq!(st.deliveries[0].stage, empire::DeliveryStage::Waiting);
+    }
+
+    #[test]
+    fn v1_beta10_phone_nav_isolation_lazer_right_runway_skyfall_persistence_and_deferred_vest() {
+        // 1. Phone UI isolates Up/Down inside `#view` with stopImmediatePropagation, scroll-invariant
+        //    row math, keydown Arrow guard, and tabindex="-1" on `.tab` buttons (never jumps to Crew!).
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("stopImmediatePropagation"));
+        assert!(html.contains("ArrowUp"));
+        assert!(html.contains("view.contains(el)"));
+
+        // 2. Called Lazer runway pad is cleanly on the RIGHT side of Wild Hog runway (dot(delta, right) > 0).
+        let base = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
+        let lazer = Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2);
+        let [right, fwd, _] = viper_rt::math::basis(empire::AIRSTRIP_HEADING);
+        let delta = lazer - base;
+        assert!(delta.dot(right) > 8.0 && delta.dot(right) < 22.0, "Lazer must be cleanly on RIGHT side of runway, got {}", delta.dot(right));
+        assert!(delta.dot(fwd) > 5.0, "Lazer should be forward along runway");
+
+        // 3. Operation Skyfall uses verified BlipType::LOCATION + RED, persists `base_jets_destroyed`,
+        //    and suppresses ONLY unoccupied ambient base fighters (NEVER player's own jet!).
+        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::LOCATION);
+        assert!(skyfall::should_suppress_post_skyfall_base_jet(true, true, 300.0, false, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(false, true, 300.0, false, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, true, 300.0, true, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, true, 300.0, false, true));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, false, 300.0, false, false));
+        let mut sf = skyfall::SkyfallState::default();
+        sf.part1_done = true;
+        sf.base_jets_destroyed = true;
+        let dec = skyfall::SkyfallState::decode(&sf.encode());
+        assert!(dec.base_jets_destroyed);
     }
 }

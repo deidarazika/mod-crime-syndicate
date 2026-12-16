@@ -479,7 +479,7 @@ let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 const DOUBLE_BACK_MS = 380;
 let state = {
-  version: "1.0.0-beta.9",
+  version: "1.0.0-beta.10",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -1858,12 +1858,15 @@ function setFocused(el, scroll) {
 //   horizontal center is closest to `preferredNavX`), NEVER stepping sideways through horizontal buttons!
 // - Left / Right ALWAYS moves strictly horizontally within the current visual row (wrapping cleanly).
 function buildSpatialRows(btns) {
+  const view = document.getElementById("view");
+  const scrollY = view ? view.scrollTop : 0;
   const items = [];
   for (let i = 0; i < btns.length; i++) {
     const el = btns[i];
+    if (view && !view.contains(el)) continue;
     const r = el.getBoundingClientRect();
     if (r.width <= 0 && r.height <= 0) continue;
-    items.push({ el, cx: r.left + r.width * 0.5, cy: r.top + r.height * 0.5, h: r.height });
+    items.push({ el, cx: r.left + r.width * 0.5, cy: r.top + scrollY + r.height * 0.5, h: r.height });
   }
   items.sort((a, b) => a.cy - b.cy || a.cx - b.cx);
   const rows = [];
@@ -2186,18 +2189,24 @@ window.addEventListener("viper-nav", (e) => {
   }
   if ((dir === "up" || dir === "down" || dir === "left" || dir === "right" || dir === "next" || dir === "prev") && now - lastNavMs < NAV_DEBOUNCE_MS) {
     e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
     return;
   }
   lastNavMs = now;
-  if (dir === "next") { e.preventDefault(); cycleTab(1); return; }
-  if (dir === "prev") { e.preventDefault(); cycleTab(-1); return; }
+  if (dir === "next") { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); preferredNavX = null; cycleTab(1); return; }
+  if (dir === "prev") { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); preferredNavX = null; cycleTab(-1); return; }
   if (dir === "up" || dir === "down" || dir === "left" || dir === "right") {
     e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
     moveFocus(dir);
     return;
   }
   if (dir === "select") {
     e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
     const btns = viewButtons();
     const target = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
     if (target) target.click();
@@ -2205,10 +2214,20 @@ window.addEventListener("viper-nav", (e) => {
   }
   if (dir === "home") {
     e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
     const btns = viewButtons();
     const view = document.getElementById("view");
     if (view) view.scrollTop = 0;
     if (btns.length) setFocused(btns[0], false);
+  }
+}, true);
+
+// v1.0.0-beta.10: Block browser default ArrowUp/ArrowDown/ArrowLeft/ArrowRight focus traversal
+// so holding or tapping Up/Down can NEVER escape `#view` onto the bottom `.tab` bar (Crew tab)!
+window.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault();
   }
 }, true);
 
