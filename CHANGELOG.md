@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.0-beta.18 (`dev-v1.0` Milestone 18 — Diversion Sandbox Police Pilots, 3★ Natural Engagement & Firing Side-Door Gunners)
+
+- **Fixed Enemy Helicopter Pilots Bailing Out Mid-Air (`src/diversion_trainer.rs`)**:
+  - **Root cause**: Enemy pilots were spawned with no active flight task, unlocked doors, and continuous per-frame velocity overrides that made RAGE AI panic and eject mid-air.
+  - **Fix**: Spawn real Police Helicopters (`Polmav` prioritized) / Cruisers / Boats with Police Officer pilots, set matching heading & forward speed **ONLY ONCE at spawn** (zero continuous velocity overrides!), lock doors inside (`DOOR_LOCK_KEEP_INSIDE = 4`) + `natives::keep_calm` so pilots cannot bail mid-air, assign real RAGE pursuit tasks (`heli_fly_intercept` / `drive_on_roads_flags` / `boat_to`), and grant a **3-star wanted level** on sandbox start (automatically cleared back to `0` on **Clean Up Sandbox**!) so native police naturally pursue and engage!
+- **Fixed Silent Side-Door Gunners (`src/diversion_trainer.rs`)**:
+  - **Root cause**: Re-issuing `gp.fight()` every 2 s thrashed/restarted the gunner aim animation before shots left the barrel, and side-door gunners lacked `shoot_at_coord(..., FIRING_PATTERN_FULL_AUTO)` + `natives::shoot_projectile` bursts and actual-group `COP`/`ARMY` `Hate` mapping.
+  - **Fix**: Armed gunners via `empire::make_friendly` + `natives::fighter` + actual ped group `Hate` vs `COP`/`ARMY`, locked targets with `should_retarget_gunners` (no thrashing!), and wired `shoot_at_coord(..., 0xC6EE_6B4C, true)` + visible Carbine Rifle tracer bursts (`natives::shoot_projectile`) from both left & right side doors at both spawned and native 3-star police targets!
+
 ## v1.0.0-beta.17 (`dev-v1.0` Milestone 17 — Baked 24 Mile Zero Lazers, Baked Real Skyfall Flight Path & Bulletproof Diversion Combat Sandbox)
 
 - **Baked All 24 Verified Mile Zero Base Lazer Coordinates (`src/skyfall.rs`)**:

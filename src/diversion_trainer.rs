@@ -24,11 +24,18 @@ use crate::heist::{sin_cos, LAZER_MODELS};
 use crate::{cs_notify, empire, gang_model_hash, natives, sqrt_f32, ModState};
 
 pub(crate) const DIVERSION_AI_PROFILE_FILE: &str = "diversion_ai_profile.txt";
+/// v1.0.0-beta.18: Wanted level applied during Diversion Combat Sandbox so native police engage!
+pub(crate) const SANDBOX_WANTED_LEVEL: u32 = 3;
+/// GTA V / VI RAGE full-auto firing pattern (`FIRING_PATTERN_FULL_AUTO`).
+const FIRING_PATTERN_FULL_AUTO: u32 = 0xC6EE_6B4C;
+/// Vehicle door lock state `4` = `VEHICLELOCK_LOCKED_PLAYER_INSIDE` (prevents airborne pilots from bailing out!).
+pub(crate) const DOOR_LOCK_KEEP_INSIDE: i32 = 4;
 
-const POLICE_HELI_MODELS: &[&str] = &["Polmav", "Maverick", "Buzzard", "Swift"];
+const POLICE_HELI_MODELS: &[&str] = &["Polmav", "Police Maverick", "Maverick", "Buzzard"];
 const POLICE_CAR_MODELS: &[&str] = &["Police", "Police2", "Police3", "Sheriff", "Buffalo", "Dominator GT"];
 const POLICE_BOAT_MODELS: &[&str] = &["Predator", "Dinghy", "Speeder", "Jetmax"];
 const POLICE_JET_MODELS: &[&str] = &["P-996 LAZER", "Lazer", "Hydra", "Besra"];
+const POLICE_PED_NAMES: &[&str] = &["s_m_y_cop_01", "s_m_y_pilot_01", "s_m_y_swat_01"];
 
 const SANDBOX_MARKERS: &[&str] = &["engage_start", "orbit_pass", "evade_break", "disengage"];
 
@@ -359,6 +366,11 @@ pub(crate) struct DiversionSandbox {
     pub(crate) started_ms: u64,
     pub(crate) spawned_ms: u64,
     pub(crate) last_combat_ms: u64,
+    pub(crate) last_volley_ms: u64,
+    pub(crate) last_pilot_order_ms: u64,
+    /// Currently locked hostile target handle for side-gunners (prevents task-thrashing!).
+    pub(crate) gunner_target: Option<ScriptHandle>,
+    pub(crate) wanted_applied: bool,
     pub(crate) last_sample_ms: u64,
     pub(crate) last_hud_ms: u64,
     pub(crate) last_hdg: f32,
@@ -454,6 +466,21 @@ pub(crate) fn cleanup_sandbox(g: &Game<'_>, st: &mut ModState) {
             let _ = pv.delete();
         }
     }
+    // v1.0.0-beta.18: Always clear the sandbox's 3-star wanted level cleanly on exit!
+    if sb.wanted_applied {
+        if let Ok(me) = g.player() {
+            let _ = me.clear_wanted_level();
+        }
+    }
+}
+
+/// Pure helper deciding whether a gunner needs a fresh `fight()` order (ONLY when target changes
+/// or dies — NEVER thrashing every tick and cancelling the firing animation!).
+pub(crate) fn should_retarget_gunners<T: PartialEq>(
+    current_lock: Option<T>,
+    nearest_live: Option<T>,
+) -> bool {
+    nearest_live.is_some() && current_lock != nearest_live
 }
 
 pub(crate) fn action_cleanup_sandbox(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
@@ -559,6 +586,10 @@ pub(crate) fn action_start_sandbox(
             started_ms: now,
             spawned_ms: 0,
             last_combat_ms: 0,
+            last_volley_ms: 0,
+            last_pilot_order_ms: 0,
+            gunner_target: None,
+            wanted_applied: false,
             last_sample_ms: 0,
             last_hud_ms: 0,
             last_hdg: hdg,
@@ -814,9 +845,18 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
             ));
 
             let cop_grp = RelationshipGroup::from_hash(joaat("COP"));
+            let army_grp = RelationshipGroup::from_hash(joaat("ARMY"));
             let syn_grp = RelationshipGroup::from_hash(joaat("SYNDICATE_CREW"));
             let _ = g.set_relationship_both(syn_grp, cop_grp, Relationship::Hate);
+            let _ = g.set_relationship_both(syn_grp, army_grp, Relationship::Hate);
             let _ = g.set_relationship_both(syn_grp, RelationshipGroup::PLAYER, Relationship::Companion);
+
+            // Pick a real Police Officer ped model if available in GTA VI 1.0.2.1!
+            let police_ped_model = POLICE_PED_NAMES
+                .iter()
+                .find_map(|&name| viper::native_vehicle::model_hash_from_name(name).map(Model::from_hash))
+                .unwrap_or(sb.crew_model);
+            let _ = g.request_model(police_ped_model);
 
             let max_pass = pv.passenger_seats().unwrap_or(0) as usize;
             let gunner_seats: Vec<Seat> = match sb.kind {
@@ -835,11 +875,17 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                     sb.crew_model
                 };
                 if let Ok(gp) = g.spawn_ped(use_m, pv_pos + Vec3::new(1.5, 0.0, 0.5), sb.target_hdg) {
-                    crate::make_crew(g, &gp);
-                    let _ = gp.set_relationship_group(syn_grp);
-                    let _ = g.give_weapon(&gp, Weapon::from_hash(WEAPON_CARBINE_HASH), 999);
-                    let _ = natives::force_weapon_in_hand(g, &gp, WEAPON_CARBINE_HASH);
+                    empire::make_friendly(g, &gp);
                     natives::fighter(g, &gp);
+                    if let Some(grp) = natives::group_of(g, &gp) {
+                        let g_crew = RelationshipGroup::from_hash(grp);
+                        let _ = g.set_relationship_both(g_crew, cop_grp, Relationship::Hate);
+                        let _ = g.set_relationship_both(g_crew, army_grp, Relationship::Hate);
+                    }
+                    let rifle = Weapon::from_hash(WEAPON_CARBINE_HASH);
+                    let _ = g.give_weapon(&gp, rifle, 9999);
+                    let _ = gp.select_weapon(rifle);
+                    let _ = natives::force_weapon_in_hand(g, &gp, WEAPON_CARBINE_HASH);
                     let _ = gp.put_in_vehicle(&pv, seat);
                     if let Ok(gh) = gp.handle() {
                         sb.gunners.push(gh);
@@ -851,6 +897,11 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 sb.t_model
             } else {
                 sb.p_model
+            };
+            let use_cop_ped = if g.is_model_loaded(police_ped_model).unwrap_or(false) {
+                police_ped_model
+            } else {
+                sb.crew_model
             };
             let (_, _, _, _, _, _, offsets) = sandbox_scenario_spec(sb.kind);
             let mut first_cop_ped: Option<ScriptHandle> = None;
@@ -867,7 +918,12 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                     raw_tp
                 };
                 if let Ok(tv) = g.spawn_vehicle(use_t_model, tp, sb.target_hdg) {
+                    // v1.0.0-beta.18: Set heading & initial speed ONCE at spawn as their initial
+                    // state, lock doors (`DOOR_LOCK_KEEP_INSIDE`) so pilots CANNOT bail out mid-air,
+                    // and assign a real pursuit task so they naturally fly/drive & engage!
                     let _ = tv.set_engine_on(true, true, false);
+                    let _ = natives::set_vehicle_doors_locked(g, &tv, DOOR_LOCK_KEEP_INSIDE);
+                    let _ = tv.set_heading(sb.target_hdg);
                     let _ = tv.set_velocity(Vec3::new(
                         fwd.x * sb.target_speed_mps,
                         fwd.y * sb.target_speed_mps,
@@ -877,15 +933,37 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                     if let Some(b) = bl {
                         let _ = g.set_blip_style(b, BlipType::ENEMY, true);
                         let _ = g.set_blip_style(b, BlipType::RED, true);
-                        let _ = g.set_blip_name(b, &format!("Target {} #{}", sb.kind.label(), idx + 1));
+                        let _ = g.set_blip_name(b, &format!("Police {} #{}", sb.kind.label(), idx + 1));
                     }
                     let tp_h = g
-                        .spawn_ped(sb.crew_model, tp + Vec3::new(0.0, 0.0, 1.5), sb.target_hdg)
+                        .spawn_ped(use_cop_ped, tp + Vec3::new(0.0, 0.0, 1.5), sb.target_hdg)
                         .ok()
                         .and_then(|p| {
                             let _ = p.set_relationship_group(cop_grp);
-                            let _ = g.give_weapon(&p, Weapon::from_hash(WEAPON_CARBINE_HASH), 500);
+                            natives::keep_calm(g, &p);
+                            let _ = g.give_weapon(&p, Weapon::from_hash(WEAPON_CARBINE_HASH), 999);
                             let _ = p.put_in_vehicle(&tv, Seat::Driver);
+                            // Give active pursuit task so police choppers/cars/boats engage naturally!
+                            match sb.kind {
+                                DiversionKind::Chopper => {
+                                    let _ = natives::heli_fly_intercept(g, &p, &tv, pv_pos, 32.0, 35);
+                                }
+                                DiversionKind::Car => {
+                                    let _ = natives::drive_on_roads_flags(
+                                        g,
+                                        &p,
+                                        &tv,
+                                        pv_pos,
+                                        34.0,
+                                        12.0,
+                                        natives::ROAD_DRIVING_ESCAPE,
+                                    );
+                                }
+                                DiversionKind::Boat => {
+                                    let _ = natives::boat_to(g, &p, &tv, pv_pos, 22.0, 14.0);
+                                }
+                                DiversionKind::Jet => {}
+                            }
                             p.handle().ok()
                         });
                     if first_cop_ped.is_none() {
@@ -897,8 +975,14 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 }
             }
 
-            // Task both aggressive side-gunners to immediately open fire on the police targets!
+            // v1.0.0-beta.18: Grant 3-star wanted level so GTA VI's native police units & choppers
+            // naturally pursue and engage the player during Diversion Combat Sandbox!
+            let _ = me.set_wanted_level(SANDBOX_WANTED_LEVEL);
+            sb.wanted_applied = true;
+
+            // Lock initial hostile target onto both aggressive side-gunners ONCE (no thrashing!).
             if let Some(cop_h) = first_cop_ped {
+                sb.gunner_target = Some(cop_h);
                 if let Some(cop_p) = g.ped_from_handle(cop_h) {
                     for &gh in &sb.gunners {
                         if let Some(gp) = g.ped_from_handle(gh) {
@@ -911,9 +995,11 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
             sb.phase = SandboxPhase::Active;
             sb.recording = true;
             sb.last_combat_ms = now;
+            sb.last_volley_ms = now;
+            sb.last_pilot_order_ms = now;
             sb.flash_msg = Some((
                 format!(
-                    "SANDBOX [{}] LIVE ({} gunners, {} targets)!",
+                    "SANDBOX [{}] LIVE (3★, {} gunners, {} police)!",
                     sb.kind.label(),
                     sb.gunners.len(),
                     sb.targets.len()
@@ -928,7 +1014,9 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         SandboxPhase::Active => {}
     }
 
-    // Active phase: keep target police vehicles cruising smoothly forward on the shared heading!
+    // Active phase: ZERO continuous velocity overrides on enemy police vehicles (let native RAGE
+    // pilot/driver AI & 3-star police dispatch fly/drive naturally!). Only refresh heli/car/boat
+    // pursuit destination every 3.5 s so they stay engaged without fighting physics!
     let mut nearest_tgt: Option<(Vec3, Option<ScriptHandle>)> = None;
     let pv_pos = sb
         .player_veh
@@ -937,15 +1025,37 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         .or_else(|| me.position().ok())
         .unwrap_or(Vec3::ZERO);
 
+    let refresh_orders = now.saturating_sub(sb.last_pilot_order_ms) >= 3_500;
+    if refresh_orders {
+        sb.last_pilot_order_ms = now;
+    }
     for (vh, ph, _) in &sb.targets {
         if let Some(tv) = g.vehicle_from_handle(*vh) {
             if tv.is_alive() {
-                let _ = tv.set_engine_on(true, true, false);
-                let _ = tv.set_velocity(Vec3::new(
-                    fwd.x * sb.target_speed_mps,
-                    fwd.y * sb.target_speed_mps,
-                    0.0,
-                ));
+                if refresh_orders {
+                    if let Some(pilot) = ph.and_then(|h| g.ped_from_handle(h)) {
+                        match sb.kind {
+                            DiversionKind::Chopper => {
+                                let _ = natives::heli_fly_intercept(g, &pilot, &tv, pv_pos, 32.0, 35);
+                            }
+                            DiversionKind::Car => {
+                                let _ = natives::drive_on_roads_flags(
+                                    g,
+                                    &pilot,
+                                    &tv,
+                                    pv_pos,
+                                    34.0,
+                                    12.0,
+                                    natives::ROAD_DRIVING_ESCAPE,
+                                );
+                            }
+                            DiversionKind::Boat => {
+                                let _ = natives::boat_to(g, &pilot, &tv, pv_pos, 22.0, 14.0);
+                            }
+                            DiversionKind::Jet => {}
+                        }
+                    }
+                }
                 if let Ok(tp) = tv.position() {
                     if nearest_tgt.is_none_or(|(b, _)| tp.distance(pv_pos) < b.distance(pv_pos)) {
                         nearest_tgt = Some((tp, *ph));
@@ -955,14 +1065,52 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         }
     }
 
-    // Every 2 s, keep both Syndicate side-gunners aggressively engaging the nearest police target!
-    if now.saturating_sub(sb.last_combat_ms) >= 2_000 {
-        sb.last_combat_ms = now;
-        if let Some((_, Some(cop_h))) = nearest_tgt {
-            if let Some(cop_p) = g.ped_from_handle(cop_h) {
+    // Also detect any native 3-star police peds/choppers within 220 m if closer than spawned targets!
+    let cop_grp_h = joaat("COP");
+    let army_grp_h = joaat("ARMY");
+    if nearest_tgt.is_none_or(|(tp, _)| tp.distance(pv_pos) > 180.0) {
+        for p in g.peds_near(pv_pos, 220.0) {
+            if !crate::is_ped_living(&p) {
+                continue;
+            }
+            if natives::group_of(g, &p).is_some_and(|grp| grp == cop_grp_h || grp == army_grp_h) {
+                if let Ok(pp) = p.position() {
+                    if nearest_tgt.is_none_or(|(b, _)| pp.distance(pv_pos) < b.distance(pv_pos)) {
+                        nearest_tgt = Some((pp, p.handle().ok()));
+                    }
+                }
+            }
+        }
+    }
+
+    // v1.0.0-beta.18: Non-thrashing side-gunner targeting + proven visible side-door Carbine Rifle bursts!
+    if let Some((tp, cop_h_opt)) = nearest_tgt {
+        if should_retarget_gunners(sb.gunner_target, cop_h_opt) {
+            sb.gunner_target = cop_h_opt;
+            if let Some(cop_p) = cop_h_opt.and_then(|h| g.ped_from_handle(h)) {
                 for &gh in &sb.gunners {
                     if let Some(gp) = g.ped_from_handle(gh) {
                         let _ = gp.fight(&cop_p);
+                    }
+                }
+            }
+        }
+        if now.saturating_sub(sb.last_volley_ms) >= 950 && tp.distance(pv_pos) <= 240.0 {
+            sb.last_volley_ms = now;
+            let ignore_vh = sb.player_veh.unwrap_or(ScriptHandle::NONE);
+            for (gidx, &gh) in sb.gunners.iter().enumerate() {
+                if let Some(gunner) = g.ped_from_handle(gh) {
+                    if let Ok(gp) = gunner.position() {
+                        let _ = gunner.shoot_at_coord(tp, Some(1_400), FIRING_PATTERN_FULL_AUTO, true);
+                        let dir = Vec3::new(tp.x - gp.x, tp.y - gp.y, tp.z - gp.z);
+                        let len = sqrt_f32(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z).max(1.0);
+                        let side_sign = if gidx % 2 == 0 { 1.0f32 } else { -1.0f32 };
+                        let from = Vec3::new(
+                            gp.x + (dir.x / len) * 3.8 + (-dir.y / len) * side_sign * 1.6,
+                            gp.y + (dir.y / len) * 3.8 + (dir.x / len) * side_sign * 1.6,
+                            gp.z + (dir.z / len) * 3.8 + 0.3,
+                        );
+                        let _ = natives::shoot_projectile(g, from, tp, 32, WEAPON_CARBINE_HASH, gh, ignore_vh);
                     }
                 }
             }
@@ -1072,5 +1220,13 @@ mod tests {
                 assert!(pos.z >= 100.0, "airborne sandbox must start mid-air");
             }
         }
+
+        // v1.0.0-beta.18: 3-star wanted level, door lock keep-inside, and non-thrashing gunner lock!
+        assert_eq!(SANDBOX_WANTED_LEVEL, 3);
+        assert_eq!(DOOR_LOCK_KEEP_INSIDE, 4);
+        assert!(!should_retarget_gunners::<u32>(None, None));
+        assert!(should_retarget_gunners(None, Some(42u32)));
+        assert!(!should_retarget_gunners(Some(42u32), Some(42u32)));
+        assert!(should_retarget_gunners(Some(42u32), Some(99u32)));
     }
 }
