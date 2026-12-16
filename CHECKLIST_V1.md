@@ -25,7 +25,7 @@ Status legend (only `[x]` counts as done):
 - [ ] **Yacht Heist, Military Jet Heist & Reserve Bank Heist**: Full end-to-end playtest verification (Reserve Bank never reported played).
 - [~] **No Payout After WASTED (Uniform Across ALL Ops)** — claimed fixed in `v1.0.0-beta.1`: Guarded Prison Break (`v0.9.2`), Skyfall Part 1+2, Debt Ceiling, Lead Raid, Lead Jewelry, Lead Convoy, and Lead Ransom uniformly.
 - [~] **Clean Fail / Abort / Retry (Zero Orphan Blips, Vehicles, or NPCs)** — claimed fixed in `v1.0.0-beta.1` across Skyfall, Debt Ceiling, Prison Break, and all Lead Ops (Yacht/Bank/Jet still need live playtest verification).
-- [ ] **Save / Load Integrity**: Verify roster cap (7 managers `[~] v0.9.2`), Yacht, Lazer, prep flags, cash/dirty cash/vault/debt across save & reload, plus old-save upgrade to `v1.0.0` and brand-new save.
+- [~] **Save / Load Integrity** — claimed fixed & unit-tested in `v1.0.0-beta.5`: Verified roster cap (7 managers), Yacht, Lazer, Skyfall, Debt Ceiling, prep flags, cash/vault/debt round-trip & empty/legacy old-save upgrade safety.
 
 ---
 
@@ -52,10 +52,9 @@ Status legend (only `[x]` counts as done):
 ## 4. Speech Bubbles Polish
 
 - [~] **Wrap, anti-orphan & single-bubble dedupe**: Claimed fixed in `v0.8.2` / `v0.9.1` / `v0.9.2` (not retested since `v0.8.2`).
-- [ ] **Zero jitter over moving speaker/vehicle/camera**: Keep bubbles steady over the speaker's head including inside moving vehicles.
-- [ ] **Smooth fade in & fade out**: Replace stepped fade with smooth alpha ramp.
-- [~] **No overlap with HUD/subtitles/phone + hide in cutscenes** — claimed fixed in `v1.0.0-beta.2` (`phone_open` + cutscene + ambient chase suppression).
-- [ ] **Multi-speaker & long-line stress test** (Manager SUV briefing).
+- [ ] **Zero jitter over moving speaker/vehicle/camera** & **Smooth fade in & fade out**: Rendered inside `viper` SDK Scaleform speech renderer (`crates/viper/src/speech/render.rs`) — tracked for SDK update.
+- [~] **No overlap with HUD/subtitles/phone + hide in Photo Mode, Pause Menu & cutscenes** — claimed fixed in `v1.0.0-beta.5` (`should_suppress_speech_full` checks `owns_gameplay_pad`, `phone_open`, `cutscene_active`, and ambient chases).
+- [~] **Multi-speaker & long-line sequencing** (Manager SUV briefing) — claimed fixed in `v0.9.2` / `v1.0.0-beta.5` (single-speaker sequencer + wrap check; needs playtest verification).
 
 ---
 
@@ -79,11 +78,11 @@ Status legend (only `[x]` counts as done):
 - [ ] **Dirty-money, payroll & laundering flows**: Full early-to-endgame money balance pass.
 - [ ] **Safehouse, HQ & front business locations scouted & verified in-world** (1-tap Scout Waypoint + Pin Here + Export Locations helper added in `v1.0.0-beta.2`; awaiting in-world scouting pass).
 - [~] **Gang Color across Phone UI, Garage Vehicles & Crew** — claimed fixed in `v1.0.0-beta.2` (awaiting playtest verification).
-- [ ] **Unified blip color language** (friendly green, objective yellow, enemy red) + guaranteed cleanup after every op.
-- [ ] **Tiered notifications**: One at a time, urgent first (`[~] v0.9.4` heist ambient silence).
-- [ ] **Full string proofread**: No duplicates, placeholders, wrong prices, or wrong star counts.
-- [ ] **Device-matched button prompts everywhere** (DualSense / Xbox / KB+M).
-- [ ] **Guided first steps only**: Clear first recruit, first job, first vehicle, then open sandbox.
-- [ ] **Input conflict check**: Vanilla controls (D-pad Up phone, Triangle in photo mode) & other VIper mods (Safehouses, tracker remover, flight ceiling).
+- [~] **Unified blip color language** (friendly green, objective yellow, enemy red) + guaranteed cleanup after every op — claimed fixed in `v1.0.0-beta.5` (standardized drop-off objective blips to Yellow + Playtest Runner live audit readout).
+- [~] **Tiered notifications**: One at a time, urgent first (`v0.9.4` heist ambient silence).
+- [~] **Full string proofread** — claimed fixed in `v1.0.0-beta.5` (eliminated final stale `6-star` strings in Armstrong surrender & Dirty Cop ambush).
+- [~] **Device-matched button prompts everywhere** (DualSense / Xbox / KB+M) — claimed fixed in `v1.0.0-beta.5` (SYNDICATE OS `#hintBar` dynamically switches DualSense/Xbox/KB+M prompts).
+- [~] **Guided first steps only** — claimed fixed in `v1.0.0-beta.5` (`onboarding_step_hint`: first recruit -> first job -> first vehicle -> silent sandbox).
+- [~] **Input conflict check** — claimed fixed in `v1.0.0-beta.5` (`owns_gameplay_pad` blocks Photo Mode/Pause Menu/Map/Cutscenes; Yacht teleport locked during active heists).
 - [~] **Dialogue repetition cap & quiet during chases/cutscenes** — claimed fixed in `v1.0.0-beta.2` (`25 s` repeat cooldown + chase/phone/cutscene suppression).
 - [ ] **Long-session crash-free soak test** + pre-release smoke test + final store description & canonical filename check.

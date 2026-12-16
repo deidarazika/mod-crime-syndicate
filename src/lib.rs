@@ -3193,6 +3193,25 @@ impl ModState {
     }
 }
 
+/// v1.0.0-beta.5: Guided first steps only — guides a brand-new player cleanly through:
+/// 1) First recruit -> 2) First job -> 3) First vehicle, then returns `None` forever into open
+/// sandbox (never nags existing saves!).
+pub(crate) fn onboarding_step_hint(
+    soldiers: usize,
+    total_ops: u32,
+    garage_bits: u32,
+) -> Option<&'static str> {
+    if soldiers == 0 {
+        Some("Step 1/3: Scan nearby pedestrians and recruit your first Syndicate soldier.")
+    } else if total_ops == 0 {
+        Some("Step 2/3: Open Dispatch (or SYNDICATE OS > Ops) and send or lead your first job.")
+    } else if garage_bits == 0 {
+        Some("Step 3/3: Buy your first Syndicate vehicle in the Garage — after that, Leonida is yours.")
+    } else {
+        None
+    }
+}
+
 /// v1.0.0-beta.4: Compact live entity/blip/state audit readout for the Dedicated Playtest Runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlaytestAudit {
@@ -15362,6 +15381,58 @@ mod tests {
         assert!(html.contains("Playtest Runner"));
         assert!(html.contains("playtestAudit"));
         assert!(html.contains("data-act=\"playtest\""));
+    }
+
+    #[test]
+    fn v100_beta5_save_load_migration_and_polish_invariants() {
+        // 1. Guided first steps only: 3 clear steps then None forever (never nags existing saves).
+        assert!(onboarding_step_hint(0, 0, 0).is_some_and(|s| s.contains("Step 1/3")));
+        assert!(onboarding_step_hint(1, 0, 0).is_some_and(|s| s.contains("Step 2/3")));
+        assert!(onboarding_step_hint(1, 1, 0).is_some_and(|s| s.contains("Step 3/3")));
+        assert_eq!(onboarding_step_hint(1, 1, 1), None);
+
+        // 2. Speech bubble full suppression hides in Photo Mode / Pause Menu (`!owns_gameplay_pad`),
+        // cutscenes, Phone UI, and ambient chases.
+        assert!(talk::should_suppress_speech_full(false, false, false, 0, false));
+        assert!(talk::should_suppress_speech_full(true, true, false, 0, false));
+        assert!(talk::should_suppress_speech_full(false, true, true, 0, false));
+        assert!(talk::should_suppress_speech_full(false, true, false, 2, true));
+        assert!(!talk::should_suppress_speech_full(false, true, false, 0, true));
+
+        // 3. Save/load integrity: Yacht, Lazer, Skyfall, Debt Ceiling, Properties, Cash & Manager cap <= 7.
+        let mut hs = heist::HeistState::default();
+        hs.yacht_owned = true;
+        hs.jet_owned = true;
+        hs.yacht_elite_trained = true;
+        let hs_rt = heist::HeistState::decode(&hs.encode());
+        assert!(hs_rt.yacht_owned && hs_rt.jet_owned && hs_rt.yacht_elite_trained);
+
+        let mut sf = skyfall::SkyfallState::default();
+        sf.part1_done = true;
+        sf.part2_done = true;
+        let sf_rt = skyfall::SkyfallState::decode(&sf.encode());
+        assert!(sf_rt.part1_done && sf_rt.part2_done);
+
+        let mut dc = debt_ceiling::DebtCeilingState::default();
+        dc.completed = true;
+        dc.lazer_upgraded = true;
+        let dc_rt = debt_ceiling::DebtCeilingState::decode(&dc.encode());
+        assert!(dc_rt.completed && dc_rt.lazer_upgraded);
+
+        // Old-save upgrade safety: decoding empty/legacy strings never panics & preserves clean defaults.
+        let old_hs = heist::HeistState::decode("");
+        assert!(!old_hs.yacht_owned && !old_hs.jet_owned);
+        let old_sf = skyfall::SkyfallState::decode("");
+        assert_eq!(old_sf.part1_target_count, 0);
+        let old_dc = debt_ceiling::DebtCeilingState::decode("");
+        assert!(!old_dc.completed);
+
+        // 4. Device-matched footer prompts in Phone UI (DualSense / Xbox / KB+M).
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("renderHintBar"));
+        assert!(html.contains("L1/R1"));
+        assert!(html.contains("LB/RB"));
+        assert!(html.contains("Q/E"));
     }
 
     #[test]

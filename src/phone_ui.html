@@ -447,7 +447,7 @@
 
   <div class="view" id="view"></div>
 
-  <div class="hint-bar">
+  <div class="hint-bar" id="hintBar">
     <span><b>LB/RB</b> Tabs</span>
     <span><b>A/Enter</b> Act</span>
     <span><b>Y/Tri/Tab</b> Stock Phone</span>
@@ -476,7 +476,8 @@ let debugDrawerOpen = false;
 let lastNavMs = 0;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.4",
+  version: "1.0.0-beta.5",
+  resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
   colourRgb: "255, 46, 99",
@@ -657,7 +658,21 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
+function renderHintBar() {
+  const bar = document.getElementById("hintBar");
+  if (!bar) return;
+  const dev = (state.resolvedPromptStyle || "Xbox").toLowerCase();
+  if (dev.includes("playstation") || dev.includes("ps")) {
+    bar.innerHTML = `<span><b>L1/R1</b> Tabs</span><span><b>✕</b> Select</span><span><b>△</b> Stock Phone</span><span><b>○</b> Close</span>`;
+  } else if (dev.includes("keyboard") || dev.includes("kb")) {
+    bar.innerHTML = `<span><b>Q/E</b> Tabs</span><span><b>Enter</b> Select</span><span><b>Tab</b> Stock Phone</span><span><b>Esc</b> Close</span>`;
+  } else {
+    bar.innerHTML = `<span><b>LB/RB</b> Tabs</span><span><b>A</b> Select</span><span><b>Y</b> Stock Phone</span><span><b>B</b> Close</span>`;
+  }
+}
+
 function renderHeader() {
+  renderHintBar();
   document.getElementById("clockText").textContent = state.clock || "00:00";
   const sign = state.alignment > 0 ? "+" : "";
   document.getElementById("alignText").textContent =

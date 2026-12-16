@@ -70,6 +70,14 @@ pub(crate) enum ResolvedStyle {
 }
 
 impl ResolvedStyle {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Keyboard => "Keyboard",
+            Self::PlayStation => "PlayStation",
+            Self::Xbox => "Xbox",
+        }
+    }
+
     /// Resolves `setting` against the last active input device and whether a PlayStation prompts
     /// mod is running (used only when `setting == PromptStyle::Auto`).
     pub(crate) fn resolve(setting: PromptStyle, device: InputDevice, ps_mod_running: bool) -> Self {

@@ -7308,12 +7308,12 @@ fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_
                         if let Some(drop_pt) = scene.dropoff_pos {
                             let _ = g.set_waypoint(drop_pt);
                             if let Ok(db) = g.add_blip(BlipType::OBJECTIVE, drop_pt) {
-                                let _ = g.set_blip_style(db, BlipType::GREEN, true);
+                                let _ = g.set_blip_style(db, BlipType::YELLOW, true);
                                 let _ = g.set_blip_name(db, "Ransom Exchange Drop-Off");
                                 scene.dropoff_blip = Some(db);
                             }
                         }
-                        let _ = g.subtitle("VIP secured! Escort them alive to the green Ransom Drop-Off!", 4_500);
+                        let _ = g.subtitle("VIP secured! Escort them alive to the yellow Ransom Drop-Off!", 4_500);
                     }
                 } else {
                     // Keep captured VIP riding in boss's vehicle or following right behind boss!
@@ -7331,7 +7331,7 @@ fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_
                     let hud = if !scene.vip_captured {
                         String::from("VIP RANSOM — Neutralize Bodyguards & Approach the VIP to Capture!")
                     } else {
-                        String::from("VIP RANSOM — Deliver the VIP Alive to the Green Drop-Off!")
+                        String::from("VIP RANSOM — Deliver the VIP Alive to the Yellow Drop-Off!")
                     };
                     let _ = g.help_text(&hud, 2_200);
                 }

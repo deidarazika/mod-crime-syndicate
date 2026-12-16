@@ -493,6 +493,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"crewMarkers\":{}", st.crew_markers));
     j.push_str(&format!(",\"heistMasks\":{}", st.heist_masks));
     j.push_str(&format!(",\"promptStyle\":\"{}\"", json_escape(st.prompt_style.label())));
+    j.push_str(&format!(",\"resolvedPromptStyle\":\"{}\"", json_escape(st.resolved_style.label())));
     j.push_str(&format!(",\"padChord\":\"{}\"", json_escape(&pad_chord_label)));
     j.push_str(&format!(",\"colourName\":\"{}\"", json_escape(colour_name)));
     j.push_str(&format!(",\"colourHex\":\"{colour_hex}\""));

@@ -2996,7 +2996,7 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
                     }
                 }
                 st.push_log(format!(
-                    "[DIRTY COP AMBUSH] Meet at {} went hot! Hidden squad opened fire + instant 6-star wanted level!",
+                    "[DIRTY COP AMBUSH] Meet at {} went hot! Hidden squad opened fire + instant 5-star wanted level!",
                     enc.spot_name
                 ));
                 crate::cs_notify_or_defer(

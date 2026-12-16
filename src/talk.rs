@@ -180,8 +180,9 @@ struct SpeechChunk {
 /// v1.0.0-beta.2: Minimum cooldown before the exact same dialogue line can repeat (25 seconds).
 pub(crate) const SPEECH_REPEAT_COOLDOWN_MS: u64 = 25_000;
 
-/// v1.0.0-beta.2: Pure predicate determining whether speech bubbles should be suppressed right now
-/// (cutscenes, active Phone UI, Photo Mode, or ambient chatter during an active police chase!).
+/// v1.0.0-beta.5: Pure predicate determining whether speech bubbles should be suppressed right now
+/// (cutscenes, Photo Mode / Pause Menu via `!owns_gameplay_pad`, active Phone UI, or ambient
+/// chatter during an active police chase!).
 pub(crate) fn should_suppress_speech(
     in_cutscene: bool,
     phone_open: bool,
@@ -189,6 +190,17 @@ pub(crate) fn should_suppress_speech(
     is_ambient: bool,
 ) -> bool {
     in_cutscene || phone_open || (is_ambient && wanted > 0)
+}
+
+/// v1.0.0-beta.5: Extended suppression check including GTA VI Photo Mode / Pause Menu (`!owns_pad`).
+pub(crate) fn should_suppress_speech_full(
+    in_cutscene: bool,
+    owns_gameplay_pad: bool,
+    phone_open: bool,
+    wanted: u32,
+    is_ambient: bool,
+) -> bool {
+    !owns_gameplay_pad || should_suppress_speech(in_cutscene, phone_open, wanted, is_ambient)
 }
 
 fn hash_speech_line(s: &str) -> u64 {
@@ -725,8 +737,14 @@ pub(crate) fn say_coordinated_scoped_role(
     }
     let now = g.now_ms();
     let is_ambient = matches!(prio, Priority::Low | Priority::Normal);
-    let wanted = g.player().ok().and_then(|m| m.wanted_level().ok()).unwrap_or(0);
-    if should_suppress_speech(g.cutscene_active(), talk.phone_open, wanted, is_ambient) {
+    let (wanted, pad_ok) = match g.player() {
+        Ok(me) => (
+            me.wanted_level().unwrap_or(0),
+            crate::empire::is_gameplay_pad_allowed(g, &me, now),
+        ),
+        Err(_) => (0, true),
+    };
+    if should_suppress_speech_full(g.cutscene_active(), pad_ok, talk.phone_open, wanted, is_ambient) {
         return false;
     }
     // v1.0.0-beta.2: Cap dialogue repeats so the exact same line never spams within 25 seconds!

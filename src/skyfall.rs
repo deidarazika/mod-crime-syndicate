@@ -1858,7 +1858,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             sc.stage = KidnapStage::ClimbToDropZone;
                             sc.stage_ms = now;
                             if let Ok(db) = g.add_blip(BlipType::OBJECTIVE, sc.drop_zone) {
-                                let _ = g.set_blip_style(db, BlipType::GREEN, true);
+                                let _ = g.set_blip_style(db, BlipType::YELLOW, true);
                                 let _ = g.set_blip_name(db, "Senator Drop Zone");
                                 sc.drop_blip = Some(db);
                             }
@@ -2082,7 +2082,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         speech_on,
                         &sen,
                         "Senator Armstrong",
-                        "Alright! ALRIGHT, I'm shaking — you blew up a ten-million-dollar jet! Lock away that flight recording and your hacker's terabyte drive! I'm on your payroll — 6-star federal ceiling, international routes, customs shield, whatever you want!",
+                        "Alright! ALRIGHT, I'm shaking — you blew up a ten-million-dollar jet! Lock away that flight recording and your hacker's terabyte drive! I'm on your payroll — 5-star federal shield, international routes, customs shield, whatever you want!",
                         SpeakerRole::Specialist,
                         Priority::High,
                         Mode::Auto,

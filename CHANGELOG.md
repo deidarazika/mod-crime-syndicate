@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.0-beta.5 (`dev-v1.0` Milestone 5 — Polish, Prompts, Blips & Save/Load Audit)
+
+- **Device-Matched Phone UI Prompts (`src/phone.rs`, `src/phone_ui.html`)**:
+  - Passed `resolvedPromptStyle` into SYNDICATE OS and dynamically rendered the phone footer (`#hintBar`) to match the active input device: DualSense (`L1/R1`, `✕`, `△`, `○`), Xbox (`LB/RB`, `A`, `Y`, `B`), or KB+M (`Q/E`, `Enter`, `Tab`, `Esc`).
+- **Speech Bubble Photo-Mode & Multi-Speaker Polish (`src/talk.rs`)**:
+  - Added `should_suppress_speech_full` checking `g.owns_gameplay_pad()` so speech bubbles automatically hide in **Photo Mode** and **Pause Menu** as well as cutscenes, active Phone UI, and ambient chases.
+- **Unified Blip Color Language & String Proofread (`src/skyfall.rs`, `src/empire.rs`, `src/specialists.rs`)**:
+  - Standardized objective drop-off blips (`Senator Drop Zone`, `Ransom Exchange Drop-Off`) to **Yellow** (`BlipType::OBJECTIVE` + `YELLOW`), matching the unified language (Friendly = Green, Objective = Yellow, Enemy = Red).
+  - Cleaned up the last 2 stale `6-star` player-facing strings (Senator Armstrong surrender line & Dirty Cop Ambush log -> `5-star`).
+- **Guided First Steps & Save/Load Integrity Tests (`src/lib.rs`)**:
+  - Added `onboarding_step_hint` (first recruit -> first job -> first vehicle -> silent sandbox) and unit tests covering Yacht/Lazer/Skyfall/Debt Ceiling save round-trips and empty/legacy old-save upgrade safety.
+
 ## v1.0.0-beta.4 (`dev-v1.0` Milestone 4 — Dedicated Playtest Runner)
 
 - **Dedicated Playtest Runner & Live Audit Readout (`src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
