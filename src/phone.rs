@@ -103,6 +103,8 @@ pub(crate) enum PhoneAction {
     PullOver,
     CycleColour,
     PaintCar,
+    CycleTextSize,
+    ToggleHighContrast,
     ToggleHeliCam,
     TogglePhoneMode,
     ToggleStance,
@@ -244,6 +246,8 @@ impl PhoneAction {
             "pull_over" => Some(Self::PullOver),
             "cycle_colour" => Some(Self::CycleColour),
             "paint_car" => Some(Self::PaintCar),
+            "cycle_text_size" => Some(Self::CycleTextSize),
+            "toggle_high_contrast" => Some(Self::ToggleHighContrast),
             "toggle_helicam" => Some(Self::ToggleHeliCam),
             "toggle_phone_mode" => Some(Self::TogglePhoneMode),
             "toggle_stance" => Some(Self::ToggleStance),
@@ -343,6 +347,21 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     let boss_share = score.saturating_sub(crew_cut);
 
     let colour_name = GANG_COLOURS.get(st.colour as usize).map_or("Stock paint", |c| c.0);
+    let colour_hex = empire::gang_colour_hex(st.colour);
+    let colour_rgb = empire::gang_colour_rgb_css(st.colour);
+    let active_heist_kind = if st.prison_break_scene.is_some() {
+        "prison_break"
+    } else if st.skyfall_airbase.is_some() {
+        "skyfall_p1"
+    } else if st.skyfall_kidnap.is_some() {
+        "skyfall_p2"
+    } else if st.debt_ceiling_scene.is_some() {
+        "debt_ceiling"
+    } else if st.heist.active_op.is_some() {
+        "high_risk"
+    } else {
+        ""
+    };
     let fund_label = fmt_money(favours::family_fund_monthly(st.soldiers.len()) as u64);
     let party_label = fmt_money(favours::party_price(st.soldiers.len()) as u64);
     let pad_chord_label = st.resolved_style.pad_chord(st.pad_menu_chord);
@@ -474,6 +493,12 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"promptStyle\":\"{}\"", json_escape(st.prompt_style.label())));
     j.push_str(&format!(",\"padChord\":\"{}\"", json_escape(&pad_chord_label)));
     j.push_str(&format!(",\"colourName\":\"{}\"", json_escape(colour_name)));
+    j.push_str(&format!(",\"colourHex\":\"{colour_hex}\""));
+    j.push_str(&format!(",\"colourRgb\":\"{colour_rgb}\""));
+    j.push_str(&format!(",\"wantedLevel\":{}", st.last_wanted_level));
+    j.push_str(&format!(",\"activeHeistKind\":\"{active_heist_kind}\""));
+    j.push_str(&format!(",\"phoneTextSize\":{}", st.phone_text_size));
+    j.push_str(&format!(",\"phoneHighContrast\":{}", st.phone_high_contrast));
     j.push_str(&format!(",\"garageTuned\":{}", st.garage_tuned));
     j.push_str(&format!(",\"debugFreeCalls\":{}", st.debug_free_calls));
     j.push_str(&format!(",\"mgrSlots\":{}", total_manager_slots_for_rep(st.rep)));
@@ -1363,6 +1388,7 @@ impl PhoneApp for SyndicatePhone {
             }
         }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
+        self.state.borrow_mut().talk.phone_open = true;
         self.push_state(g, phone, true);
         // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
         self.state.borrow_mut().auto_open_inbox = false;
@@ -1667,13 +1693,34 @@ impl PhoneApp for SyndicatePhone {
                 st.colour = ((st.colour as usize + 1) % GANG_COLOURS.len()) as u8;
                 let col = st.colour;
                 let name = GANG_COLOURS[col as usize].0;
-                talk::define(g, col);
-                refresh_crew_markers(g, &mut st);
+                empire::repaint_all_gang_assets(g, &mut st);
                 save_store(g, &st);
                 drop(st);
-                g.notify(&format!("Gang colour: {name}."))
+                g.notify(&format!("Gang colour: {name} (Phone UI, vehicles & crew updated)."))
             }
             PhoneAction::PaintCar => empire::action_paint_current(g, &self.state),
+            PhoneAction::CycleTextSize => {
+                let mut st = self.state.borrow_mut();
+                st.phone_text_size = (st.phone_text_size + 1) % 3;
+                let lbl = match st.phone_text_size {
+                    1 => "Large",
+                    2 => "Extra Large",
+                    _ => "Normal",
+                };
+                drop(st);
+                g.notify(&format!("Phone text size: {lbl}."))
+            }
+            PhoneAction::ToggleHighContrast => {
+                let mut st = self.state.borrow_mut();
+                st.phone_high_contrast = !st.phone_high_contrast;
+                let on = st.phone_high_contrast;
+                drop(st);
+                g.notify(if on {
+                    "Phone high-contrast mode: ON."
+                } else {
+                    "Phone high-contrast mode: OFF."
+                })
+            }
             PhoneAction::ToggleHeliCam => {
                 let mut st = self.state.borrow_mut();
                 st.heli_outside_cam = !st.heli_outside_cam;
@@ -1851,6 +1898,7 @@ impl PhoneApp for SyndicatePhone {
     }
 
     fn on_close(&mut self, _g: &Game<'_>) -> Result<()> {
+        self.state.borrow_mut().talk.phone_open = false;
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone closed");
         Ok(())
     }

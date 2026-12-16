@@ -94,11 +94,9 @@ pub(crate) fn set_outside_cam(p: &Ped<'_>, enable: bool) -> bool {
     if enable {
         let Some(bag) = ped_bag(p) else { return false };
         // SAFETY: prologues checked; runs on the game thread; matches `game+0x4ACC35C`.
+        // v1.0.0-beta.2: Always re-write `1` when enabled so GTA VI's `TaskPlayerInVehicle_StateShuffle`
+        // cannot silently flip the bool value to `0` while keeping the key present and reverting to interior cam!
         unsafe {
-            let has_key: extern "C" fn(usize, u32) -> u8 = core::mem::transmute(game_addr(BAG_HAS_KEY.rva));
-            if APPLIED.load(Ordering::Relaxed) && has_key(bag, PROP_USE_OUTSIDE_VEH_CAM) != 0 {
-                return false;
-            }
             let val: u8 = 1;
             let set_bool: extern "C" fn(usize, u32, *const u8, u16) = core::mem::transmute(game_addr(BAG_SET_BOOL.rva));
             set_bool(bag, PROP_USE_OUTSIDE_VEH_CAM, &val as *const u8, PROP_FLAGS);

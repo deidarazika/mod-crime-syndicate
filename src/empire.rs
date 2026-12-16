@@ -419,6 +419,85 @@ pub(crate) fn gang_colour_name(idx: u8) -> &'static str {
     GANG_COLOURS.get(idx as usize).map_or("Stock paint", |c| c.0)
 }
 
+/// v1.0.0-beta.2: High-contrast CSS hex accent for SYNDICATE OS phone UI & HUD theming.
+pub(crate) fn gang_colour_hex(idx: u8) -> &'static str {
+    match idx {
+        1 => "#ef233c", // Red
+        2 => "#3b82f6", // Blue
+        3 => "#22c55e", // Green
+        4 => "#facc15", // Yellow
+        5 => "#a855f7", // Purple
+        6 => "#f97316", // Orange
+        7 => "#ec4899", // Pink
+        8 => "#14b8a6", // Teal
+        9 => "#94a3b8", // Black -> crisp slate-steel UI accent so dark phone remains legible
+        10 => "#f8fafc", // White
+        _ => "#ff2e63", // Stock paint -> default Syndicate crimson
+    }
+}
+
+/// v1.0.0-beta.2: Matching `r, g, b` triplet for CSS `rgba(var(--accent-rgb), ...)` glows.
+pub(crate) fn gang_colour_rgb_css(idx: u8) -> &'static str {
+    match idx {
+        1 => "239, 35, 60",
+        2 => "59, 130, 246",
+        3 => "34, 197, 94",
+        4 => "250, 204, 21",
+        5 => "168, 85, 247",
+        6 => "249, 115, 22",
+        7 => "236, 72, 153",
+        8 => "20, 184, 166",
+        9 => "148, 163, 184",
+        10 => "248, 250, 252",
+        _ => "255, 46, 99",
+    }
+}
+
+/// v1.0.0-beta.2: Immediately repaints all live Syndicate vehicles (deliveries, Manager SUV,
+/// owned Lazer, Yacht Sea Sparrow, and boss's current ride if owned) + refreshes follower speech
+/// bubble tag color & map markers whenever Gang Colour changes!
+pub(crate) fn repaint_all_gang_assets(g: &Game<'_>, st: &mut ModState) {
+    crate::talk::define(g, st.colour);
+    crate::refresh_crew_markers(g, st);
+    let rgb = gang_colour(st.colour);
+    for d in &mut st.deliveries {
+        if let Some(vh) = d.vehicle {
+            if let Some(v) = g.vehicle_from_handle(vh) {
+                d.painted = match rgb {
+                    None => true,
+                    Some((r, gg, b)) => v.tint().is_ok() && v.set_tint(r, gg, b).is_ok(),
+                };
+            }
+        }
+    }
+    if let Some(ref m) = st.meeting {
+        if let Some(vh) = m.vehicle {
+            if let Some(v) = g.vehicle_from_handle(vh) {
+                let _ = paint(st, &v);
+            }
+        }
+    }
+    if let Some(vh) = st.lazer_world.vehicle {
+        if let Some(v) = g.vehicle_from_handle(vh) {
+            let _ = paint(st, &v);
+        }
+    }
+    if let Some(vh) = st.yacht_world.sea_heli {
+        if let Some(v) = g.vehicle_from_handle(vh) {
+            let _ = paint(st, &v);
+        }
+    }
+    if let Ok(me) = g.player() {
+        if let Ok(Some(v)) = me.vehicle() {
+            if let Ok(vh) = v.handle() {
+                if st.owned_vehicles.contains(&vh) {
+                    let _ = paint(st, &v);
+                }
+            }
+        }
+    }
+}
+
 // -------------------------------------------------------------------------------------------------
 // Paying for things
 // -------------------------------------------------------------------------------------------------

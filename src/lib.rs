@@ -2909,6 +2909,9 @@ struct ModState {
     pub(crate) pass_hold_down: bool,
     pub(crate) pass_hold_ms: u64,
     pub(crate) pass_stop_down: bool,
+    /// v1.0.0-beta.2: SYNDICATE OS phone accessibility settings (`0=Normal, 1=Large, 2=XL` + high contrast).
+    pub(crate) phone_text_size: u8,
+    pub(crate) phone_high_contrast: bool,
 }
 
 impl Default for ModState {
@@ -3072,6 +3075,8 @@ impl Default for ModState {
             pass_hold_down: false,
             pass_hold_ms: 0,
             pass_stop_down: false,
+            phone_text_size: 0,
+            phone_high_contrast: false,
         }
     }
 }
@@ -8628,6 +8633,22 @@ impl SyndicateMenu {
                     )),
             );
         }
+        // v1.0.0-beta.2: 1-tap Scout Waypoint for every Safehouse, HQ & Front Business so you can
+        // inspect each location in-world and Pin a better spot immediately!
+        for (i, p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
+            let (pos, _, _, _) = st
+                .properties
+                .effective_catalog_loc(i)
+                .unwrap_or((p.pos, p.heading, p.lobby, p.helipad));
+            rows.push(
+                Row::action(format!("Scout Waypoint: {}", p.name))
+                    .detail(p.kind.label())
+                    .description(format!(
+                        "Sets GPS waypoint to {} ({:.1}, {:.1}, {:.1}) so you can scout & verify it in-world.",
+                        p.name, pos[0], pos[1], pos[2]
+                    )),
+            );
+        }
         if !st.properties.catalog_overrides.is_empty() {
             rows.push(
                 Row::action("Reset All Pinned Locations to Default")
@@ -9163,8 +9184,7 @@ impl MenuHandler for SyndicateMenu {
                 if row < GANG_COLOURS.len() {
                     let mut st = self.state.borrow_mut();
                     st.colour = row as u8;
-                    talk::define(g, st.colour);
-                    refresh_crew_markers(g, &mut st);
+                    empire::repaint_all_gang_assets(g, &mut st);
                     let name = gang_colour_name(st.colour);
                     st.push_log(format!("[COLOUR] {name}"));
                     save_store(g, &st);
@@ -9575,6 +9595,19 @@ impl MenuHandler for SyndicateMenu {
                     properties::action_export_locations(g, &self.state)?;
                 } else if row <= cat_len {
                     properties::action_pin_property_here(g, &self.state, row - 1)?;
+                } else if row <= cat_len * 2 {
+                    let idx = row - 1 - cat_len;
+                    let (name, pos) = {
+                        let st = self.state.borrow();
+                        let p = &properties::CATALOG_PROPERTIES[idx];
+                        let (pos, _, _, _) = st
+                            .properties
+                            .effective_catalog_loc(idx)
+                            .unwrap_or((p.pos, p.heading, p.lobby, p.helipad));
+                        (p.name, pos)
+                    };
+                    let _ = g.set_waypoint(Vec3::new(pos[0], pos[1], pos[2]));
+                    let _ = cs_notify(g, &format!("Scout waypoint set: {name} ({:.0}, {:.0}).", pos[0], pos[1]));
                 } else {
                     let mut st = self.state.borrow_mut();
                     let n = st.properties.catalog_overrides.len();
@@ -14941,6 +14974,40 @@ mod tests {
             last_hud_ms: 0,
         });
         assert!(specialists::blocks_kovacs_for_op(&st));
+    }
+
+    #[test]
+    fn v100_beta2_milestone2_gang_color_speech_guards_phone_and_jet_turn() {
+        // 1. Gang Color hex & RGB CSS mapping covers all 11 palette slots with valid high-contrast values.
+        for idx in 0..empire::GANG_COLOURS.len() as u8 {
+            assert!(empire::gang_colour_hex(idx).starts_with('#'));
+            assert!(empire::gang_colour_rgb_css(idx).contains(','));
+        }
+        assert_ne!(empire::gang_colour_hex(1), empire::gang_colour_hex(2));
+        assert_ne!(empire::gang_colour_hex(3), empire::gang_colour_hex(5));
+
+        // 2. Speech bubble suppression: hides during cutscenes, open Phone UI, and ambient chases!
+        assert!(talk::should_suppress_speech(true, false, 0, false));
+        assert!(talk::should_suppress_speech(false, true, 0, false));
+        assert!(talk::should_suppress_speech(false, false, 3, true));
+        assert!(!talk::should_suppress_speech(false, false, 3, false)); // urgent mission radio still plays
+        assert!(!talk::should_suppress_speech(false, false, 0, true));
+
+        // 3. Jet Diversion AI smooth turn step never snaps 180° in a single tick.
+        let turned = diversion::smooth_jet_heading_step(0.0, core::f32::consts::PI, 0.35);
+        assert!(turned.abs() <= 0.36, "jet snapped too fast: {turned}");
+
+        // 4. Race-car driving flags strip emergency reverse (`0x400`).
+        assert_eq!(natives::ROAD_DRIVING_RACE & 0x400, 0);
+
+        // 5. Phone UI contains Gang Color theme hook, Vanilla Home Grid, Chase Mode, Text Size & Contrast.
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("applyGangTheme"));
+        assert!(html.contains("renderHomeGrid"));
+        assert!(html.contains("renderChaseMode"));
+        assert!(html.contains("NAV_DEBOUNCE_MS"));
+        assert!(html.contains("cycle_text_size"));
+        assert!(html.contains("toggle_high_contrast"));
     }
 
     #[test]

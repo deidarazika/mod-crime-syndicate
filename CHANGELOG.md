@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.0.0-beta.2 (`dev-v1.0` Milestone 2)
+
+- **Gang Color Wired Everywhere (`src/empire.rs`, `src/phone.rs`, `src/phone_ui.html`, `src/lib.rs`, `src/talk.rs`)**:
+  - **SYNDICATE OS Phone UI**: Dynamically themes `--accent`, `--crimson`, `--accent-rgb`, header glow, emblem, home tiles, and highlights directly from your active Gang Color (`colourHex` / `colourRgb`).
+  - **Live Vehicle Repainting**: Changing Gang Color immediately repaints all live Syndicate vehicles (deliveries, Manager SUV, owned Lazer, Yacht Sea Sparrow, and your current owned ride) + refreshes follower crew blips and follower speech-bubble name tags!
+- **SYNDICATE OS Phone UI Vanilla-Style Overhaul (`src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a **Vanilla-Style Big-Icon Home Screen** (Crew, Heists, Garage, Money & HQ, Ops & Raids, News & Settings) themed in your Gang Color, with a single consistent **`◀ Home`** back button.
+  - **Chase Mode**: Opening the phone with a wanted level (`wanted > 0`) opens straight to **Launch Crew Diversion, Clear Wanted (Kovacs), Pull Over, and Call Escape Vehicle**.
+  - **Contextual Heist Mode**: When a high-profile heist is live, opens straight to Heist controls (and locks **Yacht Teleport** during active heists so it can never sequence-break a mission!).
+  - Added **Text Size (`Normal / Large / XL`)** and **High-Contrast Mode** toggles, plus a `110 ms` navigation debounce on `viper-nav` eliminating D-pad Up/Down & L1/R1 double-bounce.
+- **Safehouse, HQ & Front Business Scouting Helper (`src/lib.rs`)**:
+  - Added 1-tap **Scout Waypoint** rows for every Safehouse, HQ, and Front Business inside **Pin Locations** right alongside **Pin Here** & **Export Locations**, making it effortless to inspect and replace any placeholder house in-world.
+- **Speech Bubbles & Dialogue Polish (`src/talk.rs`, `src/phone.rs`)**:
+  - Automatically suppresses speech bubbles while the Phone UI is open, during cutscenes, and suppresses ambient banter during active police chases (`wanted > 0`).
+  - Added a **25-second dialogue repeat cooldown** so identical ambient lines never repeat back-to-back.
+- **Vehicle, Diversion & Camera Audit Fixes (`src/helicam.rs`, `src/diversion.rs`, `src/natives.rs`)**:
+  - **Helicopter Exterior Camera**: Unconditionally refreshes `PROP_USE_OUTSIDE_VEH_CAM = 1` when enabled so GTA VI's seat-shuffle task can never silently flip it back to the interior cabin angle.
+  - **Jet Diversion AI**: Replaced instant 180° heading snaps with smooth banked turning (`smooth_jet_heading_step`, max ~20° per tick) aligned along the nose vector.
+  - **Race-Car Driver Reverse Fix**: Stripped emergency-reverse flag (`0x400`) from `ROAD_DRIVING_RACE` so Rico's sports/race cars never back up in reverse.
+
 ## v1.0.0-beta.1 (`dev-v1.0` Milestone 1)
 
 - **Real In-Game Gang Base Raids — Zero Artificial Defender Spawns (`src/empire.rs`, `src/context.rs`)**:

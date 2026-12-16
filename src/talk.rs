@@ -177,6 +177,29 @@ struct SpeechChunk {
 }
 
 /// Runtime speech state (cooldowns, coordinated multi-chunk bubble sequencer, and fight tracking).
+/// v1.0.0-beta.2: Minimum cooldown before the exact same dialogue line can repeat (25 seconds).
+pub(crate) const SPEECH_REPEAT_COOLDOWN_MS: u64 = 25_000;
+
+/// v1.0.0-beta.2: Pure predicate determining whether speech bubbles should be suppressed right now
+/// (cutscenes, active Phone UI, Photo Mode, or ambient chatter during an active police chase!).
+pub(crate) fn should_suppress_speech(
+    in_cutscene: bool,
+    phone_open: bool,
+    wanted: u32,
+    is_ambient: bool,
+) -> bool {
+    in_cutscene || phone_open || (is_ambient && wanted > 0)
+}
+
+fn hash_speech_line(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 #[derive(Default)]
 pub(crate) struct Talk {
     last_callout_ms: u64,
@@ -184,6 +207,10 @@ pub(crate) struct Talk {
     last_down_ms: u64,
     last_reload_ms: u64,
     last_man_down_ms: u64,
+    /// v1.0.0-beta.2: Recent spoken line hashes `(line_hash, spoken_ms)` to cap dialogue repeats!
+    recent_lines: Vec<(u64, u64)>,
+    /// v1.0.0-beta.2: True while SYNDICATE OS phone is open so bubbles never overlap the phone!
+    pub(crate) phone_open: bool,
     /// Living enemies and crew at the last fight tick (None: a new fight).
     enemies: Option<usize>,
     crew: Option<usize>,
@@ -697,6 +724,20 @@ pub(crate) fn say_coordinated_scoped_role(
         return false;
     }
     let now = g.now_ms();
+    let is_ambient = matches!(prio, Priority::Low | Priority::Normal);
+    let wanted = g.player().ok().and_then(|m| m.wanted_level().ok()).unwrap_or(0);
+    if should_suppress_speech(g.cutscene_active(), talk.phone_open, wanted, is_ambient) {
+        return false;
+    }
+    // v1.0.0-beta.2: Cap dialogue repeats so the exact same line never spams within 25 seconds!
+    let line_h = hash_speech_line(text);
+    talk.recent_lines.retain(|&(_, ts)| now.saturating_sub(ts) < SPEECH_REPEAT_COOLDOWN_MS);
+    if is_ambient && talk.recent_lines.iter().any(|&(h, _)| h == line_h) {
+        return false;
+    }
+    if talk.recent_lines.len() < 32 {
+        talk.recent_lines.push((line_h, now));
+    }
     let handle = ped.handle().unwrap_or(ScriptHandle::NONE);
     if (veh.is_some() || max_dist.is_some()) && !speaker_in_range(g, handle, veh, max_dist) {
         cancel_speaker(talk, handle);

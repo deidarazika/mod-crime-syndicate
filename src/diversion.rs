@@ -693,6 +693,19 @@ pub(crate) fn diversion_heli_intercept_pose(
     }
 }
 
+/// v1.0.0-beta.2: Smooth heading turn step (radians, wrapped into `[-PI, PI]`) so Jet Diversion
+/// P-996 LAZERs bank smoothly through turns instead of snapping 180° in a single frame!
+pub(crate) fn smooth_jet_heading_step(cur_hdg: f32, target_hdg: f32, max_turn_rad: f32) -> f32 {
+    let mut diff = target_hdg - cur_hdg;
+    while diff > core::f32::consts::PI {
+        diff -= core::f32::consts::TAU;
+    }
+    while diff < -core::f32::consts::PI {
+        diff += core::f32::consts::TAU;
+    }
+    cur_hdg + diff.clamp(-max_turn_rad, max_turn_rad)
+}
+
 /// Forward launch velocity vector matching `spawn_hdg_rad` + upward lift so rotors catch at cruise speed!
 pub(crate) fn diversion_heli_launch_velocity(spawn_hdg_rad: f32, forward_mps: f32) -> Vec3 {
     let (s, c) = crate::heist::sin_cos(spawn_hdg_rad);
@@ -1862,14 +1875,15 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                         let (dest, _) = diversion_heli_pursuit_dest(
                             vp, v_hdg, me_pos, me_vel, pol_heli, gnd_cop, gz + 25.0,
                         );
-                        let dx = dest.x - vp.x;
-                        let dy = dest.y - vp.y;
                         let dz = (dest.z - vp.z).clamp(-12.0, 14.0);
-                        let dxy = sqrt_f32(dx * dx + dy * dy).max(1.0);
                         let target_hdg = crate::heading_toward(vp, dest);
-                        let _ = v.set_heading(target_hdg);
+                        // v1.0.0-beta.2: Smooth banked turn rate (~20 deg per tick, ZERO instant 180° flips!)
+                        // and align forward velocity with the jet's nose vector!
+                        let new_hdg = smooth_jet_heading_step(v_hdg, target_hdg, 0.35);
+                        let (sn, cs) = crate::heist::sin_cos(new_hdg);
+                        let _ = v.set_heading(new_hdg);
                         let _ = v.set_engine_on(true, true, false);
-                        let _ = v.set_velocity(Vec3::new((dx / dxy) * 72.0, (dy / dxy) * 72.0, dz * 0.5));
+                        let _ = v.set_velocity(Vec3::new(-sn * 72.0, cs * 72.0, dz * 0.5));
                     }
                     DiversionMode::SemiBlockade => {
                         // v0.8.1: Check pass-through -> slam BOTH semis sideways across the highway

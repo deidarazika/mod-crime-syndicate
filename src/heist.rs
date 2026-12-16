@@ -3511,6 +3511,12 @@ pub(crate) fn travel_to_yacht(g: &Game<'_>, state: &core::cell::RefCell<ModState
         drop(st);
         return crate::cs_notify(g, "Complete The Yacht Job in High-Risk Ops to unlock your Calder CB69 Superyacht.");
     }
+    // v1.0.0-beta.2: Lock Yacht teleport during active high-profile heists so D-pad Up / Phone
+    // can NEVER sequence-break a live mission!
+    if st.is_high_profile_heist_active() {
+        drop(st);
+        return crate::cs_notify(g, "Yacht teleport is locked while a high-profile heist is active.");
+    }
     if let Some(old) = st.meeting.take() {
         cleanup_meeting(g, &old);
     }

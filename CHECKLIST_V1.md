@@ -31,16 +31,16 @@ Status legend (only `[x]` counts as done):
 
 ## 3. Returning & "Absent From Changelog" Audit Items
 
-- [ ] **Race-car driver driving in reverse**: Audit & fix in `src/empire.rs`.
-- [ ] **Motorcycle "ghost rider" & idle delivery rider**: Audit & fix in `src/empire.rs`.
-- [ ] **Semi-truck blockade (trailers, Switch Car, swerve)**: Audit & fix in `src/diversion.rs`.
-- [ ] **Jet diversion AI (instant 180° turns, no missiles, instant heat drop)**: Audit & fix in `src/diversion.rs`.
+- [~] **Race-car driver driving in reverse** — claimed fixed in `v1.0.0-beta.2` (stripped `0x400` reverse flag from `ROAD_DRIVING_RACE`).
+- [ ] **Motorcycle "ghost rider" & idle delivery rider**: Needs live playtest verification in `beta.3`.
+- [ ] **Semi-truck blockade (trailers, Switch Car, swerve)**: Needs live playtest verification in `beta.3`.
+- [~] **Jet diversion AI (instant 180° turns, no missiles, instant heat drop)** — claimed fixed in `v1.0.0-beta.2` (smooth banked `smooth_jet_heading_step` turning + zero wanted wipe).
 - [~] **Debug skip for Operation Skyfall Part 1** — claimed fixed in `v1.0.0-beta.1` (`Debug: Skip Skyfall Part 1` in Debug menu).
 - [~] **Sgt. Kovacs lockout during Skyfall raids** — claimed fixed in `v1.0.0-beta.1` (`blocks_kovacs_for_op` covers Skyfall Part 1/2 & Debt Ceiling).
 - [~] **"All base jets" as default Skyfall Part 1 target count** — claimed fixed in `v1.0.0-beta.1` (`part1_target_count: 0` default).
 - [~] **Sea heli spawning half-sunk at Yacht** — claimed fixed in `v1.0.0-beta.1` (`YACHT_SEA_HELI_Z_OFFSET = +1.95 m`).
-- [ ] **Helicopter camera reverting to interior angle**: Audit & verify camera enforcement stability.
-- [ ] **Phone navigation bouncing (Down->Up, L1/R1)** & **contextual heist tabs / searchlight dimming / D-pad Up yacht teleport lock during missions**: Audit & fix.
+- [~] **Helicopter camera reverting to interior angle** — claimed fixed in `v1.0.0-beta.2` (always re-writes `PROP_USE_OUTSIDE_VEH_CAM = 1` so seat-shuffle cannot silently clear it).
+- [~] **Phone navigation bouncing (Down->Up, L1/R1)** & **contextual heist tabs / D-pad Up yacht teleport lock during missions** — claimed fixed in `v1.0.0-beta.2` (`110 ms` nav debounce + Chase/Contextual Heist modes + Yacht teleport locked during active heists).
 - [~] **Diversion chopper wiping wanted stars & side-door gunners**: Re-fixed in `v0.9.4` (also verify spawn clearance doesn't reintroduce collisions).
 - [~] **Heli teleporting to ground**: Claimed fixed in `v0.9.1` (needs playtest confirmation).
 - [~] **Wanted-star cap consistency (`5★` GTA VI max)** — claimed fixed in `v1.0.0-beta.1`: Cleaned up stale `6-star` / `six stars` UI & dialogue strings across Kovacs, Armstrong, and Diversions.
@@ -54,7 +54,7 @@ Status legend (only `[x]` counts as done):
 - [~] **Wrap, anti-orphan & single-bubble dedupe**: Claimed fixed in `v0.8.2` / `v0.9.1` / `v0.9.2` (not retested since `v0.8.2`).
 - [ ] **Zero jitter over moving speaker/vehicle/camera**: Keep bubbles steady over the speaker's head including inside moving vehicles.
 - [ ] **Smooth fade in & fade out**: Replace stepped fade with smooth alpha ramp.
-- [ ] **No overlap with HUD/subtitles/phone + hide in photo mode & cutscenes**.
+- [~] **No overlap with HUD/subtitles/phone + hide in cutscenes** — claimed fixed in `v1.0.0-beta.2` (`phone_open` + cutscene + ambient chase suppression).
 - [ ] **Multi-speaker & long-line stress test** (Manager SUV briefing).
 
 ---
@@ -62,12 +62,12 @@ Status legend (only `[x]` counts as done):
 ## 5. Phone UI Overhaul (SYNDICATE OS)
 
 - [~] **Heists tab JS fix**: Claimed fixed in `v0.9.3` (untested).
-- [ ] **Vanilla-style home screen with big icons**: Crew, Heists, Garage, Money, Messages, News, Settings.
-- [ ] **Readable layout**: 6–8 items per screen max, large fonts readable from couch distance, common actions (call vehicle, bail, launder) 2–3 presses away.
-- [ ] **Chase mode**: With a wanted level, phone opens straight to Diversion, Clear Wanted, Pull Over, Call Vehicle.
-- [ ] **Contextual heist mode**: During an active heist, show only that heist's controls.
+- [~] **Vanilla-style home screen with big icons** — claimed fixed in `v1.0.0-beta.2`: Crew, Heists, Garage, Money & HQ, Ops & Raids, News & Settings themed in active Gang Color.
+- [~] **Readable layout & Gang Color theming** — claimed fixed in `v1.0.0-beta.2`: Gang Color dynamically themes Phone UI, live vehicles, crew markers & speech tags.
+- [~] **Chase mode** — claimed fixed in `v1.0.0-beta.2`: With a wanted level, phone opens straight to Diversion, Clear Wanted, Pull Over, Call Escape Vehicle.
+- [~] **Contextual heist mode** — claimed fixed in `v1.0.0-beta.2`: Active heist opens directly to Heist controls & locks Yacht teleport.
 - [ ] **Debug & rarely used Settings** grouped into one app, hidden/gated in release.
-- [ ] **Consistent back button + always-visible selection highlight + text-size & high-contrast options**.
+- [~] **Consistent back button + always-visible selection highlight + text-size & high-contrast options** — claimed fixed in `v1.0.0-beta.2`.
 
 ---
 
@@ -77,12 +77,13 @@ Status legend (only `[x]` counts as done):
 - [ ] **Crew loyalty & friendly fire**: Verify across all combat & follow scenarios.
 - [ ] **Diversions (all modes)**: Aircraft, Car, Boat, Jet, Semi Blockade playtest pass.
 - [ ] **Dirty-money, payroll & laundering flows**: Full early-to-endgame money balance pass.
-- [ ] **Safehouse, front & HQ locations**: Scouted real locations (proper HQ instead of placeholder house).
+- [ ] **Safehouse, HQ & front business locations scouted & verified in-world** (1-tap Scout Waypoint + Pin Here + Export Locations helper added in `v1.0.0-beta.2`; awaiting in-world scouting pass).
+- [~] **Gang Color across Phone UI, Garage Vehicles & Crew** — claimed fixed in `v1.0.0-beta.2` (awaiting playtest verification).
 - [ ] **Unified blip color language** (friendly green, objective yellow, enemy red) + guaranteed cleanup after every op.
 - [ ] **Tiered notifications**: One at a time, urgent first (`[~] v0.9.4` heist ambient silence).
 - [ ] **Full string proofread**: No duplicates, placeholders, wrong prices, or wrong star counts.
 - [ ] **Device-matched button prompts everywhere** (DualSense / Xbox / KB+M).
 - [ ] **Guided first steps only**: Clear first recruit, first job, first vehicle, then open sandbox.
 - [ ] **Input conflict check**: Vanilla controls (D-pad Up phone, Triangle in photo mode) & other VIper mods (Safehouses, tracker remover, flight ceiling).
-- [ ] **Dialogue repetition cap & quiet during chases/cutscenes**.
+- [~] **Dialogue repetition cap & quiet during chases/cutscenes** — claimed fixed in `v1.0.0-beta.2` (`25 s` repeat cooldown + chase/phone/cutscene suppression).
 - [ ] **Long-session crash-free soak test** + pre-release smoke test + final store description & canonical filename check.

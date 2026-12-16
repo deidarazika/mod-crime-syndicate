@@ -11,6 +11,8 @@
     --card: rgba(18, 21, 34, 0.94);
     --card-hi: rgba(28, 32, 52, 0.96);
     --crimson: #ff2e63;
+    --accent: #ff2e63;
+    --accent-rgb: 255, 46, 99;
     --gold: #f5b942;
     --cyan: #00e5ff;
     --green: #00e676;
@@ -19,15 +21,36 @@
     --muted: #b8c2df;
     --border: rgba(255, 255, 255, 0.14);
   }
+  /* v1.0.0-beta.2: Couch-readable Text Size & High-Contrast modes + Vanilla Home Grid & Chase Mode */
+  body.fs-lg { font-size: 112%; }
+  body.fs-lg .btn { font-size: 17px; padding: 11px 12px; }
+  body.fs-xl { font-size: 124%; }
+  body.fs-xl .btn { font-size: 19px; padding: 12px 14px; }
+  body.hc-mode { --bg: #000000; --card: #0b0b0b; --card-hi: #161616; --text: #ffffff; --muted: #e5e7eb; --border: rgba(255,255,255,0.45); }
+  .home-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 4px 0; }
+  .home-tile {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    padding: 18px 10px; border-radius: 16px;
+    background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.22), rgba(14, 17, 30, 0.95));
+    border: 1.5px solid rgba(var(--accent-rgb), 0.55);
+    color: #fff; font-weight: 900; font-size: 17px; letter-spacing: 0.4px; cursor: pointer;
+  }
+  .home-tile .ico { font-size: 30px; line-height: 1; }
+  .home-tile .sub { font-size: 12px; font-weight: 700; color: var(--muted); }
+  .chase-banner {
+    background: linear-gradient(135deg, rgba(239, 35, 60, 0.32), rgba(15, 18, 30, 0.96));
+    border: 2px solid #ef233c; border-radius: 15px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .back-bar { display: flex; gap: 8px; margin-bottom: 4px; }
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
   html, body {
     width: 100%;
     height: 100%;
     overflow: hidden;
     background:
-      radial-gradient(circle at 12% 8%, rgba(255, 46, 99, 0.30), transparent 44%),
-      radial-gradient(circle at 88% 18%, rgba(245, 185, 66, 0.22), transparent 42%),
-      radial-gradient(circle at 50% 92%, rgba(0, 229, 255, 0.14), transparent 50%),
+      radial-gradient(circle at 12% 8%, rgba(var(--accent-rgb), 0.32), transparent 46%),
+      radial-gradient(circle at 88% 18%, rgba(245, 185, 66, 0.20), transparent 42%),
+      radial-gradient(circle at 50% 92%, rgba(var(--accent-rgb), 0.16), transparent 50%),
       linear-gradient(180deg, #0b0d17 0%, #07080e 100%);
     color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -63,8 +86,8 @@
 
   /* Header banner */
   .hdr {
-    background: linear-gradient(135deg, rgba(255, 46, 99, 0.22), rgba(245, 185, 66, 0.14) 55%, rgba(16, 18, 30, 0.95));
-    border: 1.5px solid rgba(255, 46, 99, 0.48);
+    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.26), rgba(245, 185, 66, 0.12) 55%, rgba(16, 18, 30, 0.95));
+    border: 1.5px solid rgba(var(--accent-rgb), 0.58);
     border-radius: 17px;
     padding: 10px 12px;
     display: flex;
@@ -78,14 +101,14 @@
     width: 38px;
     height: 38px;
     border-radius: 11px;
-    background: linear-gradient(135deg, var(--crimson), #ff7a00);
+    background: linear-gradient(135deg, var(--accent), #ff7a00);
     display: flex;
     align-items: center;
     justify-content: center;
     font-weight: 900;
     font-size: 22px;
     color: #fff;
-    box-shadow: 0 0 14px rgba(255, 46, 99, 0.55);
+    box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.65);
   }
   .brand-title { font-size: 23px; font-weight: 900; letter-spacing: 1px; line-height: 1.05; }
   .brand-sub { font-size: 13px; font-weight: 800; color: var(--gold); letter-spacing: 0.6px; text-transform: uppercase; }
@@ -444,11 +467,21 @@
 <script>
 const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
+let homeMode = true;
+let chaseMode = false;
 let crewInboxOpen = false;
 let garageCat = "cars";
 let divDropdownOpen = false;
+let lastNavMs = 0;
+const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.1",
+  version: "1.0.0-beta.2",
+  colourHex: "#ff2e63",
+  colourRgb: "255, 46, 99",
+  wantedLevel: 0,
+  activeHeistKind: "",
+  phoneTextSize: 0,
+  phoneHighContrast: false,
   clock: "00:00",
   debtCeiling: {},
   news: [],
@@ -1780,7 +1813,65 @@ function moveFocus(dir) {
   setFocused(next, true);
 }
 
+function applyGangTheme() {
+  const root = document.documentElement.style;
+  if (state.colourHex) {
+    root.setProperty("--crimson", state.colourHex);
+    root.setProperty("--accent", state.colourHex);
+  }
+  if (state.colourRgb) {
+    root.setProperty("--accent-rgb", state.colourRgb);
+  }
+  document.body.classList.toggle("fs-lg", state.phoneTextSize === 1);
+  document.body.classList.toggle("fs-xl", state.phoneTextSize === 2);
+  document.body.classList.toggle("hc-mode", !!state.phoneHighContrast);
+}
+
+function renderHomeGrid() {
+  const s = state;
+  const heistAlert = s.activeHeistKind
+    ? `<div class="chase-banner">
+        <div style="font-weight:900;color:var(--gold);font-size:15px;">ACTIVE HEIST IN PROGRESS</div>
+        <button class="btn primary" data-act="ui_open_tab" data-sec="heists">Open Active Heist Controls</button>
+      </div>`
+    : "";
+  return `
+    ${heistAlert}
+    <div class="home-grid">
+      <button class="home-tile" data-act="ui_open_tab" data-sec="crew"><span class="ico">👥</span><span>Crew</span><span class="sub">${s.crewCount}/${s.crewCap} soldiers</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="heists"><span class="ico">🎯</span><span>Heists</span><span class="sub">${s.activeHeistKind ? "LIVE OP" : "6 Major Ops"}</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="garage"><span class="ico">🚗</span><span>Garage</span><span class="sub">Call ride & paint</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="hq"><span class="ico">💰</span><span>Money & HQ</span><span class="sub">${esc(s.safeLabel)} clean</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="ops"><span class="ico">🗺️</span><span>Ops & Raids</span><span class="sub">${s.avail} ready</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="comms"><span class="ico">⚙️</span><span>News & Settings</span><span class="sub">${esc(s.colourName)}</span></button>
+    </div>
+    <div class="card">
+      <div class="row-btns">
+        <button class="btn sm gold" data-act="cycle_colour">Theme: ${esc(s.colourName)}</button>
+        <button class="btn sm" data-act="cycle_text_size">Text: ${s.phoneTextSize === 2 ? "XL" : (s.phoneTextSize === 1 ? "Large" : "Normal")}</button>
+        <button class="btn sm" data-act="toggle_high_contrast">Contrast: ${s.phoneHighContrast ? "High" : "Std"}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderChaseMode() {
+  const s = state;
+  return `
+    <div class="chase-banner">
+      <div style="font-weight:900;color:#ff4d6d;font-size:18px;letter-spacing:0.6px;">CHASE MODE — ${s.wantedLevel}★ WANTED</div>
+      <div style="font-size:13px;color:var(--muted);">Quick escape controls — zero scrolling needed.</div>
+      <button class="btn primary" data-act="launch_diversion_auto">Launch Crew Diversion (Auto)</button>
+      <button class="btn gold" data-act="clear_wanted">Call Sgt. Kovacs — Clear Wanted</button>
+      <button class="btn" data-act="pull_over">Pull Over / Stop Driver</button>
+      <button class="btn" data-act="ui_open_tab" data-sec="garage">Call Escape Vehicle</button>
+      <button class="btn sm" data-act="ui_go_home">◀ Back to Full SYNDICATE OS</button>
+    </div>
+  `;
+}
+
 function render(preserveFocus) {
+  applyGangTheme();
   const view = document.getElementById("view");
   const savedScroll = preserveFocus ? view.scrollTop : 0;
   const prevKey = preserveFocus ? (btnKey(focusedEl) || lastFocusKey) : null;
@@ -1789,22 +1880,49 @@ function render(preserveFocus) {
 
   renderHeader();
   document.querySelectorAll(".tab").forEach(el => {
-    el.classList.toggle("active", el.dataset.tab === activeTab);
+    el.classList.toggle("active", !homeMode && !chaseMode && el.dataset.tab === activeTab);
   });
 
-  if (activeTab === "hq") view.innerHTML = renderHQ();
-  else if (activeTab === "crew") view.innerHTML = renderCrew();
-  else if (activeTab === "ops") view.innerHTML = renderOps();
-  else if (activeTab === "heists") view.innerHTML = renderHeists();
-  else if (activeTab === "garage") view.innerHTML = renderGarage();
-  else view.innerHTML = renderComms();
+  const backBar = (!homeMode && !chaseMode)
+    ? `<div class="back-bar"><button class="btn sm" data-act="ui_go_home">◀ Home</button></div>`
+    : "";
+
+  if (chaseMode) view.innerHTML = renderChaseMode();
+  else if (homeMode) view.innerHTML = renderHomeGrid();
+  else if (activeTab === "hq") view.innerHTML = backBar + renderHQ();
+  else if (activeTab === "crew") view.innerHTML = backBar + renderCrew();
+  else if (activeTab === "ops") view.innerHTML = backBar + renderOps();
+  else if (activeTab === "heists") view.innerHTML = backBar + renderHeists();
+  else if (activeTab === "garage") view.innerHTML = backBar + renderGarage();
+  else view.innerHTML = backBar + renderComms();
 
   const btns = viewButtons();
   btns.forEach(b => {
     b.addEventListener("click", () => {
       setFocused(b, false);
       const act = b.dataset.act;
+      if (act === "ui_go_home") {
+        homeMode = true;
+        chaseMode = false;
+        crewInboxOpen = false;
+        lastFocusKey = null;
+        lastFocusIdx = 0;
+        render(false);
+        return;
+      }
+      if (act === "ui_open_tab" && b.dataset.sec) {
+        homeMode = false;
+        chaseMode = false;
+        crewInboxOpen = false;
+        activeTab = b.dataset.sec;
+        lastFocusKey = null;
+        lastFocusIdx = 0;
+        render(false);
+        return;
+      }
       if (act === "open_heists") {
+        homeMode = false;
+        chaseMode = false;
         crewInboxOpen = false;
         activeTab = "heists";
         lastFocusKey = null;
@@ -1875,6 +1993,8 @@ function render(preserveFocus) {
 
 document.querySelectorAll(".tab").forEach(el => {
   el.addEventListener("click", () => {
+    homeMode = false;
+    chaseMode = false;
     activeTab = el.dataset.tab;
     crewInboxOpen = false;
     lastFocusKey = null;
@@ -1884,6 +2004,8 @@ document.querySelectorAll(".tab").forEach(el => {
 });
 
 function cycleTab(dir) {
+  homeMode = false;
+  chaseMode = false;
   const i = TABS.indexOf(activeTab);
   activeTab = TABS[(i + dir + TABS.length) % TABS.length];
   crewInboxOpen = false;
@@ -1892,11 +2014,16 @@ function cycleTab(dir) {
   render(false);
 }
 
-// v0.5.3: Intercept CEF bridge's `viper-nav` CustomEvent directly for flicker-free, exact
-// navigation across all 6 tabs (leaving `back` un-cancelled so Circle/B closes the phone!).
+// v0.5.3 / v1.0.0-beta.2: Intercept CEF bridge's `viper-nav` with 110ms debounce to eliminate Down->Up / L1/R1 bounce!
 window.addEventListener("viper-nav", (e) => {
   const dir = e && e.detail && e.detail.dir;
   if (!dir || dir === "back") return;
+  const now = performance.now();
+  if ((dir === "up" || dir === "down" || dir === "left" || dir === "right" || dir === "next" || dir === "prev") && now - lastNavMs < NAV_DEBOUNCE_MS) {
+    e.preventDefault();
+    return;
+  }
+  lastNavMs = now;
   if (dir === "next") { e.preventDefault(); cycleTab(1); return; }
   if (dir === "prev") { e.preventDefault(); cycleTab(-1); return; }
   if (dir === "up" || dir === "down" || dir === "left" || dir === "right") {
@@ -1953,14 +2080,28 @@ function onHostMessage(raw) {
     if (!msg) return;
     if (msg.type === "state") {
       const autoInbox = !!msg.autoOpenInbox;
+      const firstOpen = !lastBodySig;
       state = Object.assign(state, msg);
+      applyGangTheme();
       if (autoInbox) {
+        homeMode = false;
+        chaseMode = false;
         activeTab = "crew";
         crewInboxOpen = true;
         lastFocusKey = null;
         lastBodySig = computeBodySig(msg);
         render(false);
         return;
+      }
+      if (firstOpen) {
+        if ((state.wantedLevel || 0) > 0) {
+          chaseMode = true;
+          homeMode = false;
+        } else if (state.activeHeistKind) {
+          chaseMode = false;
+          homeMode = false;
+          activeTab = "heists";
+        }
       }
       renderHeader();
       const sig = computeBodySig(msg);

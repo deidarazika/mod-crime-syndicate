@@ -130,13 +130,11 @@ pub(crate) const ROAD_DRIVING_DIRECT: u32 = 0x0000_002F | 0x200 | 0x40_0000;
 /// (`0x80000`), takes shortest path (`0x40000`), allows wrong-way passing (`0x200`), does not
 /// freeze at red lights (drops `0x80`).
 pub(crate) const ROAD_DRIVING_FAST: u32 = (ROAD_DRIVING & !0x80) | 0x4 | 0x200 | 0x4_0000;
-/// v0.8.0: Sports / Hypercar / Race Car flags — crisp GTA V / FiveM wheelman overtaking (`0x1 |
-/// 0x4 | 0x8 | 0x20 | 0x200 | 0x400 | 0x80000`): avoids vehicles/empty cars/objects, overtakes
-/// through open lanes & oncoming lanes when clear, reverses if boxed in, skips red lights, and
-/// REMOVES `0x40000` (TakeShortestPath) so Rico stays cleanly on the GPS route instead of cutting
-/// off-road or blindly ramming straight into slower cars!
+/// v1.0.0-beta.2: Sports / Hypercar / Race Car flags — crisp GTA V / FiveM wheelman overtaking
+/// (`0x1 | 0x4 | 0x8 | 0x20 | 0x200 | 0x80000`): strips `0x400` (emergency reverse) so race-car
+/// drivers NEVER back up in reverse when overtaking or approaching the boss!
 pub(crate) const ROAD_DRIVING_RACE: u32 =
-    0x0000_0001 | 0x0000_0004 | 0x0000_0008 | 0x0000_0020 | 0x0000_0200 | 0x0000_0400 | 0x0008_0000;
+    0x0000_0001 | 0x0000_0004 | 0x0000_0008 | 0x0000_0020 | 0x0000_0200 | 0x0008_0000;
 /// v0.8.0: Police Escape flags (`wanted > 0`) — keeps vehicle/empty-vehicle/object avoidance
 /// (`0x4 | 0x8 | 0x20`), oncoming-lane overtaking (`0x200`), emergency reverse (`0x400`), and
 /// aggressive traffic weaving (`0x80000`) while stripping pedestrian/light stops (`0x1 | 0x2 | 0x10
