@@ -74,8 +74,9 @@ pub(crate) const MAX_SCANNED_BASE_LAZERS: usize = 48;
 
 /// Verified default Vice City International Airport (VCIA) apron parking spot (customizable via Pin!).
 pub(crate) const DEFAULT_VCIA_SPOT: (f32, f32, f32, f32) = (-2481.7, -702.6, 12.0, 1.57);
-/// Verified default open Vice Beach parachute drop zone (customizable via Pin!).
-pub(crate) const DEFAULT_DROP_ZONE: (f32, f32, f32) = (1353.6, 888.8, 8.0);
+/// Verified default drop zone: **Wild Hog Airstrip** (`empire::AIRSTRIP`) so Jason, crew & Senator
+/// Armstrong all parachute straight down onto Wild Hog for the final cutscene (customizable via Pin!).
+pub(crate) const DEFAULT_DROP_ZONE: (f32, f32, f32) = empire::AIRSTRIP;
 
 /// Private Jet models prioritized for Part 2 (cabin seats for Boss + 2 crew + Senator Armstrong!).
 pub(crate) const PRIVATE_JET_MODELS: &[&str] = &["Nimbus", "Shamal", "Luxor", "Miljet", "Mammatus"];
@@ -828,6 +829,11 @@ pub(crate) struct KidnapJetScene {
     pub(crate) offscreen_atc_done: bool,
     /// v1.0.0-beta.19: Last applied landing gear state (`1` = retracted, `2` = deployed, `0` = unset).
     pub(crate) gear_state: i32,
+    /// v1.0.0-beta.20: Latched `0.0..=1.0` progress along `wide_circle_range()` so the parachute
+    /// jump NEVER triggers early mid-circle and waits until the jet sweeps right over Wild Hog!
+    pub(crate) wide_circle_progress: f32,
+    /// v1.0.0-beta.20: One-shot radio callout while flying the wide circle back toward Wild Hog.
+    pub(crate) wide_circle_callout_done: bool,
 }
 
 /// v1.0.0-beta.19: Reserves rear passenger cabin seat (`Seat::Passenger(1)`) for Jason on the
@@ -837,6 +843,44 @@ pub(crate) fn boss_cabin_seat(pass_seats: usize) -> Seat {
         Seat::Passenger(1)
     } else {
         Seat::Passenger(0)
+    }
+}
+
+/// v1.0.0-beta.20: Dynamically fills ALL remaining rear passenger cabin seats on the Skyfall
+/// Private Jet with armed Syndicate crew while keeping:
+/// - `Seat::Driver` = Pilot Vega
+/// - `Seat::Passenger(0)` = Co-pilot cockpit seat (untouched)
+/// - `Seat::Passenger(1)` = Reserved for Jason (Boss)
+/// - `Seat::Passenger(last)` = Reserved for Senator Armstrong when he boards at VCIA!
+pub(crate) fn skyfall_cabin_crew_seats(pass_seats: usize) -> Vec<Seat> {
+    let capped = pass_seats.min(10);
+    if capped < 4 {
+        return Vec::new();
+    }
+    let senator_seat = capped - 1;
+    (2..senator_seat).map(|i| Seat::Passenger(i as u8)).collect()
+}
+
+/// v1.0.0-beta.20: Pure bailout readiness gate — prevents triggering the Skyfall Part 2 parachute
+/// jump early mid-circle! Requires the midair confrontation dialogue (`>= 12 s`) AND:
+/// - With a recorded/baked flight path: the jet must finish the full wide return circle
+///   (`wide_circle_progress >= 0.92` & within `450 m` of Wild Hog / Drop Zone, or `>= 0.97` final
+///   overflight).
+/// - Without a recorded path: within `420 m` of the Drop Zone (or `90 s` safety fallback).
+pub(crate) fn is_ready_for_wild_hog_bailout(
+    has_recorded_path: bool,
+    wide_circle_progress: f32,
+    flat_dist_to_drop_zone_m: f32,
+    elapsed_ms: u64,
+) -> bool {
+    if elapsed_ms < 12_000 {
+        return false;
+    }
+    if has_recorded_path {
+        (wide_circle_progress >= 0.92 && flat_dist_to_drop_zone_m <= 450.0)
+            || wide_circle_progress >= 0.97
+    } else {
+        flat_dist_to_drop_zone_m <= 420.0 || elapsed_ms >= 90_000
     }
 }
 
@@ -1847,6 +1891,8 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         last_atc_callout_ms: 0,
         offscreen_atc_done: false,
         gear_state: 0,
+        wide_circle_progress: 0.0,
+        wide_circle_callout_done: false,
     });
     st.push_log(format!(
         "[SKYFALL] Part 2 LIVE (Player Required, {}): Private Jet parked dead-center on Wild Hog runway -> VCIA ({:.0},{:.0}) -> Drop Zone ({:.0},{:.0})!",
@@ -3046,6 +3092,11 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                         sc.playback_t_ms,
                         true, // Seamless endless Wide Circle loop!
                     ) {
+                        let loop_dur = (rec.samples[end].t_ms.saturating_sub(rec.samples[start].t_ms)).max(1) as f32;
+                        let prog = (sc.playback_t_ms / loop_dur).clamp(0.0, 1.0);
+                        if prog > sc.wide_circle_progress {
+                            sc.wide_circle_progress = prog;
+                        }
                         sc.playback_t_ms += dt_ms as f32;
                         apply_spline_pose(pose, &mut sc.gear_state);
                         return;
@@ -3163,17 +3214,11 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         chute::give(&pilot);
                         sc.pilot = pilot.handle().ok();
                     }
-                    // v1.0.0-beta.19: Reserve `Seat::Passenger(1)` (Rear Passenger Cabin!) for Jason!
-                    // Seat Syndicate crew in `Seat::Passenger(2)` & `Seat::Passenger(3)` so Jason
-                    // boards the REAR CABIN (NEVER co-pilot cockpit Seat::Passenger(0)!).
-                    let pass_seats = jet.passenger_seats().unwrap_or(4);
-                    let crew_seats: &[Seat] = if pass_seats >= 5 {
-                        &[Seat::Passenger(2), Seat::Passenger(3)]
-                    } else if pass_seats >= 3 {
-                        &[Seat::Passenger(2)]
-                    } else {
-                        &[]
-                    };
+                    // v1.0.0-beta.20: Fill ALL remaining rear passenger cabin seats with armed
+                    // Syndicate crew while ALWAYS keeping Seat::Passenger(1) for Jason and the
+                    // last rear cabin seat open for Senator Armstrong!
+                    let pass_seats = jet.passenger_seats().unwrap_or(8) as usize;
+                    let crew_seats = skyfall_cabin_crew_seats(pass_seats);
                     for (i, &seat) in crew_seats.iter().enumerate() {
                         let cm = Model::from_hash(gang_model_hash(0x5F1A + i as u64));
                         let _ = g.request_model(cm);
@@ -3295,7 +3340,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 let dy = sc.drop_zone.y - jp.y;
                 let flat = sqrt_f32(dx * dx + dy * dy);
                 let ready_for_pitch = if sc.recorded_path.is_some() {
-                    sc.leg2_finished || now.saturating_sub(sc.stage_ms) >= 120_000
+                    sc.leg2_finished || now.saturating_sub(sc.stage_ms) >= 180_000
                 } else {
                     (agl >= 310.0 && flat <= 480.0) || now.saturating_sub(sc.stage_ms) >= 45_000
                 };
@@ -3303,6 +3348,8 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                     sc.stage = KidnapStage::MidairPitch;
                     sc.stage_ms = now;
                     sc.pitch_step = 0;
+                    sc.wide_circle_progress = 0.0;
+                    sc.wide_circle_callout_done = false;
                 }
             }
         }
@@ -3346,31 +3393,53 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         true,
                     );
                 }
-            } else if sc.pitch_step == 2 && elapsed >= 12_000 {
-                sc.pitch_step = 3;
-                sc.stage = KidnapStage::StickyBombAndBailout;
-                sc.stage_ms = now;
-                sc.bomb_armed_ms = now;
-                sc.last_beep_ms = now;
-                if let Some(cp) = sc.crew.first().and_then(|h| g.ped_from_handle(*h)) {
-                    talk::say_coordinated_role(
+            } else if sc.pitch_step == 2 {
+                let jet_pos = sc
+                    .jet
+                    .and_then(|h| g.vehicle_from_handle(h))
+                    .and_then(|v| v.position().ok())
+                    .unwrap_or(me_pos);
+                let dx = sc.drop_zone.x - jet_pos.x;
+                let dy = sc.drop_zone.y - jet_pos.y;
+                let flat_drop = sqrt_f32(dx * dx + dy * dy);
+                if is_ready_for_wild_hog_bailout(
+                    sc.recorded_path.is_some(),
+                    sc.wide_circle_progress,
+                    flat_drop,
+                    elapsed,
+                ) {
+                    sc.pitch_step = 3;
+                    sc.stage = KidnapStage::StickyBombAndBailout;
+                    sc.stage_ms = now;
+                    sc.bomb_armed_ms = now;
+                    sc.last_beep_ms = now;
+                    if let Some(cp) = sc.crew.first().and_then(|h| g.ped_from_handle(*h)) {
+                        talk::say_coordinated_role(
+                            g,
+                            &mut talk,
+                            speech_on,
+                            &cp,
+                            "Syndicate Crew",
+                            "Plan B then, Senator. We're right over Wild Hog Airstrip and the sticky bomb's armed — hope you like skydiving! Boss, grab your chute and trigger detonation once we're clear!",
+                            SpeakerRole::Crew,
+                            Priority::High,
+                            Mode::Auto,
+                            true,
+                        );
+                    }
+                    crate::cs_notify_or_defer(
                         g,
-                        &mut talk,
-                        speech_on,
-                        &cp,
-                        "Syndicate Crew",
-                        "Plan B then, Senator. Sticky bomb's planted on the cabin bulkhead and armed — hope you like skydiving! Boss, grab your chute and trigger detonation once we're clear!",
-                        SpeakerRole::Crew,
-                        Priority::High,
-                        Mode::Auto,
-                        true,
+                        st,
+                        String::from("OVER WILD HOG — STICKY BOMB ARMED! Crew is pushing Senator Armstrong out with a chute — jump & land on Wild Hog Airstrip!"),
+                    );
+                } else if !sc.wide_circle_callout_done && elapsed >= 14_000 {
+                    sc.wide_circle_callout_done = true;
+                    let _ = crate::cs_subtitle(
+                        g,
+                        "Vega: Sweeping the wide return circle back over Wild Hog Airstrip — standby for the drop zone!",
+                        4_500,
                     );
                 }
-                crate::cs_notify_or_defer(
-                    g,
-                    st,
-                    String::from("STICKY BOMB ARMED! Crew is pushing Senator Armstrong out with a chute — jump & trigger Detonate Sticky Bomb (or auto-detonates in 16 s)!"),
-                );
             }
             st.talk = talk;
         }
@@ -3606,12 +3675,12 @@ fn guide_airborne_bailout_chutes(g: &Game<'_>, sc: &mut KidnapJetScene, _now: u6
             }
         }
     }
-    // Keep crew chutes open too!
-    for &ch in &sc.crew {
+    // Keep crew chutes open AND gently guide them onto Wild Hog Airstrip beside the Senator!
+    for (i, &ch) in sc.crew.iter().enumerate() {
         if let Some(cp) = g.ped_from_handle(ch) {
             if cp.vehicle().ok().flatten().is_none() {
                 if let Ok(p) = cp.position() {
-                    let gz = engine::ground_z(Vec3::new(p.x, p.y, p.z + 20.0)).unwrap_or(0.0);
+                    let gz = engine::ground_z(Vec3::new(p.x, p.y, p.z + 20.0)).unwrap_or(sc.drop_zone.z);
                     if p.z - gz > 12.0 {
                         let (sky, st) = chute::state(&cp).unwrap_or((false, -1));
                         if st < 1 {
@@ -3620,6 +3689,14 @@ fn guide_airborne_bailout_chutes(g: &Game<'_>, sc: &mut KidnapJetScene, _now: u6
                             } else {
                                 let _ = natives::task_parachute(g, &cp);
                             }
+                        }
+                        let offset_x = ((i as f32) - 2.0) * 6.0;
+                        let offset_y = if i % 2 == 0 { 6.0 } else { -6.0 };
+                        let dx = (sc.drop_zone.x + offset_x) - p.x;
+                        let dy = (sc.drop_zone.y + offset_y) - p.y;
+                        let flat = sqrt_f32(dx * dx + dy * dy);
+                        if flat > 20.0 {
+                            let _ = cp.set_velocity(Vec3::new((dx / flat) * 14.0, (dy / flat) * 14.0, -7.5));
                         }
                     }
                 }
@@ -3708,14 +3785,22 @@ fn pick_loaded_senator_model(g: &Game<'_>) -> Model {
 }
 
 fn pick_open_cabin_seat(jet: &Vehicle<'_>) -> Option<Seat> {
-    let max_p = jet.passenger_seats().unwrap_or(4).min(6) as u8;
-    for idx in (0..max_p).rev() {
+    let max_p = jet.passenger_seats().unwrap_or(8).min(10) as u8;
+    // Prefer rear passenger cabin seats (2..max_p) first so Senator NEVER steals Jason's
+    // reserved Seat::Passenger(1) or co-pilot cockpit Seat::Passenger(0)!
+    for idx in (2..max_p).rev() {
         let s = Seat::Passenger(idx);
         if jet.is_seat_free(s).unwrap_or(false) {
             return Some(s);
         }
     }
-    Some(Seat::Passenger(0))
+    for idx in (0..max_p.min(2)).rev() {
+        let s = Seat::Passenger(idx);
+        if jet.is_seat_free(s).unwrap_or(false) {
+            return Some(s);
+        }
+    }
+    Some(Seat::Passenger(max_p.saturating_sub(1)))
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -4002,5 +4087,37 @@ mod tests {
         assert_eq!(boss_cabin_seat(4), Seat::Passenger(1));
         assert_eq!(boss_cabin_seat(6), Seat::Passenger(1));
         assert_eq!(boss_cabin_seat(2), Seat::Passenger(1));
+    }
+
+    #[test]
+    fn v1_beta20_skyfall_bigger_cabin_crew_and_wild_hog_bailout_gate() {
+        // 1. Dynamically fills ALL remaining rear cabin seats (2..last) while keeping Seat::Passenger(1)
+        //    reserved for Jason and the last seat reserved for Senator Armstrong!
+        let seats_8 = skyfall_cabin_crew_seats(8);
+        assert_eq!(seats_8.len(), 5);
+        assert!(!seats_8.contains(&Seat::Passenger(0)));
+        assert!(!seats_8.contains(&Seat::Passenger(1))); // Jason's seat
+        assert!(!seats_8.contains(&Seat::Passenger(7))); // Senator's seat
+        assert_eq!(seats_8[0], Seat::Passenger(2));
+        assert_eq!(seats_8[4], Seat::Passenger(6));
+
+        let seats_10 = skyfall_cabin_crew_seats(10);
+        assert_eq!(seats_10.len(), 7);
+        assert!(!seats_10.contains(&Seat::Passenger(1)));
+        assert!(!seats_10.contains(&Seat::Passenger(9)));
+
+        // 2. Default drop zone is Wild Hog Airstrip so Jason, crew & Senator all land there!
+        assert_eq!(DEFAULT_DROP_ZONE, empire::AIRSTRIP);
+
+        // 3. Parachute jump NEVER triggers early mid-circle — waits until full wide circle ends
+        //    right over Wild Hog Airstrip!
+        assert!(!is_ready_for_wild_hog_bailout(true, 0.15, 3200.0, 15_000));
+        assert!(!is_ready_for_wild_hog_bailout(true, 0.50, 200.0, 80_000)); // Even passing near Wild Hog mid-circle!
+        assert!(!is_ready_for_wild_hog_bailout(true, 0.96, 330.0, 8_000)); // Wait for dialogue (>= 12s)
+        assert!(is_ready_for_wild_hog_bailout(true, 0.96, 335.0, 150_000)); // Right over Wild Hog at end of circle!
+        assert!(is_ready_for_wild_hog_bailout(true, 0.98, 620.0, 160_000)); // Final overflight guarantee!
+        // Unrecorded fallback waits until near Drop Zone (<= 420 m):
+        assert!(!is_ready_for_wild_hog_bailout(false, 0.0, 1200.0, 20_000));
+        assert!(is_ready_for_wild_hog_bailout(false, 0.0, 350.0, 20_000));
     }
 }

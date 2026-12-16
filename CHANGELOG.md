@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.0-beta.20 (`dev-v1.0` Milestone 20 — Bigger Skyfall Jet Cabin Crew & Wild Hog Airstrip Overflight Parachute Gate)
+
+- **Bigger Syndicate Crew Inside the Skyfall Private Jet (`src/skyfall.rs`)**:
+  - Replaced the hardcoded 1–2 crew cap with dynamic `skyfall_cabin_crew_seats(pass_seats)`: fills ALL remaining rear passenger cabin seats (`Seat::Passenger(2)..(last - 1)` — e.g. **5 armed Syndicate crew** on an 8-passenger Nimbus/Luxor, up to **7 crew** on a 10-seat jet) while ALWAYS preserving Pilot Vega (`Seat::Driver`), Jason's rear cabin seat (`Seat::Passenger(1)`), and Senator Armstrong's rear cabin seat (`Seat::Passenger(last)`).
+- **Fixed Early Skyfall Part 2 Parachute Jump — Now Waits Until Right Over Wild Hog Airstrip (`src/skyfall.rs`)**:
+  - **Root cause**: `MidairPitch` previously transitioned to `StickyBombAndBailout` just `12 s` after entering `KF#5 wide_circle_path`, pushing everyone out near the start of the 162-second wide circle instead of over Wild Hog Airstrip.
+  - **Fix**: Added latched `wide_circle_progress` tracking along `wide_circle_range()` + `is_ready_for_wild_hog_bailout(...)` gating so the sticky bomb and parachute jump **NEVER** trigger early mid-circle — they wait until the jet completes the full wide return circle and sweeps directly over **Wild Hog Airstrip** (`progress >= 0.92` & `<= 450 m` from Wild Hog, or `>= 0.97` final overflight).
+  - Updated `DEFAULT_DROP_ZONE` to **Wild Hog Airstrip** (`empire::AIRSTRIP`) and added gentle canopy drift guidance for all bailing crew members alongside Senator Armstrong so Jason, your entire cabin crew, and Senator Armstrong all land cleanly on Wild Hog Airstrip for the final cutscene!
+
 ## v1.0.0-beta.19 (`dev-v1.0` Milestone 19 — Zero-Stutter Physics Flight, Landing Gear, Rear Cabin Animated Boarding & Phone OS Circle/Text-Size Fixes)
 
 - **Eliminated Stuttery / Laggy Flight Across Skyfall Jet, Soldier Sortie & Prison Break Chopper (`src/flight_path.rs`, `src/skyfall.rs`, `src/heist.rs`)**:
