@@ -640,6 +640,7 @@ let state = {
   unreadMsgs: 0,
   specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0, accountantUnlocked: false, accountantHired: false, lawyerUnlocked: false, lawyerHired: false, polUnlocked: false, polHired: false, polFlipped: false, polDue: "", polWarn: 0 },
   skyfall: { ready: false, met: 0, missing: "", accepted: false, route: "Train Jet Crew", targets: "5 Jets", pilots: 0, crewOdds: 42, trainTxt: "", p1Done: false, p1Active: false, p1Stage: "", p2Done: false, p2Active: false, p2Stage: "", p2Armed: false, p2Cabin: false, p2Preps: 0, prep1: "$140K", prep2: "$90K", prep3: "$110K", pinVcia: false, pinDrop: false, dbg: false, scanned: 0, destroyedSpots: 0, recActive: false, recKf: 0, recMaxKf: 6, recPts: 0, recNext: "initial_position", recProf: "Skyfall Jet", recProfIdx: 0 },
+  divSandbox: { active: false, kind: "Idle", rec: false, pts: 0, profiles: 0 },
   messages: [],
   gangBases: [],
   props: { owned: 0, fronts: 0, tower: false, guards: true, gym: 0, pawn: 0, launder: "$0", rev: "$0", totL: "$0", totR: "$0", ward: [0, 0, 0], near: null, cat: [], cust: [] },
@@ -1727,6 +1728,18 @@ function renderComms() {
         <button class="btn sm ${(state.skyfall && state.skyfall.recActive) ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${(state.skyfall && state.skyfall.recActive) ? "Stop &amp; Save [Ins]" : "Start Flight Rec [Ins]"}</button>
         <button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp]: ${esc((state.skyfall && state.skyfall.recNext) || "initial_position")}</button>
         <button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button>
+      </div>
+    </div>
+
+    <div class="sec-title">Diversion Combat Sandbox <span class="sec-sub">${(state.divSandbox && state.divSandbox.active) ? `${esc(state.divSandbox.kind)} (${state.divSandbox.pts || 0} pts)` : `${(state.divSandbox && state.divSandbox.profiles) || 0}/4 AI Tuned`}</span></div>
+    <div class="card">
+      <div class="grid2">
+        <button class="btn sm cyan" data-act="div_sandbox_start" data-idx="0">Test Chopper Diversion</button>
+        <button class="btn sm gold" data-act="div_sandbox_start" data-idx="1">Test Car Diversion</button>
+        <button class="btn sm cyan" data-act="div_sandbox_start" data-idx="2">Test Boat Diversion</button>
+        <button class="btn sm violet" data-act="div_sandbox_start" data-idx="3">Test Jet Diversion</button>
+        ${(state.divSandbox && state.divSandbox.active) ? `<button class="btn sm green" data-act="div_sandbox_save">Stop &amp; Save AI [Ins]</button>` : ""}
+        <button class="btn sm crimson" data-act="div_sandbox_clean">Clean Up Sandbox</button>
       </div>
     </div>
 

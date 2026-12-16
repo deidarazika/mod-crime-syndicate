@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.0.0-beta.15 (`dev-v1.0` Milestone 15 — Diversion Combat Sandbox & Live Combat AI Telemetry Trainer)
+
+- **4 Instant Diversion Combat Sandbox Scenarios (`src/diversion_trainer.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added an always-visible **Diversion Combat Sandbox** card right under Flight Recorder in SYNDICATE OS **Settings**:
+    1. **`Test Chopper Diversion`**: Spawns you mid-air (`+118 m`, `28 m/s`, engines hot) in a 4-seat Syndicate helicopter with **2 armed side-door crew gunners** (`Passenger(1)` & `Passenger(2)`) + **2 moving police target choppers** flying ahead (`120 m` & `165 m` at `25 m/s`).
+    2. **`Test Car Diversion`**: Spawns you moving (`22 m/s`) on a wide highway in a Syndicate Armored SUV with **2 armed crew gunners** + **2 moving police cruisers** ahead.
+    3. **`Test Boat Diversion`**: Spawns you moving (`18 m/s`) on open Vice Bay water in a Syndicate Patrol Boat with **2 armed crew gunners** + **2 moving police patrol boats** ahead.
+    4. **`Test Jet Diversion`**: Spawns you airborne (`+270 m`, `75 m/s`, engines hot) in a Syndicate P-996 LAZER + **2 moving hostile interceptors** ahead (`250 m` & `340 m`).
+    5. **`Clean Up Sandbox`**: Instantly deletes all sandbox vehicles/peds/blips cleanly (also auto-cleans on WASTED or switching scenarios).
+- **Combat Telemetry Distillation & Live Auto-Load Into Real Diversion AI (`src/diversion_trainer.rs`, `src/diversion.rs`)**:
+  - Launching any sandbox auto-arms 10 Hz combat telemetry with a compact live HUD (standoff distance, altitude offset, speed, broadside side, sample count) and routes `Insert` (Stop & Save Profile), `PageUp` (Mark Maneuver), `PageDown` (Undo).
+  - Distills recorded runs into per-vehicle parameters (`preferred_standoff_m`, `preferred_alt_offset_m`, `preferred_speed_mps`, `orbit_side_bias`, `orbit_radius_m`, `evade_break_rate`) and merges them into **`diversion_ai_profile.txt`** (recording Boat preserves Chopper/Car/Jet!).
+  - Real Chopper, Car, Boat, and Jet Diversion AI in `src/diversion.rs` automatically loads `diversion_ai_profile.txt` on startup & save and applies your tuned combat style live!
+
 ## v1.0.0-beta.14 (`dev-v1.0` Milestone 14 — 3-Profile Flight Telemetry Recorder, Prison Break Recorded Chopper Playback & Live Watchable Skyfall Soldier Sortie)
 
 - **Multi-Profile Flight Telemetry & Keyframe Recorder (`src/flight_path.rs`, `src/phone.rs`, `src/phone_ui.html`)**:

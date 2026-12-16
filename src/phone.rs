@@ -141,6 +141,9 @@ pub(crate) enum PhoneAction {
     SkyfallFlightRecUndo,
     SkyfallFlightRecCycleProfile,
     SkyfallFlightRecSetProfile(usize),
+    DivSandboxStart(usize),
+    DivSandboxSaveToggle,
+    DivSandboxCleanup,
     SkyfallRoute,
     SkyfallTargetCount,
     SkyfallTrainJet,
@@ -292,6 +295,9 @@ impl PhoneAction {
             "skyfall_rec_undo" => Some(Self::SkyfallFlightRecUndo),
             "skyfall_rec_profile" => Some(Self::SkyfallFlightRecCycleProfile),
             "skyfall_rec_set_profile" => Some(Self::SkyfallFlightRecSetProfile(idx()?)),
+            "div_sandbox_start" => Some(Self::DivSandboxStart(idx()?)),
+            "div_sandbox_save" => Some(Self::DivSandboxSaveToggle),
+            "div_sandbox_clean" => Some(Self::DivSandboxCleanup),
             "skyfall_route" => Some(Self::SkyfallRoute),
             "skyfall_targets" => Some(Self::SkyfallTargetCount),
             "skyfall_train_jet" => Some(Self::SkyfallTrainJet),
@@ -1305,6 +1311,14 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             json_escape(st.flight_recorder.profile.label()),
             st.flight_recorder.profile.id(),
         ));
+        j.push_str(&format!(
+            ",\"divSandbox\":{{\"active\":{},\"kind\":\"{}\",\"rec\":{},\"pts\":{},\"profiles\":{}}}",
+            st.diversion_sandbox.is_some(),
+            json_escape(st.diversion_sandbox.as_ref().map_or("Idle", |s| s.kind.label())),
+            st.diversion_sandbox.as_ref().is_some_and(|s| s.recording),
+            st.diversion_sandbox.as_ref().map_or(0, |s| s.samples.len()),
+            st.diversion_ai.count(),
+        ));
     }
 
     // v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Aftermath).
@@ -1922,6 +1936,15 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::SkyfallFlightRecUndo => skyfall::action_flight_rec_undo(g, &self.state),
             PhoneAction::SkyfallFlightRecCycleProfile => skyfall::action_flight_rec_cycle_profile(g, &self.state),
             PhoneAction::SkyfallFlightRecSetProfile(idx) => skyfall::action_flight_rec_set_profile(g, &self.state, idx),
+            PhoneAction::DivSandboxStart(idx) => {
+                if let Some(kind) = crate::diversion_trainer::DiversionKind::from_u8(idx as u8) {
+                    crate::diversion_trainer::action_start_sandbox(g, &self.state, kind)
+                } else {
+                    Ok(())
+                }
+            }
+            PhoneAction::DivSandboxSaveToggle => crate::diversion_trainer::action_sandbox_save_toggle(g, &self.state),
+            PhoneAction::DivSandboxCleanup => crate::diversion_trainer::action_cleanup_sandbox(g, &self.state),
             PhoneAction::SkyfallRoute => {
                 let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
                     skyfall::AirbaseRoute::FlyYourself
@@ -2188,6 +2211,9 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_undo"}"#), Some(PhoneAction::SkyfallFlightRecUndo));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_profile"}"#), Some(PhoneAction::SkyfallFlightRecCycleProfile));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_set_profile","idx":1}"#), Some(PhoneAction::SkyfallFlightRecSetProfile(1)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_start","idx":0}"#), Some(PhoneAction::DivSandboxStart(0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_save"}"#), Some(PhoneAction::DivSandboxSaveToggle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_clean"}"#), Some(PhoneAction::DivSandboxCleanup));
         assert_eq!(PhoneAction::parse(r#"{"action":"debug_reset_diversion"}"#), Some(PhoneAction::DebugResetDiversion));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));

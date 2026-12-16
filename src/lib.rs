@@ -110,6 +110,7 @@ mod diversion;
 /// v0.8.0: Operation Skyfall (P-996 LAZER Airbase Strike + Standing Jet Crew + Senator Armstrong Midair Kidnapping).
 mod skyfall;
 mod flight_path;
+mod diversion_trainer;
 /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Option A Starry Stratosphere + News Wire).
 mod debt_ceiling;
 /// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).
@@ -2928,6 +2929,8 @@ struct ModState {
     pub(crate) skyfall_kidnap: Option<skyfall::KidnapJetScene>,
     pub(crate) skyfall_soldier_sortie: Option<skyfall::SoldierSortieScene>,
     pub(crate) flight_recorder: flight_path::FlightRecorder,
+    pub(crate) diversion_ai: diversion_trainer::DiversionAiProfiles,
+    pub(crate) diversion_sandbox: Option<diversion_trainer::DiversionSandbox>,
     /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer + Option A Stratosphere + News + Aftermath).
     pub(crate) debt_ceiling: debt_ceiling::DebtCeilingState,
     pub(crate) debt_ceiling_scene: Option<debt_ceiling::DebtCeilingScene>,
@@ -3116,6 +3119,8 @@ impl Default for ModState {
             skyfall_kidnap: None,
             skyfall_soldier_sortie: None,
             flight_recorder: flight_path::FlightRecorder::default(),
+            diversion_ai: diversion_trainer::DiversionAiProfiles::default(),
+            diversion_sandbox: None,
             debt_ceiling: debt_ceiling::DebtCeilingState::default(),
             debt_ceiling_scene: None,
             strato_fx: debt_ceiling::StratosphereFx::default(),
@@ -13976,24 +13981,36 @@ fn register(m: &mut Mod) {
             }
         });
     }
-    // v1.0.0-beta.13: Skyfall Part 2 Flight Telemetry Recorder hotkeys (NEVER F7 or F10!).
-    // Insert = Start / Stop & Save | PageUp = Mark Next Keyframe | PageDown = Undo Last Keyframe.
+    // v1.0.0-beta.13/15: Flight Telemetry Recorder & Diversion Sandbox hotkeys (NEVER F7 or F10!).
+    // When Diversion Sandbox is active, Insert/PageUp/PageDown control Sandbox telemetry; otherwise Flight Recorder!
     {
         let st = Rc::clone(&state);
         hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_toggle", Chord::new(Key::Insert), move |g| {
-            skyfall::action_flight_rec_toggle(g, &st)
+            if st.borrow().diversion_sandbox.is_some() {
+                diversion_trainer::action_sandbox_save_toggle(g, &st)
+            } else {
+                skyfall::action_flight_rec_toggle(g, &st)
+            }
         });
     }
     {
         let st = Rc::clone(&state);
         hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_mark", Chord::new(Key::PageUp), move |g| {
-            skyfall::action_flight_rec_mark(g, &st)
+            if st.borrow().diversion_sandbox.is_some() {
+                diversion_trainer::action_sandbox_mark(g, &st)
+            } else {
+                skyfall::action_flight_rec_mark(g, &st)
+            }
         });
     }
     {
         let st = Rc::clone(&state);
         hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_undo", Chord::new(Key::PageDown), move |g| {
-            skyfall::action_flight_rec_undo(g, &st)
+            if st.borrow().diversion_sandbox.is_some() {
+                diversion_trainer::action_sandbox_undo(g, &st)
+            } else {
+                skyfall::action_flight_rec_undo(g, &st)
+            }
         });
     }
 
@@ -14017,6 +14034,7 @@ fn register(m: &mut Mod) {
         m.on_start(move |g| {
             ensure_launcher_keybindings_seeded();
             load_store(g, &st);
+            diversion_trainer::load_diversion_ai_profiles(g, &mut st.borrow_mut());
             talk::define(g, st.borrow().colour);
             // v0.5.2: per-frame INPUT_ENTER lockout beside occupied syndicate vehicles so GTA VI's
             // native carjacking CTaskEnterVehicle NEVER even starts!
@@ -14032,6 +14050,7 @@ fn register(m: &mut Mod) {
                     heist::tick_prison_break_heli_fast(g, &mut st_ref);
                     skyfall::tick_soldier_sortie_fast(g, &mut st_ref);
                     skyfall::tick_flight_recorder(g, &mut st_ref);
+                    diversion_trainer::tick_sandbox_fast(g, &mut st_ref);
                 }
                 let phone_open = enter_st.borrow().talk.phone_open;
                 let wanted = g.player().ok().and_then(|p| p.wanted_level().ok()).unwrap_or(0);

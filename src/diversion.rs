@@ -1178,6 +1178,33 @@ pub(crate) fn diversion_heli_pursuit_dest(
     (Vec3::new(vp.x + v_fwd.x * 95.0, vp.y + v_fwd.y * 95.0, alt), 44.0)
 }
 
+/// v1.0.0-beta.15: Applies player-recorded `diversion_ai_profile.txt` combat telemetry overrides
+/// (`preferred_standoff_m`, `preferred_alt_offset_m`, `preferred_speed_mps`, `orbit_side_bias`)
+/// to an airborne diversion destination & speed (safe no-op when `params` is `None`).
+pub(crate) fn apply_airborne_ai_profile(
+    dest: Vec3,
+    spd: f32,
+    target_pos: Option<Vec3>,
+    v_hdg_rad: f32,
+    params: Option<crate::diversion_trainer::DiversionAiParams>,
+) -> (Vec3, f32) {
+    let Some(p) = params else { return (dest, spd) };
+    let tuned_spd = p.preferred_speed_mps;
+    let Some(tp) = target_pos else {
+        return (dest, tuned_spd);
+    };
+    let (vs, vc) = crate::heist::sin_cos(v_hdg_rad);
+    let right = Vec3::new(vc, vs, 0.0);
+    let side = if p.orbit_side_bias >= 0.0 { 1.0 } else { -1.0 };
+    let standoff = p.orbit_radius_m;
+    let tuned_dest = Vec3::new(
+        tp.x + right.x * side * standoff,
+        tp.y + right.y * side * standoff,
+        (tp.z + p.preferred_alt_offset_m).max(dest.z - 25.0),
+    );
+    (tuned_dest, tuned_spd)
+}
+
 /// Finds the best nearby police target `(ped_handle, target_pos, target_vel, is_chopper)`.
 /// Searches around `player_pos` first for pursuing police helicopters (`360 m`), then ground cops near `origin`.
 fn find_best_police_target(
@@ -1811,14 +1838,24 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                         let probe_xy = pol_heli.map_or(me_pos, |(tp, _)| tp);
                         let gz = engine::ground_z(Vec3::new(probe_xy.x, probe_xy.y, probe_xy.z + 90.0))
                             .unwrap_or(vp.z - 40.0);
-                        let (dest, spd) = diversion_heli_pursuit_dest(
+                        let (base_dest, base_spd) = diversion_heli_pursuit_dest(
                             vp, v_hdg, me_pos, me_vel, pol_heli, gnd_cop, gz,
+                        );
+                        let (dest, spd) = apply_airborne_ai_profile(
+                            base_dest,
+                            base_spd,
+                            target.map(|(_, tp, _, _)| tp),
+                            v_hdg,
+                            st.diversion_ai.chopper,
                         );
                         let _ = natives::heli_fly_intercept(g, &pilot, v, dest, spd, 20);
                     }
                     DiversionMode::Car => {
+                        let car_ai = st.diversion_ai.car;
+                        let engage_dist = car_ai.map_or(38.0, |p| p.preferred_standoff_m.clamp(16.0, 55.0));
+                        let drive_spd = car_ai.map_or(36.0, |p| p.preferred_speed_mps);
                         let elapsed = now.saturating_sub(st.diversion.as_ref().unwrap().started_ms);
-                        let near_cop = target.is_some_and(|(_, tp, _, _)| tp.distance(vp) <= 38.0);
+                        let near_cop = target.is_some_and(|(_, tp, _, _)| tp.distance(vp) <= engage_dist);
                         if !car_dismounted && (near_cop || elapsed >= 7_000) {
                             // Screech into a roadside firefight: gunners jump out and engage cops!
                             let _ = v.set_velocity(Vec3::ZERO);
@@ -1842,21 +1879,26 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                                 &pilot,
                                 v,
                                 dest,
-                                36.0,
+                                drive_spd,
                                 12.0,
                                 natives::ROAD_DRIVING_ESCAPE,
                             );
                         }
                     }
                     DiversionMode::Boat => {
-                        let (sn, cs) = crate::heist::sin_cos(((now / 3_000) as f32) * 1.0);
+                        let boat_ai = st.diversion_ai.boat;
+                        let orbit_dir = boat_ai.map_or(1.0, |p| if p.orbit_side_bias < 0.0 { -1.0 } else { 1.0 });
+                        let orbit_r = boat_ai.map_or(35.0, |p| p.orbit_radius_m);
+                        let boat_spd = boat_ai.map_or(22.0, |p| p.preferred_speed_mps);
+                        let (sn, cs) = crate::heist::sin_cos(((now / 3_000) as f32) * orbit_dir);
                         let base = target.map_or(pin_pos, |(_, tp, _, _)| tp);
-                        let dest = Vec3::new(base.x + cs * 35.0, base.y + sn * 35.0, pin_pos.z);
-                        let _ = natives::boat_to(g, &pilot, v, dest, 22.0, 12.0);
+                        let dest = Vec3::new(base.x + cs * orbit_r, base.y + sn * orbit_r, pin_pos.z);
+                        let _ = natives::boat_to(g, &pilot, v, dest, boat_spd, 12.0);
                     }
                     DiversionMode::Jet => {
-                        // v0.8.0: Jet Crew P-996 LAZER flies screaming high-speed strafing passes
-                        // along the pursuit / over pursuing police choppers at 72 m/s!
+                        // v0.8.0 / v1.0.0-beta.15: Jet Crew P-996 LAZER flies high-speed passes
+                        // tuned by `diversion_ai_profile.txt` when recorded!
+                        let jet_ai = st.diversion_ai.jet;
                         let v_hdg = v.heading().unwrap_or_else(|_| {
                             st.diversion.as_ref().map_or(0.0, |d| d.spawn_heading)
                         });
@@ -1872,18 +1914,24 @@ pub(crate) fn tick_diversion(g: &Game<'_>, st: &mut ModState, now: u64) {
                         let probe_xy = pol_heli.map_or(me_pos, |(tp, _)| tp);
                         let gz = engine::ground_z(Vec3::new(probe_xy.x, probe_xy.y, probe_xy.z + 120.0))
                             .unwrap_or(vp.z - 60.0);
-                        let (dest, _) = diversion_heli_pursuit_dest(
+                        let (base_dest, _) = diversion_heli_pursuit_dest(
                             vp, v_hdg, me_pos, me_vel, pol_heli, gnd_cop, gz + 25.0,
+                        );
+                        let (dest, jet_spd) = apply_airborne_ai_profile(
+                            base_dest,
+                            72.0,
+                            target.map(|(_, tp, _, _)| tp),
+                            v_hdg,
+                            jet_ai,
                         );
                         let dz = (dest.z - vp.z).clamp(-12.0, 14.0);
                         let target_hdg = crate::heading_toward(vp, dest);
-                        // v1.0.0-beta.2: Smooth banked turn rate (~20 deg per tick, ZERO instant 180° flips!)
-                        // and align forward velocity with the jet's nose vector!
-                        let new_hdg = smooth_jet_heading_step(v_hdg, target_hdg, 0.35);
+                        let max_turn = jet_ai.map_or(0.35, |p| p.evade_break_rate.clamp(0.25, 0.75));
+                        let new_hdg = smooth_jet_heading_step(v_hdg, target_hdg, max_turn);
                         let (sn, cs) = crate::heist::sin_cos(new_hdg);
                         let _ = v.set_heading(new_hdg);
                         let _ = v.set_engine_on(true, true, false);
-                        let _ = v.set_velocity(Vec3::new(-sn * 72.0, cs * 72.0, dz * 0.5));
+                        let _ = v.set_velocity(Vec3::new(-sn * jet_spd, cs * jet_spd, dz * 0.5));
                     }
                     DiversionMode::SemiBlockade => {
                         // v0.8.1: Check pass-through -> slam BOTH semis sideways across the highway
