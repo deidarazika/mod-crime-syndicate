@@ -44,7 +44,7 @@ Status legend (only `[x]` counts as done):
 - [~] **Diversion chopper wiping wanted stars & side-door gunners**: Re-fixed in `v0.9.4` (also verify spawn clearance doesn't reintroduce collisions).
 - [~] **Heli teleporting to ground**: Claimed fixed in `v0.9.1` (needs playtest confirmation).
 - [~] **Wanted-star cap consistency (`5★` GTA VI max)** — claimed fixed in `v1.0.0-beta.1`: Cleaned up stale `6-star` / `six stars` UI & dialogue strings across Kovacs, Armstrong, and Diversions.
-- [~] **Wild Hog Airstrip multi-asset spawn separation** — claimed fixed in `v1.0.0-beta.1` & `v1.0.0-beta.10`: Owned Lazer cleanly offset onto the **right side** of the runway pavement (`-7173.6, 3472.2, 6.3`), disjoint from Garage Plane, Prison Break Helipad (`-7320.2, 3224.5, 6.3`), and Skyfall Part 2 Private Jet.
+- [~] **Wild Hog Airstrip multi-asset spawn separation** — claimed fixed in `v1.0.0-beta.1` & `v1.0.0-beta.11`: Owned Lazer cleanly offset `+19 m` right onto full concrete (`-7181.3, 3471.0, 6.3`), disjoint from Garage Plane, Prison Break Helipad (`-7320.2, 3224.5, 6.3`), and Skyfall Part 2 Private Jet.
 - [ ] **PC hard-reboot at 4★**: Monitor during long-session soak test with crash-log review.
 
 ---

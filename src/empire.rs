@@ -1190,10 +1190,10 @@ pub(crate) const AIRSTRIP: (f32, f32, f32) = (-7151.3, 3476.8, 6.3);
 /// v1.0.0-beta.1: Disjoint, non-overlapping Wild Hog Airstrip tarmac pads (spaced >= 30 m apart)
 /// so Garage Plane, Owned Lazer, Prison Break Extraction LZ, and Skyfall Part 2 Private Jet NEVER
 /// spawn on top of each other!
-/// v1.0.0-beta.10: Owned P-996 LAZER runway pad cleanly offset onto the **RIGHT** side of the
-/// runway (`+14 m` right, `+24 m` forward along `AIRSTRIP_HEADING = 2.433` -> `(-7177.5, 3467.7, 6.3)`),
-/// staying cleanly on the runway pavement & >= 27 m clear of Garage Plane (`AIRSTRIP`), instead of off the left grass!
-pub(crate) const AIRSTRIP_PAD_LAZER: (f32, f32, f32) = (-7177.5, 3467.7, 6.3);
+/// v1.0.0-beta.11: Owned P-996 LAZER runway pad cleanly offset onto the **RIGHT** side concrete
+/// (`+19 m` right, `+24 m` forward along `AIRSTRIP_HEADING = 2.433` -> `(-7181.3, 3471.0, 6.3)`),
+/// sitting 100% on concrete & >= 30 m clear of Garage Plane (`AIRSTRIP`).
+pub(crate) const AIRSTRIP_PAD_LAZER: (f32, f32, f32) = (-7181.3, 3471.0, 6.3);
 pub(crate) const AIRSTRIP_PAD_PRISON_EXFIL: (f32, f32, f32) = (-7178.0, 3499.0, 6.3);
 pub(crate) const AIRSTRIP_PAD_SKYFALL_JET: (f32, f32, f32) = (-7102.0, 3435.0, 6.3);
 /// Facing SW (139.4 degrees), in radians.
@@ -2761,6 +2761,7 @@ fn order_drive(
     watch: &mut HeliLandWatch,
     now: u64,
 ) {
+    release_vehicle_full_stop(g, v);
     let done = match class {
         VehicleClass::Boat => natives::boat_to(g, drv, v, at, if wanted > 0 { 26.0 } else { 18.0 }, stop),
         VehicleClass::Heli => heli_approach_step(g, drv, v, at, watch, now),
@@ -3064,10 +3065,25 @@ pub(crate) fn damp_braking_velocity(vel: Vec3) -> Option<Vec3> {
 /// `flat <= 18 m && |dz| <= 4.0 m` of the player's LIVE position, immediately clears its drive
 /// task, transitions to `Waiting` / `WaitingForBoss` (so 1 Hz never re-orders driving!), smoothly
 /// brakes speed to 0, and delivers `"Pulled up for you, boss."` right beside you!
-/// v1.0.0-beta.9: Rock-solid RAGE full-stop hold for any waiting pickup car/SUV (`speed == 0`,
-/// `accel == 0`, zero creeping!). Continuously refreshes `TASK_VEHICLE_TEMP_ACTION(27)` (brake +
-/// handbrake) BEFORE it can expire so GTA VI's ambient driver AI never resumes creeping forward,
-/// and zeros forward speed/horizontal velocity once nearly stopped!
+/// v1.0.0-beta.11: Releases `FREEZE_ENTITY_POSITION` on `v` before driving off or handing over wheel.
+pub(crate) fn release_vehicle_full_stop(g: &Game<'_>, v: &Vehicle<'_>) {
+    if let Ok(vh) = v.handle() {
+        let _ = natives::freeze_entity(g, vh, false);
+    }
+}
+
+/// v1.0.0-beta.11: Pure threshold helper — should a waiting car/SUV engage hard entity position
+/// lock (`FREEZE_ENTITY_POSITION(true)`) once braked below `0.35 m/s`?
+pub(crate) fn should_freeze_stopped_vehicle(is_car: bool, speed_mps: f32) -> bool {
+    is_car && speed_mps < 0.35
+}
+
+/// v1.0.0-beta.9 / v1.0.0-beta.11: Rock-solid RAGE full-stop hold for any waiting pickup car/SUV
+/// (`speed == 0.0, accel == 0.0`, zero creeping on any slope!):
+/// - While rolling (`>= 0.35 m/s`): clears drive task, holds brake/handbrake action 27, damps velocity.
+/// - Once stopped (`< 0.35 m/s`): locks `FREEZE_ENTITY_POSITION(veh, true)` + `velocity = ZERO`
+///   (doors still open & `TASK_ENTER_VEHICLE` animation plays cleanly!), released automatically by
+///   `release_vehicle_full_stop` the instant the player boards or the driver starts moving!
 pub(crate) fn hold_vehicle_full_stop(
     g: &Game<'_>,
     v: &Vehicle<'_>,
@@ -3080,9 +3096,16 @@ pub(crate) fn hold_vehicle_full_stop(
             let _ = natives::clear_tasks_in_seat(g, &drv);
         }
         if is_car {
-            // Action 27 = brake + handbrake hold; 2500 ms TTL refreshed at 10 Hz -> ZERO gap!
             let _ = natives::vehicle_temp_action(g, &drv, v, 27, 2_500);
         }
+    }
+    let spd = v.speed().unwrap_or(0.0);
+    if should_freeze_stopped_vehicle(is_car, spd) {
+        let _ = v.set_velocity(Vec3::ZERO);
+        if let Ok(vh) = v.handle() {
+            let _ = natives::freeze_entity(g, vh, true);
+        }
+        return;
     }
     if let Ok(vel) = v.velocity() {
         if let Some(next) = damp_braking_velocity(vel) {
@@ -3802,9 +3825,11 @@ pub(crate) fn action_ride(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result
     // In the back, like a taxi: from the front passenger seat the game shuffles the player over
     // to the wheel, which pulled them back out past the driver (headless test 2026-12-10).
     let (seat, partner_seat) = vip_seats(&v).unwrap_or((Seat::Passenger(0), None));
-    let seated = me.put_in_vehicle(&v, seat);
-    viper::log!("crime-syndicate: ride: boss to seat {seat:?}: {seated:?}");
-    seated?;
+    let seated = me.enter_vehicle(&v, seat, viper::Gait::Run, Some(10_000));
+    viper::log!("crime-syndicate: ride: boss animated-boards seat {seat:?}: {seated:?}");
+    if seated.is_err() {
+        me.put_in_vehicle(&v, seat)?;
+    }
     // v0.3.8 / v0.3.18: the partner (Lucia or Jason) is a VIP too: sits in the backseat beside the boss.
     if let (Some(ps), Some(p)) = (partner_seat, partner_ped(g, ptest)) {
         if is_ped_living(&p) && p.vehicle().ok().flatten().is_none() && p.position().is_ok_and(|q| q.distance(me_pos) <= PARTNER_BOARD_M) {
@@ -4084,6 +4109,7 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
         return Ok(());
     };
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
+    release_vehicle_full_stop(g, &v);
     secure_vehicle(g, &v, "take the wheel");
     let drv_h = d.driver.take();
     let started_ms = d.started_ms;
@@ -4131,7 +4157,9 @@ pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh:
         st.talk = talk;
         return Ok(());
     };
+    release_vehicle_full_stop(g, &v);
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
+    release_vehicle_full_stop(g, &v);
     secure_vehicle(g, &v, "take the wheel");
     let drv_h = d.driver.take();
     let started_ms = d.started_ms;
@@ -5695,9 +5723,35 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
             }
         }
     }
-    // v0.7.1: Also include the live Prison Break Extraction Chopper so Boss boards peacefully into
-    // Seat::Passenger(0) without ever shoving Pilot Vega out of the cockpit!
+    // v0.7.1 / v1.0.0-beta.11: Include BOTH the live Prison Break Strike SUV (while waiting for
+    // Boss at initial pickup or post-op Wild Hog pickup!) AND the Extraction Chopper so pressing
+    // Triangle/Y/F ALWAYS triggers animated passenger entry instead of bouncing off NO_JACK!
     if let Some(ref sc) = st.prison_break_scene {
+        if sc.suv_waiting_for_boss {
+            if let (Some(vh), Some(dh)) = (sc.suv, sc.suv_driver) {
+                if let Some(v) = g.vehicle_from_handle(vh) {
+                    let drv_in = g
+                        .ped_from_handle(dh)
+                        .is_some_and(|p| is_ped_living(&p) && p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == v.address()));
+                    if drv_in {
+                        if let Some(p) = g.ped_from_handle(dh) {
+                            protect_driver_from_jack(&p, true);
+                        }
+                        let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
+                        let spd = v.speed().unwrap_or(0.0);
+                        let free_seat = pick_boss_passenger_seat(rideable_seats(&v), false, false, |s| {
+                            v.is_seat_free(s).unwrap_or(false)
+                        })
+                        .is_some();
+                        if should_lockout_enter(true, dist, 9.5, spd, true, free_seat) {
+                            if best.map_or(true, |(bd, _, _, _)| dist < bd) {
+                                best = Some((dist, vh, true, "Strike Team SUV"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let (Some(vh), Some(ph)) = (sc.heli, sc.pilot) {
             if let Some(v) = g.vehicle_from_handle(vh) {
                 let drv_in = g
@@ -5862,14 +5916,12 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         }
                     }
                     state.borrow_mut().pending_board = None;
-                } else if now.saturating_sub(started_ms) >= 150 {
-                    // v0.6.0: Retry cleanly every 150 ms (up to 1.8 s) if `clear_tasks()` left
-                    // `PED_VEHCOMP_PENDING_SEAT` momentarily busy on the first frame!
+                } else if now.saturating_sub(started_ms) >= 7_500 {
+                    // v1.0.0-beta.11: Let the real animated `TASK_ENTER_VEHICLE` finish naturally
+                    // (up to 7.5 s) — ONLY use seat fallback if completely stuck outside after 7.5 s!
                     let res = me.put_in_vehicle(&v, pseat);
-                    if res.is_ok() || now.saturating_sub(started_ms) >= 1_800 {
-                        state.borrow_mut().pending_board = None;
-                        viper::log!("crime-syndicate: pending passenger board retry ({pseat:?}) -> {res:?}");
-                    }
+                    state.borrow_mut().pending_board = None;
+                    viper::log!("crime-syndicate: pending animated passenger board fallback ({pseat:?}) -> {res:?}");
                 }
             } else {
                 state.borrow_mut().pending_board = None;
@@ -6311,8 +6363,8 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 apply_owned_tracker_strip_quiet(g, &lazer);
                 let _ = natives::set_vehicle_doors_locked(g, &lazer, 1);
                 let _ = me.clear_tasks();
-                let res = me.put_in_vehicle(&lazer, Seat::Driver);
-                viper::log!("crime-syndicate: boarded owned P-996 LAZER directly into cockpit -> {res:?}");
+                let res = me.enter_vehicle(&lazer, Seat::Driver, viper::Gait::Run, Some(8_000));
+                viper::log!("crime-syndicate: animated boarding into owned P-996 LAZER -> {res:?}");
                 if res.is_err() {
                     let _ = seat_at_wheel(g, lazer_h, 0);
                 }
@@ -6680,17 +6732,17 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     }
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
     let _ = v.set_engine_on(true, true, false);
-    // Cancel any native enter walk toward the driver's door before seating into the passenger seat.
+    // Cancel any native enter walk toward the driver's door, then play the REAL animated
+    // `TASK_ENTER_VEHICLE` into the open passenger seat (opening the door / climbing into chopper
+    // / sitting down cleanly — ZERO instant teleporting!).
     let _ = me.clear_tasks();
     secure_vehicle(g, &v, "board");
-    let seated = me.put_in_vehicle(&v, seat);
-    viper::log!("crime-syndicate: boss boards the waiting vehicle in seat {seat:?}: {seated:?}");
-    if seated.is_err() {
-        // Retry cleanly up to 6 times (every 120 ms) while `PED_VEHCOMP_PENDING_SEAT` drains!
-        retry_board_passenger(g, state, vh, seat, 1);
-        return;
+    let entering = me.enter_vehicle(&v, seat, viper::Gait::Run, Some(10_000));
+    viper::log!("crime-syndicate: boss animated-boards waiting vehicle in seat {seat:?}: {entering:?}");
+    if entering.is_err() {
+        let _ = me.put_in_vehicle(&v, seat);
+        state.borrow_mut().pending_board = None;
     }
-    state.borrow_mut().pending_board = None;
     {
         let mut st = state.borrow_mut();
         set_passenger_shuffle_lock(g, &mut st, true);

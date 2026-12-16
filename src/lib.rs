@@ -15751,4 +15751,38 @@ mod tests {
         let dec = skyfall::SkyfallState::decode(&sf.encode());
         assert!(dec.base_jets_destroyed);
     }
+
+    #[test]
+    fn v1_beta11_suv_hard_stop_full_face_masks_and_lazer_concrete_pad() {
+        // 1. SUV hard position lock engages strictly below 0.35 m/s on cars/SUVs (never on boats/helis).
+        assert!(empire::should_freeze_stopped_vehicle(true, 0.0));
+        assert!(empire::should_freeze_stopped_vehicle(true, 0.25));
+        assert!(!empire::should_freeze_stopped_vehicle(true, 1.5));
+        assert!(!empire::should_freeze_stopped_vehicle(false, 0.0));
+
+        // 2. Follower NPC mask picker strictly selects full-face balaclavas/facemasks (priority >= 80,
+        //    never KIND_BANDANAS) when any full-face mask is available!
+        let pool = [
+            masks::MaskCandidate { hash: 0xAA01, variant: 1, kind: masks::KIND_MASKS, priority: 100 },
+            masks::MaskCandidate { hash: 0xAA02, variant: 1, kind: masks::KIND_MASKS, priority: 90 },
+            masks::MaskCandidate { hash: 0xBB01, variant: 1, kind: masks::KIND_BANDANAS, priority: 70 },
+            masks::MaskCandidate { hash: 0xBB02, variant: 1, kind: masks::KIND_BANDANAS, priority: 60 },
+        ];
+        for seed in 0..16u64 {
+            let picked = masks::pick_mask_candidates(&pool, seed, 4);
+            assert!(!picked.is_empty());
+            for c in &picked {
+                assert!(c.priority >= 80 && c.kind != masks::KIND_BANDANAS, "bandana leaked into full-face pool: {c:?}");
+            }
+        }
+
+        // 3. Called Lazer runway pad shifted +5 m further right (+19 m right, +24 m forward -> concrete!).
+        let base = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
+        let lazer = Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2);
+        let [right, fwd, _] = viper_rt::math::basis(empire::AIRSTRIP_HEADING);
+        let delta = lazer - base;
+        assert!(delta.dot(right) >= 18.0 && delta.dot(right) <= 21.0, "Lazer concrete right offset: {}", delta.dot(right));
+        assert!(delta.dot(fwd) >= 20.0);
+        assert!(lazer.distance(base) >= 30.0);
+    }
 }

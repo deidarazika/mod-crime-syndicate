@@ -5944,7 +5944,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             natives::fighter(g, &sp);
                             crate::masks::equip_robbery_mask(g, &sp, now.wrapping_add(i as u64 * 31), st.heist_masks);
                             arm_prison_strike_ped(g, &sp, i);
-                            let _ = sp.put_in_vehicle(&sv, Seat::Passenger(i as u8));
+                            // v1.0.0-beta.11: Seat strike crew in rear seats Passenger(1) & Passenger(2)
+                            // so Passenger(0) (front-right beside driver) is ALWAYS wide open for Boss!
+                            let _ = sp.put_in_vehicle(&sv, Seat::Passenger((i + 1) as u8));
                             if let Ok(sh) = sp.handle() {
                                 sc.strike_crew.push(sh);
                                 sc.strike_stuck.push((None, 0));
@@ -6055,6 +6057,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                                 sc.suv.and_then(|h| g.vehicle_from_handle(h)),
                                 sc.suv_driver.and_then(|h| g.ped_from_handle(h)),
                             ) {
+                                empire::release_vehicle_full_stop(g, &sv);
                                 let _ = natives::clear_tasks_in_seat(g, &drv);
                                 let _ = natives::drive_on_roads_flags(
                                     g,
@@ -7202,6 +7205,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                     .is_some_and(|p| p.distance(me_pos) > 120.0);
                 if boss_in_post_suv {
                     if let (Some(suv_h), Some(drv_h)) = (sc.suv.take(), sc.suv_driver.take()) {
+                        if let Some(sv) = g.vehicle_from_handle(suv_h) {
+                            empire::release_vehicle_full_stop(g, &sv);
+                        }
                         let sv_pos = g
                             .vehicle_from_handle(suv_h)
                             .and_then(|v| v.position().ok())
@@ -7228,6 +7234,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         sc.suv.and_then(|h| g.vehicle_from_handle(h)),
                         sc.suv_driver.and_then(|h| g.ped_from_handle(h)),
                     ) {
+                        empire::release_vehicle_full_stop(g, &sv);
                         let _ = natives::clear_tasks_in_seat(g, &drv);
                         let _ = drv.cruise(&sv, 22.0, viper::DrivingStyle(natives::ROAD_DRIVING_FAST));
                     }

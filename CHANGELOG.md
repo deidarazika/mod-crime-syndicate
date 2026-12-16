@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.0-beta.11 (`dev-v1.0` Milestone 11 — SUV Hard Full Stop, Triangle Animated Boarding, Full-Face Follower Masks & Lazer Concrete Pad)
+
+- **Root-Cause Fix: SUV Full Stop + Triangle (`△`/`Y`/`F`) Enter Regression (`src/empire.rs`, `src/heist.rs`)**:
+  - **SUV Full Stop**: Once braked below `0.35 m/s`, `hold_vehicle_full_stop` now engages `FREEZE_ENTITY_POSITION(veh, true)` + `velocity = ZERO` so waiting SUVs hold `speed == 0.000, accel == 0.000` on any slope with zero creeping, while `release_vehicle_full_stop` automatically unfreezes the instant the SUV starts driving or hands over the wheel!
+  - **Triangle (`△`) Enter Regression**: Added `st.prison_break_scene.suv` to `find_near_occupied_ride` (previously missing, so `PedConfigFlag(3)` NO_JACK on the driver blocked native Triangle entry!) and moved the 2 Prison Break strike soldiers to rear seats `Passenger(1)` & `Passenger(2)` so `Passenger(0)` (front-right) is always wide open for the Boss.
+- **Real In-Game Enter Animations Replacing Player Vehicle Teleports (`src/empire.rs`)**:
+  - Replaced instant `me.put_in_vehicle` player teleports across `board_as_passenger`, `action_ride`, and owned P-996 LAZER boarding with native **`me.enter_vehicle(&v, seat, Gait::Run, ...)`** (`TASK_ENTER_VEHICLE` — real door-opening, chopper-climbing, and boat/motorcycle sitting animations!). Extended `pending_board` wait window to `7.5 s` so the animation completes smoothly without premature snap-in.
+- **Follower NPC Full-Face Masks Fix (`src/masks.rs`)**:
+  - Fixed `pick_mask_candidates` randomly selecting low-positioned `KIND_BANDANAS` (`score 60–70`) out of the mixed candidate pool: now strictly filters to full-face balaclavas & facemasks (`priority >= 80`, excluding `KIND_BANDANAS`) whenever any full-face mask exists.
+- **Called Lazer Spawn Shifted `+5 m` Further Right Onto Concrete (`src/empire.rs`)**:
+  - Shifted `AIRSTRIP_PAD_LAZER` from `(-7177.5, 3467.7, 6.3)` (`+14 m` right) to **`(-7181.3, 3471.0, 6.3)`** (`+19 m` right, `+24 m` forward, `30.6 m` from `AIRSTRIP`) so all wheels sit 100% on concrete.
+
 ## v1.0.0-beta.10 (`dev-v1.0` Milestone 10 — Phone 2D Nav Isolation, Lazer Right-Runway Spawn, Skyfall Base Blip & Permanent World Persistence, Deferred Prison Vest)
 
 - **Phone UI 2D Nav Bug Fix (`src/phone_ui.html`)**:
