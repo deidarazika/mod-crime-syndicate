@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.0.0-beta.7 (`dev-v1.0` Milestone 7 — Irredeemable Safety Clamp, Alignment-Reactive Speech, Verified Enterable Safehouses & Headlights Audit)
+
+- **CRITICAL Safety Clamp — NEVER Push Player Into `Irredeemable` (`src/natives.rs`)**:
+  - Crime Syndicate now stops all negative temperament nudges strictly at `PSYCHO_SAFE_FLOOR` (`-95.0`, inside `Psycho`) and NEVER writes `SET_STORY_CHARACTER_TEMPERAMENT_CONDITION` (breaking points).
+  - If the player is already `Irredeemable` (`breaks >= 3`) from their own gameplay, their profile is left completely untouched.
+- **Real-Time Alignment-Reactive Contextual Speech Bubbles (`src/talk.rs`, `src/favours.rs`, `src/natives.rs`)**:
+  - Drivers and soldiers now read the player's live GTA VI Criminal Profile (`Professional` / `Hardened-Violent` / `Psycho+`) in real time:
+    - **Professional**: Respected, composed, tactical driver greetings, calm requests, disciplined combat callouts.
+    - **Hardened / Violent**: Gritty street-crew tone.
+    - **Psycho / Irredeemable**: Drivers sound visibly nervous & hesitant when greeting you or asking for favours (`"Uh, boss—don't get mad, please..."`); soldiers reflect your unhinged aura in combat while still terrified of crossing you!
+- **Verified Enterable Safehouses from `viper-mods/mod-safehouses` (`src/properties.rs`)**:
+  - Replaced both remaining unverified placeholder catalog coordinates with verified enterable GTA VI `1.0.2.1` locations (`Sunlite Auto & Fuel Front`, `Big Day Fight Club & Gym`) and added 6 more verified enterable safehouses (`Raul's Houseboat`, `Kingfishers Stilt House`, `Lake View Cabin`, `Hillside Winery House`, `Watson Bay Safehouse (West)`, `Grayson Motel Hideout` — 16 verified enterable properties total, skipping Jason's House to avoid story conflicts).
+- **Headlights Audit & Owned Vehicle Driving Hygiene (`src/empire.rs`)**:
+  - Audited all vehicle controls & natives: confirmed Crime Syndicate NEVER disables `INPUT_VEH_HEADLIGHT` and NEVER calls `SET_VEHICLE_LIGHTS`.
+  - Stopped `tick_owned_vehicle_theft_guard` from calling `SET_VEHICLE_ALARM(false)` / `STOP_BRINGING_VEHICLE_TO_HALT` every 1 second during normal 0-star driving (only runs on boarding or at 5 s intervals while actively wanted), ensuring zero interference with vehicle subsystems.
+- **Post-v1.0.0 Roadmap (`POST_V1_ROADMAP.md`)**:
+  - Added `deidarazika`'s **Racketeering Ops** and **Two-Way Personal Garage <-> Gang Garage Vehicle Transfer** concepts for `v1.1.0+`.
+
 ## v1.0.0-beta.6 (`dev-v1.0` Milestone 6 — Live Playtest Fixes: Prison Break, Speech UI, Friendly Fire, Phone Nav & Real GTA VI Criminal Profile)
 
 - **Dedicated Smooth Rounded Speech-Bubble Renderer (`src/speech_ui/SpeechCs.hx`, `src/speech_ui/mod.rs`, `src/talk.rs`)**:

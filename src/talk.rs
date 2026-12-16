@@ -523,6 +523,17 @@ const GREET_CAR: &[&str] = &[
     "Your ride, boss. Where we headed?",
     "Tank's full. Say the word.",
 ];
+/// v1.0.0-beta.7: Alignment-reactive driver greetings (`Professional` = respected, `Psycho` = nervous/feared).
+pub(crate) const GREET_CAR_PRO: &[&str] = &[
+    "Good to see you, boss. Ride's clean and on schedule.",
+    "Right on time, boss. Everything's squared away.",
+    "Always a pleasure, boss. Where are we headed?",
+];
+pub(crate) const GREET_CAR_PSYCHO: &[&str] = &[
+    "H-hey boss! Car's warmed up, didn't scratch a thing, I swear!",
+    "Right here, boss — please, just tell me where to drive.",
+    "Don't shoot, it's me! Doors unlocked, boss, ready whenever!",
+];
 const GREET_HELI: &[&str] = &[
     "Hey boss, where to?",
     "Ready when you are.",
@@ -555,10 +566,56 @@ const LEAD_WON: &[&str] = &["Good work, boss. Place is ours.", "That's how it's 
 const LEAD_LOST: &[&str] = &["We gotta go, boss!", "Pull back! Pull back!", "This is bad, boss. Move!"];
 const LEAD_IDLE: &[&str] = &["Nothing's happening, boss. We're out.", "Waste of a day, boss."];
 const LEAD_READY: &[&str] = &["Right behind you, boss.", "Say the word, boss.", "We're with you."];
+pub(crate) const LEAD_READY_PRO: &[&str] = &[
+    "Formation locked, boss. Clean angles.",
+    "Disciplined and ready, boss. On your mark.",
+    "Comms clear, boss. In and out like pros.",
+];
+pub(crate) const LEAD_READY_PSYCHO: &[&str] = &[
+    "Say the word, boss — nobody walks out breathing!",
+    "Whatever you want burned down, boss — just don't look at us like that!",
+    "Safeties off! Let's leave 'em in pieces before the boss loses patience!",
+];
 
 const CONTACT: &[&str] = &["Contact!", "Here they come!", "Hostiles!", "They're shooting!"];
+pub(crate) const CONTACT_PRO: &[&str] = &["Targets sighted — keep civilians clear!", "Contact front — clean bursts!", "Armed hostiles — stay tight!"];
+pub(crate) const CONTACT_PSYCHO: &[&str] = &["FRESH MEAT! Tear 'em apart!", "Light 'em ALL up — leave zero witnesses!", "Kill 'em all before the boss gets mad!"];
 const RELOAD: &[&str] = &["Reloading!", "Cover me, reloading!", "Changing mags!"];
 const ENEMY_DOWN: &[&str] = &["Got one!", "He's down!", "One less!"];
+pub(crate) const ENEMY_DOWN_PRO: &[&str] = &["Target neutralized.", "Hostile down — clean shot.", "One down, moving up."];
+pub(crate) const ENEMY_DOWN_PSYCHO: &[&str] = &["Dropped him! Heh — boss is gonna love that!", "Painted the pavement with him!", "Down! Keep shooting or we're next!"];
+
+pub(crate) fn greet_car_pool(tone: crate::natives::ProfileTone) -> &'static [&'static str] {
+    match tone {
+        crate::natives::ProfileTone::Professional => GREET_CAR_PRO,
+        crate::natives::ProfileTone::Street => GREET_CAR,
+        crate::natives::ProfileTone::Psycho => GREET_CAR_PSYCHO,
+    }
+}
+
+pub(crate) fn lead_ready_pool(tone: crate::natives::ProfileTone) -> &'static [&'static str] {
+    match tone {
+        crate::natives::ProfileTone::Professional => LEAD_READY_PRO,
+        crate::natives::ProfileTone::Street => LEAD_READY,
+        crate::natives::ProfileTone::Psycho => LEAD_READY_PSYCHO,
+    }
+}
+
+pub(crate) fn contact_pool(tone: crate::natives::ProfileTone) -> &'static [&'static str] {
+    match tone {
+        crate::natives::ProfileTone::Professional => CONTACT_PRO,
+        crate::natives::ProfileTone::Street => CONTACT,
+        crate::natives::ProfileTone::Psycho => CONTACT_PSYCHO,
+    }
+}
+
+pub(crate) fn enemy_down_pool(tone: crate::natives::ProfileTone) -> &'static [&'static str] {
+    match tone {
+        crate::natives::ProfileTone::Professional => ENEMY_DOWN_PRO,
+        crate::natives::ProfileTone::Street => ENEMY_DOWN,
+        crate::natives::ProfileTone::Psycho => ENEMY_DOWN_PSYCHO,
+    }
+}
 const MAN_DOWN: &[&str] = &["Man down!", "We lost one!", "They got one of ours!"];
 const CLEAR: &[&str] = &["Clear!", "All clear!", "Area's clear, boss!"];
 
@@ -962,7 +1019,8 @@ pub(crate) fn say_pulled_up(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option
 
 /// The boss walked up to the waiting vehicle.
 pub(crate) fn driver_greet(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, class: VehicleClass, seed: u64) {
-    let line = pick(class_pool(class, GREET_CAR, GREET_HELI, GREET_BOAT), seed ^ g.now_ms());
+    let tone = crate::natives::read_profile_tone(g, 0);
+    let line = pick(class_pool(class, greet_car_pool(tone), GREET_HELI, GREET_BOAT), seed ^ g.now_ms());
     say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), line, Priority::Normal);
 }
 
@@ -1666,7 +1724,8 @@ pub(crate) fn job_report(g: &Game<'_>, talk: &mut Talk, on: bool, leader: &str, 
 /// The crew follows the boss into a real gang base.
 pub(crate) fn lead_ready(g: &Game<'_>, talk: &mut Talk, on: bool, crew: &[(String, ScriptHandle)]) {
     if let Some((name, h)) = crew.first() {
-        say_handle(g, talk, on, Some(*h), name, pick(LEAD_READY, g.now_ms()), Priority::Normal);
+        let tone = crate::natives::read_profile_tone(g, 0);
+        say_handle(g, talk, on, Some(*h), name, pick(lead_ready_pool(tone), g.now_ms()), Priority::Normal);
     }
 }
 
@@ -1741,9 +1800,10 @@ pub(crate) fn fight_tick(
     }
     // The fight starts (placed guards: the first tick), or more of them turn up.
     let first = prev_enemies.is_none();
+    let tone = crate::natives::read_profile_tone(g, 0);
     if just_engaged || first || (free && now.saturating_sub(talk.last_contact_ms) >= CONTACT_GAP_MS && prev_enemies.is_some_and(|e| enemies > e)) {
         let (n, p) = speaker(2);
-        if say(g, talk, on, p, n, pick(CONTACT, seed), Priority::Normal, Mode::Auto) {
+        if say(g, talk, on, p, n, pick(contact_pool(tone), seed), Priority::Normal, Mode::Auto) {
             talk.last_contact_ms = now;
             talk.last_callout_ms = now;
         }
@@ -1754,7 +1814,7 @@ pub(crate) fn fight_tick(
     }
     if enemies > 0 && prev_enemies.is_some_and(|e| enemies < e) && now.saturating_sub(talk.last_down_ms) >= DOWN_GAP_MS {
         let (n, p) = speaker(3);
-        if say(g, talk, on, p, n, pick(ENEMY_DOWN, seed), Priority::Low, Mode::Auto) {
+        if say(g, talk, on, p, n, pick(enemy_down_pool(tone), seed), Priority::Low, Mode::Auto) {
             talk.last_down_ms = now;
             talk.last_callout_ms = now;
         }

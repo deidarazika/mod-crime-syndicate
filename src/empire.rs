@@ -2885,9 +2885,10 @@ pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
             secure_vehicle(g, v, "owned-board");
         }
     } else if let Some(ref v) = owned_veh {
-        // v0.5.9 / v0.6.1: keep tracker/alarm/immobilizer stripped & personal-owned flags active
-        // continuously (~1 Hz) so police trackers never report the player's location when wanted!
-        if now.saturating_sub(st.last_tracker_strip_ms) >= 1_000 {
+        // v1.0.0-beta.7: Only refresh stolen/tracker flag while actively wanted (at 5s intervals)
+        // instead of hammering SET_VEHICLE_ALARM / STOP_BRINGING_VEHICLE_TO_HALT every 1s during
+        // normal driving so vehicle subsystems (headlights, brakes, horn) are never disturbed!
+        if wanted > 0 && now.saturating_sub(st.last_tracker_strip_ms) >= 5_000 {
             st.last_tracker_strip_ms = now;
             apply_owned_tracker_strip_quiet(g, v);
         }
@@ -4938,7 +4939,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     && crate::favours::should_ask(st, ride_ms, d.started_ms ^ now, now)
                 {
                     let f = crate::favours::new_favour(st, drv_name, d.driver, d.started_ms ^ now, now);
-                    crate::talk::ride_ask(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, crate::favours::ask_lines(&f), now);
+                    let align_fb = st.alignment;
+                    crate::talk::ride_ask(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, crate::favours::ask_lines_live(g, align_fb, &f), now);
                     crate::favours::open(st, f, ride_ms);
                 } else {
                     crate::talk::ride_chat(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, ride_ms, &ctx, now);

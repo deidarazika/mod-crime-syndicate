@@ -13332,7 +13332,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     f.kind = kind;
                     f.cost = favours::favour_cost(kind, now);
                 }
-                let lines = favours::ask_lines(&f);
+                let lines = favours::ask_lines_live(g, st.alignment, &f);
                 let on = st.speech;
                 let mut talk = core::mem::take(&mut st.talk);
                 let veh_h = st.deliveries.first().and_then(|d| d.vehicle);
@@ -15599,11 +15599,47 @@ mod tests {
         assert!(sc1 < -10.0 && br1 == 0 && old1 == "Professional" && new1 == "Hardened" && ch1);
         let (sc2, br2, _, new2, ch2) = natives::compute_temperament_nudge(-100.0, 0, 10);
         assert_eq!(sc2, -100.0);
-        assert_eq!(br2, 1);
+        assert_eq!(br2, 0, "Crime Syndicate must NEVER increment breaking points into Irredeemable!");
         assert_eq!(new2, "Psycho");
         assert!(!ch2, "already Psycho must NOT trigger repeated spam notifications!");
         let (sc3, _, _, new3, ch3) = natives::compute_temperament_nudge(-12.0, 0, -4);
         assert!(sc3 > -12.0 && new3 == "Professional" && ch3);
+
+        // 2b. v1.0.0-beta.7: Repeated extreme ruthless nudges stop safely at PSYCHO_SAFE_FLOOR
+        // (-95.0) and NEVER enter Irredeemable; existing Irredeemable (breaks == 3) is untouched!
+        let mut s = -60.0f32;
+        let mut b = 0i32;
+        for _ in 0..20 {
+            let (ns, nb, _, lbl, _) = natives::compute_temperament_nudge(s, b, 25);
+            assert_ne!(lbl, "Irredeemable");
+            assert_eq!(nb, 0);
+            assert!(ns >= natives::PSYCHO_SAFE_FLOOR);
+            s = ns;
+            b = nb;
+        }
+        let (irr_s, irr_b, irr_old, irr_new, irr_ch) = natives::compute_temperament_nudge(-100.0, 3, -50);
+        assert_eq!((irr_s, irr_b, irr_old, irr_new, irr_ch), (-100.0, 3, "Irredeemable", "Irredeemable", false));
+
+        // 2c. v1.0.0-beta.7: Alignment-reactive speech pools differ cleanly across Professional/Street/Psycho.
+        assert_ne!(
+            talk::greet_car_pool(natives::ProfileTone::Professional)[0],
+            talk::greet_car_pool(natives::ProfileTone::Psycho)[0]
+        );
+        assert_ne!(
+            talk::lead_ready_pool(natives::ProfileTone::Professional)[0],
+            talk::lead_ready_pool(natives::ProfileTone::Psycho)[0]
+        );
+        assert_ne!(
+            talk::contact_pool(natives::ProfileTone::Professional)[0],
+            talk::contact_pool(natives::ProfileTone::Psycho)[0]
+        );
+        let psycho_ask = favours::FavourKind::Bail.ask_lines_for_tone("$5,000", natives::ProfileTone::Psycho);
+        assert!(psycho_ask[0].contains("don't get mad"));
+
+        // 2d. v1.0.0-beta.7: All 16 catalog properties use verified enterable mod-safehouses coords.
+        assert_eq!(properties::CATALOG_PROPERTIES.len(), 16);
+        assert!(properties::CATALOG_PROPERTIES.iter().any(|p| p.id == "hillside_winery"));
+        assert!(properties::CATALOG_PROPERTIES.iter().any(|p| p.id == "rauls_houseboat"));
 
         // 3. Per-manager StandingOrder round-trip & lethality mapping.
         assert_eq!(StandingOrder::CleanInAndOut.label(), "Clean. In and out.");

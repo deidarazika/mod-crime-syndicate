@@ -74,10 +74,10 @@ Status legend (only `[x]` counts as done):
 
 - [ ] **Driver, pilot & passenger behavior**: Stop on approach, waypoint following, two-seaters.
 - [~] **Crew loyalty & friendly fire (blocked crosshair)** — claimed fixed in `v1.0.0-beta.6` (fixed radians double-conversion bug in `poll_friendly_aim_block` using `basis_of(cam.rotation)[1]` + torso/head cylinder check + `SET_CAN_ATTACK_FRIENDLY(false)` + melee/fire disable).
-- [~] **Real GTA VI Criminal Profile & Per-Manager Standing Orders (`Clean. In and out.` / `No witnesses`)** — claimed fixed in `v1.0.0-beta.6` (wired directly to GTA VI 1.0.2.1 story temperament natives, balanced positive/negative actions including driver requests, zero cap-spam notifications).
+- [~] **Real GTA VI Criminal Profile & Per-Manager Standing Orders (`Clean. In and out.` / `No witnesses`)** — claimed fixed in `v1.0.0-beta.6`–`beta.7` (clamped safely at `Psycho` so Crime Syndicate NEVER triggers `Irredeemable`, real-time alignment-reactive driver & soldier speech bubbles, zero cap-spam).
 - [ ] **Diversions (all modes)**: Aircraft, Car, Boat, Jet, Semi Blockade playtest pass.
 - [ ] **Dirty-money, payroll & laundering flows**: Full early-to-endgame money balance pass.
-- [ ] **Safehouse, HQ & front business locations scouted & verified in-world** (1-tap Scout Waypoint + Pin Here + Export Locations helper added in `v1.0.0-beta.2`; awaiting in-world scouting pass).
+- [~] **Safehouse, HQ & front business locations scouted & verified in-world** — claimed fixed in `v1.0.0-beta.7` (all 16 catalog properties now use verified enterable GTA VI 1.0.2.1 interiors from `viper-mods/mod-safehouses`, skipping Jason's House; plus 1-tap Scout Waypoint + Pin Here helper).
 - [~] **Gang Color across Phone UI, Garage Vehicles & Crew** — claimed fixed in `v1.0.0-beta.2` (awaiting playtest verification).
 - [~] **Unified blip color language** (friendly green, objective yellow, enemy red) + guaranteed cleanup after every op — claimed fixed in `v1.0.0-beta.5` (standardized drop-off objective blips to Yellow + Playtest Runner live audit readout).
 - [~] **Tiered notifications**: One at a time, urgent first (`v0.9.4` heist ambient silence).

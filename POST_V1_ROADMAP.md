@@ -43,3 +43,18 @@ All models below exist natively in GTA VI `1.0.2.1` and can be spawned cleanly v
 
 ## 2. Billionaire Finale Op (Hooked from Operation Debt Ceiling)
 - Follow-up operation after Operation Debt Ceiling's billionaire hit-squad ambushes: track down the tech billionaire's private compound for a high-stakes kidnap or elimination finale.
+
+---
+
+## 3. Racketeering Ops (Proposed by `deidarazika`)
+- **Protection Rackets on Local Businesses**:
+  - Dispatched-only autonomous operations with **lower risk and lower manpower requirements** than full raids/heists.
+  - Generates steady recurring dirty cash from pressured Leonida storefronts.
+  - Nudges the player's GTA VI Criminal Profile gradually toward **Psycho** (clamped safely below Irredeemable).
+  - Supported by a **dedicated new Squad + Manager** slot specifically for racketeering operations.
+
+---
+
+## 4. Two-Way Personal Garage <-> Gang Garage Vehicle Transfer (Proposed by `deidarazika`)
+- Transfer owned/tuned personal cars directly into the **Gang Garage** and transfer Gang Garage cars back into your **Personal Garage** (excluding planes & boats).
+- Lets players bring custom-tuned personal builds into Gang Garage deliveries or summon Syndicate specialty rides (like the Race Car) via Scooter Bros / personal garage workflows.
