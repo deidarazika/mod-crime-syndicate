@@ -32,7 +32,7 @@ Status legend (only `[x]` counts as done):
 ## 3. Returning & "Absent From Changelog" Audit Items
 
 - [~] **Race-car driver driving in reverse** — claimed fixed in `v1.0.0-beta.2` (stripped `0x400` reverse flag from `ROAD_DRIVING_RACE`).
-- [ ] **Motorcycle "ghost rider" & idle delivery rider**: Needs live playtest verification in `beta.3`.
+- [~] **Motorcycle "ghost rider" & idle delivery rider** — claimed fixed in `v1.0.0-beta.3` (all 3 bikes matched via `GarageCategory::Motorcycles`, upright `on_ground_properly` + verified `Seat::Driver` retry + immediate `order_drive`).
 - [ ] **Semi-truck blockade (trailers, Switch Car, swerve)**: Needs live playtest verification in `beta.3`.
 - [~] **Jet diversion AI (instant 180° turns, no missiles, instant heat drop)** — claimed fixed in `v1.0.0-beta.2` (smooth banked `smooth_jet_heading_step` turning + zero wanted wipe).
 - [~] **Debug skip for Operation Skyfall Part 1** — claimed fixed in `v1.0.0-beta.1` (`Debug: Skip Skyfall Part 1` in Debug menu).
@@ -66,7 +66,7 @@ Status legend (only `[x]` counts as done):
 - [~] **Readable layout & Gang Color theming** — claimed fixed in `v1.0.0-beta.2`: Gang Color dynamically themes Phone UI, live vehicles, crew markers & speech tags.
 - [~] **Chase mode** — claimed fixed in `v1.0.0-beta.2`: With a wanted level, phone opens straight to Diversion, Clear Wanted, Pull Over, Call Escape Vehicle.
 - [~] **Contextual heist mode** — claimed fixed in `v1.0.0-beta.2`: Active heist opens directly to Heist controls & locks Yacht teleport.
-- [ ] **Debug & rarely used Settings** grouped into one app, hidden/gated in release.
+- [~] **Debug & rarely used Settings** grouped into one collapsible **Advanced / Debug Tools (Playtest)** drawer (collapsed by default) + Home tile gamepad focus fixed — claimed fixed in `v1.0.0-beta.3`.
 - [~] **Consistent back button + always-visible selection highlight + text-size & high-contrast options** — claimed fixed in `v1.0.0-beta.2`.
 
 ---

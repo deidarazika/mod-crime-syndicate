@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.0-beta.3 (`dev-v1.0` Milestone 3)
+
+- **Motorcycle Delivery Ghost-Rider & Idle Rider Fix (`src/empire.rs`)**:
+  - Fixed `driver_profile_for` missing Sports Bike (`idx 12`) in `is_bike` (now dynamically checks `GarageCategory::Motorcycles` for all 3 bikes: Dirt, Sports, Highway).
+  - `seat_driver` now places motorcycles upright on their wheels (`on_ground_properly`) before seating, verifies & retries `Seat::Driver` occupancy so the rider never spawns off-bike ("ghost rider"), and immediately issues `order_drive` so the delivery rider never sits idle!
+- **SYNDICATE OS Home Screen Gamepad Focus & Gated Debug Drawer (`src/phone_ui.html`)**:
+  - Fixed `viewButtons()` to include `.home-tile` buttons so gamepad D-pad & keyboard focus navigate every Vanilla Home Screen tile seamlessly.
+  - Grouped Debug & Reset Progression tools inside a collapsible **Advanced / Debug Tools (Playtest)** drawer (`debugDrawerOpen`, collapsed by default) + added 1-tap `Skip Skyfall P1` button inside the drawer.
+- **Safe Keybind Seeding & Legacy Migration Guard (`src/hotkeys.rs`, `src/lib.rs`)**:
+  - `seed_keybindings_in_dir` & `hotkeys::load_and_migrate` now verify `mods\viper_crime_syndicate.dll` exists in the target directory before writing `mods\viper_crime_syndicate.toml`.
+  - Added `hotkeys::moved_binding_for` checking `is_old_default(action, was)` so one-time legacy key migration NEVER overwrites user-rebound keys.
+
 ## v1.0.0-beta.2 (`dev-v1.0` Milestone 2)
 
 - **Gang Color Wired Everywhere (`src/empire.rs`, `src/phone.rs`, `src/phone_ui.html`, `src/lib.rs`, `src/talk.rs`)**:

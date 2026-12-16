@@ -1216,8 +1216,10 @@ pub(crate) struct DriverDriveProfile {
 ///   and `StopAtTrafficLights (0x80)` so drivers punch straight through police blockades & officers
 ///   instead of reversing politely while you are taking fire!
 pub(crate) fn driver_profile_for(garage_idx: usize, wanted: u32) -> DriverDriveProfile {
-    let is_racer = matches!(garage_idx, 3 | 7 | 10 | 12);
-    let is_bike = matches!(garage_idx, 11 | 13);
+    let is_racer = matches!(garage_idx, 3 | 7 | 10);
+    let is_bike = GARAGE
+        .get(garage_idx)
+        .is_some_and(|it| it.category == GarageCategory::Motorcycles);
     if wanted > 0 {
         DriverDriveProfile {
             speed_mps: if is_racer { 52.0 } else if is_bike { 48.0 } else { 45.0 },
@@ -3349,7 +3351,10 @@ const HELI_PICKUP_LAND_MAX_MS: u64 = 34_000;
 fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
     let _ = v.repair();
     let airborne = GARAGE[d.item].class == VehicleClass::Heli && d.driver_model.is_some();
-    if matches!(GARAGE[d.item].class, VehicleClass::Plane | VehicleClass::Heli) && !airborne {
+    let is_bike = GARAGE
+        .get(d.item)
+        .is_some_and(|it| it.category == GarageCategory::Motorcycles);
+    if (matches!(GARAGE[d.item].class, VehicleClass::Plane | VehicleClass::Heli) || is_bike) && !airborne {
         let placed = natives::on_ground_properly(g, v);
         viper::log!(
             "crime-syndicate: {} set on its wheels: {placed:?}, at {:?}",
@@ -3376,18 +3381,26 @@ fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
         if let Ok(p) = g.spawn_ped(m, Vec3::new(at.x + approx_cos(h) * 2.6, at.y + approx_sin(h) * 2.6, at.z), h) {
             make_friendly(g, &p);
             let _ = p.put_in_vehicle(v, Seat::Driver);
+            // v1.0.0-beta.3: Verify driver/rider actually seated (fixes motorcycle ghost-rider / idle rider!).
+            if p.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
+                let _ = p.put_in_vehicle(v, Seat::Driver);
+            }
             protect_driver_from_jack(&p, true);
             d.driver = p.handle().ok();
             viper::log!("crime-syndicate: delivery driver model {:#x}", m.hash());
+            let now = g.now_ms();
             if airborne {
                 // Flying in from the start: the landing order goes out now (it was falling
                 // without a pilot until this tick).
-                let now = g.now_ms();
                 let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                 d.land_watch.reset();
                 order_drive(g, &p, v, VehicleClass::Heli, d.item, 0, d.dest, 2.0, &mut d.land_watch, now);
                 d.last_order_ms = now;
                 viper::log!("crime-syndicate: helicopter in the air at {:?}, flying in", v.position().ok().map(|q| (q.x as i32, q.y as i32, q.z as i32)));
+            } else if is_bike {
+                // Issue immediate ride order so motorcycle delivery rider never sits idle!
+                order_drive(g, &p, v, GARAGE[d.item].class, d.item, 0, d.dest, 4.0, &mut d.land_watch, now);
+                d.last_order_ms = now;
             }
         }
     }

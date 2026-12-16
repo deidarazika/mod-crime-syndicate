@@ -472,10 +472,11 @@ let chaseMode = false;
 let crewInboxOpen = false;
 let garageCat = "cars";
 let divDropdownOpen = false;
+let debugDrawerOpen = false;
 let lastNavMs = 0;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.2",
+  version: "1.0.0-beta.3",
   colourHex: "#ff2e63",
   colourRgb: "255, 46, 99",
   wantedLevel: 0,
@@ -1701,7 +1702,9 @@ function renderComms() {
     <div class="sec-title">Encrypted Ops Log <span class="sec-sub">${lines.length} msgs</span></div>
     ${logHtml}
 
-    <div class="sec-title">Debug &amp; Quick Test</div>
+    <div class="sec-title">Advanced / Debug Tools <span class="sec-sub">Playtest Only</span></div>
+    <button class="btn sm" data-act="ui_toggle_debug">${debugDrawerOpen ? "▼ Hide Debug & Reset Tools" : "▶ Show Debug & Reset Tools (Playtest)"}</button>
+    ${debugDrawerOpen ? `
     <div class="grid2">
       <button class="btn sm gold" data-act="dbg" data-idx="15">Unlock High-Risk</button>
       <button class="btn sm green" data-act="dbg" data-idx="5">Finish Jobs Now</button>
@@ -1719,6 +1722,7 @@ function renderComms() {
       <button class="btn sm" data-act="dbg" data-idx="22">+$250K Dirty Cash</button>
       <button class="btn sm cyan" data-act="debug_reset_diversion">Reset Diversion CD</button>
       <button class="btn sm violet" data-act="debug_unlock_skyfall">Unlock Skyfall</button>
+      <button class="btn sm violet" data-act="dbg" data-idx="37">Skip Skyfall P1</button>
       <button class="btn sm cyan" data-act="debug_unlock_debt">Unlock Debt Ceiling</button>
       <button class="btn sm green" data-act="debug_finish_debt_preps">Finish Debt Preps</button>
       <button class="btn sm crimson" data-act="debug_trigger_ambush">Trigger Hit Squad</button>
@@ -1738,6 +1742,7 @@ function renderComms() {
       <button class="btn sm" data-act="dbg" data-idx="32">Reset Heists &amp; Ops</button>
       <button class="btn sm crimson" data-act="dbg" data-idx="33">FULL MOD RESET</button>
     </div>
+    ` : ""}
   `;
 }
 
@@ -1759,7 +1764,7 @@ function btnItemId(el) {
 
 function viewButtons() {
   const view = document.getElementById("view");
-  return view ? Array.from(view.querySelectorAll("button.btn:not(:disabled)")) : [];
+  return view ? Array.from(view.querySelectorAll("button.btn:not(:disabled), button.home-tile:not(:disabled)")) : [];
 }
 
 function ensureVisibleInView(el) {
@@ -1951,6 +1956,11 @@ function render(preserveFocus) {
       }
       if (act === "ui_garage_cat" && b.dataset.sec) {
         garageCat = b.dataset.sec;
+        render(true);
+        return;
+      }
+      if (act === "ui_toggle_debug") {
+        debugDrawerOpen = !debugDrawerOpen;
         render(true);
         return;
       }

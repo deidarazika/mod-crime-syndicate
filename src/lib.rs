@@ -2323,6 +2323,11 @@ fn seed_keybindings_in_dir(base_dir: &[u16]) {
     if sys::file_attributes(&mods_dir).is_none() {
         return;
     }
+    // v1.0.0-beta.3: Only seed `viper_crime_syndicate.toml` in a directory that actually contains `mods\viper_crime_syndicate.dll`!
+    let dll_path = sys::WidePath::join(&[base_dir], "mods\\viper_crime_syndicate.dll");
+    if sys::file_attributes(&dll_path).is_none() {
+        return;
+    }
     let toml_path = sys::WidePath::join(&[base_dir], "mods\\viper_crime_syndicate.toml");
     let existing = sys::read_file(&toml_path, 64 * 1024)
         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -15008,6 +15013,27 @@ mod tests {
         assert!(html.contains("NAV_DEBOUNCE_MS"));
         assert!(html.contains("cycle_text_size"));
         assert!(html.contains("toggle_high_contrast"));
+    }
+
+    #[test]
+    fn v100_beta3_milestone3_hotkeys_bikes_phone_focus_and_debug_drawer() {
+        // 1. hotkeys::moved_binding_for ONLY moves genuine legacy defaults, NEVER user-rebound keys!
+        assert!(hotkeys::moved_binding_for("syndicate_scan", Some("Alt+O"), Some("O")).is_some());
+        assert_eq!(hotkeys::moved_binding_for("syndicate_scan", Some("F9"), Some("O")), None);
+        assert_eq!(hotkeys::moved_binding_for("syndicate_scan", Some("O"), Some("O")), None);
+
+        // 2. All 3 motorcycles (Dirt bike=11, Sports bike=12, Highway bike=13) get bike driving profile.
+        for idx in [11usize, 12, 13] {
+            assert_eq!(empire::GARAGE[idx].category, empire::GarageCategory::Motorcycles);
+            let prof = empire::driver_profile_for(idx, 0);
+            assert!(prof.speed_mps >= 34.0, "bike {idx} speed too low: {}", prof.speed_mps);
+        }
+
+        // 3. Phone UI gamepad focus includes `.home-tile` and Debug is gated in collapsible drawer!
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("button.home-tile:not(:disabled)"));
+        assert!(html.contains("debugDrawerOpen"));
+        assert!(html.contains("ui_toggle_debug"));
     }
 
     #[test]
