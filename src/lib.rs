@@ -15662,11 +15662,13 @@ mod tests {
         // Legacy 7-field manager save defaults cleanly to Clean. In and out.
         assert_eq!(decode_managers("7|Mgr X|12|2|3|0|0")[0].standing_order, StandingOrder::CleanInAndOut);
 
-        // 4. Phone UI has zero "◀ Home" button, double-back close (380ms), and per-manager standing order toggle.
+        // 4. Phone UI has zero "◀ Home" button, double-back close (380ms), 2D spatial nav, and per-manager standing order toggle.
         let html = include_str!("phone_ui.html");
         assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all tabs");
         assert!(html.contains("DOUBLE_BACK_MS"));
         assert!(html.contains("Back · 2× Close"));
         assert!(html.contains("mgr_standing_order"));
+        assert!(html.contains("buildSpatialRows"));
+        assert!(html.contains("preferredNavX"));
     }
 }

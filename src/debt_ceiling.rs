@@ -545,6 +545,132 @@ impl DebtStage {
     }
 }
 
+/// v1.0.0-beta.8: Coordinated Ace Squadron wingman roles for Dogfight 2 (`Part3DescentAndDefense`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AceRole {
+    /// Tail-pressing attacker forcing evasive breaks.
+    Lead,
+    /// Cuts inside the player's recorded favorite turn direction (`player_pos + vel*2.5s + lateral`).
+    Flanker,
+    /// Holds `+150 m` altitude above the player's band and dives in when the player slows or pitches up.
+    HighCover,
+}
+
+impl AceRole {
+    pub(crate) fn for_slot(idx: usize) -> Self {
+        match idx % 3 {
+            0 => Self::Lead,
+            1 => Self::Flanker,
+            _ => Self::HighCover,
+        }
+    }
+}
+
+/// v1.0.0-beta.8: Lightweight rolling Player Flight Telemetry Recorder (captured during Dogfight 1
+/// and live during Dogfight 2) so the Ace Squadron adapts its pincer & high-cover tactics to how
+/// the player ACTUALLY flies!
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FlightTelemetry {
+    pub(crate) samples: u32,
+    pub(crate) last_heading: Option<f32>,
+    /// Signed integral of wrapped heading deltas (`> 0` = CCW / left breaks, `< 0` = CW / right breaks).
+    pub(crate) turn_bias_rad: f32,
+    pub(crate) avg_speed: f32,
+    pub(crate) avg_alt: f32,
+    pub(crate) vertical_bias: f32,
+}
+
+impl Default for FlightTelemetry {
+    fn default() -> Self {
+        Self {
+            samples: 0,
+            last_heading: None,
+            turn_bias_rad: 0.0,
+            avg_speed: 85.0,
+            avg_alt: 240.0,
+            vertical_bias: 0.0,
+        }
+    }
+}
+
+impl FlightTelemetry {
+    pub(crate) fn record_sample(&mut self, pos: Vec3, vel: Vec3, heading_rad: f32) {
+        let spd = vec_len(vel).clamp(15.0, 260.0);
+        let alt = pos.z.clamp(20.0, 2_500.0);
+        if self.samples == 0 {
+            self.avg_speed = spd;
+            self.avg_alt = alt;
+            self.vertical_bias = vel.z;
+        } else {
+            self.avg_speed = self.avg_speed * 0.88 + spd * 0.12;
+            self.avg_alt = self.avg_alt * 0.88 + alt * 0.12;
+            self.vertical_bias = self.vertical_bias * 0.85 + vel.z * 0.15;
+        }
+        if let Some(prev) = self.last_heading {
+            let mut dh = heading_rad - prev;
+            while dh > core::f32::consts::PI {
+                dh -= core::f32::consts::TAU;
+            }
+            while dh < -core::f32::consts::PI {
+                dh += core::f32::consts::TAU;
+            }
+            // Decay old bias slightly so live habits stay fresh.
+            self.turn_bias_rad = (self.turn_bias_rad * 0.96 + dh).clamp(-20.0, 20.0);
+        }
+        self.last_heading = Some(heading_rad);
+        self.samples = self.samples.saturating_add(1);
+    }
+
+    /// `+1.0` if player favors left breaks (CCW in RAGE), `-1.0` if player favors right breaks.
+    pub(crate) fn preferred_turn_sign(&self) -> f32 {
+        if self.turn_bias_rad >= 0.0 { 1.0 } else { -1.0 }
+    }
+
+    pub(crate) fn turn_habit_label(&self) -> &'static str {
+        if self.turn_bias_rad > 0.35 {
+            "hard left breaks"
+        } else if self.turn_bias_rad < -0.35 {
+            "hard right breaks"
+        } else if self.vertical_bias > 3.5 {
+            "high-altitude climbs"
+        } else if self.vertical_bias < -3.5 {
+            "low-deck dives"
+        } else {
+            "balanced evasive turns"
+        }
+    }
+
+    pub(crate) fn briefing_callout(&self) -> String {
+        let habit = self.turn_habit_label();
+        let alt_m = self.avg_alt as i32;
+        let spd = self.avg_speed as i32;
+        format!(
+            "ACE SQUADRON: Telemetry locked — target favors {habit} around ~{alt_m}m ({spd} m/s). Wing 2, pinch inside their turn! Wing 3, hold high cover!"
+        )
+    }
+}
+
+/// Computes the Flanker's lead-intercept bracket waypoint (`player_pos + vel*2.5s` offset `170 m`
+/// toward the player's recorded favorite turn side so turning away from Lead flies into Wingman!).
+pub(crate) fn compute_pincer_waypoint(player_pos: Vec3, player_vel: Vec3, turn_sign: f32) -> Vec3 {
+    let lead = player_pos + player_vel * 2.5;
+    let flat_spd = crate::sqrt_f32(player_vel.x * player_vel.x + player_vel.y * player_vel.y);
+    let (fx, fy) = if flat_spd > 5.0 {
+        (player_vel.x / flat_spd, player_vel.y / flat_spd)
+    } else {
+        (0.0, 1.0)
+    };
+    // Left perpendicular of (fx, fy) in XY is (-fy, fx); right is (fy, -fx).
+    let (lx, ly) = (-fy * turn_sign, fx * turn_sign);
+    Vec3::new(lead.x + lx * 170.0, lead.y + ly * 170.0, (lead.z + 25.0).max(80.0))
+}
+
+/// Computes the High-Cover / Boom-and-Zoom Ace perch `+150 m` above the player's recorded altitude band.
+pub(crate) fn compute_high_cover_waypoint(player_pos: Vec3, telemetry_avg_alt: f32) -> Vec3 {
+    let perch_z = player_pos.z.max(telemetry_avg_alt) + 150.0;
+    Vec3::new(player_pos.x, player_pos.y, perch_z.clamp(220.0, 1_400.0))
+}
+
 pub(crate) struct TrackedEnemyJet {
     pub(crate) veh: ScriptHandle,
     pub(crate) pilot: ScriptHandle,
@@ -552,6 +678,7 @@ pub(crate) struct TrackedEnemyJet {
     pub(crate) urgent_marked: bool,
     pub(crate) stuck_since_ms: Option<u64>,
     pub(crate) alive: bool,
+    pub(crate) role: AceRole,
 }
 
 pub(crate) struct TrackedGroundUnit {
@@ -578,6 +705,8 @@ pub(crate) struct DebtCeilingScene {
     pub(crate) part3_deadline_ms: u64,
     pub(crate) last_land_warn_ms: u64,
     pub(crate) last_hud_ms: u64,
+    pub(crate) telemetry: FlightTelemetry,
+    pub(crate) last_tactics_ms: u64,
 }
 
 pub(crate) struct BillionaireAmbushRuntime {
@@ -749,6 +878,8 @@ pub(crate) fn action_launch_op(g: &Game<'_>, state: &RefCell<ModState>) -> Resul
         part3_deadline_ms: 0,
         last_land_warn_ms: 0,
         last_hud_ms: 0,
+        telemetry: FlightTelemetry::default(),
+        last_tactics_ms: 0,
     });
     st.push_log(String::from("[DEBT CEILING] Operation Debt Ceiling launched! Fly your upgraded P-996 LAZER low over Vice City."));
     save_store(g, &st);
@@ -1128,6 +1259,7 @@ fn spawn_enemy_lazer(
         urgent_marked: false,
         stuck_since_ms: None,
         alive: true,
+        role: AceRole::Lead,
     })
 }
 
@@ -1242,6 +1374,13 @@ fn tick_debt_ceiling_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 }
             }
             DebtStage::Part1LowDogfight => {
+                // v1.0.0-beta.8: Record player flight telemetry throughout Dogfight 1 so Dogfight 2's
+                // Ace Squadron adapts its pincer & high-cover tactics to the player's actual flying!
+                if let Some(ref lv) = lazer_opt {
+                    let pvel = lv.velocity().unwrap_or(Vec3::ZERO);
+                    let phdg = lv.heading().unwrap_or_else(|_| me.heading().unwrap_or(0.0));
+                    sc.telemetry.record_sample(ppos, pvel, phdg);
+                }
                 // Hydra altitude rule: climbing > 320 m before clearing jets scrambles reinforcements!
                 if ppos.z > PART1_HYDRA_CEILING_Z
                     && sc.hydra_scrambles < 2
@@ -1344,23 +1483,78 @@ fn tick_debt_ceiling_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         sc.stage_blip = Some(b);
                     }
                     let _ = g.set_waypoint(pad);
-                    // Spawn 5 elite interceptor jets (no altitude restriction) + Tank Battalion heading for Wild Hog!
+                    // Spawn 5 coordinated Ace Squadron interceptor jets (Lead / Flanker / HighCover) + Tank Battalion!
                     for i in 0..5 {
                         let angle = (i as f32) * 1.25;
                         let (sa, ca) = sin_cos(angle);
                         let sp = Vec3::new(pad.x + sa * 550.0, pad.y + ca * 550.0, 420.0 + (i as f32) * 40.0);
-                        if let Some(ej) = spawn_enemy_lazer(g, sp, angle + 3.14, 82.0, &me) {
+                        if let Some(mut ej) = spawn_enemy_lazer(g, sp, angle + 3.14, 88.0, &me) {
+                            ej.role = AceRole::for_slot(i);
+                            if let Some(p) = g.ped_from_handle(ej.pilot) {
+                                let _ = p.set_accuracy(86);
+                            }
                             sc.enemy_jets.push(ej);
                         }
                     }
                     sc.ground_units = spawn_part3_ground_convoy(g, &me);
-                    let _ = g.notify("SATELLITE DESTROYED! PART 3: 5 elite jets + tank battalion converging on Wild Hog! Clear ALL jets before landing (6:00)!");
+                    sc.last_tactics_ms = 0;
+                    let callout = sc.telemetry.briefing_callout();
+                    let _ = g.subtitle(&callout, 6_000);
+                    let _ = g.notify("SATELLITE DESTROYED! PART 3: Coordinated Ace Squadron + tank battalion converging on Wild Hog! Clear ALL jets before landing (6:00)!");
                 }
             }
             DebtStage::Part3DescentAndDefense => {
                 if now >= sc.part3_deadline_ms {
                     failed_timer = true;
                 } else {
+                    // v1.0.0-beta.8: Live telemetry update + coordinated Ace Squadron tactics every 2 s!
+                    let pvel = lazer_opt.as_ref().and_then(|v| v.velocity().ok()).unwrap_or(Vec3::ZERO);
+                    let phdg = lazer_opt
+                        .as_ref()
+                        .and_then(|v| v.heading().ok())
+                        .unwrap_or_else(|| me.heading().unwrap_or(0.0));
+                    sc.telemetry.record_sample(ppos, pvel, phdg);
+                    if now.saturating_sub(sc.last_tactics_ms) >= 2_000 {
+                        sc.last_tactics_ms = now;
+                        let turn_sign = sc.telemetry.preferred_turn_sign();
+                        let player_spd = vec_len(pvel);
+                        let player_slow_or_climbing =
+                            player_spd < sc.telemetry.avg_speed * 0.82 || pvel.z > 6.0;
+                        for ej in &sc.enemy_jets {
+                            if !ej.alive {
+                                continue;
+                            }
+                            let (Some(v), Some(p)) =
+                                (g.vehicle_from_handle(ej.veh), g.ped_from_handle(ej.pilot))
+                            else {
+                                continue;
+                            };
+                            let jpos = v.position().unwrap_or(ppos);
+                            let dist = vec_len(jpos - ppos);
+                            match ej.role {
+                                AceRole::Lead => {
+                                    let _ = p.fight(&me);
+                                }
+                                AceRole::Flanker => {
+                                    if dist > 240.0 {
+                                        let wp = compute_pincer_waypoint(ppos, pvel, turn_sign);
+                                        let _ = natives::heli_fly_intercept(g, &p, &v, wp, 95.0, 45);
+                                    } else {
+                                        let _ = p.fight(&me);
+                                    }
+                                }
+                                AceRole::HighCover => {
+                                    if player_slow_or_climbing || dist <= 320.0 {
+                                        let _ = p.fight(&me);
+                                    } else {
+                                        let perch = compute_high_cover_waypoint(ppos, sc.telemetry.avg_alt);
+                                        let _ = natives::heli_fly_intercept(g, &p, &v, perch, 90.0, 80);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     let jets_rem = update_enemy_jets_with_watchdog(g, &mut sc.enemy_jets, ppos, now);
                     let tanks_rem = update_ground_units(g, &mut sc.ground_units);
                     let pad = Vec3::new(AIRSTRIP.0, AIRSTRIP.1, AIRSTRIP.2);
@@ -1830,5 +2024,34 @@ mod tests {
         assert!(news.iter().any(|n| n.headline.contains("DEBT RECORDS WIPED")));
         assert!(news.iter().any(|n| n.headline.contains("Tech Billionaire")));
         assert!(news.iter().any(|n| n.headline.contains("Rattled")));
+    }
+
+    #[test]
+    fn v1_beta8_flight_telemetry_and_coordinated_ace_squadron() {
+        let mut tel = FlightTelemetry::default();
+        // Simulate player making repeated hard left breaks (+0.3 rad CCW per tick) around 400 m.
+        for i in 0..8 {
+            let hdg = (i as f32) * 0.30;
+            tel.record_sample(Vec3::new(0.0, 0.0, 400.0), Vec3::new(0.0, 90.0, 0.0), hdg);
+        }
+        assert_eq!(tel.preferred_turn_sign(), 1.0);
+        assert_eq!(tel.turn_habit_label(), "hard left breaks");
+        let callout = tel.briefing_callout();
+        assert!(callout.contains("hard left breaks") && callout.contains("Wing 2"));
+
+        // Pincer waypoint for a northward-flying player favoring left breaks (+1.0) offsets West (-X) and ahead (+Y).
+        let wp = compute_pincer_waypoint(Vec3::new(0.0, 0.0, 300.0), Vec3::new(0.0, 80.0, 0.0), 1.0);
+        assert!(wp.x < -100.0 && wp.y > 150.0, "expected left-lead pincer waypoint, got {wp:?}");
+
+        // High-cover perch sits +150 m above player/telemetry altitude band.
+        let perch = compute_high_cover_waypoint(Vec3::new(10.0, 20.0, 300.0), 400.0);
+        assert!((perch.z - 550.0).abs() < 1e-3);
+
+        // 5 jets cycle Lead / Flanker / HighCover cleanly.
+        assert_eq!(AceRole::for_slot(0), AceRole::Lead);
+        assert_eq!(AceRole::for_slot(1), AceRole::Flanker);
+        assert_eq!(AceRole::for_slot(2), AceRole::HighCover);
+        assert_eq!(AceRole::for_slot(3), AceRole::Lead);
+        assert_eq!(AceRole::for_slot(4), AceRole::Flanker);
     }
 }

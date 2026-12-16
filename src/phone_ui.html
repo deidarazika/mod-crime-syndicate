@@ -475,10 +475,11 @@ let divDropdownOpen = false;
 let debugDrawerOpen = false;
 let lastNavMs = 0;
 let lastBackMs = 0;
+let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 const DOUBLE_BACK_MS = 380;
 let state = {
-  version: "1.0.0-beta.7",
+  version: "1.0.0-beta.8",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -1852,24 +1853,93 @@ function setFocused(el, scroll) {
   if (scroll !== false) ensureVisibleInView(el);
 }
 
-// 100% deterministic linear 1D focus list strictly inside `#view`:
-// guarantees EVERY single button (all HQ Investments, all Garage vehicles, all Crew/Ops/Heist
-// actions) is visited in exact DOM order and scrolled smoothly all the way to the bottom!
+// v1.0.0-beta.8: True 2D spatial row/column navigation inside `#view`:
+// - Up / Down ALWAYS moves strictly vertically between visual rows (picking the element whose
+//   horizontal center is closest to `preferredNavX`), NEVER stepping sideways through horizontal buttons!
+// - Left / Right ALWAYS moves strictly horizontally within the current visual row (wrapping cleanly).
+function buildSpatialRows(btns) {
+  const items = [];
+  for (let i = 0; i < btns.length; i++) {
+    const el = btns[i];
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) continue;
+    items.push({ el, cx: r.left + r.width * 0.5, cy: r.top + r.height * 0.5, h: r.height });
+  }
+  items.sort((a, b) => a.cy - b.cy || a.cx - b.cx);
+  const rows = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const last = rows.length ? rows[rows.length - 1] : null;
+    const tol = last ? Math.max(18, Math.min(last.avgH, it.h) * 0.55) : 18;
+    if (last && Math.abs(it.cy - last.avgCy) <= tol) {
+      last.items.push(it);
+      last.avgCy = last.items.reduce((s, x) => s + x.cy, 0) / last.items.length;
+      last.avgH = last.items.reduce((s, x) => s + x.h, 0) / last.items.length;
+    } else {
+      rows.push({ avgCy: it.cy, avgH: it.h, items: [it] });
+    }
+  }
+  for (let r = 0; r < rows.length; r++) {
+    rows[r].items.sort((a, b) => a.cx - b.cx);
+  }
+  return rows;
+}
+
 function moveFocus(dir) {
   const btns = viewButtons();
   if (!btns.length) return;
-  let idx = focusedEl ? btns.indexOf(focusedEl) : -1;
-  if (idx < 0 && lastFocusKey) {
-    idx = btns.findIndex(b => btnKey(b) === lastFocusKey);
+  const rows = buildSpatialRows(btns);
+  if (!rows.length) return;
+
+  let curRow = -1;
+  let curCol = -1;
+  const targetEl = (focusedEl && btns.includes(focusedEl))
+    ? focusedEl
+    : (lastFocusKey ? btns.find(b => btnKey(b) === lastFocusKey) : null);
+
+  if (targetEl) {
+    for (let r = 0; r < rows.length; r++) {
+      const c = rows[r].items.findIndex(it => it.el === targetEl);
+      if (c >= 0) {
+        curRow = r;
+        curCol = c;
+        break;
+      }
+    }
   }
-  if (idx < 0) {
-    idx = Math.max(0, Math.min(btns.length - 1, lastFocusIdx));
-    setFocused(btns[idx], true);
+  if (curRow < 0) {
+    const first = rows[0].items[0];
+    preferredNavX = first.cx;
+    setFocused(first.el, true);
     return;
   }
-  const delta = (dir === "up" || dir === "left") ? -1 : 1;
-  const next = btns[(idx + delta + btns.length) % btns.length];
-  setFocused(next, true);
+
+  const curItem = rows[curRow].items[curCol];
+  if (dir === "left" || dir === "right") {
+    const rowItems = rows[curRow].items;
+    if (rowItems.length <= 1) return;
+    const nextCol = (curCol + (dir === "left" ? -1 : 1) + rowItems.length) % rowItems.length;
+    const nextItem = rowItems[nextCol];
+    preferredNavX = nextItem.cx;
+    setFocused(nextItem.el, true);
+    return;
+  }
+
+  // Up / Down: strictly vertical row jump, preserving column via `preferredNavX`!
+  const targetX = preferredNavX != null ? preferredNavX : curItem.cx;
+  if (preferredNavX == null) preferredNavX = curItem.cx;
+  const nextRow = (curRow + (dir === "up" ? -1 : 1) + rows.length) % rows.length;
+  const destItems = rows[nextRow].items;
+  let best = destItems[0];
+  let bestDist = Math.abs(best.cx - targetX);
+  for (let i = 1; i < destItems.length; i++) {
+    const d = Math.abs(destItems[i].cx - targetX);
+    if (d < bestDist) {
+      bestDist = d;
+      best = destItems[i];
+    }
+  }
+  setFocused(best.el, true);
 }
 
 function applyGangTheme() {

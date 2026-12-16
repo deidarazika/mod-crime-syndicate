@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.0-beta.8 (`dev-v1.0` Milestone 8 — 2D Spatial Phone Navigation & Debt Ceiling Adaptive Ace Squadron)
+
+- **True 2D Spatial Row/Column Navigation in SYNDICATE OS (`src/phone_ui.html`)**:
+  - Replaced flat 1D focus stepping with `buildSpatialRows` (`getBoundingClientRect()` visual row grouping + `preferredNavX` column memory):
+    - **Up / Down**: ALWAYS moves strictly vertically one visual row at a time (picking the element closest to `preferredNavX`), never stepping sideways through horizontal buttons or toggles.
+    - **Left / Right**: ALWAYS moves strictly horizontally within the current visual row (wrapping cleanly within multi-button rows; no unintended vertical jumps).
+- **Op Debt Ceiling Dogfight 2 — Coordinated Ace Squadron + Player Flight Telemetry (`src/debt_ceiling.rs`)**:
+  - Added a rolling **Player Flight Telemetry Recorder** (`FlightTelemetry`) capturing the player's turn bias (left vs right breaks), average airspeed, preferred altitude band, and climb/dive bias during Dogfight 1 (and live during Dogfight 2).
+  - Upgraded Dogfight 2 (`Part3DescentAndDefense`) into a **3-role Coordinated Ace Squadron** (Lead tail-presser, Flanker pincer wingman cutting inside `player_pos + vel*2.5s` toward your recorded favorite turn side, and High-Cover boom-and-zoom ace holding `+150 m` above your altitude band and diving when you slow or pitch up).
+  - Added a dynamic Enemy Ace radio callout at Dogfight 2 start reflecting your actual recorded Dogfight 1 flying habits.
+
 ## v1.0.0-beta.7 (`dev-v1.0` Milestone 7 — Irredeemable Safety Clamp, Alignment-Reactive Speech, Verified Enterable Safehouses & Headlights Audit)
 
 - **CRITICAL Safety Clamp — NEVER Push Player Into `Irredeemable` (`src/natives.rs`)**:

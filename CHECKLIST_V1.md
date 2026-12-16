@@ -21,7 +21,7 @@ Status legend (only `[x]` counts as done):
 - [~] **Prison Break** (open-road SUV, full stop before exit, SUV driver speaks own line, real GTA VI catalog rifles/shotguns in hand, LZ bystander panic/flee, aggressive yard shootout AI, masked pilot, forward takeoff, faster touchdown, en-route dialogue, visible cover chopper, Wild Hog Airstrip LZ) — claimed fixed in `v0.9.1`–`v1.0.0-beta.6`.
 - [~] **Operation Skyfall Part 1** (zero fake/stationary spawned jets, track & blip existing native Mile Zero jets with `BlipType::OBJECTIVE` + `RED`, natural 4★ scramble, X/N HUD counter) — claimed fixed in `v0.9.4`.
 - [~] **Operation Skyfall Part 2** (Private Jet always spawns at Wild Hog Airstrip with engines off, one-shot parachute, VCIA boarding, midair confrontation, sticky-bomb bailout & detonation) — claimed fixed in `v0.9.5` (never playtested end-to-end).
-- [~] **Operation Debt Ceiling** (High-Altitude Lazer upgrade, Option A starry stratosphere, orbital satellite strike, Part 3 descent + tank battalion, live `X/N` HUD counter, News wire, friendlier city, shop rebates, billionaire hit squads, Armstrong reassure) — shipped in `v0.9.0`, X/N counter & `WASTED` guard added in `v1.0.0-beta.1` (untested in playtest).
+- [~] **Operation Debt Ceiling** (High-Altitude Lazer upgrade, Option A starry stratosphere, orbital satellite strike, Part 3 Coordinated Ace Squadron + Player Flight Telemetry adaptation + tank battalion, live `X/N` HUD counter, News wire, friendlier city, shop rebates, billionaire hit squads, Armstrong reassure) — shipped in `v0.9.0`, upgraded in `v1.0.0-beta.1` & `v1.0.0-beta.8`.
 - [ ] **Yacht Heist, Military Jet Heist & Reserve Bank Heist**: Full end-to-end playtest verification (Reserve Bank never reported played).
 - [~] **No Payout After WASTED (Uniform Across ALL Ops)** — claimed fixed in `v1.0.0-beta.1`: Guarded Prison Break (`v0.9.2`), Skyfall Part 1+2, Debt Ceiling, Lead Raid, Lead Jewelry, Lead Convoy, and Lead Ransom uniformly.
 - [~] **Clean Fail / Abort / Retry (Zero Orphan Blips, Vehicles, or NPCs)** — claimed fixed in `v1.0.0-beta.1` across Skyfall, Debt Ceiling, Prison Break, and all Lead Ops (Yacht/Bank/Jet still need live playtest verification).
@@ -66,7 +66,7 @@ Status legend (only `[x]` counts as done):
 - [~] **Chase mode** — claimed fixed in `v1.0.0-beta.2`: With a wanted level, phone opens straight to Diversion, Clear Wanted, Pull Over, Call Escape Vehicle.
 - [~] **Contextual heist mode** — claimed fixed in `v1.0.0-beta.2`: Active heist opens directly to Heist controls & locks Yacht teleport.
 - [~] **Debug & rarely used Settings** grouped into one collapsible **Advanced / Debug Tools (Playtest)** drawer (collapsed by default) + Home tile gamepad focus fixed — claimed fixed in `v1.0.0-beta.3`.
-- [~] **Consistent native Back / Double-Back nav (`B`/`○`/`Esc` -> Home -> Close, `2×` -> Instant Close, no `◀ Home` button) + always-visible selection highlight + text-size & high-contrast options** — claimed fixed in `v1.0.0-beta.6`.
+- [~] **Consistent native Back / Double-Back nav (`B`/`○`/`Esc` -> Home -> Close, `2×` -> Instant Close, no `◀ Home` button) + True 2D Spatial Up/Down/Left/Right navigation + always-visible selection highlight + text-size & high-contrast options** — claimed fixed in `v1.0.0-beta.6`–`beta.8`.
 
 ---
 
