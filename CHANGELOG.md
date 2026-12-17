@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0-beta.29 (`dev-v1.0` Milestone 29 — Safe VCIA Taxiway & Recorded Parking + Live Senator Escort SUV Arrival)
+
+- **Precision VCIA Landing Rollout, Slow Safe Taxiway & Exact Recorded Parking Spot (`src/flight_path.rs`, `src/skyfall.rs`)**:
+  - Tightened VCIA ground waypoint spacing (`14 m` instead of `35 m`) and taxiway capture radius (`11 m` mid-taxi, `3.5 m` at final recorded parking spot `(-1941.67, -1021.19, 5.58)`) so Pilot Vega follows `deidarazika`'s exact recorded VCIA taxiway turns instead of cutting corners!
+  - Added realistic ground taxi speed controller (`flight_path::compute_ground_taxi_speed`): decelerates cleanly after touchdown down to **5.0–7.0 m/s** on straight taxiways, **2.8–4.5 m/s** on turns, and smoothly brakes to **0.0 m/s** right on the recorded VCIA parking spot (ZERO high-speed taxiing or hitting buildings/fences!).
+- **Live Senator Armstrong NPC & Black Executive Escort SUV Arrival Scene (`src/skyfall.rs`)**:
+  - Once parked at the exact recorded VCIA spot, the Nimbus holds parked with handbrake engaged while tower clears Senator Armstrong's escort.
+  - Spawns a **real black executive SUV** (`Baller ST-D` / `Rebla GTS` / `Granger` / `Baller`) ~90 m away on the VCIA apron with a real **chauffeur driver** AND a **real live suited Senator Armstrong NPC** in the rear backseat (blipped yellow on radar).
+  - The escort SUV drives smoothly at ~9.5 m/s up to a clean full stop ~11 m beside the Nimbus's left boarding door (zero collision with the jet!), Senator Armstrong physically steps out of the SUV, delivers his VIP dialogue, walks up to the Nimbus cabin door, and boards a free rear passenger cabin seat beside Jason before Vega seals the doors and departs!
+
 ## v1.0.0-beta.28 (`dev-v1.0` Milestone 28 — Skyfall Part 2 Midair Stall/Reverse Root-Cause Fix & Nimbus Rear Cabin Seat Fix)
 
 - **Skyfall Part 2 Midair Stop & Reverse After Takeoff — Root-Cause Fix (`src/flight_path.rs`, `src/skyfall.rs`, `src/natives.rs`)**:

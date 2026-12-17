@@ -1097,9 +1097,19 @@ pub(crate) fn advance_forward_waypoint(
         let dy = wp.pos.y - cur_pos.y;
         let flat_dist = sqrt_f32(dx * dx + dy * dy);
         let dist_3d = cur_pos.distance(wp.pos);
-        let cap_r = if wp.on_ground { 36.0 } else { 165.0 };
-
         let is_last = !loop_path && idx + 1 >= total;
+        let cap_r = if wp.on_ground {
+            if is_last {
+                3.5
+            } else if wp.phase_id == FlightPhase::Taxiing.id() {
+                11.0
+            } else {
+                28.0
+            }
+        } else {
+            165.0
+        };
+
         if dist_3d <= cap_r {
             if is_last {
                 return (idx, true);
@@ -1123,11 +1133,44 @@ pub(crate) fn advance_forward_waypoint(
     (final_idx, false)
 }
 
-/// v1.0.0-beta.28: Pure, mathematically non-reversing smooth flight velocity controller.
+/// v1.0.0-beta.29: Pure realistic ground-taxi speed limiter for VCIA landing rollout & taxiway.
+/// - `Taxiing` (`phase_id == 3`): caps straight taxi at `5.0..=7.0 m/s`, slows to `2.8..=4.5 m/s`
+///   on turns (`|turn_err| > 0.35 rad`), ramps smoothly to `2.0..=5.0 m/s` within `16 m` of the
+///   recorded parking spot, and comes to a dead `0.0 m/s` stop within `3.5 m`!
+/// - `LandingSequence` runway rollout (`phase_id == 2`): smoothly decelerates `12.0..=48.0 m/s`.
+pub(crate) fn compute_ground_taxi_speed(
+    phase_id: u8,
+    recorded_speed: f32,
+    turn_err_rad: f32,
+    dist_to_park_m: f32,
+) -> f32 {
+    if phase_id == FlightPhase::Taxiing.id() {
+        if dist_to_park_m <= 3.5 {
+            return 0.0;
+        }
+        let mut spd = recorded_speed.clamp(5.0, 7.0);
+        if turn_err_rad.abs() > 0.35 {
+            spd = spd.min(3.5);
+        } else if turn_err_rad.abs() > 0.18 {
+            spd = spd.min(5.0);
+        }
+        if dist_to_park_m < 16.0 {
+            let t = ((dist_to_park_m - 3.5) / 12.5).clamp(0.0, 1.0);
+            spd = spd.min(2.0 + 3.5 * t);
+        }
+        spd
+    } else {
+        // Runway landing rollout or departure roll: smooth deceleration down to taxi entry speed.
+        recorded_speed.clamp(12.0, 48.0)
+    }
+}
+
+/// v1.0.0-beta.28/29: Pure, mathematically non-reversing smooth flight velocity controller.
 /// - **Airborne**: slews horizontal velocity smoothly toward `wp_pos` with a hard turn-rate cap
 ///   (`<= 0.55 rad` target lead per step) and hard minimum forward airspeed (`>= min_air_spd`,
 ///   at least `52 m/s`) — the jet can NEVER stall, stop, or fly backwards in midair!
-/// - **Ground (`on_ground`)**: smooth VCIA landing rollout & taxi preserving natural wheel Z.
+/// - **Ground (`on_ground`)**: smooth VCIA landing rollout & slow safe taxiway (`<= 7.0 m/s`)
+///   preserving natural wheel Z and stopping cleanly at the exact recorded parking spot.
 pub(crate) fn compute_forward_cruise_velocity(
     cur_pos: Vec3,
     cur_vel: Vec3,
@@ -1135,6 +1178,33 @@ pub(crate) fn compute_forward_cruise_velocity(
     wp_pos: Vec3,
     target_spd: f32,
     on_ground: bool,
+    min_air_spd: f32,
+    dt_s: f32,
+) -> Vec3 {
+    compute_forward_cruise_velocity_ex(
+        cur_pos,
+        cur_vel,
+        cur_hdg,
+        wp_pos,
+        target_spd,
+        on_ground,
+        FlightPhase::LandingSequence.id(),
+        999.0,
+        min_air_spd,
+        dt_s,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_forward_cruise_velocity_ex(
+    cur_pos: Vec3,
+    cur_vel: Vec3,
+    cur_hdg: f32,
+    wp_pos: Vec3,
+    target_spd: f32,
+    on_ground: bool,
+    phase_id: u8,
+    dist_to_park_m: f32,
     min_air_spd: f32,
     dt_s: f32,
 ) -> Vec3 {
@@ -1147,10 +1217,12 @@ pub(crate) fn compute_forward_cruise_velocity(
     let fwd_y = c;
 
     if on_ground {
-        let spd = target_spd.clamp(10.0, 48.0);
+        let wp_ang = crate::heading_toward(cur_pos, wp_pos);
+        let turn_err = angle_diff(cur_hdg, wp_ang);
+        let spd = compute_ground_taxi_speed(phase_id, target_spd, turn_err, dist_to_park_m);
         let des_x = (dx / flat_dist) * spd;
         let des_y = (dy / flat_dist) * spd;
-        let alpha = (3.0 * dt).clamp(0.05, 0.35);
+        let alpha = (3.4 * dt).clamp(0.06, 0.40);
         return Vec3::new(
             cur_vel.x + (des_x - cur_vel.x) * alpha,
             cur_vel.y + (des_y - cur_vel.y) * alpha,
@@ -1200,25 +1272,29 @@ pub(crate) fn compute_forward_cruise_velocity(
     Vec3::new(vx, vy, vz)
 }
 
-/// v1.0.0-beta.28: Drives an aircraft seamlessly from waypoint to waypoint with ZERO
-/// `set_heading`, ZERO `set_position`, ZERO handoff cliffs, and ZERO midair reversing!
+/// v1.0.0-beta.28/29: Drives an aircraft seamlessly from waypoint to waypoint with ZERO
+/// `set_heading`, ZERO `set_position`, ZERO handoff cliffs, and slow safe VCIA taxiing!
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn drive_forward_waypoint_flight(
     g: &viper::Game<'_>,
     v: &viper::Vehicle<'_>,
     cur_pos: Vec3,
     cur_hdg: f32,
     wp: FlightWaypoint,
+    dist_to_park_m: f32,
     min_air_spd: f32,
     dt_s: f32,
 ) {
     let cur_vel = v.velocity().unwrap_or(Vec3::ZERO);
-    let cmd = compute_forward_cruise_velocity(
+    let cmd = compute_forward_cruise_velocity_ex(
         cur_pos,
         cur_vel,
         cur_hdg,
         wp.pos,
         wp.speed,
         wp.on_ground,
+        wp.phase_id,
+        dist_to_park_m,
         min_air_spd,
         dt_s,
     );

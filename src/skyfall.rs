@@ -801,6 +801,15 @@ pub(crate) struct KidnapJetScene {
     pub(crate) crew: Vec<ScriptHandle>,
     pub(crate) senator: Option<ScriptHandle>,
     pub(crate) senator_boarded: bool,
+    /// v1.0.0-beta.29: Real live Senator Armstrong black executive escort SUV + chauffeur arrival!
+    pub(crate) senator_car: Option<ScriptHandle>,
+    pub(crate) senator_driver: Option<ScriptHandle>,
+    pub(crate) senator_car_blip: Option<Blip>,
+    pub(crate) senator_car_arrived: bool,
+    pub(crate) senator_car_arrived_ms: u64,
+    pub(crate) senator_exited_car: bool,
+    pub(crate) senator_seated_ms: u64,
+    pub(crate) senator_car_order_ms: u64,
     pub(crate) vcia_pos: Vec3,
     pub(crate) vcia_hdg: f32,
     pub(crate) drop_zone: Vec3,
@@ -1953,7 +1962,7 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
 
     let leg1_wps = recorded_path
         .as_ref()
-        .and_then(|r| r.leg1_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 180.0, 35.0)))
+        .and_then(|r| r.leg1_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 180.0, 14.0)))
         .unwrap_or_default();
     let leg2_wps = recorded_path
         .as_ref()
@@ -1974,6 +1983,14 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         crew: Vec::new(),
         senator: None,
         senator_boarded: false,
+        senator_car: None,
+        senator_driver: None,
+        senator_car_blip: None,
+        senator_car_arrived: false,
+        senator_car_arrived_ms: 0,
+        senator_exited_car: false,
+        senator_seated_ms: 0,
+        senator_car_order_ms: 0,
         vcia_pos,
         vcia_hdg,
         drop_zone,
@@ -3167,7 +3184,7 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                         return;
                     }
                 }
-                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 56.0, dt_s);
+                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, jp.distance(sc.vcia_pos), 56.0, dt_s);
                 sync_gear(&mut sc.gear_state, wp.on_ground, wp.phase_id);
                 return;
             }
@@ -3261,7 +3278,7 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                     sc.leg2_finished = true;
                 }
                 let wp = sc.leg2_wps[sc.wp_idx.min(sc.leg2_wps.len() - 1)];
-                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 60.0, dt_s);
+                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 999.0, 60.0, dt_s);
                 sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStartVcia.id());
                 return;
             }
@@ -3304,7 +3321,7 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                     sc.wide_circle_progress = prog;
                 }
                 let wp = sc.circle_wps[sc.wp_idx % total];
-                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 62.0, dt_s);
+                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 999.0, 62.0, dt_s);
                 sync_gear(&mut sc.gear_state, false, FlightPhase::WideCirclePath.id());
                 return;
             }
@@ -3637,15 +3654,16 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
                     let boss_in = me.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
                     let jp = jet.position().unwrap_or(me_pos);
-                    if boss_in && (sc.leg1_finished || jp.distance(sc.vcia_pos) <= 42.0) {
-                        // v1.0.0-beta.22: Roll gently to a stop at VCIA VIP bay — ZERO position/heading teleport snap!
+                    if boss_in && (sc.leg1_finished || jp.distance(sc.vcia_pos) <= 5.5) {
+                        // v1.0.0-beta.29: Hold cleanly parked at deidarazika's exact recorded VCIA parking spot!
                         let _ = jet.set_velocity(Vec3::ZERO);
+                        let _ = natives::set_vehicle_handbrake(g, &jet, true);
                         sc.stage = KidnapStage::VciaSenatorBoarding;
                         sc.stage_ms = now;
                         let _ = crate::cs_subtitle(
                             g,
-                            "Vega: Parked at VCIA clearance bay. Senator Armstrong is walking out from the VIP lounge now — stay cool in the cabin!",
-                            4_800,
+                            "Vega: Parked at VCIA VIP bay. Tower says Senator Armstrong's escort SUV is clearing the security gate now — sit tight in the cabin.",
+                            5_500,
                         );
                     }
                 }
@@ -3653,28 +3671,137 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
 
         // -----------------------------------------------------------------------------------------
-        // STAGE 2: Senator Armstrong walks over thinking it's his chartered private jet & boards!
+        // STAGE 2: Live Senator Armstrong Escort SUV Arrival & Boarding at VCIA Recorded Spot!
         // -----------------------------------------------------------------------------------------
         KidnapStage::VciaSenatorBoarding => {
             if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
                 let jp = jet.position().unwrap_or(sc.vcia_pos);
+                let jhdg = jet.heading().unwrap_or(sc.vcia_hdg);
                 let _ = jet.set_velocity(Vec3::ZERO);
-                if sc.senator.is_none() {
-                    let sm = pick_loaded_senator_model(g);
-                    let walk_start = Vec3::new(jp.x + 15.0, jp.y + 8.0, jp.z);
-                    let gz = crate::resolve_ground_z(g, walk_start.x, walk_start.y, jp.z + 10.0);
-                    let sp = Vec3::new(walk_start.x, walk_start.y, gz + 0.3);
-                    if let Ok(sen) = g.spawn_ped(sm, sp, crate::heading_toward(sp, jp)) {
-                        natives::keep_calm(g, &sen);
-                        let _ = sen.set_health(2000);
-                        chute::give(&sen);
-                        let _ = sen.go_to(jp, viper::Gait::Walk);
-                        if let Ok(sh) = sen.handle() {
-                            sc.senator = Some(sh);
-                            if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &sen) {
-                                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
-                                let _ = g.set_blip_name(b, "Senator Armstrong");
-                                sc.senator_blip = Some(b);
+                let _ = natives::set_vehicle_handbrake(g, &jet, true);
+
+                // Left-side boarding door & safe SUV stop spot (~11 m off left wing/door — ZERO collision!)
+                let (js, jc) = sin_cos(jhdg);
+                let fwd = Vec3::new(-js, jc, 0.0);
+                let left = Vec3::new(-jc, -js, 0.0);
+                let door_spot = Vec3::new(jp.x + left.x * 4.5 + fwd.x * 3.0, jp.y + left.y * 4.5 + fwd.y * 3.0, jp.z);
+                let car_stop = Vec3::new(jp.x + left.x * 11.5 + fwd.x * 4.0, jp.y + left.y * 11.5 + fwd.y * 4.0, jp.z);
+                let elapsed = now.saturating_sub(sc.stage_ms);
+
+                // Phase A (0..12 s): Wait peacefully parked at the recorded VCIA bay while tower clears
+                // the VIP motorcade, then spawn a real black executive SUV ~88 m away on the apron!
+                if sc.senator.is_none() && elapsed >= 12_000 {
+                    let car_models = &["Baller ST-D", "Rebla GTS", "Granger", "Baller", "Schafter"];
+                    let cm = resolve_vehicle_model(g, car_models).unwrap_or(sc.pickup_suv_model);
+                    let _ = g.request_model(cm);
+                    if g.is_model_loaded(cm).unwrap_or(false) {
+                        let raw_spawn = Vec3::new(
+                            car_stop.x + fwd.x * 78.0 + left.x * 38.0,
+                            car_stop.y + fwd.y * 78.0 + left.y * 38.0,
+                            jp.z,
+                        );
+                        let gz = crate::resolve_ground_z(g, raw_spawn.x, raw_spawn.y, jp.z + 20.0);
+                        let sp = Vec3::new(raw_spawn.x, raw_spawn.y, gz.max(jp.z) + 0.6);
+                        let shdg = crate::heading_toward(sp, car_stop);
+                        if let Ok(car) = g.spawn_vehicle(cm, sp, shdg) {
+                            let _ = car.repair();
+                            let _ = car.set_engine_on(true, true, false);
+                            let _ = natives::on_ground_properly(g, &car);
+                            let _ = natives::set_vehicle_doors_locked(g, &car, 1);
+                            let _ = car.set_tint(12, 12, 16); // Executive gloss black
+                            sc.senator_car = car.handle().ok();
+
+                            let dm = pick_loaded_pilot_model(g);
+                            if let Ok(drv) = g.spawn_ped(dm, sp + Vec3::new(1.5, 0.0, 0.5), shdg) {
+                                natives::keep_calm(g, &drv);
+                                empire::protect_driver_from_jack(&drv, true);
+                                let _ = drv.put_in_vehicle(&car, Seat::Driver);
+                                sc.senator_driver = drv.handle().ok();
+                                let _ = natives::drive_on_roads_flags(
+                                    g,
+                                    &drv,
+                                    &car,
+                                    car_stop,
+                                    9.5,
+                                    4.0,
+                                    natives::ROAD_DRIVING_SAFE,
+                                );
+                                sc.senator_car_order_ms = now;
+                            }
+
+                            let sm = pick_loaded_senator_model(g);
+                            if let Ok(sen) = g.spawn_ped(sm, sp + Vec3::new(-1.5, 0.0, 0.5), shdg) {
+                                natives::keep_calm(g, &sen);
+                                let _ = sen.set_health(2000);
+                                chute::give(&sen);
+                                let car_seat = if car.is_seat_free(Seat::Passenger(2)).unwrap_or(false) {
+                                    Seat::Passenger(2)
+                                } else if car.is_seat_free(Seat::Passenger(1)).unwrap_or(false) {
+                                    Seat::Passenger(1)
+                                } else {
+                                    Seat::Passenger(0)
+                                };
+                                let _ = sen.put_in_vehicle(&car, car_seat);
+                                if let Ok(sh) = sen.handle() {
+                                    sc.senator = Some(sh);
+                                    if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &sen) {
+                                        let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                                        let _ = g.set_blip_name(b, "Senator Armstrong");
+                                        sc.senator_blip = Some(b);
+                                    }
+                                }
+                            }
+                            if let Ok(cb) = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &car) {
+                                let _ = g.set_blip_style(cb, BlipType::YELLOW, true);
+                                let _ = g.set_blip_name(cb, "Senator Escort SUV");
+                                sc.senator_car_blip = Some(cb);
+                            }
+                            let _ = crate::cs_subtitle(
+                                g,
+                                "Vega: Eyes on the apron — Senator Armstrong's black escort SUV is rolling up to the jet now.",
+                                4_800,
+                            );
+                        }
+                    }
+                } else if !sc.senator_boarded {
+                    // Phase B: Drive escort SUV smoothly up to `car_stop` (~11.5 m beside left door) and stop!
+                    if !sc.senator_car_arrived {
+                        if let (Some(car), Some(drv)) = (
+                            sc.senator_car.and_then(|h| g.vehicle_from_handle(h)),
+                            sc.senator_driver.and_then(|h| g.ped_from_handle(h)),
+                        ) {
+                            let cp = car.position().unwrap_or(car_stop);
+                            let cdist = cp.distance(car_stop);
+                            if cdist <= 7.5 || elapsed >= 42_000 {
+                                sc.senator_car_arrived = true;
+                                sc.senator_car_arrived_ms = now;
+                                empire::hold_vehicle_full_stop(g, &car, sc.senator_driver, true, true);
+                                if let Some(b) = sc.senator_car_blip.take() {
+                                    let _ = g.remove_blip(b);
+                                }
+                            } else if now.saturating_sub(sc.senator_car_order_ms) >= 3_500 {
+                                sc.senator_car_order_ms = now;
+                                let _ = natives::drive_on_roads_flags(
+                                    g,
+                                    &drv,
+                                    &car,
+                                    car_stop,
+                                    9.5,
+                                    4.0,
+                                    natives::ROAD_DRIVING_SAFE,
+                                );
+                            }
+                        } else {
+                            sc.senator_car_arrived = true;
+                            sc.senator_car_arrived_ms = now;
+                        }
+                    } else if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+                        // Phase C: Senator Armstrong steps out of the escort SUV, speaks, walks to the
+                        // Nimbus left door, and boards a free rear passenger cabin seat!
+                        if !sc.senator_exited_car {
+                            sc.senator_exited_car = true;
+                            if let Some(car) = sc.senator_car.and_then(|h| g.vehicle_from_handle(h)) {
+                                let _ = sen.leave_vehicle_with(&car, 0);
                             }
                             let speech_on = st.speech;
                             let mut talk = core::mem::take(&mut st.talk);
@@ -3684,7 +3811,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                                 speech_on,
                                 &sen,
                                 "Senator Armstrong",
-                                "Finally! Do you people know how long I've been waiting in the VIP lounge? Wheels up, pilot — I'm late for the Senate Finance dinner.",
+                                "Finally! Do you people know how long I've been waiting at the VIP gate? Wheels up, pilot — I'm late for the Senate Finance dinner.",
                                 SpeakerRole::Specialist,
                                 Priority::High,
                                 Mode::Auto,
@@ -3692,33 +3819,45 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             );
                             st.talk = talk;
                         }
-                    }
-                } else if !sc.senator_boarded {
-                    let elapsed = now.saturating_sub(sc.stage_ms);
-                    if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
-                        let sdist = sen.position().map_or(0.0, |p| p.distance(jp));
+                        let wait_after_car = now.saturating_sub(sc.senator_car_arrived_ms);
                         let in_jet = sen.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
-                        if in_jet || sdist <= 6.5 || elapsed >= 8_000 {
-                            // Seat Senator Armstrong cleanly inside the open cabin seat!
-                            let seat = pick_open_cabin_seat(&jet).unwrap_or(Seat::Passenger(3));
-                            let _ = sen.put_in_vehicle(&jet, seat);
+                        let in_car = sc
+                            .senator_car
+                            .and_then(|h| g.vehicle_from_handle(h))
+                            .is_some_and(|c| sen.vehicle().ok().flatten().is_some_and(|v| v.address() == c.address()));
+                        let sdist = sen.position().map_or(0.0, |p| p.distance(door_spot));
+                        if in_jet || (!in_car && sdist <= 3.8) || wait_after_car >= 14_000 {
+                            if !in_jet {
+                                let seat = pick_open_cabin_seat(&jet).unwrap_or(Seat::Passenger(3));
+                                let _ = sen.put_in_vehicle(&jet, seat);
+                            }
                             chute::give(&sen);
                             sc.senator_boarded = true;
-                            sc.stage = KidnapStage::ClimbToDropZone;
-                            sc.stage_ms = now;
-                            if let Ok(db) = g.add_blip(BlipType::OBJECTIVE, sc.drop_zone) {
-                                let _ = g.set_blip_style(db, BlipType::YELLOW, true);
-                                let _ = g.set_blip_name(db, "Senator Drop Zone");
-                                sc.drop_blip = Some(db);
-                            }
+                            sc.senator_seated_ms = now;
                             let _ = crate::cs_subtitle(
                                 g,
-                                "Vega: Senator's strapped in! Doors sealed — climbing to 420 meters over your Drop Zone now!",
+                                "Vega: Senator's strapped in! Sealing cabin doors — spooling engines for VCIA departure!",
                                 4_500,
                             );
-                        } else {
-                            let _ = sen.go_to(jp, viper::Gait::Walk);
+                        } else if !in_car {
+                            let seat = pick_open_cabin_seat(&jet).unwrap_or(Seat::Passenger(3));
+                            if sdist <= 7.5 {
+                                let _ = sen.enter_vehicle(&jet, seat, viper::Gait::Walk, Some(12_000));
+                            } else {
+                                let _ = sen.go_to(door_spot, viper::Gait::Walk);
+                            }
                         }
+                    }
+                } else if now.saturating_sub(sc.senator_seated_ms) >= 3_000 {
+                    // Doors sealed — release Nimbus handbrake and begin Leg 2 departure!
+                    let _ = natives::set_vehicle_handbrake(g, &jet, false);
+                    sc.stage = KidnapStage::ClimbToDropZone;
+                    sc.stage_ms = now;
+                    sc.wp_idx = 0;
+                    if let Ok(db) = g.add_blip(BlipType::OBJECTIVE, sc.drop_zone) {
+                        let _ = g.set_blip_style(db, BlipType::YELLOW, true);
+                        let _ = g.set_blip_name(db, "Senator Drop Zone");
+                        sc.drop_blip = Some(db);
                     }
                 }
             }
@@ -4134,6 +4273,15 @@ pub(crate) fn cleanup_kidnap_scene(g: &Game<'_>, sc: &mut KidnapJetScene) {
     }
     if let Some(b) = sc.senator_blip.take() {
         let _ = g.remove_blip(b);
+    }
+    if let Some(b) = sc.senator_car_blip.take() {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(drv) = sc.senator_driver.take().and_then(|h| g.ped_from_handle(h)) {
+        let _ = drv.delete();
+    }
+    if let Some(car) = sc.senator_car.take().and_then(|h| g.vehicle_from_handle(h)) {
+        let _ = car.delete();
     }
     if let Some(b) = sc.drop_blip.take() {
         let _ = g.remove_blip(b);
@@ -4626,5 +4774,13 @@ mod tests {
         );
         assert!(v_fwd.y > 45.0, "airborne jet must NEVER stop or reverse in midair (got vy={:.1})", v_fwd.y);
         assert_eq!(boss_cabin_seat(7), Seat::Passenger(1), "7-passenger Nimbus must pick rear cabin Seat::Passenger(1)!");
+
+        // v1.0.0-beta.29: VCIA taxiway speed limiter caps straight taxi <= 7 m/s, slows on turns, stops at park spot!
+        let straight_taxi = crate::flight_path::compute_ground_taxi_speed(FlightPhase::Taxiing.id(), 28.0, 0.05, 80.0);
+        assert!((5.0..=7.0).contains(&straight_taxi), "straight taxi must be realistic 5-7 m/s (got {straight_taxi:.1})");
+        let turn_taxi = crate::flight_path::compute_ground_taxi_speed(FlightPhase::Taxiing.id(), 28.0, 0.50, 80.0);
+        assert!(turn_taxi <= 3.5, "taxi turns must slow <= 3.5 m/s (got {turn_taxi:.1})");
+        let parked = crate::flight_path::compute_ground_taxi_speed(FlightPhase::Taxiing.id(), 28.0, 0.0, 2.5);
+        assert_eq!(parked, 0.0, "must come to dead 0 m/s stop at recorded VCIA parking spot!");
     }
 }
