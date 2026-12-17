@@ -424,7 +424,9 @@ pub(crate) fn sandbox_scenario_spec(
         DiversionKind::Boat => (
             DIVERSION_BOAT_MODELS,
             POLICE_BOAT_MODELS,
-            Vec3::new(-1050.0, -2100.0, 0.8),
+            // v1.0.0-beta.24: Verified deep open ocean off Ocean Beach (near YACHT_ANCHOR
+            // `(1950, -850)` — previously `(-1050, -2100)` was a city street!).
+            Vec3::new(2100.0, -900.0, 0.5),
             0.0,
             18.0,
             16.0,
@@ -464,6 +466,7 @@ pub(crate) struct DiversionSandbox {
     pub(crate) spawned_ms: u64,
     pub(crate) targets_spawned_ms: u64,
     pub(crate) last_volley_ms: u64,
+    pub(crate) last_enemy_order_ms: u64,
     /// Currently locked hostile target handle for side-gunners (prevents task-thrashing!).
     pub(crate) gunner_target: Option<ScriptHandle>,
     pub(crate) wanted_applied: bool,
@@ -696,6 +699,7 @@ pub(crate) fn action_start_sandbox(
             spawned_ms: 0,
             targets_spawned_ms: 0,
             last_volley_ms: 0,
+            last_enemy_order_ms: 0,
             gunner_target: None,
             wanted_applied: false,
             last_sample_ms: 0,
@@ -878,9 +882,25 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
             }
 
             let spawn_m = if primary_loaded { sb.p_model } else { sb.p_fallback };
+            // v1.0.0-beta.24: For Car Diversion, re-query `road_node_near` AFTER player arrived at
+            // `base_pos` so road collision is loaded, and NEVER add `+15.0` fallback into midair!
             let spawn_pos = if sb.kind == DiversionKind::Car {
-                let gz = crate::resolve_ground_z(g, sb.base_pos.x, sb.base_pos.y, sb.base_pos.z + 15.0);
-                Vec3::new(sb.base_pos.x, sb.base_pos.y, gz + 0.6)
+                if let Some((rp, rh)) = natives::road_node_near(g, sb.base_pos) {
+                    sb.base_pos = Vec3::new(rp.x, rp.y, rp.z + 0.5);
+                    sb.target_hdg = rh;
+                    sb.base_pos
+                } else {
+                    let gz = viper_rt::engine::ground_z(Vec3::new(sb.base_pos.x, sb.base_pos.y, sb.base_pos.z + 40.0))
+                        .unwrap_or(sb.base_pos.z);
+                    Vec3::new(sb.base_pos.x, sb.base_pos.y, gz + 0.5)
+                }
+            } else if sb.kind == DiversionKind::Boat {
+                let wz = g
+                    .water_height(Vec3::new(sb.base_pos.x, sb.base_pos.y, 2.0))
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0.0);
+                Vec3::new(sb.base_pos.x, sb.base_pos.y, wz + 0.5)
             } else {
                 sb.base_pos
             };
@@ -888,7 +908,9 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 Ok(pv) => {
                     let _ = pv.set_engine_on(true, true, false);
                     let _ = natives::set_vehicle_doors_locked(g, &pv, DOOR_LOCK_UNLOCKED);
-                    if sb.kind == DiversionKind::Jet {
+                    if sb.kind == DiversionKind::Car {
+                        let _ = natives::on_ground_properly(g, &pv);
+                    } else if sb.kind == DiversionKind::Jet {
                         let _ = natives::control_landing_gear(g, &pv, 1);
                     } else if sb.kind == DiversionKind::Chopper {
                         let _ = natives::set_heli_blades_full_speed(g, &pv);
@@ -993,7 +1015,8 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 };
                 if let Ok(gp) = g.spawn_ped(use_m, pv_pos + Vec3::new(1.5, 0.0, 0.5), sb.target_hdg) {
                     empire::make_friendly(g, &gp);
-                    natives::fighter(g, &gp);
+                    natives::stop_calm(g, &gp);
+                    natives::configure_vehicle_gunner(g, &gp, 85);
                     if let Some(grp) = natives::group_of(g, &gp) {
                         let g_crew = RelationshipGroup::from_hash(grp);
                         let _ = g.set_relationship_both(g_crew, cop_grp, Relationship::Hate);
@@ -1033,8 +1056,16 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                     pv_pos.z + dz,
                 );
                 let tp = if role == TargetRole::Car {
-                    let gz = crate::resolve_ground_z(g, raw_tp.x, raw_tp.y, raw_tp.z + 15.0);
-                    Vec3::new(raw_tp.x, raw_tp.y, gz + 0.6)
+                    natives::road_node_near(g, raw_tp)
+                        .map(|(rp, _)| Vec3::new(rp.x, rp.y, rp.z + 0.5))
+                        .unwrap_or_else(|| {
+                            let gz = viper_rt::engine::ground_z(Vec3::new(raw_tp.x, raw_tp.y, raw_tp.z + 40.0))
+                                .unwrap_or(pv_pos.z);
+                            Vec3::new(raw_tp.x, raw_tp.y, gz + 0.5)
+                        })
+                } else if role == TargetRole::Boat {
+                    let wz = g.water_height(Vec3::new(raw_tp.x, raw_tp.y, 2.0)).ok().flatten().unwrap_or(0.0);
+                    Vec3::new(raw_tp.x, raw_tp.y, wz + 0.5)
                 } else {
                     raw_tp
                 };
@@ -1044,19 +1075,17 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                     use_t_model
                 };
                 if let Ok(tv) = g.spawn_vehicle(spawn_tm, tp, sb.target_hdg) {
-                    // v1.0.0-beta.21 ROOT-CAUSE FIX: Keep doors UNLOCKED (`1`) and velocity ZERO
-                    // until the pilot is CONFIRMED seated inside `Seat::Driver`! Locking doors
-                    // (`4`) or launching the vehicle away before seating caused pilots to spawn
-                    // outside in mid-air and fall to their death!
                     let _ = tv.set_engine_on(true, true, false);
                     let _ = natives::set_vehicle_doors_locked(g, &tv, DOOR_LOCK_UNLOCKED);
                     let _ = tv.set_velocity(Vec3::ZERO);
-                    if role == TargetRole::Jet {
+                    if role == TargetRole::Car {
+                        let _ = natives::on_ground_properly(g, &tv);
+                    } else if role == TargetRole::Jet {
                         let _ = natives::control_landing_gear(g, &tv, 1);
                     } else if role == TargetRole::Chopper {
                         let _ = natives::set_heli_blades_full_speed(g, &tv);
                     }
-                    let bl = g.add_blip_on_vehicle(BlipType::LOCATION, &tv).ok();
+                    let bl = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &tv).ok();
                     if let Some(b) = bl {
                         let _ = g.set_blip_style(b, BlipType::ENEMY, true);
                         let _ = g.set_blip_style(b, BlipType::RED, true);
@@ -1066,8 +1095,12 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                         .spawn_ped(use_cop_ped, tp + Vec3::new(0.0, 0.0, 1.0), sb.target_hdg)
                         .ok()
                         .and_then(|p| {
+                            // v1.0.0-beta.24: NEVER call `keep_calm` (which blocks non-temp events!)
+                            // on enemy police pilots! Configure them as hostile vehicle combatants!
                             let _ = p.set_relationship_group(cop_grp);
-                            natives::keep_calm(g, &p);
+                            let _ = g.set_relationship_both(cop_grp, RelationshipGroup::PLAYER, Relationship::Hate);
+                            natives::stop_calm(g, &p);
+                            natives::configure_vehicle_gunner(g, &p, 65);
                             let _ = g.give_weapon(&p, Weapon::from_hash(WEAPON_CARBINE_HASH), 999);
                             let _ = p.put_in_vehicle(&tv, Seat::Driver);
                             p.handle().ok()
@@ -1144,7 +1177,7 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
 
                 // Pilot CONFIRMED inside `Seat::Driver`! Apply matching heading + initial forward
                 // speed ONCE, retract gear / spin blades, lock doors (`DOOR_LOCK_KEEP_INSIDE = 4`),
-                // and NEVER override their AI — let native wanted level do the work!
+                // and issue active combat/pursuit AI so enemy units immediately bank, chase & fight!
                 let _ = tv.set_engine_on(true, true, false);
                 let _ = tv.set_heading(sb.target_hdg);
                 if tgt.role == TargetRole::Jet {
@@ -1159,6 +1192,30 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                     0.0,
                 ));
                 let _ = natives::set_vehicle_doors_locked(g, &tv, target_door_lock_for_state(true));
+                if let Some(p) = tgt.pilot.and_then(|ph| g.ped_from_handle(ph)) {
+                    let _ = p.fight(&me);
+                    let pv_p = pv.position().unwrap_or(sb.base_pos);
+                    match tgt.role {
+                        TargetRole::Chopper => {
+                            let _ = natives::heli_fly_intercept(g, &p, &tv, pv_p, 34.0, 35);
+                        }
+                        TargetRole::Car => {
+                            let _ = natives::drive_on_roads_flags(
+                                g,
+                                &p,
+                                &tv,
+                                pv_p,
+                                36.0,
+                                10.0,
+                                natives::ROAD_DRIVING_ESCAPE,
+                            );
+                        }
+                        TargetRole::Boat => {
+                            let _ = natives::boat_to(g, &p, &tv, pv_p, 24.0, 12.0);
+                        }
+                        TargetRole::Jet => {}
+                    }
+                }
                 tgt.launched = true;
             }
 
@@ -1216,9 +1273,41 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         .or_else(|| me.position().ok())
         .unwrap_or(Vec3::ZERO);
 
+    // Active phase: Refresh hostile pursuit orders every 3.0 s so script-spawned police units
+    // actively intercept/engage (instead of flying straight forever!) while keeping ZERO velocity overrides!
+    let refresh_enemies = now.saturating_sub(sb.last_enemy_order_ms) >= 3_000;
+    if refresh_enemies {
+        sb.last_enemy_order_ms = now;
+    }
     for tgt in &sb.targets {
         if let Some(tv) = g.vehicle_from_handle(tgt.veh) {
             if tv.is_alive() {
+                if refresh_enemies {
+                    if let Some(p) = tgt.pilot.and_then(|ph| g.ped_from_handle(ph)) {
+                        match tgt.role {
+                            TargetRole::Chopper => {
+                                let _ = natives::heli_fly_intercept(g, &p, &tv, pv_pos, 34.0, 35);
+                            }
+                            TargetRole::Car => {
+                                let _ = natives::drive_on_roads_flags(
+                                    g,
+                                    &p,
+                                    &tv,
+                                    pv_pos,
+                                    36.0,
+                                    10.0,
+                                    natives::ROAD_DRIVING_ESCAPE,
+                                );
+                            }
+                            TargetRole::Boat => {
+                                let _ = natives::boat_to(g, &p, &tv, pv_pos, 24.0, 12.0);
+                            }
+                            TargetRole::Jet => {
+                                let _ = p.fight(&me);
+                            }
+                        }
+                    }
+                }
                 if let Ok(tp) = tv.position() {
                     if nearest_tgt.is_none_or(|(b, _, _)| tp.distance(pv_pos) < b.distance(pv_pos)) {
                         nearest_tgt = Some((tp, tgt.pilot, tgt.role));
@@ -1281,13 +1370,13 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 }
             }
         }
-        if now.saturating_sub(sb.last_volley_ms) >= 950 && tp.distance(pv_pos) <= 240.0 {
+        if now.saturating_sub(sb.last_volley_ms) >= 450 && tp.distance(pv_pos) <= 320.0 {
             sb.last_volley_ms = now;
             let ignore_vh = sb.player_veh.unwrap_or(ScriptHandle::NONE);
             for (gidx, &gh) in sb.gunners.iter().enumerate() {
                 if let Some(gunner) = g.ped_from_handle(gh) {
                     if let Ok(gp) = gunner.position() {
-                        let _ = gunner.shoot_at_coord(tp, Some(1_400), FIRING_PATTERN_FULL_AUTO, true);
+                        let _ = gunner.shoot_at_coord(tp, Some(1_200), FIRING_PATTERN_FULL_AUTO, true);
                         let dir = Vec3::new(tp.x - gp.x, tp.y - gp.y, tp.z - gp.z);
                         let len = sqrt_f32(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z).max(1.0);
                         let side_sign = if gidx % 2 == 0 { 1.0f32 } else { -1.0f32 };
@@ -1296,7 +1385,7 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                             gp.y + (dir.y / len) * 3.8 + (dir.x / len) * side_sign * 1.6,
                             gp.z + (dir.z / len) * 3.8 + 0.3,
                         );
-                        let _ = natives::shoot_projectile(g, from, tp, 32, WEAPON_CARBINE_HASH, gh, ignore_vh);
+                        let _ = natives::shoot_projectile(g, from, tp, 38, WEAPON_CARBINE_HASH, gh, ignore_vh);
                     }
                 }
             }
@@ -1435,5 +1524,10 @@ mod tests {
         assert!(chopper_roster.iter().all(|r| r.0 == TargetRole::Chopper), "Chopper sandbox must be choppers only!");
         assert_eq!(target_door_lock_for_state(false), DOOR_LOCK_UNLOCKED);
         assert_eq!(target_door_lock_for_state(true), DOOR_LOCK_KEEP_INSIDE);
+
+        // v1.0.0-beta.24: Boat Diversion spawns in verified deep open ocean off Ocean Beach (x > 1800),
+        // NEVER on a Vice City street!
+        let (_, _, boat_pos, _, _, _, _) = sandbox_scenario_spec(DiversionKind::Boat);
+        assert!(boat_pos.x >= 1800.0 && boat_pos.y <= -700.0, "Boat sandbox must be in open ocean off Ocean Beach, got {:?}", boat_pos);
     }
 }

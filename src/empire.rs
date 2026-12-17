@@ -5890,6 +5890,21 @@ pub(crate) enum PassengerTriangleAction {
     TakeOverWheel,
 }
 
+/// v1.0.0-beta.24: Pure smart-boarding watchdog — if GTA VI's native `TASK_ENTER_VEHICLE`
+/// animation did NOT start within `350 ms`, immediately seat the player cleanly (ZERO 7.5-second
+/// frozen stall!). If the native door-opening animation IS running, let it finish up to `4.0 s`.
+pub(crate) fn should_fallback_pending_board(
+    elapsed_ms: u64,
+    enter_task_active: bool,
+    is_driver_seat: bool,
+) -> bool {
+    if elapsed_ms >= 350 && !enter_task_active {
+        return true;
+    }
+    let max_ms = if is_driver_seat { 1_200 } else { 4_000 };
+    elapsed_ms >= max_ms
+}
+
 pub(crate) fn passenger_hold_decision(down: bool, held_ms: u64, threshold_ms: u64) -> PassengerTriangleAction {
     if down && held_ms >= threshold_ms {
         PassengerTriangleAction::TakeOverWheel
@@ -5948,23 +5963,28 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     }
                     state.borrow_mut().pending_board = None;
                 } else {
-                    // v1.0.0-beta.13: Owned P-996 LAZER closed-canopy fallback — try animated entry
-                    // first, and if still standing beside the Lazer (< 7.5 m) after 1.2 s, seat into
-                    // Seat::Driver cleanly so closed-canopy Lazers NEVER lock the player out!
-                    // Keep the full 7.5 s animated window for SUVs, choppers, boats, and motorcycles.
-                    let timeout_ms = if pseat == Seat::Driver { 1_200 } else { 7_500 };
-                    if now.saturating_sub(started_ms) >= timeout_ms {
+                    // v1.0.0-beta.24: Smart zero-stall boarding watchdog! If `TASK_ENTER_VEHICLE`
+                    // did NOT start within 350 ms (e.g. GTA VI rejected walk-in on a jet/SUV),
+                    // immediately seat cleanly instead of freezing Jason for 7.5 seconds!
+                    // If the real native door-opening animation IS active, allow up to 4.0 s.
+                    let enter_active = me
+                        .task_of(TaskKind::ENTER_VEHICLE)
+                        .map(|t| t.status(g).is_active())
+                        .unwrap_or(false);
+                    let elapsed = now.saturating_sub(started_ms);
+                    if should_fallback_pending_board(elapsed, enter_active, pseat == Seat::Driver) {
                         let near = me
                             .position()
                             .ok()
                             .and_then(|mp| v.position().ok().map(|vp| mp.distance(vp)))
                             .unwrap_or(0.0);
                         if pseat != Seat::Driver || near <= 7.5 {
+                            release_vehicle_full_stop(g, &v);
                             let res = me.put_in_vehicle(&v, pseat);
                             if pseat == Seat::Driver {
                                 let _ = v.set_engine_on(true, true, false);
                             }
-                            viper::log!("crime-syndicate: pending board fallback ({pseat:?}) -> {res:?}");
+                            viper::log!("crime-syndicate: pending board fallback ({pseat:?}, elapsed={elapsed}ms, active={enter_active}) -> {res:?}");
                         }
                         state.borrow_mut().pending_board = None;
                     }
@@ -6789,6 +6809,9 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
         st.pending_board = Some((vh, seat, now));
     }
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
+    // v1.0.0-beta.24: Release `FREEZE_ENTITY_POSITION` BEFORE `enter_vehicle` so RAGE's native
+    // door-opening & seat-entry animation is NEVER blocked by a frozen vehicle!
+    release_vehicle_full_stop(g, &v);
     let _ = v.set_engine_on(true, true, false);
     // Cancel any native enter walk toward the driver's door, then play the REAL animated
     // `TASK_ENTER_VEHICLE` into the open passenger seat (opening the door / climbing into chopper

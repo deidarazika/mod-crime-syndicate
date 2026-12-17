@@ -119,10 +119,14 @@ pub(crate) const ROAD_DRIVING: u32 = 0x0010_4083 | 0x8 | 0x20 | 0x8_0000;
 /// consecutive checks: steers around vehicles (0x4 | 0x8 | 0x20 | 0x80000) without stalling on a
 /// frozen light/phantom blocker (drops 0x80).
 pub(crate) const ROAD_DRIVING_UNSTUCK: u32 = (ROAD_DRIVING & !0x80) | 0x4;
-/// v0.5.2: pickup driving flags for called-in cars & Manager SUV — stops for traffic/peds/objects,
-/// changes lanes, takes shortest path (`0x40000`), and allows going wrong way (`0x200`) / turning
-/// around instead of driving 500 m in the opposite direction down a one-way avenue.
-pub(crate) const ROAD_DRIVING_PICKUP: u32 = (ROAD_DRIVING & !0x80) | 0x4 | 0x200 | 0x4_0000;
+/// v1.0.0-beta.24: Standard GTA V / FiveM safe lane-obeying driving flags (`786603` = `0xC00AB`:
+/// StopBeforeVehicles | StopBeforePeds | AvoidEmptyVehicles | AvoidObjects | StopAtTrafficLights |
+/// UseBlinkers | AvoidVehicles — NEVER sets `0x200` wrong-way or `0x40000` oncoming-shortcut!).
+pub(crate) const ROAD_DRIVING_SAFE: u32 = 786_603;
+
+/// v1.0.0-beta.24: Safe pickup driving flags (`ROAD_DRIVING_SAFE`) so pickup SUVs stay in proper
+/// traffic lanes, never drive against oncoming traffic, and never ram trucks!
+pub(crate) const ROAD_DRIVING_PICKUP: u32 = ROAD_DRIVING_SAFE;
 /// v0.5.2: direct off-road/short-cut recovery flags used by the wrong-way watchdog when a pickup
 /// driver is still moving away from the player.
 pub(crate) const ROAD_DRIVING_DIRECT: u32 = 0x0000_002F | 0x200 | 0x40_0000;
@@ -1062,6 +1066,17 @@ const SET_VEHICLE_FORWARD_SPEED: u64 = 0xAB54_A438_726D_25D5;
 const SET_VEHICLE_HANDBRAKE: u64 = 0x6847_8556_8EF2_6A22;
 /// v1.0.0-beta.22: `CAM::GET_FOLLOW_VEHICLE_CAM_VIEW_MODE()` — `4` = First Person view.
 const GET_FOLLOW_VEHICLE_CAM_VIEW_MODE: u64 = 0xA4FF_579A_C0E3_AAAE;
+/// v1.0.0-beta.24: `VEHICLE::SET_VEHICLE_ALLOW_HOMING_MISSLE_LOCKON(veh, allow)` — enables jet
+/// homing missile lock-on for mission target vehicles.
+const SET_VEHICLE_ALLOW_HOMING_LOCKON: u64 = 0x407D_C5E9_7DB1_A4D3;
+/// v1.0.0-beta.24: `PED::SET_PED_COMBAT_ATTRIBUTES(ped, attrIndex, enabled)`.
+const SET_PED_COMBAT_ATTRIBUTES: u64 = 0x9F77_9473_0795_E019;
+/// v1.0.0-beta.24: `PED::SET_PED_COMBAT_RANGE(ped, range)` (`2` = Far).
+const SET_PED_COMBAT_RANGE: u64 = 0x3C60_6747_B23E_497B;
+/// v1.0.0-beta.24: `PED::SET_PED_ACCURACY(ped, accuracy)` (`0..=100`).
+const SET_PED_ACCURACY: u64 = 0x7AEF_B85C_1D49_DEB6;
+/// v1.0.0-beta.24: `ENTITY::SET_ENTITY_AS_MISSION_ENTITY(ent, p1, p2)` — prevents ambient stream-out.
+const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xAD73_8C30_85FE_7E11;
 
 /// v1.0.0-beta.23: Verified GTA VI `1.0.2.1` landing gear control via the game's real
 /// `GetVehicleLandingGearComponent` (`0x140575280`) + `LandingGear_GetState` (`0x141841490`) +
@@ -1156,6 +1171,38 @@ pub(crate) fn set_vehicle_handbrake(g: &Game<'_>, v: &Vehicle<'_>, on: bool) -> 
 pub(crate) fn follow_vehicle_cam_view_mode(g: &Game<'_>) -> Option<i32> {
     let a = Args::new();
     call(g, GET_FOLLOW_VEHICLE_CAM_VIEW_MODE, &a, 1).map(|r| r.i32())
+}
+
+pub(crate) fn set_vehicle_allow_homing_lockon(g: &Game<'_>, v: &Vehicle<'_>, allow: bool) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).bool(allow);
+    call(g, SET_VEHICLE_ALLOW_HOMING_LOCKON, &a, 0).is_some()
+}
+
+pub(crate) fn set_entity_as_mission_entity(g: &Game<'_>, h: ScriptHandle) -> bool {
+    let mut a = Args::new();
+    a.handle(h).bool(true).bool(true);
+    call(g, SET_ENTITY_AS_MISSION_ENTITY, &a, 0).is_some()
+}
+
+/// Configures a seated vehicle combatant (gunner or enemy pilot/driver) so they stay inside their
+/// vehicle (`BF_CanLeaveVehicle(3) = false`), use vehicle weapons/drivebys (`BF_CanUseVehicles(1)`,
+/// `BF_CanDoDrivebys(2)`), always fight (`BF_AlwaysFight(46)`), and shoot accurately at long range!
+pub(crate) fn configure_vehicle_gunner(g: &Game<'_>, p: &Ped<'_>, accuracy: i32) {
+    fighter(g, p);
+    let Ok(h) = p.handle() else { return };
+    for &(attr, val) in &[(1i32, true), (2, true), (3, false), (46, true)] {
+        let mut a = Args::new();
+        a.handle(h).i32(attr).bool(val);
+        let _ = call(g, SET_PED_COMBAT_ATTRIBUTES, &a, 0);
+    }
+    let mut r = Args::new();
+    r.handle(h).i32(2); // Far combat range
+    let _ = call(g, SET_PED_COMBAT_RANGE, &r, 0);
+    let mut acc = Args::new();
+    acc.handle(h).i32(accuracy.clamp(10, 100));
+    let _ = call(g, SET_PED_ACCURACY, &acc, 0);
 }
 
 pub(crate) fn set_can_attack_friendly(g: &Game<'_>, p: &Ped<'_>, can: bool) -> bool {

@@ -15397,7 +15397,7 @@ mod tests {
         assert!(!st.is_high_profile_heist_active());
 
         // 4. Skyfall uses verified BlipType::LOCATION + BlipType::RED (never style-only ENEMY as kind).
-        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::LOCATION);
+        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::OBJECTIVE);
         assert_eq!(skyfall::SKYFALL_TARGET_BLIP_STYLE, viper::BlipType::RED);
         assert!(skyfall::is_base_fighter_name("P-996 LAZER"));
         assert!(skyfall::is_base_fighter_name("F-160 Raiju"));
@@ -15475,6 +15475,7 @@ mod tests {
             active_lazer: None,
             lazer_seen_alive: false,
             targets: Vec::new(),
+            target_pilots: Vec::new(),
             target_last_pos: Vec::new(),
             spot_blips: Vec::new(),
             counted_dead: Vec::new(),
@@ -15561,6 +15562,7 @@ mod tests {
             active_lazer: None,
             lazer_seen_alive: false,
             targets: Vec::new(),
+            target_pilots: Vec::new(),
             target_last_pos: Vec::new(),
             spot_blips: Vec::new(),
             counted_dead: Vec::new(),
@@ -15825,7 +15827,7 @@ mod tests {
 
         // 3. Operation Skyfall uses verified BlipType::LOCATION + RED, persists `base_jets_destroyed`,
         //    and suppresses ONLY ambient jets at recorded destroyed spots after leaving > 800 m!
-        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::LOCATION);
+        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::OBJECTIVE);
         let spots = [[-6968.0, -6638.0, 24.0]];
         assert!(skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], true, false, false));
         assert!(!skyfall::should_suppress_post_skyfall_base_jet(false, &spots, [-6968.0, -6638.0, 24.0], true, false, false));

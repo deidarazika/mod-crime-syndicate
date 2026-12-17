@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.0.0-beta.24 (`dev-v1.0` Milestone 24 — Skyfall Part 1 Long-Range Blips & Homing Lock-On, Zero-Stall Vehicle Boarding, Safe SUV Driving + Guaranteed Wild Hog Jet & Diversion Sandbox Combat/Spawn Fixes)
+
+- **Skyfall Part 1 Long-Range Blips & Homing Missile Lock-On (`src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: `SKYFALL_TARGET_BLIP_KIND` used short-range `BlipType::LOCATION` (invisible from Wild Hog Airstrip!) and empty ambient parked Lazers cannot be locked onto by homing missiles in RAGE.
+  - **Fix**: Switched to long-range `BlipType::OBJECTIVE` (+ `ENEMY`/`RED`) so all 24 Mile Zero targets appear immediately across Leonida as soon as you board your jet, enabled `SET_VEHICLE_ALLOW_HOMING_MISSLE_LOCKON` + `SET_ENTITY_AS_MISSION_ENTITY`, and seated stationary hostile `ARMY` pilots inside parked Mile Zero target jets (cleaned up on op end) so Lazer homing missiles acquire a crisp red lock-on box on every target!
+- **Zero-Stall Called Vehicle Boarding (`src/empire.rs`)**:
+  - **Root cause**: `board_as_passenger` left `FREEZE_ENTITY_POSITION` active from `hold_vehicle_full_stop` and waited a full `7.5 s` before falling back when `TASK_ENTER_VEHICLE` didn't start!
+  - **Fix**: Releases `FREEZE_ENTITY_POSITION` BEFORE calling `enter_vehicle` so native door-opening animations aren't blocked, AND added a `350 ms` `TaskKind::ENTER_VEHICLE` active watchdog (`should_fallback_pending_board`): if GTA's native door-open anim doesn't start within `350 ms`, Jason seats immediately with ZERO multi-second stall (while active door-open anims play out cleanly up to `4.0 s`)!
+- **Skyfall Part 2 Safe SUV Driving & Guaranteed Wild Hog Private Jet (`src/natives.rs`, `src/skyfall.rs`)**:
+  - **Root cause**: `ROAD_DRIVING_PICKUP` set `0x200` (AllowGoingWrongWay) + `0x40000` (ShortestPath), causing the SUV to drive against oncoming traffic and ram trucks; and `sc.jet` wasn't pre-streamed or respawned if the handle streamed out during the SUV drive.
+  - **Fix**: Switched `ROAD_DRIVING_PICKUP` to GTA V's standard safe lane-obeying `ROAD_DRIVING_SAFE = 786_603`, added gentle `12 m/s` approach + `36 m` apron full-stop at Wild Hog, pre-streamed the Nimbus within `900 m`, cleared stray vehicles within `25 m`, and respawned/protected the jet with `SET_ENTITY_AS_MISSION_ENTITY` so it is ALWAYS waiting on the Wild Hog tarmac!
+- **Diversion Combat Sandbox Active Enemy AI, Aggressive Gunners & Verified Road/Ocean Spawns (`src/diversion_trainer.rs`, `src/natives.rs`)**:
+  - **Enemy AI**: Removed `keep_calm` (`SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(true)`) from enemy police pilots/drivers; configured `stop_calm` + `configure_vehicle_gunner` (`CanUseVehicles`, `CanDoDrivebys`, `AlwaysFight`, `CanLeaveVehicle=false`, far range) + active pursuit (`fight` + `heli_fly_intercept` / `drive_on_roads_flags` / `boat_to` refreshed every `3 s`) so enemies immediately bank, chase, and engage!
+  - **Player Gunners**: Configured `stop_calm` + `configure_vehicle_gunner(..., 85)` and tightened aggressive firing cadence to `450 ms` out to `320 m`!
+  - **Car Spawn**: Re-queries `road_node_near` AFTER player streams at `base_pos` + `on_ground_properly` (eliminating midair `+15 m` spawns!).
+  - **Boat Spawn**: Moved from city street `(-1050, -2100)` to verified deep open ocean off Ocean Beach `(2100.0, -900.0, 0.5)` with `g.water_height` Z!
+
 ## v1.0.0-beta.23 (`dev-v1.0` Milestone 23 — Skyfall Pickup SUV Boarding Fix, Real GTA VI 1.0.2.1 Landing Gear Retract, Co-Pilot Cockpit Lockout, Straight Runway Roll & Anti-Inversion Upright Flight)
 
 - **Fixed Jason Not Getting Inside Skyfall Part 2 Pickup SUV (`src/empire.rs`)**:

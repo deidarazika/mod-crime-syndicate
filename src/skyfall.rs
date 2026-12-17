@@ -538,6 +538,9 @@ pub(crate) struct AirbaseStrikeScene {
     pub(crate) lazer_seen_alive: bool,
     /// Tracked native enemy base fighter handles + their individual red blips + spawned flag.
     pub(crate) targets: Vec<(ScriptHandle, Option<Blip>, bool)>,
+    /// v1.0.0-beta.24: Stationary hostile military pilots seated inside parked Mile Zero target
+    /// jets so GTA's native Lazer homing missiles acquire a crisp red lock-on box on every target!
+    pub(crate) target_pilots: Vec<ScriptHandle>,
     /// v1.0.0-beta.12: Last known world position for each tracked target handle so we record the
     /// exact destroyed jet coordinate (`destroyed_jet_spots`) when blown up!
     pub(crate) target_last_pos: Vec<(ScriptHandle, [f32; 3])>,
@@ -580,10 +583,10 @@ pub(crate) fn format_skyfall_target_hud(destroyed: usize, target_count: usize, t
     }
 }
 
-/// v1.0.0-beta.10: Canonical blip kind + colour style for hostile Skyfall base & target jets
-/// (`BlipType::LOCATION` layered with `BlipType::ENEMY` + `BlipType::RED` — matching every verified
-/// working blip across Prison Break, Safehouses, and Debt Ceiling!).
-pub(crate) const SKYFALL_TARGET_BLIP_KIND: BlipType = BlipType::LOCATION;
+/// v1.0.0-beta.24: Canonical LONG-RANGE blip kind + colour style for hostile Skyfall base & target
+/// jets (`BlipType::OBJECTIVE` layered with `BlipType::ENEMY` + `BlipType::RED` — `BlipType::LOCATION`
+/// was short-range and invisible from Wild Hog Airstrip when getting into your Lazer!).
+pub(crate) const SKYFALL_TARGET_BLIP_KIND: BlipType = BlipType::OBJECTIVE;
 pub(crate) const SKYFALL_TARGET_BLIP_STYLE: BlipType = BlipType::RED;
 
 /// v1.0.0-beta.17: All **24 verified Mile Zero Base Lazer coordinates** scanned live in-game by
@@ -1770,6 +1773,7 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         active_lazer: lazer_h,
         lazer_seen_alive: lazer_h.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.is_alive()),
         targets: Vec::new(),
+        target_pilots: Vec::new(),
         target_last_pos: Vec::new(),
         spot_blips,
         counted_dead: Vec::new(),
@@ -2399,6 +2403,28 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
             let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
             if v.is_alive() && hp > 0.0 {
+                // v1.0.0-beta.24: Enable homing missile lock-on + mission persistence + seat a
+                // stationary hostile military pilot (`ARMY`, mutual `Hate` vs `PLAYER`) so Lazer
+                // homing missiles lock onto EVERY parked Mile Zero jet!
+                let _ = natives::set_vehicle_allow_homing_lockon(g, &v, true);
+                let _ = natives::set_entity_as_mission_entity(g, vh);
+                if v.driver().ok().flatten().is_none() && vp.distance(me_pos) <= 750.0 {
+                    let army_grp = viper::RelationshipGroup::from_hash(viper_rt::hash::joaat("ARMY"));
+                    let _ = g.set_relationship_both(army_grp, viper::RelationshipGroup::PLAYER, viper::Relationship::Hate);
+                    let pm = pick_loaded_pilot_model(g);
+                    let _ = g.request_model(pm);
+                    if let Ok(hp_ped) = g.spawn_ped(pm, vp + Vec3::new(0.0, 0.0, 1.5), 0.0) {
+                        let _ = hp_ped.set_relationship_group(army_grp);
+                        natives::keep_calm(g, &hp_ped);
+                        let _ = v.set_engine_on(false, true, true);
+                        let _ = natives::set_vehicle_handbrake(g, &v, true);
+                        let _ = hp_ped.put_in_vehicle(&v, Seat::Driver);
+                        let _ = natives::set_vehicle_doors_locked(g, &v, 4);
+                        if let Ok(ph) = hp_ped.handle() {
+                            sc.target_pilots.push(ph);
+                        }
+                    }
+                }
                 let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                 sc.targets.push((vh, b, false));
                 sc.target_last_pos.push((vh, [vp.x, vp.y, vp.z]));
@@ -2598,6 +2624,11 @@ pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
         }
     }
     sc.target_last_pos.clear();
+    for ph in sc.target_pilots.drain(..) {
+        if let Some(p) = g.ped_from_handle(ph) {
+            let _ = p.delete();
+        }
+    }
     for (vh, b, spawned_by_us) in sc.targets.drain(..) {
         if let Some(bl) = b {
             let _ = g.remove_blip(bl);
@@ -3331,7 +3362,8 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                                 }
                             }
                         } else if !sc.pickup_arrived_wild_hog {
-                            if sp.distance(WILD_HOG_SUV_APRON) <= 28.0 {
+                            let dist_apron = sp.distance(WILD_HOG_SUV_APRON);
+                            if dist_apron <= 36.0 {
                                 sc.pickup_arrived_wild_hog = true;
                                 empire::hold_vehicle_full_stop(g, &suv, sc.pickup_driver, true, true);
                                 let _ = crate::cs_subtitle(
@@ -3341,15 +3373,16 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                                 );
                             } else if now.saturating_sub(sc.pickup_enroute_order_ms) >= 4_000 {
                                 sc.pickup_enroute_order_ms = now;
+                                let cruise_spd = if dist_apron <= 120.0 { 12.0 } else { 24.0 };
                                 if let Some(drv) = sc.pickup_driver.and_then(|h| g.ped_from_handle(h)) {
                                     let _ = natives::drive_on_roads_flags(
                                         g,
                                         &drv,
                                         &suv,
                                         WILD_HOG_SUV_APRON,
-                                        28.0,
+                                        cruise_spd,
                                         14.0,
-                                        natives::ROAD_DRIVING_PICKUP,
+                                        natives::ROAD_DRIVING_SAFE,
                                     );
                                 }
                             }
@@ -3363,13 +3396,38 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let _ = g.remove_blip(b);
                 }
             }
-            if sc.jet.is_none() {
-                // v0.9.5: ALWAYS spawn the Part 2 Private Jet at Wild Hog Airstrip once the player
-                // enters streaming range (450 m) — NEVER spawn it in front of the player!
-                if me_pos.distance(airstrip_pos) <= PART2_AIRSTRIP_SPAWN_RANGE_M {
-                    let _ = g.request_model(sc.jet_model);
-                    let _ = g.request_model(Model::from_hash(empire::SPECIALIST_PILOT.model_hash));
+            // v1.0.0-beta.24: Pre-stream Private Jet model once within 900 m of Wild Hog, AND
+            // verify the spawned jet handle is still alive (if streamed out / missing, clear any
+            // stray vehicles within 25 m and respawn with mission persistence so it is ALWAYS waiting!).
+            let dist_airstrip = me_pos.distance(airstrip_pos);
+            if dist_airstrip <= 900.0 {
+                let _ = g.request_model(sc.jet_model);
+                let _ = g.request_model(Model::from_hash(empire::SPECIALIST_PILOT.model_hash));
+            }
+            let jet_alive = sc
+                .jet
+                .and_then(|h| g.vehicle_from_handle(h))
+                .is_some_and(|v| v.is_alive());
+            if !jet_alive && !sc.jet_detonated {
+                sc.jet = None;
+                sc.jet_settled = false;
+                if dist_airstrip <= PART2_AIRSTRIP_SPAWN_RANGE_M {
                     if g.is_model_loaded(sc.jet_model).unwrap_or(false) {
+                        // Clear any stray ambient vehicles blocking the exact spawn pad (never player's SUV!).
+                        let suv_addr = sc
+                            .pickup_suv
+                            .and_then(|h| g.vehicle_from_handle(h))
+                            .map(|v| v.address());
+                        for v in g.vehicles() {
+                            if Some(v.address()) == suv_addr {
+                                continue;
+                            }
+                            if v.position().is_ok_and(|vp| vp.distance(airstrip_pos) <= 25.0)
+                                && v.occupants().unwrap_or_default().is_empty()
+                            {
+                                let _ = v.delete();
+                            }
+                        }
                         let gz = crate::resolve_ground_z(
                             g,
                             airstrip_pos.x,
@@ -3381,6 +3439,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             let _ = jet.set_engine_on(false, true, true);
                             let _ = jet.set_velocity(Vec3::ZERO);
                             if let Ok(jh) = jet.handle() {
+                                let _ = natives::set_entity_as_mission_entity(g, jh);
                                 sc.jet = Some(jh);
                                 sc.jet_spawned_ms = now;
                                 sc.jet_settled = false;
@@ -4368,5 +4427,15 @@ mod tests {
         assert!(righting_pos < -15.0, "excessive right bank (>37 deg) must trigger strong counter-rolling righting torque!");
         let (_, _, righting_neg) = crate::flight_path::compute_smooth_flight_torques(0.0, -1.0, 0.0, 0.0, -0.85, -0.45, false);
         assert!(righting_neg > 15.0, "excessive left bank (<-37 deg) must trigger strong counter-rolling righting torque!");
+
+        // v1.0.0-beta.24: Long-range OBJECTIVE blips for Skyfall Part 1 targets, safe lane-obeying
+        // SUV driving flags (NO 0x200 wrong-way bit!), and zero-stall 350ms boarding watchdog!
+        assert_eq!(SKYFALL_TARGET_BLIP_KIND, BlipType::OBJECTIVE);
+        assert_eq!(crate::natives::ROAD_DRIVING_SAFE, 786_603);
+        assert_eq!(crate::natives::ROAD_DRIVING_PICKUP & 0x200, 0, "SUV pickup must NEVER set wrong-way bit 0x200!");
+        assert!(!crate::empire::should_fallback_pending_board(200, false, false));
+        assert!(crate::empire::should_fallback_pending_board(350, false, false), "inactive enter anim must seat immediately at 350ms!");
+        assert!(!crate::empire::should_fallback_pending_board(1_500, true, false), "active enter anim must be allowed to finish!");
+        assert!(crate::empire::should_fallback_pending_board(4_000, true, false));
     }
 }
