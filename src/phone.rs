@@ -164,6 +164,7 @@ pub(crate) enum PhoneAction {
     DebugUnlockDebtCeiling,
     DebugFinishDebtPreps,
     DebugTriggerAmbush,
+    ToggleHeistBypass,
     DebugAction(usize),
     Playtest(usize),
 }
@@ -319,6 +320,7 @@ impl PhoneAction {
             "debug_unlock_debt" => Some(Self::DebugUnlockDebtCeiling),
             "debug_finish_debt_preps" => Some(Self::DebugFinishDebtPreps),
             "debug_trigger_ambush" => Some(Self::DebugTriggerAmbush),
+            "toggle_heist_bypass" => Some(Self::ToggleHeistBypass),
             "dbg" => Some(Self::DebugAction(idx()?)),
             "playtest" => Some(Self::Playtest(idx()?)),
             _ => None,
@@ -961,8 +963,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         String::from("$85K (1d, +12%)")
     };
 
+    let heist_bypass = st.heist.force_unlocked && st.debt_ceiling.force_unlocked;
     j.push_str(",\"heist\":{");
-    j.push_str(&format!("\"forceUnlocked\":{}", st.heist.force_unlocked));
+    j.push_str(&format!("\"bypass\":{},\"forceUnlocked\":{}", heist_bypass, st.heist.force_unlocked));
     j.push_str(&format!(",\"yachtUnlocked\":{}", y_unlocked));
     j.push_str(&format!(",\"yachtAccepted\":{}", st.heist.yacht_accepted));
     j.push_str(&format!(",\"yachtOwned\":{}", st.heist.yacht_owned));
@@ -1983,6 +1986,38 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::DebugUnlockDebtCeiling => debug_action(g, &self.state, ROW_DBG_UNLOCK_DEBT_CEILING),
             PhoneAction::DebugFinishDebtPreps => debug_action(g, &self.state, ROW_DBG_FINISH_DEBT_PREPS),
             PhoneAction::DebugTriggerAmbush => debug_action(g, &self.state, ROW_DBG_TRIGGER_AMBUSH),
+            PhoneAction::ToggleHeistBypass => {
+                let enabled = {
+                    let mut st = self.state.borrow_mut();
+                    let next = !(st.heist.force_unlocked && st.debt_ceiling.force_unlocked);
+                    st.heist.force_unlocked = next;
+                    st.skyfall.force_unlocked = next;
+                    st.debt_ceiling.force_unlocked = next;
+                    if next {
+                        if !st.heist.prison_break_available {
+                            st.heist.prison_break_available = true;
+                            if st.heist.prison_break_captive_name.is_empty() {
+                                st.heist.prison_break_captive_name = String::from("Elite Captive");
+                            }
+                        }
+                        st.heist.jet_owned = true;
+                        st.debt_ceiling.lazer_upgraded = true;
+                        st.debt_ceiling.prep_lazer_upgrade = 2;
+                        st.debt_ceiling.prep_shell_loans = 2;
+                        st.debt_ceiling.prep_orbital_telemetry = 2;
+                    }
+                    save_store(g, &st);
+                    next
+                };
+                crate::cs_notify(
+                    g,
+                    if enabled {
+                        "Playtest Bypass ON — All 5 Ops + Prison Break & Debt Ceiling unlocked and ready to launch!"
+                    } else {
+                        "Playtest Bypass OFF — Standard heist progression restored."
+                    },
+                )
+            }
             PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
             PhoneAction::Playtest(idx) => run_playtest_action(g, &self.state, idx),
         };
@@ -2269,6 +2304,17 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_helicam"}"#), Some(PhoneAction::ToggleHeliCam));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_phone_mode"}"#), Some(PhoneAction::TogglePhoneMode));
         assert_eq!(PhoneAction::parse(r#"{"action":"dbg","idx":15}"#), Some(PhoneAction::DebugAction(15)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"toggle_heist_bypass"}"#), Some(PhoneAction::ToggleHeistBypass));
+        // v1.0.0-beta.26: Strictly sequential Heists tab with ZERO duplicate visible "Op 1:" headings!
+        assert_eq!(PHONE_UI_HTML.matches(">Op 1:").count(), 1, "Heists tab must have exactly ONE visible Op 1 heading!");
+        assert_eq!(PHONE_UI_HTML.matches(">Op 2:").count(), 2, "Op 2 (Yacht Job / Owned Superyacht) present!");
+        assert_eq!(PHONE_UI_HTML.matches(">Op 3:").count(), 1);
+        assert_eq!(PHONE_UI_HTML.matches(">Op 4:").count(), 1);
+        assert_eq!(PHONE_UI_HTML.matches(">Op 5:").count(), 1);
+        assert!(PHONE_UI_HTML.contains("Op 3: Military Jet Heist"));
+        assert!(PHONE_UI_HTML.contains("Op 4: Operation Skyfall"));
+        assert!(PHONE_UI_HTML.contains("Op 5: Operation Debt Ceiling"));
+        assert!(PHONE_UI_HTML.contains("toggle_heist_bypass"));
         assert_eq!(PhoneAction::parse(r#"{"action":"unknown_xyz"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"garage_call"}"#), None);
     }

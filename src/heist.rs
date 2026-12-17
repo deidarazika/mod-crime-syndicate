@@ -5191,8 +5191,15 @@ pub(crate) fn skip_prison_break_flight(g: &Game<'_>, state: &core::cell::RefCell
 pub(crate) fn launch_live_prison_break(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
     let mut st = state.borrow_mut();
     if !st.heist.prison_break_available {
-        drop(st);
-        return crate::cs_notify(g, "No Elite soldier is currently locked in Leonida State Penitentiary.");
+        if st.heist.force_unlocked {
+            st.heist.prison_break_available = true;
+            if st.heist.prison_break_captive_name.is_empty() {
+                st.heist.prison_break_captive_name = String::from("Elite Captive");
+            }
+        } else {
+            drop(st);
+            return crate::cs_notify(g, "No Elite soldier is currently locked in Leonida State Penitentiary.");
+        }
     }
     if let Some(ref sc) = st.prison_break_scene {
         let lbl = sc.stage.label();

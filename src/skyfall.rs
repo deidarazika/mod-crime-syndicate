@@ -859,6 +859,9 @@ pub(crate) struct KidnapJetScene {
     pub(crate) wp_idx: usize,
     pub(crate) last_ai_wp_ms: u64,
     pub(crate) vcia_clearance_active: bool,
+    /// v1.0.0-beta.26: `true` when GTA VI accepted native `TASK_PLANE_MISSION` so we NEVER fight
+    /// RAGE's native plane AI with per-frame `jet.set_velocity(...)` overrides!
+    pub(crate) native_plane_ai_ok: bool,
 }
 
 /// v1.0.0-beta.25: Validated road-node spawner for the Skyfall Part 2 Pickup SUV — probes 8 compass
@@ -2019,6 +2022,7 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         wp_idx: 0,
         last_ai_wp_ms: 0,
         vcia_clearance_active: false,
+        native_plane_ai_ok: false,
     });
     st.push_log(format!(
         "[SKYFALL] Part 2 LIVE (Player Required, {}): Private Jet parked dead-center on Wild Hog runway -> VCIA ({:.0},{:.0}) -> Drop Zone ({:.0},{:.0})!",
@@ -3159,22 +3163,29 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                     sc.last_ai_wp_ms = now;
                     if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
                         if !wp.on_ground {
-                            let _ = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(58.0));
+                            sc.native_plane_ai_ok = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(58.0));
                         } else if wp.phase_id == FlightPhase::LandingSequence.id() {
-                            let _ = natives::plane_land(g, &pilot, &jet, wp.pos, sc.vcia_pos);
+                            sc.native_plane_ai_ok = natives::plane_land(g, &pilot, &jet, wp.pos, sc.vcia_pos);
+                        } else {
+                            sc.native_plane_ai_ok = false;
                         }
                     }
                 }
-                let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
-                let dlen = dir.length().max(1.0);
-                let spd = if wp.on_ground {
-                    wp.speed.clamp(12.0, 48.0)
-                } else {
-                    wp.speed.clamp(56.0, 92.0)
-                };
-                let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
-                let thdg = crate::heading_toward(jp, wp.pos);
-                flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, wp.on_ground, 115.0);
+                // v1.0.0-beta.26: When GTA VI accepted native `TASK_PLANE_MISSION`, DO NOT fight
+                // RAGE's native plane AI with per-frame `set_velocity`! Only intervene on ground
+                // taxiing, if native plane AI is absent, or as an emergency low-altitude ocean guard!
+                if wp.on_ground || !sc.native_plane_ai_ok || jp.z < 28.0 {
+                    let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
+                    let dlen = dir.length().max(1.0);
+                    let spd = if wp.on_ground {
+                        wp.speed.clamp(12.0, 48.0)
+                    } else {
+                        wp.speed.clamp(56.0, 92.0)
+                    };
+                    let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
+                    let thdg = crate::heading_toward(jp, wp.pos);
+                    flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, wp.on_ground, 115.0);
+                }
                 sync_gear(&mut sc.gear_state, wp.on_ground, wp.phase_id);
                 return;
             }
@@ -3269,15 +3280,17 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                 if now.saturating_sub(sc.last_ai_wp_ms) >= 1_600 {
                     sc.last_ai_wp_ms = now;
                     if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                        let _ = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(62.0));
+                        sc.native_plane_ai_ok = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(62.0));
                     }
                 }
-                let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
-                let dlen = dir.length().max(1.0);
-                let spd = wp.speed.clamp(58.0, 92.0);
-                let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
-                let thdg = crate::heading_toward(jp, wp.pos);
-                flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, false, 115.0);
+                if !sc.native_plane_ai_ok || jp.z < 28.0 {
+                    let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
+                    let dlen = dir.length().max(1.0);
+                    let spd = wp.speed.clamp(58.0, 92.0);
+                    let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
+                    let thdg = crate::heading_toward(jp, wp.pos);
+                    flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, false, 115.0);
+                }
                 sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStartVcia.id());
                 return;
             }
@@ -3320,15 +3333,17 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                 if now.saturating_sub(sc.last_ai_wp_ms) >= 1_600 {
                     sc.last_ai_wp_ms = now;
                     if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                        let _ = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(66.0));
+                        sc.native_plane_ai_ok = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(66.0));
                     }
                 }
-                let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
-                let dlen = dir.length().max(1.0);
-                let spd = wp.speed.clamp(62.0, 92.0);
-                let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
-                let thdg = crate::heading_toward(jp, wp.pos);
-                flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, false, 115.0);
+                if !sc.native_plane_ai_ok || jp.z < 28.0 {
+                    let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
+                    let dlen = dir.length().max(1.0);
+                    let spd = wp.speed.clamp(62.0, 92.0);
+                    let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
+                    let thdg = crate::heading_toward(jp, wp.pos);
+                    flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, false, 115.0);
+                }
                 sync_gear(&mut sc.gear_state, false, FlightPhase::WideCirclePath.id());
                 return;
             }

@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0-beta.26 (`dev-v1.0` Milestone 26 — Clean Sequential Heists Tab, Prison Break & Debt Ceiling Playtest Bypass & Non-Conflicting Native Plane AI)
+
+- **Fixed Scrambled Heists Tab & Duplicate `Op 1:` Labels (`src/phone_ui.html`, `src/phone.rs`)**:
+  - **Root cause**: Both Reserve Bank Heist and The Yacht Job were labeled `Op 1:`, there was no `Op 2:`, and `renderHeists()` concatenated cards in scrambled order (`Prison -> Op 5 -> Op 4 -> Op 1 -> Op 1 -> Op 3`), while hiding Prison Break completely unless an Elite happened to be captured!
+  - **Fix**: Reordered strictly sequentially: **Emergency Op: Prison Break** -> **Op 1: Reserve Bank Heist** -> **Op 2: The Yacht Job** -> **Op 3: Military Jet Heist** -> **Op 4: Operation Skyfall** -> **Op 5: Operation Debt Ceiling** (ZERO duplicate `Op 1:` labels!).
+- **Added 1-Tap `Playtest Bypass: Unlock & Launch Any Heist` Toggle (`src/phone_ui.html`, `src/phone.rs`, `src/heist.rs`, `src/debt_ceiling.rs`)**:
+  - Placed right at the top of the **Heists** tab: turning it **ON** unlocks ALL 5 Ops + **Prison Break** (auto-staging a captive Elite so you can launch immediately!) and **Op 5: Operation Debt Ceiling** (bypassing Skyfall Part 2 completion & preps so you can test Debt Ceiling immediately!).
+- **Eliminated Native `TASK_PLANE_MISSION` vs `set_velocity` Conflict (`src/skyfall.rs`)**:
+  - Tracked `sc.native_plane_ai_ok`: when GTA VI accepts `natives::plane_mission_goto` along `deidarazika`'s invisible waypoints, we **stop overwriting `jet.set_velocity(...)` every frame** so GTA VI's real plane pilot AI flies, banks, climbs, and descends naturally (falling back to physics guidance only if `plane_mission_goto` is unavailable or as an emergency low-altitude ocean guard!).
+
 ## v1.0.0-beta.25 (`dev-v1.0` Milestone 25 — Skyfall Blip Root-Cause Fix, Notification Queue Overhaul, Closed-Loop Waypoint Plane AI, VCIA Wanted Lift, Road-Only SUV & Seated Aggressive Chopper Gunners)
 
 - **Root-Cause Fix: Skyfall Part 1 Red Blips & Parked Jets Crashing Into Hangars (`src/skyfall.rs`)**:

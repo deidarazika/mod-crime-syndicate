@@ -826,6 +826,13 @@ pub(crate) fn action_launch_op(g: &Game<'_>, state: &RefCell<ModState>) -> Resul
         drop(st);
         return g.notify(&format!("Operation Debt Ceiling locked. Missing: {miss}."));
     }
+    if st.debt_ceiling.force_unlocked {
+        st.debt_ceiling.lazer_upgraded = true;
+        st.debt_ceiling.prep_lazer_upgrade = 2;
+        st.debt_ceiling.prep_shell_loans = 2;
+        st.debt_ceiling.prep_orbital_telemetry = 2;
+        st.heist.jet_owned = true;
+    }
     if !st.debt_ceiling.preps_ready() {
         let done = st.debt_ceiling.preps_done();
         drop(st);

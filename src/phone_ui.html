@@ -1287,11 +1287,11 @@ function renderHeists() {
     `;
   }
 
-  // Op 1: Luxury Yacht
+  // Op 2: Luxury Yacht
   let yachtBlock = "";
   if (h.yachtOwned) {
     yachtBlock = `
-      <div class="sec-title">Owned Superyacht <span class="sec-sub">${esc(h.yachtModel || "Calder CB69")} &bull; ${esc(h.yachtAnchor || "1950,-850")}</span></div>
+      <div class="sec-title">Op 2: Owned Superyacht <span class="sec-sub">${esc(h.yachtModel || "Calder CB69")} &bull; ${esc(h.yachtAnchor || "1950,-850")}</span></div>
       <div class="card cyan">
         <div class="row">
           <span class="pill avail">${h.yachtSailing ? "SAILING (CAPT. BRIGGS)" : h.yachtTransit ? "CONVOY IN TRANSIT" : "CB69 ANCHORED"}</span>
@@ -1333,7 +1333,7 @@ function renderHeists() {
       ? "Meet Managers first"
       : `Prep ${h.yachtPreps}/3 \u2022 ${h.yachtOdds}% odds`;
     yachtBlock = `
-      <div class="sec-title">Op 1: The Yacht Job <span class="sec-sub">${esc(yStatus)}</span></div>
+      <div class="sec-title">Op 2: The Yacht Job <span class="sec-sub">${esc(yStatus)}</span></div>
       <div class="card accent">
         <div class="btn-sub">Steal a luxury yacht off Ocean Beach. Reward: $1.25M + Owned Yacht, moored Sea Sparrow &amp; deck armory. Max 80% odds, real KIA risk!</div>
         <button class="btn gold rowbtn" data-act="meet_managers" data-idx="0">
@@ -1365,13 +1365,13 @@ function renderHeists() {
     `;
   }
 
-  // Emergency Op: Scripted Prison Break Heist (only visible when an Elite is captured!)
+  // Emergency Op: Scripted Prison Break Heist (visible when an Elite is captured OR Bypass is ON!)
   let prisonBlock = "";
-  if (h.prisonAvail) {
+  if (h.prisonAvail || h.bypass) {
     const sp = state.specialists || {};
     const copTag = sp.copHired ? ` &bull; +${sp.prisonBonus || 15}% Kovacs` : "";
     prisonBlock = `
-      <div class="sec-title">EMERGENCY: Prison Break Heist <span class="sec-sub">${h.prisonOdds}% odds${copTag}</span></div>
+      <div class="sec-title">Emergency Op: Prison Break Heist <span class="sec-sub">${h.prisonOdds}% odds${copTag}</span></div>
       <div class="card crimson">
         <div class="btn-sub">Your Elite <b>${esc(h.prisonCaptive || "Soldier")}</b> is locked inside Leonida State Penitentiary (no bail). Extract by helicopter!</div>
         <button class="btn sm rowbtn ${h.prisonHeliRig ? "green" : ""}" data-act="prison_heli_rig">
@@ -1549,7 +1549,15 @@ function renderHeists() {
       ${dc.futureHook ? `<div class="btn-sub" style="margin-top:4px;color:var(--gold)">C. Leek Intel: Tech Billionaire safehouse trace active (Future Op Hook Ready).</div>` : ""}`}
     </div>
   `;
-  return `${renderBriefingCard()}${activeBanner}${skyfallLiveBar}${prisonBlock}${debtBlock}${skyfallBlock}${yachtBlock}${bankBlock}${jetBlock}`;
+  const bypassBar = `
+    <div class="card ${h.bypass ? "green" : ""}" style="margin-bottom:8px">
+      <button class="btn sm rowbtn ${h.bypass ? "green" : "cyan"}" data-act="toggle_heist_bypass">
+        <div><div>Playtest Bypass: Unlock &amp; Launch Any Heist</div><div class="btn-sub">Skip prerequisites &amp; preps for Prison Break, Skyfall &amp; Debt Ceiling</div></div>
+        <span class="btn-val ${h.bypass ? "green" : "cyan"}">${h.bypass ? "ON" : "OFF"}</span>
+      </button>
+    </div>
+  `;
+  return `${renderBriefingCard()}${bypassBar}${activeBanner}${skyfallLiveBar}${prisonBlock}${bankBlock}${yachtBlock}${jetBlock}${skyfallBlock}${debtBlock}`;
 }
 
 function renderGarage() {
