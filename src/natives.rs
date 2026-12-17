@@ -1063,7 +1063,66 @@ const SET_VEHICLE_HANDBRAKE: u64 = 0x6847_8556_8EF2_6A22;
 /// v1.0.0-beta.22: `CAM::GET_FOLLOW_VEHICLE_CAM_VIEW_MODE()` — `4` = First Person view.
 const GET_FOLLOW_VEHICLE_CAM_VIEW_MODE: u64 = 0xA4FF_579A_C0E3_AAAE;
 
+/// v1.0.0-beta.23: Verified GTA VI `1.0.2.1` landing gear control via the game's real
+/// `GetVehicleLandingGearComponent` (`0x140575280`) + `LandingGear_GetState` (`0x141841490`) +
+/// `LandingGear_SetState` (`0x141841340`) — same prologue-verified path used by VIper Multiplayer!
+/// `LandingGear_SetState` takes `3` to retract and `2` to deploy.
+pub(crate) fn set_landing_gear_retracted(v: &Vehicle<'_>, retract: bool) -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    use viper_rt::link::game_addr;
+    const GET_LG_RVA: u32 = 0x0057_5280;
+    const GET_LG_SIG: &[u8] = &[0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00, 0x75, 0x23, 0x81, 0xE1];
+    const GET_STATE_RVA: u32 = 0x0184_1490;
+    const GET_STATE_SIG: &[u8] = &[0x31, 0xC0, 0x85, 0xC9, 0x74, 0x14, 0x83, 0xC2, 0xFB, 0x83, 0xFA, 0x08, 0x77, 0x0C, 0x89, 0xD0];
+    const SET_STATE_RVA: u32 = 0x0184_1340;
+    const SET_STATE_SIG: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x89, 0xD7];
+    const ENT_ID_OFF: usize = 0x9C;
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    let ok = match STATE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            // SAFETY: checks fixed code bytes in loaded game image once.
+            let m = unsafe {
+                core::slice::from_raw_parts(game_addr(GET_LG_RVA) as *const u8, GET_LG_SIG.len()) == GET_LG_SIG
+                    && core::slice::from_raw_parts(game_addr(GET_STATE_RVA) as *const u8, GET_STATE_SIG.len()) == GET_STATE_SIG
+                    && core::slice::from_raw_parts(game_addr(SET_STATE_RVA) as *const u8, SET_STATE_SIG.len()) == SET_STATE_SIG
+            };
+            STATE.store(if m { 1 } else { 2 }, Ordering::Relaxed);
+            m
+        }
+    };
+    let veh = v.address();
+    if !ok || veh < 0x1_0000 {
+        return false;
+    }
+    // SAFETY: live vehicle pointer from game pool; prologues verified for all 3 functions.
+    unsafe {
+        let ecs_id = core::ptr::read_volatile((veh + ENT_ID_OFF) as *const u32);
+        let get_lg: extern "C" fn(u32) -> usize = core::mem::transmute(game_addr(GET_LG_RVA));
+        let lg = get_lg(ecs_id);
+        if lg < 0x1_0000 {
+            return false;
+        }
+        let get_st: extern "C" fn(u32, u32) -> u32 = core::mem::transmute(game_addr(GET_STATE_RVA));
+        let cur = get_st(
+            core::ptr::read_volatile((lg + 20) as *const u32),
+            core::ptr::read_volatile((lg + 64) as *const u32),
+        );
+        let is_retracted = cur == 1 || cur == 3;
+        if retract != is_retracted {
+            let set_st: extern "C" fn(usize, i32) -> u8 = core::mem::transmute(game_addr(SET_STATE_RVA));
+            let _ = set_st(lg, if retract { 3 } else { 2 });
+        }
+        true
+    }
+}
+
 pub(crate) fn control_landing_gear(g: &Game<'_>, v: &Vehicle<'_>, state: i32) -> bool {
+    let retract = state == 1 || state == 3;
+    if set_landing_gear_retracted(v, retract) {
+        return true;
+    }
     let Ok(vh) = v.handle() else { return false };
     let mut a = Args::new();
     a.handle(vh).i32(state);

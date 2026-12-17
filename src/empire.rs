@@ -5776,10 +5776,35 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
             }
         }
     }
-    // 4. v1.0.0-beta.19: Check active Operation Skyfall Private Jet (`Nimbus`) so Boss uses REAL
-    //    animated boarding into REAR PASSENGER CABIN `Seat::Passenger(1)` (NEVER teleporting into
-    //    co-pilot cockpit `Seat::Passenger(0)`!).
+    // 4. v1.0.0-beta.23: Include BOTH the Skyfall Part 2 Pickup SUV (so pressing Triangle/Y/F
+    //    cleanly boards Jason into the backseat instead of bouncing off driver NO_JACK!) AND the
+    //    Skyfall Private Jet (`Nimbus`) for animated boarding into Rear Passenger Cabin!
     if let Some(ref sc) = st.skyfall_kidnap {
+        if sc.pickup_settled && !sc.pickup_boarded {
+            if let (Some(sh), Some(dh)) = (sc.pickup_suv, sc.pickup_driver) {
+                if let Some(v) = g.vehicle_from_handle(sh) {
+                    let drv_in = g
+                        .ped_from_handle(dh)
+                        .is_some_and(|p| is_ped_living(&p) && p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == v.address()));
+                    if drv_in {
+                        if let Some(p) = g.ped_from_handle(dh) {
+                            protect_driver_from_jack(&p, true);
+                        }
+                        let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
+                        let spd = v.speed().unwrap_or(0.0);
+                        let free_seat = pick_boss_passenger_seat(rideable_seats(&v), false, false, |s| {
+                            v.is_seat_free(s).unwrap_or(false)
+                        })
+                        .is_some();
+                        if should_lockout_enter(true, dist, 9.5, spd, true, free_seat) {
+                            if best.map_or(true, |(bd, _, _, _)| dist < bd) {
+                                best = Some((dist, sh, false, "Skyfall Pickup SUV"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if sc.jet_settled && !sc.jet_detonated {
             if let (Some(jh), Some(ph)) = (sc.jet, sc.pilot) {
                 if let Some(v) = g.vehicle_from_handle(jh) {

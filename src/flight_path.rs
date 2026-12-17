@@ -899,9 +899,12 @@ pub(crate) fn desired_landing_gear_state(agl_m: f32, on_ground: bool, phase_id: 
     }
 }
 
-/// v1.0.0-beta.19: Pure torque forces `(yaw_lateral_n, pitch_vertical_n, roll_wingtip_n)` for
+/// v1.0.0-beta.23: Pure torque forces `(yaw_lateral_n, pitch_vertical_n, roll_wingtip_n)` for
 /// zero-stutter physics-driven aircraft steering via `Entity::apply_force(Force::Force, ...)`
 /// — **ZERO `set_heading(...)` and ZERO `set_position(...)` calls while moving/flying!**
+/// Includes a hard **upright envelope & anti-inversion guard** (`|target_roll| <= 0.45 rad`,
+/// `|target_pitch| <= 0.30 rad`, and strong counter-rolling righting torque whenever `|cur_roll| > 0.65`)
+/// so torque overshoot can NEVER flip the aircraft upside down!
 pub(crate) fn compute_smooth_flight_torques(
     cur_hdg: f32,
     target_hdg: f32,
@@ -911,19 +914,44 @@ pub(crate) fn compute_smooth_flight_torques(
     target_roll: f32,
     on_ground: bool,
 ) -> (f32, f32, f32) {
-    let yaw_err = angle_diff(cur_hdg, target_hdg).clamp(-1.2, 1.2);
-    // Lateral force at nose (+Y local): positive yaw_err (CCW left turn) -> negative X force at nose!
-    let yaw_gain = if on_ground { 18.0 } else { 14.0 };
-    let yaw_lateral = (-yaw_err * yaw_gain).clamp(-26.0, 26.0);
-    let pitch_err = (target_pitch - cur_pitch).clamp(-0.6, 0.6);
-    let pitch_vertical = if on_ground { 0.0 } else { (pitch_err * 16.0).clamp(-18.0, 18.0) };
-    let roll_err = (target_roll - cur_roll).clamp(-0.8, 0.8);
-    let roll_wingtip = if on_ground { 0.0 } else { (roll_err * 14.0).clamp(-18.0, 18.0) };
+    let yaw_err = angle_diff(cur_hdg, target_hdg).clamp(-1.0, 1.0);
+    // On ground, only gentle nosewheel steering when yaw_err is meaningful (> 0.04 rad) so
+    // straight runway takeoff rolls have ZERO lateral twitch/stutter!
+    let yaw_lateral = if on_ground {
+        if yaw_err.abs() < 0.04 {
+            0.0
+        } else {
+            (-yaw_err * 9.0).clamp(-14.0, 14.0)
+        }
+    } else {
+        (-yaw_err * 11.0).clamp(-18.0, 18.0)
+    };
+    let clamped_pitch = target_pitch.clamp(-0.30, 0.30);
+    let pitch_err = (clamped_pitch - cur_pitch).clamp(-0.45, 0.45);
+    let pitch_vertical = if on_ground {
+        0.0
+    } else {
+        (pitch_err * 10.0).clamp(-14.0, 14.0)
+    };
+    let roll_wingtip = if on_ground {
+        0.0
+    } else if cur_roll.abs() > 0.65 {
+        // Hard anti-inversion righting torque: immediately level wings if bank exceeds ~37 deg!
+        (-cur_roll * 28.0).clamp(-36.0, 36.0)
+    } else {
+        let clamped_roll = target_roll.clamp(-0.45, 0.45);
+        let roll_err = (clamped_roll - cur_roll).clamp(-0.55, 0.55);
+        (roll_err * 8.0).clamp(-12.0, 12.0)
+    };
     (yaw_lateral, pitch_vertical, roll_wingtip)
 }
 
-/// v1.0.0-beta.22: Pure blended velocity calculation for fluid takeoff rollout, airborne cruise,
-/// and touchdown rollout with ZERO abrupt `on_ground` speed cliff and ZERO wheel-jamming `err.z`!
+/// v1.0.0-beta.23: Pure velocity calculation for:
+/// - **Airborne flight**: responsive `kp = 1.15` path tracking (ZERO low-pass phase lag that caused
+///   `beta.22` roll overshoot!) + continuous `max_spd` ceiling.
+/// - **Ground runway roll (`on_ground && target_vel.z <= 0.5`)**: straight, jitter-free forward
+///   runway speed preserving natural wheel-suspension Z (ZERO `err.z` tarmac jamming and ZERO
+///   touchdown `58 m/s` speed wall!).
 pub(crate) fn compute_smooth_flight_velocity(
     cur_pos: Vec3,
     cur_vel: Vec3,
@@ -937,34 +965,26 @@ pub(crate) fn compute_smooth_flight_velocity(
         target_pos.y - cur_pos.y,
         target_pos.z - cur_pos.z,
     );
-    // Soft, bounded position feedback so the jet flows smoothly instead of snapping "on rails"!
-    let kp = if on_ground { 0.55 } else { 0.72 };
-    let max_corr = if on_ground { 10.0 } else { 14.0 };
-    let corr_xy_len = sqrt_f32(err.x * err.x + err.y * err.y) * kp;
-    let corr_scale = if corr_xy_len > max_corr && corr_xy_len > 0.01 {
-        max_corr / corr_xy_len
-    } else {
-        1.0
-    };
-    let want_x = target_vel.x + err.x * kp * corr_scale;
-    let want_y = target_vel.y + err.y * kp * corr_scale;
-    // On the runway (rolling/taxiing, NOT rotating for liftoff), preserve RAGE's natural
-    // wheel-suspension Z velocity instead of jamming the gear into the tarmac with `err.z`!
     let rolling_on_wheels = on_ground && target_vel.z <= 0.5;
-    let want_z = if rolling_on_wheels {
-        cur_vel.z.clamp(-2.0, 1.0)
+    let mut cmd = if rolling_on_wheels {
+        // Straight-runway smooth roll: gentle bounded horizontal guidance + natural wheel Z!
+        let kp = 0.65;
+        let corr_xy = sqrt_f32(err.x * err.x + err.y * err.y) * kp;
+        let scale = if corr_xy > 8.0 && corr_xy > 0.01 { 8.0 / corr_xy } else { 1.0 };
+        Vec3::new(
+            target_vel.x + err.x * kp * scale,
+            target_vel.y + err.y * kp * scale,
+            cur_vel.z.clamp(-2.0, 0.8),
+        )
     } else {
-        let ez = (err.z * kp).clamp(-6.0, 8.0);
-        target_vel.z + ez
+        // Responsive airborne tracking (zero phase lag!) so jet stays locked on deidarazika's path!
+        let kp = 1.15;
+        Vec3::new(
+            target_vel.x + err.x * kp,
+            target_vel.y + err.y * kp,
+            target_vel.z + (err.z * kp).clamp(-12.0, 14.0),
+        )
     };
-
-    // Smooth exponential velocity low-pass filter so runway & touchdown speed changes have zero jerk!
-    let alpha = if rolling_on_wheels { 0.28 } else { 0.35 };
-    let mut cmd = Vec3::new(
-        cur_vel.x + (want_x - cur_vel.x) * alpha,
-        cur_vel.y + (want_y - cur_vel.y) * alpha,
-        if rolling_on_wheels { want_z } else { cur_vel.z + (want_z - cur_vel.z) * alpha },
-    );
     let cmd_len = cmd.length();
     if cmd_len > max_spd && cmd_len > 0.01 {
         let s = max_spd / cmd_len;
@@ -973,10 +993,9 @@ pub(crate) fn compute_smooth_flight_velocity(
     cmd
 }
 
-/// v1.0.0-beta.22: Applies fluid physics velocity + nose/wingtip torque steering to an aircraft
-/// WITHOUT EVER calling `set_heading(...)` or `set_position(...)`, releasing handbrake on ground
-/// rolls and preserving wheel-suspension Z so takeoff rollout, cruise, and touchdown rollout are
-/// 100% seamless with zero stutter and zero "on rails" snap!
+/// v1.0.0-beta.23: Applies smooth physics velocity + bounded upright torque steering to an aircraft
+/// WITHOUT EVER calling `set_heading(...)` or `set_position(...)`, releasing handbrake & applying
+/// clean `SET_VEHICLE_FORWARD_SPEED` on runway rolls!
 pub(crate) fn drive_aircraft_smooth_physics(
     g: &viper::Game<'_>,
     v: &viper::Vehicle<'_>,
@@ -998,13 +1017,13 @@ pub(crate) fn drive_aircraft_smooth_physics(
     let target_pitch = if on_ground {
         0.0
     } else {
-        (cmd.z / flat_spd).clamp(-0.35, 0.35)
+        (cmd.z / flat_spd).clamp(-0.30, 0.30)
     };
     let yaw_err = angle_diff(cur_hdg, target_hdg);
     let target_roll = if on_ground {
         0.0
     } else {
-        (-yaw_err * 0.85).clamp(-0.55, 0.55)
+        (-yaw_err * 0.55).clamp(-0.45, 0.45)
     };
 
     let (yaw_f, pitch_f, roll_f) = compute_smooth_flight_torques(
@@ -1019,15 +1038,19 @@ pub(crate) fn drive_aircraft_smooth_physics(
     let _ = v.set_engine_on(true, true, false);
     if on_ground {
         let _ = crate::natives::set_vehicle_handbrake(g, v, false);
+        let fwd_spd = sqrt_f32(cmd.x * cmd.x + cmd.y * cmd.y);
+        let _ = crate::natives::set_vehicle_forward_speed(g, v, fwd_spd);
     }
     let _ = v.set_velocity(cmd);
-    let _ = crate::natives::apply_force_to_vehicle(
-        g,
-        v,
-        Vec3::new(yaw_f, 0.0, pitch_f),
-        Vec3::new(0.0, 7.0, 0.0),
-        true,
-    );
+    if yaw_f.abs() > 0.05 || pitch_f.abs() > 0.05 {
+        let _ = crate::natives::apply_force_to_vehicle(
+            g,
+            v,
+            Vec3::new(yaw_f, 0.0, pitch_f),
+            Vec3::new(0.0, 7.0, 0.0),
+            true,
+        );
+    }
     if !on_ground && roll_f.abs() > 0.05 {
         let _ = crate::natives::apply_force_to_vehicle(
             g,

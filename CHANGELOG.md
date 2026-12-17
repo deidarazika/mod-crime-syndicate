@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.0.0-beta.23 (`dev-v1.0` Milestone 23 — Skyfall Pickup SUV Boarding Fix, Real GTA VI 1.0.2.1 Landing Gear Retract, Co-Pilot Cockpit Lockout, Straight Runway Roll & Anti-Inversion Upright Flight)
+
+- **Fixed Jason Not Getting Inside Skyfall Part 2 Pickup SUV (`src/empire.rs`)**:
+  - **Root cause**: `sc.pickup_driver` had `NO_JACK` (`protect_driver_from_jack`) enabled, but `sc.pickup_suv` was missing from `poll_passenger_enter` in `src/empire.rs`, so pressing `△` / `F` bounced off `NO_JACK`!
+  - **Fix**: Registered `sc.pickup_suv` directly in `poll_passenger_enter` (just like Prison Break's SUV!) so pressing `△` / `F` cleanly boards Jason into the rear seat!
+- **Real GTA VI `1.0.2.1` Landing Gear Retract & Deploy (`src/natives.rs`)**:
+  - **Root cause**: GTA V native hash `CONTROL_LANDING_GEAR (0xCFC8BE9A5E1FE575)` is a no-op on GTA VI `1.0.2.1`!
+  - **Fix**: Wired `natives::set_landing_gear_retracted` using the exact prologue-verified GTA VI `1.0.2.1` component functions from VIper Multiplayer (`GetVehicleLandingGearComponent` `0x0057_5280` + `LandingGear_GetState` `0x0184_1490` + `LandingGear_SetState` `0x0184_1340` passing `3` to retract and `2` to deploy!), so Pilot Vega visibly retracts gear on climb-out and deploys gear on VCIA approach!
+- **Fixed First-Person Cockpit Regression & Physically Locked Cockpit Seat (`src/skyfall.rs`, `src/lib.rs`)**:
+  - **Root cause**: Clearing `PROP_USE_OUTSIDE_VEH_CAM (0x57A93D1E)` in `beta.22` made GTA VI's plane passenger FP camera jump into the cockpit, AND `Seat::Passenger(0)` (co-pilot cockpit) was left unoccupied.
+  - **Fix**: Seated a **Syndicate Co-Pilot in `Seat::Passenger(0)`** so Jason can NEVER sit in the cockpit (always seated in Rear Passenger Cabin `Seat::Passenger(1)`!), and restored `PROP_USE_OUTSIDE_VEH_CAM` on the Skyfall jet so FP stays inside the passenger cabin!
+- **Fixed Jet Inversion/Crash Regression & Straight-Runway Takeoff Jitter (`src/flight_path.rs`)**:
+  - **Root cause**: `beta.22`'s exponential velocity low-pass filter introduced phase lag against un-damped `APPLY_FORCE_TO_ENTITY` wingtip torque, causing roll overshoot that flipped the Nimbus upside down, while lateral nose force on straight runway rolls fought wheel friction!
+  - **Fix**: Restored zero-lag responsive airborne tracking (`kp = 1.15`), added a hard **upright envelope & anti-inversion guard** (`|target_roll| <= 0.45 rad`, `|target_pitch| <= 0.30 rad`, and strong counter-rolling righting torque whenever `|cur_roll| > 0.65`!), and eliminated lateral nose twitch on straight runway takeoff rolls (`yaw_err < 0.04 rad -> 0` torque + `SET_VEHICLE_HANDBRAKE(false)` + `SET_VEHICLE_FORWARD_SPEED`)!
+
 ## v1.0.0-beta.22 (`dev-v1.0` Milestone 22 — Skyfall Part 2 Pickup SUV, Cabin First-Person Free-Look Unlock & Fluid Takeoff/Landing Rollout)
 
 - **Added Real Skyfall Part 2 Pickup SUV to Wild Hog Airstrip (`src/skyfall.rs`)**:

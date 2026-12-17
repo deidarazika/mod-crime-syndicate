@@ -3416,10 +3416,24 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         chute::give(&pilot);
                         sc.pilot = pilot.handle().ok();
                     }
-                    // v1.0.0-beta.20: Fill ALL remaining rear passenger cabin seats with armed
-                    // Syndicate crew while ALWAYS keeping Seat::Passenger(1) for Jason and the
-                    // last rear cabin seat open for Senator Armstrong!
+                    // v1.0.0-beta.23: Physically occupy Co-Pilot cockpit `Seat::Passenger(0)` with
+                    // a Syndicate Co-Pilot so Jason can NEVER end up in the cockpit, AND fill ALL
+                    // remaining rear passenger cabin seats `2..(last - 1)` while ALWAYS keeping
+                    // `Seat::Passenger(1)` (Rear Cabin) for Jason and `Seat::Passenger(last)` for
+                    // Senator Armstrong!
                     let pass_seats = jet.passenger_seats().unwrap_or(8) as usize;
+                    if pass_seats >= 3 {
+                        if let Ok(cop) = g.spawn_ped(pm, jp + Vec3::new(2.0, 1.5, 0.5), 0.0) {
+                            crate::make_crew(g, &cop);
+                            natives::keep_calm(g, &cop);
+                            empire::protect_driver_from_jack(&cop, true);
+                            chute::give(&cop);
+                            let _ = cop.put_in_vehicle(&jet, Seat::Passenger(0));
+                            if let Ok(ch) = cop.handle() {
+                                sc.crew.push(ch);
+                            }
+                        }
+                    }
                     let crew_seats = skyfall_cabin_crew_seats(pass_seats);
                     for (i, &seat) in crew_seats.iter().enumerate() {
                         let cm = Model::from_hash(gang_model_hash(0x5F1A + i as u64));
@@ -4346,5 +4360,13 @@ mod tests {
         );
         assert!(td.x > 64.0, "touchdown speed must not slam into a 58 m/s wall (got {})", td.x);
         assert!((td.z - (-0.4)).abs() < 0.01, "ground rollout must preserve natural wheel-suspension Z (got {})", td.z);
+
+        // v1.0.0-beta.23: Hard anti-inversion upright envelope + zero lateral twitch on straight runway!
+        let (yaw_straight, _, _) = crate::flight_path::compute_smooth_flight_torques(2.43, 2.44, 0.0, 0.0, 0.0, 0.0, true);
+        assert_eq!(yaw_straight, 0.0, "straight runway takeoff must have ZERO lateral nose torque jitter!");
+        let (_, _, righting_pos) = crate::flight_path::compute_smooth_flight_torques(0.0, 1.0, 0.0, 0.0, 0.85, 0.45, false);
+        assert!(righting_pos < -15.0, "excessive right bank (>37 deg) must trigger strong counter-rolling righting torque!");
+        let (_, _, righting_neg) = crate::flight_path::compute_smooth_flight_torques(0.0, -1.0, 0.0, 0.0, -0.85, -0.45, false);
+        assert!(righting_neg > 15.0, "excessive left bank (<-37 deg) must trigger strong counter-rolling righting torque!");
     }
 }

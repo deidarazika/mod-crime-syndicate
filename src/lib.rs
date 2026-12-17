@@ -6275,10 +6275,17 @@ fn update_heli_passenger_cam(g: &Game<'_>, st: &ModState) {
         }
         None => (false, false, false),
     };
-    // v1.0.0-beta.22: When the player toggles into First-Person camera inside an aircraft passenger
-    // cabin, immediately release `PROP_USE_OUTSIDE_VEH_CAM (0x57A93D1E)` so GTA VI's seat-shuffle
-    // flag NEVER locks first-person head look (`INPUT_LOOK_LR`/`INPUT_LOOK_UD`)!
-    let is_fp = if in_npc_aircraft && !is_driver {
+    // v1.0.0-beta.23: Keep `PROP_USE_OUTSIDE_VEH_CAM (0x57A93D1E)` active on the Skyfall Private
+    // Jet (clearing it on planes made GTA VI's passenger FP camera jump back into the cockpit!).
+    // For helicopters, still allow FP toggle cleanly.
+    let in_skyfall_jet = st.skyfall_kidnap.as_ref().is_some_and(|sc| {
+        me.vehicle()
+            .ok()
+            .flatten()
+            .and_then(|v| v.handle().ok())
+            .is_some_and(|vh| sc.jet == Some(vh))
+    });
+    let is_fp = if in_npc_aircraft && !is_driver && !in_skyfall_jet {
         let vm = natives::follow_vehicle_cam_view_mode(g);
         let cam_dist = me
             .position()
