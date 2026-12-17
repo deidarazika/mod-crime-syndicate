@@ -6810,7 +6810,10 @@ fn board_hint(g: &Game<'_>, class: VehicleClass) -> String {
 /// and bikes keep every seat.
 pub(crate) fn rideable_seats(v: &Vehicle<'_>) -> u32 {
     let n = v.passenger_seats().unwrap_or(0);
-    if v.wheel_count().unwrap_or(0) < 4 || n >= 8 {
+    // v1.0.0-beta.28: Multi-seat planes/helicopters/vans (n >= 4, e.g. 7-passenger Nimbus with
+    // 4+ landing gear wheels and 1 cabin door!) MUST NOT be clamped down to 1 seat by the car
+    // `door_count >= 6` heuristic — clamping Nimbus to 1 forced Jason into Seat::Passenger(0)!
+    if v.wheel_count().unwrap_or(0) < 4 || n >= 4 {
         return n;
     }
     let cabin = if v.door_count().unwrap_or(0) >= 6 { 3 } else { 1 };
@@ -6847,12 +6850,25 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     let is_sea_heli = item.is_some_and(|i| GARAGE[i].label == "Sea helicopter");
     let n_seats = rideable_seats(&v);
     let Some(seat) = (if is_skyfall_jet {
-        let preferred = crate::skyfall::boss_cabin_seat(n_seats as usize);
-        if v.is_seat_free(preferred).unwrap_or(true) {
+        let raw_pass = v.passenger_seats().unwrap_or(n_seats).max(n_seats) as usize;
+        let preferred = crate::skyfall::boss_cabin_seat(raw_pass);
+        let picked = if v.is_seat_free(preferred).unwrap_or(true) {
             Some(preferred)
         } else {
-            pick_boss_passenger_seat(n_seats, false, false, |s| v.is_seat_free(s).unwrap_or(false))
-        }
+            // Scan rear passenger cabin seats (1..raw_pass) FIRST — NEVER co-pilot cockpit 0!
+            (1..raw_pass)
+                .map(|i| Seat::Passenger(i as u8))
+                .find(|s| v.is_seat_free(*s).unwrap_or(false))
+                .or_else(|| pick_boss_passenger_seat(raw_pass as u32, false, false, |s| v.is_seat_free(s).unwrap_or(false)))
+        };
+        viper::log!(
+            "[skyfall] jet boarding: pass_seats={} rideable={} preferred={:?} picked={:?}",
+            raw_pass,
+            n_seats,
+            preferred,
+            picked
+        );
+        picked
     } else {
         pick_boss_passenger_seat(n_seats, is_meeting, is_sea_heli, |s| {
             v.is_seat_free(s).unwrap_or(false)

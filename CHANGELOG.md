@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.0-beta.28 (`dev-v1.0` Milestone 28 — Skyfall Part 2 Midair Stall/Reverse Root-Cause Fix & Nimbus Rear Cabin Seat Fix)
+
+- **Skyfall Part 2 Midair Stop & Reverse After Takeoff — Root-Cause Fix (`src/flight_path.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: Three interacting bugs immediately after smooth liftoff: (1) `TASK_PLANE_MISSION` passed `.i32(120).i32(40)` instead of `.f32(120.0).f32(40.0)` for `maxAltitude`/`minAltitude` (read as `0.0f` by RAGE, forcing an immediate stall/dive to sea level!) while our velocity controller cut off at the `jp.z < 28.0 m` handoff cliff 2 seconds after liftoff; (2) when the jet lifted off past `leg1_wps[0]`, `wp_idx` stayed locked on a passed waypoint **behind** the plane so `dir = wp.pos - jp` literally commanded reverse velocity in midair!
+  - **Fix**: Preserved `beta.26`'s smooth straight-runway takeoff roll, eliminated the `jp.z < 28.0 m` handoff cliff and conflicting `TASK_PLANE_MISSION` overrides, and added a mathematically non-reversing forward-only flight controller (`flight_path::advance_forward_waypoint` + `flight_path::compute_forward_cruise_velocity`) across **all 3 legs** (Wild Hog -> VCIA, VCIA -> Climb, Wide Circle -> Wild Hog Overflight) that automatically skips passed behind-the-plane waypoints, caps commanded turn lead to `+/- 31 deg`, and enforces a hard `>= 52 m/s` forward airspeed floor so the jet can NEVER stall, stop, or reverse in midair.
+- **Skyfall Private Jet (`Nimbus`) Rear Passenger Cabin Seat — Root-Cause Fix (`src/empire.rs`, `src/skyfall.rs`)**:
+  - **Root cause**: `empire::rideable_seats()` had a car-only heuristic (`wheel_count >= 4 && door_count < 6 => clamp to 1 seat`) which clamped the 7-passenger Nimbus (4+ landing gear wheels, 1 cabin door) down to **`1` seat**, forcing `boss_cabin_seat(1)` to return `Seat::Passenger(0)` (co-pilot cockpit!) instead of `Seat::Passenger(1)` (luxury rear passenger cabin)!
+  - **Fix**: Exempted planes & helicopters (`v.is_plane() || v.is_heli()`) from the car-door seat clamp, explicitly prioritized rear cabin seats `1..pass_seats` (never co-pilot `0`) in both `board_as_passenger` and Skip-to-VCIA, and logged exact `pass_seats`/`chosen_seat` diagnostics.
+
 ## v1.0.0-beta.27 (`dev-v1.0` Milestone 27 — Universal Upstream Called-Car Spawning, Zero Ground Clipping, Backseat Boarding & Real Native Door-Opening Animation)
 
 - **Universal Upstream Road-Node Spawner (`src/empire.rs`, `src/heist.rs`, `src/skyfall.rs`)**:

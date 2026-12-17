@@ -1070,6 +1070,167 @@ pub(crate) fn drive_aircraft_smooth_physics(
     let _ = v.set_velocity(cmd);
 }
 
+/// v1.0.0-beta.28: Forward-only closed-loop waypoint advancer.
+/// Advances `wp_idx` whenever the current waypoint is reached OR is **behind** the aircraft
+/// (`dot(fwd, wp - pos) < 0` while airborne) — eliminating the `beta.26` post-liftoff bug where
+/// lifting off past `wp[0]` caused `wp.pos - jp` to point straight backwards and reverse the jet!
+/// Returns `(next_idx, finished_end)`.
+pub(crate) fn advance_forward_waypoint(
+    wps: &[FlightWaypoint],
+    mut wp_idx: usize,
+    cur_pos: Vec3,
+    cur_hdg: f32,
+    loop_path: bool,
+) -> (usize, bool) {
+    if wps.is_empty() {
+        return (0, true);
+    }
+    let total = wps.len();
+    let (s, c) = sin_cos(cur_hdg);
+    let fwd_x = -s;
+    let fwd_y = c;
+
+    for _ in 0..total.min(12) {
+        let idx = if loop_path { wp_idx % total } else { wp_idx.min(total - 1) };
+        let wp = wps[idx];
+        let dx = wp.pos.x - cur_pos.x;
+        let dy = wp.pos.y - cur_pos.y;
+        let flat_dist = sqrt_f32(dx * dx + dy * dy);
+        let dist_3d = cur_pos.distance(wp.pos);
+        let cap_r = if wp.on_ground { 36.0 } else { 165.0 };
+
+        let is_last = !loop_path && idx + 1 >= total;
+        if dist_3d <= cap_r {
+            if is_last {
+                return (idx, true);
+            }
+            wp_idx = if loop_path { (idx + 1) % total } else { idx + 1 };
+            continue;
+        }
+        // If airborne and this waypoint is already BEHIND the nose (`dot < 0`) and reasonably
+        // close (< 900 m), skip straight ahead to the next forward waypoint so we NEVER U-turn
+        // or reverse in midair!
+        if !wp.on_ground && !is_last && flat_dist < 900.0 {
+            let dot_fwd = fwd_x * dx + fwd_y * dy;
+            if dot_fwd < 0.0 {
+                wp_idx = if loop_path { (idx + 1) % total } else { idx + 1 };
+                continue;
+            }
+        }
+        break;
+    }
+    let final_idx = if loop_path { wp_idx % total } else { wp_idx.min(total - 1) };
+    (final_idx, false)
+}
+
+/// v1.0.0-beta.28: Pure, mathematically non-reversing smooth flight velocity controller.
+/// - **Airborne**: slews horizontal velocity smoothly toward `wp_pos` with a hard turn-rate cap
+///   (`<= 0.55 rad` target lead per step) and hard minimum forward airspeed (`>= min_air_spd`,
+///   at least `52 m/s`) — the jet can NEVER stall, stop, or fly backwards in midair!
+/// - **Ground (`on_ground`)**: smooth VCIA landing rollout & taxi preserving natural wheel Z.
+pub(crate) fn compute_forward_cruise_velocity(
+    cur_pos: Vec3,
+    cur_vel: Vec3,
+    cur_hdg: f32,
+    wp_pos: Vec3,
+    target_spd: f32,
+    on_ground: bool,
+    min_air_spd: f32,
+    dt_s: f32,
+) -> Vec3 {
+    let dt = dt_s.clamp(0.01, 0.25);
+    let dx = wp_pos.x - cur_pos.x;
+    let dy = wp_pos.y - cur_pos.y;
+    let flat_dist = sqrt_f32(dx * dx + dy * dy).max(1.0);
+    let (s, c) = sin_cos(cur_hdg);
+    let fwd_x = -s;
+    let fwd_y = c;
+
+    if on_ground {
+        let spd = target_spd.clamp(10.0, 48.0);
+        let des_x = (dx / flat_dist) * spd;
+        let des_y = (dy / flat_dist) * spd;
+        let alpha = (3.0 * dt).clamp(0.05, 0.35);
+        return Vec3::new(
+            cur_vel.x + (des_x - cur_vel.x) * alpha,
+            cur_vel.y + (des_y - cur_vel.y) * alpha,
+            cur_vel.z.clamp(-2.0, 0.8),
+        );
+    }
+
+    // Current horizontal direction (use velocity when moving fast, else aircraft nose heading).
+    let cur_hspd = sqrt_f32(cur_vel.x * cur_vel.x + cur_vel.y * cur_vel.y);
+    let (cur_dir_x, cur_dir_y) = if cur_hspd >= 20.0 {
+        (cur_vel.x / cur_hspd, cur_vel.y / cur_hspd)
+    } else {
+        (fwd_x, fwd_y)
+    };
+    let cur_ang = crate::heading_toward(Vec3::ZERO, Vec3::new(cur_dir_x, cur_dir_y, 0.0));
+    let raw_ang = crate::heading_toward(cur_pos, wp_pos);
+    // Clamp commanded turn lead to +/- 0.55 rad (~31 deg) so we always bank forward smoothly
+    // and NEVER command a backwards velocity vector!
+    let turn = angle_diff(cur_ang, raw_ang).clamp(-0.55, 0.55);
+    let cmd_ang = cur_ang + turn;
+    let (cs, cc) = sin_cos(cmd_ang);
+    let spd = target_spd.clamp(min_air_spd.max(52.0), 96.0);
+    let des_x = -cs * spd;
+    let des_y = cc * spd;
+
+    let safe_z = if wp_pos.z < 35.0 && flat_dist > 420.0 { 35.0 } else { wp_pos.z };
+    let des_z = ((safe_z - cur_pos.z) * 0.42).clamp(-10.0, 16.0);
+
+    let alpha = (2.4 * dt).clamp(0.04, 0.28);
+    let mut vx = cur_vel.x + (des_x - cur_vel.x) * alpha;
+    let mut vy = cur_vel.y + (des_y - cur_vel.y) * alpha;
+    let vz = cur_vel.z + (des_z - cur_vel.z) * (alpha * 1.15).min(0.35);
+
+    // Hard minimum forward airspeed floor so the aircraft can NEVER stop or stall in midair!
+    let hspd = sqrt_f32(vx * vx + vy * vy);
+    let floor = min_air_spd.max(52.0);
+    if hspd < floor {
+        if hspd > 1.0 {
+            let scale = floor / hspd;
+            vx *= scale;
+            vy *= scale;
+        } else {
+            vx = -cs * floor;
+            vy = cc * floor;
+        }
+    }
+    Vec3::new(vx, vy, vz)
+}
+
+/// v1.0.0-beta.28: Drives an aircraft seamlessly from waypoint to waypoint with ZERO
+/// `set_heading`, ZERO `set_position`, ZERO handoff cliffs, and ZERO midair reversing!
+pub(crate) fn drive_forward_waypoint_flight(
+    g: &viper::Game<'_>,
+    v: &viper::Vehicle<'_>,
+    cur_pos: Vec3,
+    cur_hdg: f32,
+    wp: FlightWaypoint,
+    min_air_spd: f32,
+    dt_s: f32,
+) {
+    let cur_vel = v.velocity().unwrap_or(Vec3::ZERO);
+    let cmd = compute_forward_cruise_velocity(
+        cur_pos,
+        cur_vel,
+        cur_hdg,
+        wp.pos,
+        wp.speed,
+        wp.on_ground,
+        min_air_spd,
+        dt_s,
+    );
+    let _ = v.set_engine_on(true, true, false);
+    if wp.on_ground {
+        let _ = crate::natives::set_vehicle_handbrake(g, v, false);
+        let fwd_spd = sqrt_f32(cmd.x * cmd.x + cmd.y * cmd.y);
+        let _ = crate::natives::set_vehicle_forward_speed(g, v, fwd_spd);
+    }
+    let _ = v.set_velocity(cmd);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

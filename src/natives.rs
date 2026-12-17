@@ -1266,8 +1266,9 @@ pub(crate) fn plane_mission_goto(
         .f32(speed_mps.clamp(25.0, 110.0))
         .f32(45.0) // target reached dist
         .f32(-1.0) // auto heading
-        .i32(120)  // max altitude over terrain
-        .i32(40);  // min altitude over terrain
+        .f32(120.0) // max altitude over terrain (FLOAT in RAGE!)
+        .f32(40.0) // min altitude over terrain (FLOAT in RAGE!)
+        .bool(true); // precise
     call(g, TASK_PLANE_MISSION, &a, 0).is_some()
 }
 

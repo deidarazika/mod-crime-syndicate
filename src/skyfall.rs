@@ -2061,9 +2061,10 @@ pub(crate) fn action_skip_kidnap_flight(g: &Game<'_>, state: &RefCell<ModState>)
     let now = g.now_ms();
     match sc.stage {
         KidnapStage::BoardAndFlyToVcia => {
-            // Ensure Boss is inside cabin seat 0, then park cleanly at the pinned VCIA apron!
+            // Ensure Boss is inside rear passenger cabin seat (NEVER co-pilot cockpit 0!), then park cleanly at VCIA apron!
             if me.vehicle().ok().flatten().map(|v| v.address()) != Some(jet.address()) {
-                let _ = me.put_in_vehicle(&jet, Seat::Passenger(0));
+                let pass_seats = jet.passenger_seats().unwrap_or(8) as usize;
+                let _ = me.put_in_vehicle(&jet, boss_cabin_seat(pass_seats));
             }
             let gz = crate::resolve_ground_z(g, sc.vcia_pos.x, sc.vcia_pos.y, sc.vcia_pos.z + 25.0);
             let park = Vec3::new(sc.vcia_pos.x, sc.vcia_pos.y, gz + 1.2);
@@ -3112,15 +3113,15 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                 }
             }
 
-            // 3. v1.0.0-beta.25: Natural Straight-Line Takeoff + Closed-Loop Invisible Waypoint
-            //    Flight along `deidarazika`'s exact recorded `leg1_wps` (ZERO open-loop clock drift,
-            //    ZERO stuttering takeoff stops, ZERO unbalanced wingtip roll-spin!).
+            // 3. v1.0.0-beta.28: Smooth Straight-Runway Takeoff + Seamless Forward-Only Closed-Loop
+            //    Waypoint Flight along `deidarazika`'s exact recorded `leg1_wps` (ZERO `jp.z < 28 m`
+            //    handoff cliff, ZERO unverified TASK_PLANE_MISSION dive/stall, ZERO midair reversing!).
             if !sc.leg1_wps.is_empty() {
-                // Smooth monotonic straight-line runway takeoff roll until airborne (`hag >= 5 m`)!
-                if sc.wp_idx == 0 && hag_now < 5.0 && flat_vcia > 400.0 {
+                // Smooth monotonic straight-line runway takeoff roll until cleanly airborne (`hag >= 10 m`)!
+                if sc.wp_idx == 0 && hag_now < 10.0 && flat_vcia > 400.0 {
                     let _ = natives::set_vehicle_handbrake(g, &jet, false);
                     let _ = jet.set_engine_on(true, true, false);
-                    sc.roll_speed = (sc.roll_speed + 8.5 * dt_s).min(64.0);
+                    sc.roll_speed = (sc.roll_speed + 8.5 * dt_s).min(66.0);
                     let (s, c) = sin_cos(cur_hdg);
                     let vz = if sc.roll_speed >= 46.0 { 9.5 } else { 0.0 };
                     let _ = natives::set_vehicle_forward_speed(g, &jet, sc.roll_speed);
@@ -3128,21 +3129,29 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                     sync_gear(&mut sc.gear_state, true, FlightPhase::TakeoffStart.id());
                     return;
                 }
-                // Advance past initial ground takeoff waypoints once airborne!
+                // Advance past initial Wild Hog ground takeoff waypoints once airborne!
+                let was_zero = sc.wp_idx == 0;
                 while sc.wp_idx + 1 < sc.leg1_wps.len() && sc.leg1_wps[sc.wp_idx].on_ground && sc.leg1_wps[sc.wp_idx].phase_id == FlightPhase::TakeoffStart.id() {
                     sc.wp_idx += 1;
                 }
-                let wp = sc.leg1_wps[sc.wp_idx.min(sc.leg1_wps.len() - 1)];
-                let cap_r = if wp.on_ground { 36.0 } else { 155.0 };
-                if jp.distance(wp.pos) <= cap_r {
-                    if sc.wp_idx + 1 < sc.leg1_wps.len() {
-                        sc.wp_idx += 1;
-                        sc.last_ai_wp_ms = 0; // Immediately issue next invisible waypoint to Pilot AI!
-                    } else {
-                        sc.leg1_finished = true;
-                        let _ = jet.set_velocity(Vec3::ZERO);
-                        return;
-                    }
+                let (next_idx, finished) = flight_path::advance_forward_waypoint(
+                    &sc.leg1_wps,
+                    sc.wp_idx,
+                    jp,
+                    cur_hdg,
+                    false,
+                );
+                sc.wp_idx = next_idx;
+                if was_zero {
+                    viper::log!(
+                        "[skyfall] leg1 liftoff complete: jp=({:.1},{:.1},{:.1}) hag={:.1} spd={:.1} -> wp_idx={}/{}",
+                        jp.x, jp.y, jp.z, hag_now, sc.roll_speed, sc.wp_idx, sc.leg1_wps.len()
+                    );
+                }
+                if finished {
+                    sc.leg1_finished = true;
+                    let _ = jet.set_velocity(Vec3::ZERO);
+                    return;
                 }
                 let wp = sc.leg1_wps[sc.wp_idx.min(sc.leg1_wps.len() - 1)];
                 // Live ATC Go-Around check during LandingSequence (< 350 m from VCIA)!
@@ -3158,34 +3167,7 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                         return;
                     }
                 }
-                // Issue native `TASK_PLANE_MISSION` / `TASK_PLANE_LAND` to Pilot Vega for natural AI banking!
-                if now.saturating_sub(sc.last_ai_wp_ms) >= 1_600 {
-                    sc.last_ai_wp_ms = now;
-                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                        if !wp.on_ground {
-                            sc.native_plane_ai_ok = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(58.0));
-                        } else if wp.phase_id == FlightPhase::LandingSequence.id() {
-                            sc.native_plane_ai_ok = natives::plane_land(g, &pilot, &jet, wp.pos, sc.vcia_pos);
-                        } else {
-                            sc.native_plane_ai_ok = false;
-                        }
-                    }
-                }
-                // v1.0.0-beta.26: When GTA VI accepted native `TASK_PLANE_MISSION`, DO NOT fight
-                // RAGE's native plane AI with per-frame `set_velocity`! Only intervene on ground
-                // taxiing, if native plane AI is absent, or as an emergency low-altitude ocean guard!
-                if wp.on_ground || !sc.native_plane_ai_ok || jp.z < 28.0 {
-                    let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
-                    let dlen = dir.length().max(1.0);
-                    let spd = if wp.on_ground {
-                        wp.speed.clamp(12.0, 48.0)
-                    } else {
-                        wp.speed.clamp(56.0, 92.0)
-                    };
-                    let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
-                    let thdg = crate::heading_toward(jp, wp.pos);
-                    flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, wp.on_ground, 115.0);
-                }
+                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 56.0, dt_s);
                 sync_gear(&mut sc.gear_state, wp.on_ground, wp.phase_id);
                 return;
             }
@@ -3253,10 +3235,10 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
         }
         KidnapStage::ClimbToDropZone => {
             if !sc.leg2_wps.is_empty() {
-                if sc.wp_idx == 0 && hag_now < 5.0 {
+                if sc.wp_idx == 0 && hag_now < 10.0 {
                     let _ = natives::set_vehicle_handbrake(g, &jet, false);
                     let _ = jet.set_engine_on(true, true, false);
-                    sc.roll_speed = (sc.roll_speed + 8.5 * dt_s).min(64.0);
+                    sc.roll_speed = (sc.roll_speed + 8.5 * dt_s).min(66.0);
                     let (s, c) = sin_cos(cur_hdg);
                     let vz = if sc.roll_speed >= 46.0 { 10.5 } else { 0.0 };
                     let _ = natives::set_vehicle_forward_speed(g, &jet, sc.roll_speed);
@@ -3267,30 +3249,19 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                 while sc.wp_idx + 1 < sc.leg2_wps.len() && sc.leg2_wps[sc.wp_idx].on_ground {
                     sc.wp_idx += 1;
                 }
-                let wp = sc.leg2_wps[sc.wp_idx.min(sc.leg2_wps.len() - 1)];
-                if jp.distance(wp.pos) <= 155.0 {
-                    if sc.wp_idx + 1 < sc.leg2_wps.len() {
-                        sc.wp_idx += 1;
-                        sc.last_ai_wp_ms = 0;
-                    } else {
-                        sc.leg2_finished = true;
-                    }
+                let (next_idx, finished) = flight_path::advance_forward_waypoint(
+                    &sc.leg2_wps,
+                    sc.wp_idx,
+                    jp,
+                    cur_hdg,
+                    false,
+                );
+                sc.wp_idx = next_idx;
+                if finished {
+                    sc.leg2_finished = true;
                 }
                 let wp = sc.leg2_wps[sc.wp_idx.min(sc.leg2_wps.len() - 1)];
-                if now.saturating_sub(sc.last_ai_wp_ms) >= 1_600 {
-                    sc.last_ai_wp_ms = now;
-                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                        sc.native_plane_ai_ok = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(62.0));
-                    }
-                }
-                if !sc.native_plane_ai_ok || jp.z < 28.0 {
-                    let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
-                    let dlen = dir.length().max(1.0);
-                    let spd = wp.speed.clamp(58.0, 92.0);
-                    let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
-                    let thdg = crate::heading_toward(jp, wp.pos);
-                    flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, false, 115.0);
-                }
+                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 60.0, dt_s);
                 sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStartVcia.id());
                 return;
             }
@@ -3320,30 +3291,20 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
         KidnapStage::MidairPitch | KidnapStage::StickyBombAndBailout => {
             if !sc.circle_wps.is_empty() {
                 let total = sc.circle_wps.len();
-                let wp = sc.circle_wps[sc.wp_idx % total];
-                if jp.distance(wp.pos) <= 170.0 {
-                    sc.wp_idx = (sc.wp_idx + 1) % total;
-                    sc.last_ai_wp_ms = 0;
-                }
+                let (next_idx, _) = flight_path::advance_forward_waypoint(
+                    &sc.circle_wps,
+                    sc.wp_idx,
+                    jp,
+                    cur_hdg,
+                    true,
+                );
+                sc.wp_idx = next_idx;
                 let prog = ((sc.wp_idx as f32) / (total.saturating_sub(1).max(1) as f32)).clamp(0.0, 1.0);
                 if prog > sc.wide_circle_progress {
                     sc.wide_circle_progress = prog;
                 }
                 let wp = sc.circle_wps[sc.wp_idx % total];
-                if now.saturating_sub(sc.last_ai_wp_ms) >= 1_600 {
-                    sc.last_ai_wp_ms = now;
-                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
-                        sc.native_plane_ai_ok = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(66.0));
-                    }
-                }
-                if !sc.native_plane_ai_ok || jp.z < 28.0 {
-                    let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
-                    let dlen = dir.length().max(1.0);
-                    let spd = wp.speed.clamp(62.0, 92.0);
-                    let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
-                    let thdg = crate::heading_toward(jp, wp.pos);
-                    flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, false, 115.0);
-                }
+                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 62.0, dt_s);
                 sync_gear(&mut sc.gear_state, false, FlightPhase::WideCirclePath.id());
                 return;
             }
@@ -4637,5 +4598,33 @@ mod tests {
         let (s1, e1) = baked.leg1_range().unwrap();
         let wps1 = crate::flight_path::extract_flight_waypoints(&baked.samples, s1, e1, 180.0, 35.0);
         assert!(wps1.len() >= 15 && wps1.len() <= 120, "leg1 waypoints should be compact & sequential (got {})", wps1.len());
+
+        // v1.0.0-beta.28: Forward-only waypoint advancer skips passed waypoints behind the nose,
+        // and forward cruise velocity NEVER stops or reverses even if a waypoint is behind!
+        let fake_wps = [
+            crate::flight_path::FlightWaypoint { pos: Vec3::new(0.0, -250.0, 60.0), speed: 65.0, on_ground: false, phase_id: 1 },
+            crate::flight_path::FlightWaypoint { pos: Vec3::new(0.0, 400.0, 120.0), speed: 70.0, on_ground: false, phase_id: 1 },
+        ];
+        let (adv_idx, finished) = crate::flight_path::advance_forward_waypoint(
+            &fake_wps,
+            0,
+            Vec3::new(0.0, 0.0, 40.0),
+            0.0, // facing +Y; wp[0] at y=-250 is BEHIND!
+            false,
+        );
+        assert!(!finished);
+        assert_eq!(adv_idx, 1, "must skip passed waypoint behind the nose!");
+        let v_fwd = crate::flight_path::compute_forward_cruise_velocity(
+            Vec3::new(0.0, 0.0, 40.0),
+            Vec3::new(0.0, 60.0, 5.0),
+            0.0, // facing +Y
+            Vec3::new(0.0, -250.0, 60.0), // even if target were straight behind!
+            65.0,
+            false,
+            56.0,
+            0.05,
+        );
+        assert!(v_fwd.y > 45.0, "airborne jet must NEVER stop or reverse in midair (got vy={:.1})", v_fwd.y);
+        assert_eq!(boss_cabin_seat(7), Seat::Passenger(1), "7-passenger Nimbus must pick rear cabin Seat::Passenger(1)!");
     }
 }
