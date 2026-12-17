@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.0.0-beta.27 (`dev-v1.0` Milestone 27 — Universal Upstream Called-Car Spawning, Zero Ground Clipping, Backseat Boarding & Real Native Door-Opening Animation)
+
+- **Universal Upstream Road-Node Spawner (`src/empire.rs`, `src/heist.rs`, `src/skyfall.rs`)**:
+  - Unified ALL called cars (Empire Chauffeur, Manager SUV, Prison Break SUV, Skyfall SUV) onto `empire::find_upstream_road_spawn` + `is_upstream_towards_player` requiring **`dot(lane_dir, normalize(player_pos - node_pos)) > 0.5`** — called vehicles ALWAYS spawn upstream driving FORWARD toward Jason (never ahead pointing away requiring a reverse/U-turn, and never in water!).
+- **Zero Ground Clipping (`src/empire.rs`, `src/heist.rs`, `src/skyfall.rs`)**:
+  - Computed `z = max(ground_z(node.z + 20.0), node.z) + 0.6` and immediately invoked `natives::on_ground_properly(g, &veh)` on every spawned SUV/called car so vehicles sit squarely on asphalt!
+- **Backseat Boarding on 4-Door SUVs (`src/empire.rs`, `src/heist.rs`)**:
+  - Updated `pick_boss_passenger_seat` to prefer **rear-right curbside `Seat::Passenger(2)`** then **rear-left `Seat::Passenger(1)`** (only falling back to front-right `0` on 2-door coupes!), and moved Prison Break strike soldiers to `Seat::Passenger(0)` (shotgun) & `Seat::Passenger(1)` (rear-left) so **`Seat::Passenger(2)` (backseat!)** is ALWAYS wide open for Jason!
+- **Real Native Door-Opening Animation — Stopped Premature Teleporting (`src/empire.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: `hold_vehicle_full_stop` re-engaged `FREEZE_ENTITY_POSITION(veh, true)` every tick WHILE Jason was walking to the door, aborting `TASK_ENTER_VEHICLE`, and the `350 ms` fallback immediately teleported him inside!
+  - **Fix**: Never re-freeze a vehicle while `st.pending_board` targets it; explicitly unlock `SET_VEHICLE_DOORS_LOCKED(1)` + `SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER(false)`; pause driver cleanly in-seat; and raised `should_fallback_pending_board` to `5.5 s` (inactive) / `7.0 s` (cap) so GTA VI's real walk-to-door + grab-handle + open-door + climb-in animation plays out naturally!
+
+- **Instant 1-Tap `Skip Trip` Banner on Phone Home & Safe Wild Hog Runway Offset (`src/phone_ui.html`, `src/phone.rs`, `src/empire.rs`, `src/heist.rs`)**:
+  - Added a prominent 1-tap **`Skip Trip -> Arrive Immediately`** + `Pull Over` banner right at the top of the phone Home Screen whenever Jason rides in ANY called SUV (Prison Break SUV, Skyfall SUV, or Empire Chauffeur)!
+  - Moved BOTH the Prison Break SUV driving destination and skip-trip arrival point to **`WILD_HOG_HELIPAD_SUV_DROP` (`(-7306.0, 3239.0, 6.3)`, ~20.3 m clear on the Wild Hog runway)** so it NEVER touches or collides with the extraction helicopter (and Skyfall SUV skips cleanly to `WILD_HOG_SUV_APRON`, ~26 m off the runway centerline beside the Nimbus jet!).
+
 ## v1.0.0-beta.26 (`dev-v1.0` Milestone 26 — Clean Sequential Heists Tab, Prison Break & Debt Ceiling Playtest Bypass & Non-Conflicting Native Plane AI)
 
 - **Fixed Scrambled Heists Tab & Duplicate `Op 1:` Labels (`src/phone_ui.html`, `src/phone.rs`)**:

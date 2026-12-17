@@ -3416,11 +3416,12 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let _ = g.request_model(sc.pickup_suv_model);
                     let _ = g.request_model(Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash));
                     if g.is_model_loaded(sc.pickup_suv_model).unwrap_or(false) {
-                        let me_hdg = me.heading().unwrap_or(0.0);
-                        let (sp, shdg) = find_safe_road_spawn_toward_player(g, me_pos, me_hdg);
+                        let (sp, shdg) = empire::find_upstream_road_spawn(g, me_pos, now);
                         if let Ok(suv) = g.spawn_vehicle(sc.pickup_suv_model, sp, shdg) {
+                            let _ = natives::on_ground_properly(g, &suv);
                             let _ = suv.set_engine_on(true, true, false);
                             let _ = natives::set_vehicle_doors_locked(g, &suv, 1);
+                            let _ = natives::set_vehicle_doors_locked_for_player(g, &suv, false);
                             let _ = paint(st, &suv);
                             if let Ok(sh) = suv.handle() {
                                 sc.pickup_suv = Some(sh);
@@ -3496,7 +3497,10 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             } else if sp.distance(me_pos) <= 16.0 {
                                 let first_wait = !sc.pickup_waiting;
                                 sc.pickup_waiting = true;
-                                empire::hold_vehicle_full_stop(g, &suv, sc.pickup_driver, true, first_wait);
+                                let boarding_this = st.pending_board.is_some_and(|(h, _, _)| Some(h) == sc.pickup_suv);
+                                if !boarding_this {
+                                    empire::hold_vehicle_full_stop(g, &suv, sc.pickup_driver, true, first_wait);
+                                }
                                 if first_wait {
                                     let _ = crate::cs_subtitle(
                                         g,
@@ -4599,9 +4603,31 @@ mod tests {
         assert_eq!(crate::natives::ROAD_DRIVING_SAFE, 786_603);
         assert_eq!(crate::natives::ROAD_DRIVING_PICKUP & 0x200, 0, "SUV pickup must NEVER set wrong-way bit 0x200!");
         assert!(!crate::empire::should_fallback_pending_board(200, false, false));
-        assert!(crate::empire::should_fallback_pending_board(350, false, false), "inactive enter anim must seat immediately at 350ms!");
-        assert!(!crate::empire::should_fallback_pending_board(1_500, true, false), "active enter anim must be allowed to finish!");
-        assert!(crate::empire::should_fallback_pending_board(2_200, true, false));
+        assert!(!crate::empire::should_fallback_pending_board(350, false, false), "must NOT teleport at 350ms — let real door-open anim play!");
+        assert!(!crate::empire::should_fallback_pending_board(3_500, true, false), "active door-open anim must be allowed to finish!");
+        assert!(crate::empire::should_fallback_pending_board(5_500, false, false), "stuck inactive task falls back at 5.5s!");
+        assert!(crate::empire::should_fallback_pending_board(7_000, true, false), "absolute safety cap at 7.0s!");
+
+        // v1.0.0-beta.27: Universal upstream road check (`dot(lane_dir, to_player) > 0.5`) + backseat preference!
+        // Heading 0.0 faces +Y; player at (0, 50) is directly downstream -> upstream node at (0, 0) accepted!
+        assert!(crate::empire::is_upstream_towards_player(Vec3::new(0.0, 0.0, 5.0), 0.0, Vec3::new(0.0, 50.0, 5.0)));
+        // Node ahead of player pointing away (+Y from (0, 100) while player at (0, 50)) -> REJECTED!
+        assert!(!crate::empire::is_upstream_towards_player(Vec3::new(0.0, 100.0, 5.0), 0.0, Vec3::new(0.0, 50.0, 5.0)));
+        // 4-door SUV (3 passenger seats) ALWAYS picks rear-right curbside backseat Seat::Passenger(2)!
+        assert_eq!(
+            crate::empire::pick_boss_passenger_seat(3, false, false, |_| true),
+            Some(Seat::Passenger(2))
+        );
+        // Prison Break Wild Hog SUV drop-off MUST sit ~20 m clear of the extraction chopper pad!
+        let pad_sep = crate::heist::WILD_HOG_HELIPAD_SUV_DROP.distance(crate::heist::WILD_HOG_HELIPAD);
+        assert!(
+            (18.0..=26.0).contains(&pad_sep),
+            "Prison Break SUV drop-off must be ~18-26m clear of WILD_HOG_HELIPAD (got {pad_sep:.1}m)"
+        );
+        // Top-of-phone Home Screen renders 1-tap Skip Trip banner whenever riding in ANY called SUV!
+        let ui_html = include_str!("phone_ui.html");
+        assert!(ui_html.contains("data-act=\"garage_skip\">Skip Trip"), "renderRidingBar must expose 1-tap Skip Trip!");
+        assert!(ui_html.contains("${renderRidingBar()}\n    ${heistAlert}"), "renderHomeGrid must show Skip Trip banner at top of phone!");
 
         // v1.0.0-beta.25: Notification dedupe & flood guard + closed-loop flight waypoint extraction!
         assert!(!crate::should_allow_feed_notify(0x1234, 0x1234, 10_000, 10_000, 13_000, true), "identical msg within 25s must be suppressed!");

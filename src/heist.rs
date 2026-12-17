@@ -4977,6 +4977,9 @@ pub(crate) const PRISON_YARD_HEADING_RAD: f32 = core::f32::consts::PI;
 /// v1.0.0-beta.9: Exact scouted Wild Hog Airstrip helipad coordinates & heading (`-2.0°` / `358.0°`).
 /// Used for BOTH outbound extraction chopper staging and return landing!
 pub(crate) const WILD_HOG_HELIPAD: Vec3 = Vec3::new(-7320.2, 3224.5, 6.3);
+/// v1.0.0-beta.27: Safe Wild Hog runway drop-off spot (~20 m clear of the helipad) so the
+/// Prison Break SUV (and Skip Trip!) NEVER parks on top of or collides with the extraction chopper.
+pub(crate) const WILD_HOG_HELIPAD_SUV_DROP: Vec3 = Vec3::new(-7306.0, 3239.0, 6.3);
 pub(crate) const WILD_HOG_HELIPAD_HEADING_DEG: f32 = 358.0;
 pub(crate) const WILD_HOG_HELIPAD_HEADING_RAD: f32 = 358.0_f32 * core::f32::consts::PI / 180.0;
 /// Radius around `WILD_HOG_HELIPAD` cleared of ambient helicopters before spawning or landing.
@@ -5521,34 +5524,10 @@ fn ensure_prison_captive_spawned(g: &Game<'_>, sc: &mut PrisonBreakScene, allow_
     }
 }
 
-/// v0.9.3: Multi-compass road-node finder so Prison Break SUV ALWAYS spawns on a real drivable
-/// road node (never inside trees!) within `18..=120 m` of the player.
-fn find_open_road_spawn(g: &Game<'_>, me_pos: Vec3, hdg: f32) -> (Vec3, f32) {
-    let mut best: Option<(f32, Vec3, f32)> = None;
-    let angles = [0.0f32, 1.57, -1.57, 3.14, 0.78, -0.78, 2.35, -2.35];
-    let dists = [38.0f32, 65.0];
-    for &dist in &dists {
-        for &a in &angles {
-            let (s, c) = sin_cos(hdg + a);
-            let probe = Vec3::new(me_pos.x - s * dist, me_pos.y + c * dist, me_pos.z);
-            if let Some((np, nhdg)) = natives::road_node_near(g, probe) {
-                let d = np.distance(me_pos);
-                if (18.0..=120.0).contains(&d) && natives::on_road(g, np).unwrap_or(true) {
-                    let score = (d - 42.0).abs();
-                    if best.map_or(true, |(bs, _, _)| score < bs) {
-                        best = Some((score, Vec3::new(np.x, np.y, np.z + 0.45), nhdg));
-                    }
-                }
-            }
-        }
-    }
-    if let Some((_, p, h)) = best {
-        return (p, h);
-    }
-    let (s, c) = sin_cos(hdg);
-    let fb = Vec3::new(me_pos.x - s * 36.0, me_pos.y + c * 36.0, me_pos.z);
-    let gz = crate::resolve_ground_z(g, fb.x, fb.y, me_pos.z + 8.0);
-    (Vec3::new(fb.x, fb.y, gz + 0.5), crate::heading_toward(fb, me_pos))
+/// v1.0.0-beta.27: Unified upstream road-node spawner — ALWAYS spawns upstream driving forward
+/// toward the player (`dot(lane_dir, to_player) > 0.5`), NEVER in water, NEVER clipping ground!
+fn find_open_road_spawn(g: &Game<'_>, me_pos: Vec3, _hdg: f32) -> (Vec3, f32) {
+    empire::find_upstream_road_spawn(g, me_pos, 0x5B01)
 }
 
 /// v1.0.0-beta.6: Resolves a real GTA VI 1.0.2.1 live-catalog big arm (Assault Rifle / Shotgun)
@@ -5993,6 +5972,10 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                 if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
                     let _ = sv.repair();
                     empire::apply_owned_tracker_strip_quiet(g, &sv);
+                    // v1.0.0-beta.27: Place SUV squarely on asphalt so it NEVER clips halfway through ground!
+                    let _ = natives::on_ground_properly(g, &sv);
+                    let _ = natives::set_vehicle_doors_locked(g, &sv, 1);
+                    let _ = natives::set_vehicle_doors_locked_for_player(g, &sv, false);
                     let _ = sv.set_engine_on(true, true, false);
                     let _ = paint(st, &sv);
                     let sv_pos = sv.position().unwrap_or(me_pos);
@@ -6032,9 +6015,10 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             natives::fighter(g, &sp);
                             crate::masks::equip_robbery_mask(g, &sp, now.wrapping_add(i as u64 * 31), st.heist_masks);
                             arm_prison_strike_ped(g, &sp, i);
-                            // v1.0.0-beta.11: Seat strike crew in rear seats Passenger(1) & Passenger(2)
-                            // so Passenger(0) (front-right beside driver) is ALWAYS wide open for Boss!
-                            let _ = sp.put_in_vehicle(&sv, Seat::Passenger((i + 1) as u8));
+                            // v1.0.0-beta.27: Seat strike crew in front-right Passenger(0) & rear-left
+                            // Passenger(1) so rear-right curbside BACKSEAT Passenger(2) is ALWAYS wide
+                            // open for Jason!
+                            let _ = sp.put_in_vehicle(&sv, Seat::Passenger(i as u8));
                             if let Ok(sh) = sp.handle() {
                                 sc.strike_crew.push(sh);
                                 sc.strike_stuck.push((None, 0));
@@ -6118,7 +6102,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                             // v1.0.0-beta.10: Issue the player's tactical vest / body armor seamlessly
                             // INSIDE the SUV once boarded (never popping in on the street at launch!).
                             let _ = me.give_armour(2);
-                            let _ = g.set_waypoint(WILD_HOG_HELIPAD);
+                            let _ = g.set_waypoint(WILD_HOG_HELIPAD_SUV_DROP);
                             if !sc.suv_briefing_spoken {
                                 sc.suv_briefing_spoken = true;
                                 let tone = crate::natives::read_profile_tone(g, st.alignment);
@@ -6151,9 +6135,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                                     g,
                                     &drv,
                                     &sv,
-                                    WILD_HOG_HELIPAD,
+                                    WILD_HOG_HELIPAD_SUV_DROP,
                                     30.0,
-                                    18.0,
+                                    14.0,
                                     natives::ROAD_DRIVING_FAST,
                                 );
                                 sc.last_order_ms = now;
@@ -6199,13 +6183,14 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         return;
                     }
 
-                    // Boss is aboard the SUV: drive to WILD_HOG_HELIPAD (-7320.2, 3224.5, 6.3)!
+                    // Boss is aboard the SUV: drive to WILD_HOG_HELIPAD_SUV_DROP (~20 m clear of the chopper on Wild Hog runway)!
                     let suv_pos = sc
                         .suv
                         .and_then(|h| g.vehicle_from_handle(h))
                         .and_then(|v| v.position().ok())
                         .unwrap_or(me_pos);
                     let dist_pad = suv_pos.distance(WILD_HOG_HELIPAD);
+                    let dist_drop = suv_pos.distance(WILD_HOG_HELIPAD_SUV_DROP);
 
                     // Within 180 m of Wild Hog Helipad: clear ambient helis & spawn our chopper hot on the pad!
                     if dist_pad <= 180.0 && sc.heli.is_none() {
@@ -6247,7 +6232,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                         }
                     }
 
-                    if dist_pad > 34.0 && boss_in_suv {
+                    if dist_drop > 18.0 && boss_in_suv {
                         if now.saturating_sub(sc.last_order_ms) >= 4_000 {
                             if let (Some(sv), Some(drv)) = (
                                 sc.suv.and_then(|h| g.vehicle_from_handle(h)),
@@ -6257,9 +6242,9 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                                     g,
                                     &drv,
                                     &sv,
-                                    WILD_HOG_HELIPAD,
+                                    WILD_HOG_HELIPAD_SUV_DROP,
                                     30.0,
-                                    18.0,
+                                    14.0,
                                     natives::ROAD_DRIVING_FAST,
                                 );
                                 sc.last_order_ms = now;
@@ -7215,6 +7200,10 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                 if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
                     let _ = sv.repair();
                     empire::apply_owned_tracker_strip_quiet(g, &sv);
+                    // v1.0.0-beta.27: Place SUV squarely on asphalt so it NEVER clips halfway through ground!
+                    let _ = natives::on_ground_properly(g, &sv);
+                    let _ = natives::set_vehicle_doors_locked(g, &sv, 1);
+                    let _ = natives::set_vehicle_doors_locked_for_player(g, &sv, false);
                     let _ = sv.set_engine_on(true, true, false);
                     let _ = paint(st, &sv);
                     let sv_pos = sv.position().unwrap_or(me_pos);

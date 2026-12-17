@@ -1087,6 +1087,8 @@ const TASK_PLANE_MISSION: u64 = 0x2370_3CD1_54E8_3B88;
 const TASK_PLANE_LAND: u64 = 0xBF19_721F_A34D_32C0;
 /// v1.0.0-beta.25: `HUD::THEFEED_FLUSH_QUEUE` — clears queued feed notifications on op death/abort.
 const THEFEED_FLUSH_QUEUE: u64 = 0xA8FD_B297_A8D2_5FBA;
+/// v1.0.0-beta.27: `VEHICLE::SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER(veh, player, toggle)`.
+const SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER: u64 = 0x517A_AF68_4BB5_0CD1;
 
 /// v1.0.0-beta.23: Verified GTA VI `1.0.2.1` landing gear control via the game's real
 /// `GetVehicleLandingGearComponent` (`0x140575280`) + `LandingGear_GetState` (`0x141841490`) +
@@ -1235,6 +1237,13 @@ pub(crate) fn set_max_wanted_level(g: &Game<'_>, max_stars: i32) -> bool {
 pub(crate) fn flush_thefeed_queue(g: &Game<'_>) -> bool {
     let a = Args::new();
     call(g, THEFEED_FLUSH_QUEUE, &a, 0).is_some()
+}
+
+pub(crate) fn set_vehicle_doors_locked_for_player(g: &Game<'_>, v: &Vehicle<'_>, locked: bool) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).i32(0).bool(locked);
+    call(g, SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER, &a, 0).is_some()
 }
 
 /// Issues native `TASK_PLANE_MISSION` (mission mode `4` = GotoCoord) to fly an aircraft smoothly

@@ -1050,9 +1050,25 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     }
     j.push('}');
 
-    // v0.5.3: active chauffeured ride indicator for the 3D phone "Pull Over & Stop" banner.
+    // v0.5.3 / v1.0.0-beta.27: active chauffeured ride indicator for the 3D phone 1-tap
+    // "Skip Trip -> Arrive Immediately" & "Pull Over & Stop" banner (covers Empire chauffeur,
+    // Manager SUV, Prison Break SUV, AND Skyfall Part 2 SUV!).
+    let op_suv_label: Option<&'static str> = if st.prison_break_scene.as_ref().is_some_and(|sc| {
+        (sc.stage == crate::heist::PrisonBreakStage::SuvDropoff && sc.suv_boss_boarded)
+            || sc.suv_pickup_boarded
+    }) {
+        Some("Prison Break SUV")
+    } else if st
+        .skyfall_kidnap
+        .as_ref()
+        .is_some_and(|sc| sc.pickup_boarded && !sc.pickup_arrived_wild_hog)
+    {
+        Some("Skyfall Pickup SUV")
+    } else {
+        None
+    };
     j.push_str(",\"riding\":");
-    if let Some((lbl, _)) = st.ride_stop_offer {
+    if let Some(lbl) = op_suv_label.or_else(|| st.ride_stop_offer.map(|(l, _)| l)) {
         j.push_str(&format!("{{\"label\":\"{}\"}}", json_escape(lbl)));
     } else {
         j.push_str("null");

@@ -1508,7 +1508,82 @@ fn ring_point(c: Vec3, angle: f32, dist: f32) -> (f32, f32) {
 /// Prefers road nodes whose lane heading already faces TOWARD the player (`heading_points_toward`),
 /// and otherwise spawns facing `heading_toward(n, me)` so drivers NEVER spawn facing away down a
 /// one-way avenue!
+/// v1.0.0-beta.27: Pure universal upstream-road check for ANY called car — requires
+/// `dot(lane_dir, normalize(player_pos - node_pos)) > 0.5` so called vehicles ALWAYS spawn
+/// upstream driving FORWARD toward the player (NEVER ahead pointing away requiring a reverse/U-turn!).
+pub(crate) fn is_upstream_towards_player(node_pos: Vec3, node_hdg: f32, player_pos: Vec3) -> bool {
+    let (s, c) = crate::heist::sin_cos(node_hdg);
+    let lx = -s;
+    let ly = c;
+    let dx = player_pos.x - node_pos.x;
+    let dy = player_pos.y - node_pos.y;
+    let len = sqrt_f32(dx * dx + dy * dy);
+    if len < 0.01 {
+        return false;
+    }
+    ((lx * dx + ly * dy) / len) > 0.5
+}
+
+/// v1.0.0-beta.27: Unified called-car road-node spawner used by Empire deliveries, Manager SUV,
+/// Prison Break SUV, and Skyfall Part 2 SUV:
+/// - Probes 16 compass angles × 4 radii (`35, 50, 68, 88 m`), rejecting water & midair nodes.
+/// - Strictly prioritizes upstream road lanes where `dot(lane_dir, to_player) > 0.5` (driving
+///   FORWARD toward the player, NEVER ahead pointing away!).
+/// - Computes `z = max(ground_z(node.z + 20.0), node.z) + 0.6` so vehicles NEVER clip into ground!
+pub(crate) fn find_upstream_road_spawn(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
+    let off = (seed % 16) as usize;
+    let mut best_upstream: Option<(f32, Vec3, f32)> = None;
+    let mut best_fallback: Option<(f32, Vec3, f32)> = None;
+    for r in [42.0f32, 58.0, 74.0, 32.0] {
+        for k in 0..16 {
+            let angle = ((k + off) % 16) as f32 * core::f32::consts::TAU / 16.0;
+            let (x, y) = ring_point(me, angle, r);
+            let probe = Vec3::new(x, y, resolve_ground_z(g, x, y, me.z + 10.0));
+            let Some((n, h)) = natives::road_node_near_typed(g, probe, 0)
+                .or_else(|| natives::road_node_near(g, probe))
+            else {
+                continue;
+            };
+            let d = n.distance(me);
+            if !(24.0..=115.0).contains(&d) || (n.z - me.z).abs() > 22.0 {
+                continue;
+            }
+            if !natives::on_road(g, n).unwrap_or(true) {
+                continue;
+            }
+            if matches!(g.water_height(Vec3::new(n.x, n.y, n.z + 2.0)), Ok(Some(w)) if w > n.z - 0.8) {
+                continue;
+            }
+            let gz = engine::ground_z(Vec3::new(n.x, n.y, n.z + 20.0)).unwrap_or(n.z);
+            let safe_z = gz.max(n.z) + 0.6;
+            let at = Vec3::new(n.x, n.y, safe_z);
+            let score = (d - 48.0).abs();
+            if is_upstream_towards_player(n, h, me) {
+                if best_upstream.is_none_or(|(bs, _, _)| score < bs) {
+                    best_upstream = Some((score, at, h));
+                }
+            } else if best_fallback.is_none_or(|(bs, _, _)| score < bs) {
+                best_fallback = Some((score, at, heading_toward(at, me)));
+            }
+        }
+    }
+    if let Some((_, p, h)) = best_upstream {
+        return (p, h);
+    }
+    if let Some((_, p, h)) = best_fallback {
+        return (p, h);
+    }
+    let gz = engine::ground_z(Vec3::new(me.x + 28.0, me.y + 18.0, me.z + 20.0)).unwrap_or(me.z);
+    let p = Vec3::new(me.x + 28.0, me.y + 18.0, gz.max(me.z) + 0.6);
+    (p, heading_toward(p, me))
+}
+
 pub(crate) fn car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
+    find_upstream_road_spawn(g, me, seed)
+}
+
+#[allow(dead_code)]
+fn _legacy_car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
     let off = (seed % 16) as usize;
     let mut fallback: Option<(Vec3, f32, f32)> = None;
     for r in [70.0f32, 60.0, 80.0, 55.0, 90.0] {
@@ -3269,13 +3344,15 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
         }
     }
 
-    // v1.0.0-beta.9: Hold Prison Break SUV rock-solid at 0 m/s while waiting for Boss to board
-    // (both at initial pickup and during the 120s post-op waiting window at Wild Hog!).
+    // v1.0.0-beta.9 / v1.0.0-beta.27: Hold Prison Break SUV rock-solid at 0 m/s while waiting for
+    // Boss to board — EXCEPT while `st.pending_board` is actively playing Jason's walk-to-door &
+    // open-door animation (re-freezing mid-walk aborted `TASK_ENTER_VEHICLE`!).
     if let Some(ref sc) = st.prison_break_scene {
         if sc.suv_waiting_for_boss {
             if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
                 let player_in_this = boss_veh_addr == Some(sv.address());
-                if !player_in_this {
+                let boarding_this = st.pending_board.is_some_and(|(h, _, _)| Some(h) == sc.suv);
+                if !player_in_this && !boarding_this {
                     let spd = sv.speed().unwrap_or(0.0);
                     hold_vehicle_full_stop(g, &sv, sc.suv_driver, true, spd > 0.6);
                 }
@@ -3311,10 +3388,13 @@ where
             .map(Seat::Passenger)
             .find(|s| is_free(*s));
     }
+    // v1.0.0-beta.27: Always prefer BACKSEAT (`Seat::Passenger(2)` rear-right curbside first,
+    // then `Seat::Passenger(1)` rear-left) on 4-door SUVs/sedans — ONLY fall back to front-right
+    // `Seat::Passenger(0)` on 2-door coupes!
     let order: &[u8] = if rideable_passenger_seats == 1 {
         &[0]
     } else {
-        &[1, 2, 0, 3, 4, 5]
+        &[2, 1, 0, 3, 4, 5]
     };
     order
         .iter()
@@ -3871,12 +3951,49 @@ pub(crate) fn action_skip_trip(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> R
     if crate::heist::skip_yacht_transit(g, state)? {
         return Ok(());
     }
-    let Some((wx, wy)) = g.waypoint() else {
-        return g.notify("Set a map waypoint first.");
-    };
     let me = g.player()?;
     let Some(mine) = me.vehicle()? else {
         return g.notify("Skip the Trip works while relocating your Yacht or riding in a called gang vehicle.");
+    };
+    let mine_addr = mine.address();
+    // v1.0.0-beta.27: 1-tap Skip Trip while riding in the Prison Break SUV (arrives cleanly on the
+    // clear Wild Hog runway ~20 m away from the extraction chopper — NEVER colliding with it!)
+    // OR while riding in the Skyfall Part 2 Pickup SUV (arrives cleanly at WILD_HOG_SUV_APRON ~26 m
+    // off the runway centerline beside the Nimbus Private Jet!).
+    {
+        let mut st = state.borrow_mut();
+        if let Some(ref mut sc) = st.prison_break_scene {
+            if sc.suv.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == mine_addr) {
+                let drop_p = crate::heist::WILD_HOG_HELIPAD_SUV_DROP;
+                let gz = engine::ground_z(Vec3::new(drop_p.x, drop_p.y, drop_p.z + 20.0)).unwrap_or(drop_p.z);
+                release_vehicle_full_stop(g, &mine);
+                let _ = mine.set_position(Vec3::new(drop_p.x, drop_p.y, gz.max(drop_p.z) + 0.6));
+                let _ = mine.set_heading(crate::heading_toward(drop_p, crate::heist::WILD_HOG_HELIPAD));
+                let _ = natives::on_ground_properly(g, &mine);
+                let _ = mine.set_velocity(Vec3::ZERO);
+                hold_vehicle_full_stop(g, &mine, sc.suv_driver, true, true);
+                drop(st);
+                return crate::cs_notify(g, "Arrived at Wild Hog runway — extraction chopper is staged on the helipad!");
+            }
+        }
+        if let Some(ref mut sc) = st.skyfall_kidnap {
+            if sc.pickup_suv.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == mine_addr) {
+                let drop_p = crate::skyfall::WILD_HOG_SUV_APRON;
+                let gz = engine::ground_z(Vec3::new(drop_p.x, drop_p.y, drop_p.z + 20.0)).unwrap_or(drop_p.z);
+                release_vehicle_full_stop(g, &mine);
+                let _ = mine.set_position(Vec3::new(drop_p.x, drop_p.y, gz.max(drop_p.z) + 0.6));
+                let _ = mine.set_heading(crate::empire::AIRSTRIP_HEADING);
+                let _ = natives::on_ground_properly(g, &mine);
+                let _ = mine.set_velocity(Vec3::ZERO);
+                sc.pickup_arrived_wild_hog = true;
+                hold_vehicle_full_stop(g, &mine, sc.pickup_driver, true, true);
+                drop(st);
+                return crate::cs_notify(g, "Arrived at Wild Hog Airstrip — Vega's got the Private Jet waiting on the tarmac!");
+            }
+        }
+    }
+    let Some((wx, wy)) = g.waypoint() else {
+        return g.notify("Set a map waypoint first.");
     };
     let now = g.now_ms();
     let mut st = state.borrow_mut();
@@ -5890,19 +6007,22 @@ pub(crate) enum PassengerTriangleAction {
     TakeOverWheel,
 }
 
-/// v1.0.0-beta.24: Pure smart-boarding watchdog — if GTA VI's native `TASK_ENTER_VEHICLE`
-/// animation did NOT start within `350 ms`, immediately seat the player cleanly (ZERO 7.5-second
-/// frozen stall!). If the native door-opening animation IS running, let it finish up to `4.0 s`.
+/// v1.0.0-beta.27: Pure real-door-open boarding watchdog — NEVER teleports Jason at 350 ms!
+/// Lets GTA VI's native `TASK_ENTER_VEHICLE` walk-to-door + grab-handle + open-door + climb-in
+/// animation play out completely! Only falls back if genuinely stuck (`>= 5.5 s` with inactive
+/// task, or `7.0 s` absolute safety cap; `1.2 s` kept ONLY for closed-canopy Lazer `Seat::Driver`).
 pub(crate) fn should_fallback_pending_board(
     elapsed_ms: u64,
     enter_task_active: bool,
     is_driver_seat: bool,
 ) -> bool {
-    if elapsed_ms >= 350 && !enter_task_active {
+    if is_driver_seat {
+        return elapsed_ms >= 1_200;
+    }
+    if elapsed_ms >= 5_500 && !enter_task_active {
         return true;
     }
-    let max_ms = if is_driver_seat { 1_200 } else { 2_200 };
-    elapsed_ms >= max_ms
+    elapsed_ms >= 7_000
 }
 
 pub(crate) fn passenger_hold_decision(down: bool, held_ms: u64, threshold_ms: u64) -> PassengerTriangleAction {
@@ -6809,9 +6929,10 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
         st.pending_board = Some((vh, seat, now));
     }
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
-    // v1.0.0-beta.25: Release `FREEZE_ENTITY_POSITION`, pause the driver's drive task in-seat,
+    let _ = natives::set_vehicle_doors_locked_for_player(g, &v, false);
+    // v1.0.0-beta.27: Release `FREEZE_ENTITY_POSITION`, pause the driver's drive task in-seat,
     // and hold vehicle cleanly at `0.0 m/s` with handbrake BEFORE `enter_vehicle` so RAGE's native
-    // door-opening & seat-entry animation plays immediately with zero driver/freeze conflict!
+    // door-opening & seat-entry animation plays completely (and NEVER re-freeze while boarding!).
     release_vehicle_full_stop(g, &v);
     let _ = v.set_velocity(Vec3::ZERO);
     let _ = natives::set_vehicle_handbrake(g, &v, true);
@@ -8288,10 +8409,10 @@ mod land_watch_tests {
             pick_boss_passenger_seat(3, false, true, |_| true),
             Some(Seat::Passenger(0))
         );
-        // 4-seat Luxury SUV: boss gets backseat (1 or 2), NEVER driver.
+        // 4-seat Luxury SUV: boss gets rear-right curbside backseat (2), NEVER driver or front seat.
         assert_eq!(
             pick_boss_passenger_seat(3, false, false, |_| true),
-            Some(Seat::Passenger(1))
+            Some(Seat::Passenger(2))
         );
         // Manager Luxury SUV with managers in 0 & 1: boss gets rear-right cabin seat 2!
         assert_eq!(

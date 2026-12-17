@@ -714,11 +714,12 @@ function renderHeader() {
 function renderRidingBar() {
   if (!state.riding) return "";
   return `
-    <div class="card crimson">
-      <button class="btn primary rowbtn" data-act="pull_over">
-        <div><div>Pull Over &amp; Stop</div><div class="btn-sub" style="color:rgba(255,255,255,0.88)">Stop ${esc(state.riding.label)} cleanly</div></div>
-        <span class="btn-val" style="color:#fff">STOP</span>
-      </button>
+    <div class="card accent">
+      <div style="font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--gold);margin-bottom:6px;">RIDING: ${esc(state.riding.label)}</div>
+      <div class="row-btns">
+        <button class="btn primary sm" data-act="garage_skip">Skip Trip &rarr; Arrive</button>
+        <button class="btn crimson sm" data-act="pull_over">Pull Over</button>
+      </div>
     </div>
   `;
 }
@@ -2068,6 +2069,7 @@ function renderHomeGrid() {
       </div>`
     : "";
   return `
+    ${renderRidingBar()}
     ${heistAlert}
     <div class="home-grid">
       <button class="home-tile" data-act="ui_open_tab" data-sec="crew"><span class="ico">👥</span><span>Crew</span><span class="sub">${s.crewCount}/${s.crewCap} soldiers</span></button>
