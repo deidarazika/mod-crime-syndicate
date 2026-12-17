@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.0.0-beta.25 (`dev-v1.0` Milestone 25 — Skyfall Blip Root-Cause Fix, Notification Queue Overhaul, Closed-Loop Waypoint Plane AI, VCIA Wanted Lift, Road-Only SUV & Seated Aggressive Chopper Gunners)
+
+- **Root-Cause Fix: Skyfall Part 1 Red Blips & Parked Jets Crashing Into Hangars (`src/skyfall.rs`)**:
+  - **Root cause (Blips)**: Layering `BlipType::ENEMY` (`BLIP_STYLE_ENEMY`) on top of `BlipType::OBJECTIVE` + `BlipType::RED` conflicted with/hid the red blip icon in GTA VI `1.0.2.1` (working colored blips in `collectibles-highlighter` & `heist.rs` ONLY layer `BlipType::RED`!).
+  - **Root cause (Wandering jets)**: Seating `ARMY` pilots inside parked Mile Zero jets without `FREEZE_ENTITY_POSITION` let RAGE's pilot AI wake up on 4-star wanted and taxi parked jets straight into hangars.
+  - **Fix**: Removed conflicting `BlipType::ENEMY` layer (using verified `BlipType::OBJECTIVE` + `BlipType::RED`), froze parked target jets in place (`FREEZE_ENTITY_POSITION(true)`) so they stay cleanly parked while remaining 100% missile-lockable & destructible, and unfroze cleanly on destruction/cleanup!
+- **Notification System Overhaul — Eliminated 10-Minute Skyfall Feed Spam (`src/lib.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: `tick_airbase_strike_scene` called `g.help_text(&hud, 3_400)` every `3.0 s` (`g.help_text` queues into GTA VI's feed!), piling up 60+ queued notifications that kept draining every 3–4 s for 10+ minutes even after dying!
+  - **Fix**: Deleted the 3-second `g.help_text` loop (only instant subtitles on actual kills!), added a centralized `should_allow_feed_notify` deduplication (25 s per-message cooldown + 1.2 s spacing) across `cs_notify`/`cs_notify_ambient`/`cs_notify_or_defer`, and added `flush_op_notifications` (`deferred_notifies.clear()` + `THEFEED_FLUSH_QUEUE`) on op death/abort!
+- **Closed-Loop Invisible-Waypoint Plane AI, Natural Straight Takeoff & VCIA Wanted Lift (`src/flight_path.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause (Crash into water & takeoff stops)**: Unbalanced single-wingtip `apply_force_to_vehicle` created net vertical roll-spin into the ocean while open-loop `playback_t_ms` drifted away from the jet!
+  - **Fix**: Extracted sequential invisible 3D waypoints (`extract_flight_waypoints`) from `deidarazika`'s exact recorded `skyfall_flight_path.txt` (closed-loop `wp_idx` progression!), added native `TASK_PLANE_MISSION` + `TASK_PLANE_LAND`, clean monotonic straight-runway takeoff (`roll_speed += 8.5 * dt_s`), hard airborne altitude floor (`>= 35 m`), and removed unbalanced wingtip force!
+  - **VCIA Wanted Lift**: Added every-frame `SET_POLICE_IGNORE_PLAYER(true)` + `SET_MAX_WANTED_LEVEL(0)` + `clear_wanted_level()` within `1,200 m` of VCIA during approach, boarding & departure (restored cleanly once clear or on cleanup!).
+- **Skyfall Part 2 Safe Road-Only Pickup SUV (`src/skyfall.rs`)**:
+  - Added `find_safe_road_spawn_toward_player` (8 compass probes × 2 radii, rejects water `z <= water_z + 0.8`, prefers lanes pointing toward Jason so it never spawns in water or drives against traffic!).
+- **Faster Called-Vehicle Boarding (`src/empire.rs`)**:
+  - Releases `FREEZE_ENTITY_POSITION`, pauses driver's drive task in-seat, sets `instant_passenger = true` for Skyfall SUV & Jet, and tightens `should_fallback_pending_board` cap to `2.2 s` (`350 ms` if enter anim doesn't start!).
+- **Chopper Gunners Seated-Before-Launch & Aggressive Firing (`src/diversion_trainer.rs`, `src/natives.rs`)**:
+  - Fixed gunners spawning outside the moving chopper by verifying BOTH gunners and enemy pilots are seated BEFORE launching `pv`, equipping real GTA VI catalog driveby rifles/SMGs, setting `BF_UseVehicleAttack (52)` + `BF_UseVehicleAttackIfVehicleHasMountedGuns (53)` + `SET_PED_SEEING_RANGE(350.0)`, and firing bursts every `350 ms` out to `350 m`!
+
 ## v1.0.0-beta.24 (`dev-v1.0` Milestone 24 — Skyfall Part 1 Long-Range Blips & Homing Lock-On, Zero-Stall Vehicle Boarding, Safe SUV Driving + Guaranteed Wild Hog Jet & Diversion Sandbox Combat/Spawn Fixes)
 
 - **Skyfall Part 1 Long-Range Blips & Homing Missile Lock-On (`src/skyfall.rs`, `src/natives.rs`)**:

@@ -1077,6 +1077,16 @@ const SET_PED_COMBAT_RANGE: u64 = 0x3C60_6747_B23E_497B;
 const SET_PED_ACCURACY: u64 = 0x7AEF_B85C_1D49_DEB6;
 /// v1.0.0-beta.24: `ENTITY::SET_ENTITY_AS_MISSION_ENTITY(ent, p1, p2)` — prevents ambient stream-out.
 const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xAD73_8C30_85FE_7E11;
+/// v1.0.0-beta.25: `PLAYER::SET_MAX_WANTED_LEVEL(max)` — suppresses VCIA restricted-zone stars cleanly.
+const SET_MAX_WANTED_LEVEL: u64 = 0xAA5F_02DB_48D7_04B9;
+/// v1.0.0-beta.25: `PED::SET_PED_SEEING_RANGE(ped, range)` — lets chopper gunners spot police at 350 m.
+const SET_PED_SEEING_RANGE: u64 = 0xF29C_F591_C4BF_6CEE;
+/// v1.0.0-beta.25: `TASK::TASK_PLANE_MISSION` — native GTA plane waypoint AI.
+const TASK_PLANE_MISSION: u64 = 0x2370_3CD1_54E8_3B88;
+/// v1.0.0-beta.25: `TASK::TASK_PLANE_LAND` — native GTA plane runway landing AI.
+const TASK_PLANE_LAND: u64 = 0xBF19_721F_A34D_32C0;
+/// v1.0.0-beta.25: `HUD::THEFEED_FLUSH_QUEUE` — clears queued feed notifications on op death/abort.
+const THEFEED_FLUSH_QUEUE: u64 = 0xA8FD_B297_A8D2_5FBA;
 
 /// v1.0.0-beta.23: Verified GTA VI `1.0.2.1` landing gear control via the game's real
 /// `GetVehicleLandingGearComponent` (`0x140575280`) + `LandingGear_GetState` (`0x141841490`) +
@@ -1188,21 +1198,82 @@ pub(crate) fn set_entity_as_mission_entity(g: &Game<'_>, h: ScriptHandle) -> boo
 
 /// Configures a seated vehicle combatant (gunner or enemy pilot/driver) so they stay inside their
 /// vehicle (`BF_CanLeaveVehicle(3) = false`), use vehicle weapons/drivebys (`BF_CanUseVehicles(1)`,
-/// `BF_CanDoDrivebys(2)`), always fight (`BF_AlwaysFight(46)`), and shoot accurately at long range!
+/// `BF_CanDoDrivebys(2)`, `BF_UseVehicleAttack(52)`, `BF_UseVehicleAttackIfVehicleHasMountedGuns(53)`),
+/// always fight (`BF_AlwaysFight(46)`), see targets up to `350 m`, and shoot accurately at long range!
 pub(crate) fn configure_vehicle_gunner(g: &Game<'_>, p: &Ped<'_>, accuracy: i32) {
     fighter(g, p);
     let Ok(h) = p.handle() else { return };
-    for &(attr, val) in &[(1i32, true), (2, true), (3, false), (46, true)] {
+    for &(attr, val) in &[
+        (1i32, true),  // BF_CanUseVehicles
+        (2, true),     // BF_CanDoDrivebys
+        (3, false),    // BF_CanLeaveVehicle = false
+        (46, true),    // BF_AlwaysFight
+        (52, true),    // BF_UseVehicleAttack
+        (53, true),    // BF_UseVehicleAttackIfVehicleHasMountedGuns
+    ] {
         let mut a = Args::new();
         a.handle(h).i32(attr).bool(val);
         let _ = call(g, SET_PED_COMBAT_ATTRIBUTES, &a, 0);
     }
+    let mut sr = Args::new();
+    sr.handle(h).f32(350.0);
+    let _ = call(g, SET_PED_SEEING_RANGE, &sr, 0);
     let mut r = Args::new();
     r.handle(h).i32(2); // Far combat range
     let _ = call(g, SET_PED_COMBAT_RANGE, &r, 0);
     let mut acc = Args::new();
     acc.handle(h).i32(accuracy.clamp(10, 100));
     let _ = call(g, SET_PED_ACCURACY, &acc, 0);
+}
+
+pub(crate) fn set_max_wanted_level(g: &Game<'_>, max_stars: i32) -> bool {
+    let mut a = Args::new();
+    a.i32(max_stars.clamp(0, 5));
+    call(g, SET_MAX_WANTED_LEVEL, &a, 0).is_some()
+}
+
+pub(crate) fn flush_thefeed_queue(g: &Game<'_>) -> bool {
+    let a = Args::new();
+    call(g, THEFEED_FLUSH_QUEUE, &a, 0).is_some()
+}
+
+/// Issues native `TASK_PLANE_MISSION` (mission mode `4` = GotoCoord) to fly an aircraft smoothly
+/// toward an invisible 3D waypoint using RAGE's built-in pilot AI! Returns `false` if unavailable.
+pub(crate) fn plane_mission_goto(
+    g: &Game<'_>,
+    pilot: &Ped<'_>,
+    plane: &Vehicle<'_>,
+    dest: Vec3,
+    speed_mps: f32,
+) -> bool {
+    let (Ok(ph), Ok(vh)) = (pilot.handle(), plane.handle()) else { return false };
+    let mut a = Args::new();
+    a.handle(ph)
+        .handle(vh)
+        .handle(ScriptHandle::NONE)
+        .handle(ScriptHandle::NONE)
+        .vec3(dest)
+        .i32(4) // Mission: GotoCoord
+        .f32(speed_mps.clamp(25.0, 110.0))
+        .f32(45.0) // target reached dist
+        .f32(-1.0) // auto heading
+        .i32(120)  // max altitude over terrain
+        .i32(40);  // min altitude over terrain
+    call(g, TASK_PLANE_MISSION, &a, 0).is_some()
+}
+
+/// Issues native `TASK_PLANE_LAND` to land a plane naturally on a runway strip.
+pub(crate) fn plane_land(
+    g: &Game<'_>,
+    pilot: &Ped<'_>,
+    plane: &Vehicle<'_>,
+    runway_start: Vec3,
+    runway_end: Vec3,
+) -> bool {
+    let (Ok(ph), Ok(vh)) = (pilot.handle(), plane.handle()) else { return false };
+    let mut a = Args::new();
+    a.handle(ph).handle(vh).vec3(runway_start).vec3(runway_end);
+    call(g, TASK_PLANE_LAND, &a, 0).is_some()
 }
 
 pub(crate) fn set_can_attack_friendly(g: &Game<'_>, p: &Ped<'_>, can: bool) -> bool {

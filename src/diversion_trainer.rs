@@ -458,7 +458,7 @@ pub(crate) struct DiversionSandbox {
     pub(crate) base_pos: Vec3,
     pub(crate) player_speed_mps: f32,
     pub(crate) player_veh: Option<ScriptHandle>,
-    pub(crate) gunners: Vec<ScriptHandle>,
+    pub(crate) gunners: Vec<(ScriptHandle, Seat)>,
     pub(crate) targets: Vec<SandboxTarget>,
     pub(crate) target_hdg: f32,
     pub(crate) recording: bool,
@@ -510,8 +510,10 @@ impl DiversionSandbox {
             .map_or("--", |s| if s.side_sign >= 0.0 { "RIGHT" } else { "LEFT" });
         let pts_bucket = (self.samples.len() / 50) * 50;
         format!(
-            "SANDBOX [{} {rec_tag}]  |  Side:{side}  |  {pts_bucket}+ pts  |  Next [PgUp]: {next_m}  |  [Ins] Save",
-            self.kind.label()
+            "SANDBOX [{} LIVE]  |  Gunners: {}  |  Targets: {}  |  Side: {side}",
+            self.kind.label(),
+            self.gunners.len(),
+            self.targets.len()
         )
     }
 
@@ -556,7 +558,7 @@ pub(crate) fn cleanup_sandbox(g: &Game<'_>, st: &mut ModState) {
             let _ = v.delete();
         }
     }
-    for gh in sb.gunners.drain(..) {
+    for (gh, _) in sb.gunners.drain(..) {
         if let Some(p) = g.ped_from_handle(gh) {
             let _ = p.delete();
         }
@@ -973,29 +975,33 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 }
             }
 
-            // Player confirmed in Seat::Driver! Seat side-gunners & spawn target vehicles with
-            // UNLOCKED doors + zero launch drift, then verify every pilot is seated inside
-            // Seat::Driver in `ConfirmingTargetPilots` BEFORE launching & locking doors!
+            // Player confirmed in Seat::Driver! Keep `pv` stationary & unlocked while seating
+            // BOTH side-door gunners AND enemy pilots so NOBODY spawns outside a moving chopper!
             let pv_pos = pv.position().unwrap_or(sb.base_pos);
             let _ = pv.set_heading(sb.target_hdg);
+            let _ = pv.set_velocity(Vec3::ZERO);
             if sb.kind == DiversionKind::Jet {
                 let _ = natives::control_landing_gear(g, &pv, 1);
             } else if sb.kind == DiversionKind::Chopper {
                 let _ = natives::set_heli_blades_full_speed(g, &pv);
             }
-            let _ = natives::set_vehicle_forward_speed(g, &pv, sb.player_speed_mps);
-            let _ = pv.set_velocity(Vec3::new(
-                fwd.x * sb.player_speed_mps,
-                fwd.y * sb.player_speed_mps,
-                0.0,
-            ));
 
             let cop_grp = RelationshipGroup::from_hash(joaat("COP"));
             let army_grp = RelationshipGroup::from_hash(joaat("ARMY"));
+            let sec_grp = RelationshipGroup::from_hash(joaat("SECURITY_GUARD"));
             let syn_grp = RelationshipGroup::from_hash(joaat("SYNDICATE_CREW"));
             let _ = g.set_relationship_both(syn_grp, cop_grp, Relationship::Hate);
             let _ = g.set_relationship_both(syn_grp, army_grp, Relationship::Hate);
+            let _ = g.set_relationship_both(syn_grp, sec_grp, Relationship::Hate);
             let _ = g.set_relationship_both(syn_grp, RelationshipGroup::PLAYER, Relationship::Companion);
+
+            // Resolve a REAL GTA VI 1.0.2.1 driveby-compatible firearm from the live weapon catalog!
+            let gunner_weapon = crate::heist::find_weapon_by_candidates(
+                g,
+                &["Carbine Rifle", "Assault Rifle", "Micro SMG", "SMG", "Compact Rifle", "Combat MG"],
+            )
+            .map(|(w, _)| w)
+            .unwrap_or_else(|| Weapon::from_hash(WEAPON_CARBINE_HASH));
 
             let max_pass = pv.passenger_seats().unwrap_or(0) as usize;
             let gunner_seats: Vec<Seat> = match sb.kind {
@@ -1016,19 +1022,19 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 if let Ok(gp) = g.spawn_ped(use_m, pv_pos + Vec3::new(1.5, 0.0, 0.5), sb.target_hdg) {
                     empire::make_friendly(g, &gp);
                     natives::stop_calm(g, &gp);
-                    natives::configure_vehicle_gunner(g, &gp, 85);
+                    natives::configure_vehicle_gunner(g, &gp, 90);
                     if let Some(grp) = natives::group_of(g, &gp) {
                         let g_crew = RelationshipGroup::from_hash(grp);
                         let _ = g.set_relationship_both(g_crew, cop_grp, Relationship::Hate);
                         let _ = g.set_relationship_both(g_crew, army_grp, Relationship::Hate);
+                        let _ = g.set_relationship_both(g_crew, sec_grp, Relationship::Hate);
                     }
-                    let rifle = Weapon::from_hash(WEAPON_CARBINE_HASH);
-                    let _ = g.give_weapon(&gp, rifle, 9999);
-                    let _ = gp.select_weapon(rifle);
-                    let _ = natives::force_weapon_in_hand(g, &gp, WEAPON_CARBINE_HASH);
+                    let _ = g.give_weapon(&gp, gunner_weapon, 9999);
+                    let _ = gp.select_weapon(gunner_weapon);
+                    let _ = natives::force_weapon_in_hand(g, &gp, gunner_weapon.hash() as u32);
                     let _ = gp.put_in_vehicle(&pv, seat);
                     if let Ok(gh) = gp.handle() {
-                        sb.gunners.push(gh);
+                        sb.gunners.push((gh, seat));
                     }
                 }
             }
@@ -1087,7 +1093,6 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                     }
                     let bl = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &tv).ok();
                     if let Some(b) = bl {
-                        let _ = g.set_blip_style(b, BlipType::ENEMY, true);
                         let _ = g.set_blip_style(b, BlipType::RED, true);
                         let _ = g.set_blip_name(b, &format!("Police {} #{}", role.label(), idx + 1));
                     }
@@ -1131,17 +1136,34 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                 cleanup_sandbox(g, st);
                 return;
             };
-            // Keep player smoothly moving at cruise speed while confirming target pilots are seated!
-            let _ = pv.set_engine_on(true, true, false);
-            let _ = natives::set_vehicle_forward_speed(g, &pv, sb.player_speed_mps);
-            let _ = pv.set_velocity(Vec3::new(
-                fwd.x * sb.player_speed_mps,
-                fwd.y * sb.player_speed_mps,
-                0.0,
-            ));
-
+            // v1.0.0-beta.25: Verify BOTH friendly side-door gunners AND enemy pilots are seated
+            // BEFORE applying forward cruise speed to `pv`!
             let timed_out = now.saturating_sub(sb.targets_spawned_ms) >= 1_500;
             let mut all_launched = true;
+            for &(gh, seat) in &sb.gunners {
+                if let Some(gp) = g.ped_from_handle(gh) {
+                    let g_seated = gp
+                        .vehicle()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|cv| cv.address() == pv.address());
+                    if !g_seated && !timed_out {
+                        let _ = pv.set_velocity(Vec3::ZERO);
+                        let _ = natives::set_vehicle_doors_locked(g, &pv, DOOR_LOCK_UNLOCKED);
+                        let _ = gp.put_in_vehicle(&pv, seat);
+                        all_launched = false;
+                    }
+                }
+            }
+            if all_launched {
+                let _ = pv.set_engine_on(true, true, false);
+                let _ = natives::set_vehicle_forward_speed(g, &pv, sb.player_speed_mps);
+                let _ = pv.set_velocity(Vec3::new(
+                    fwd.x * sb.player_speed_mps,
+                    fwd.y * sb.player_speed_mps,
+                    0.0,
+                ));
+            }
             let mut first_cop_ped: Option<ScriptHandle> = None;
 
             for tgt in &mut sb.targets {
@@ -1234,7 +1256,7 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
             if let Some(cop_h) = first_cop_ped {
                 sb.gunner_target = Some(cop_h);
                 if let Some(cop_p) = g.ped_from_handle(cop_h) {
-                    for &gh in &sb.gunners {
+                    for &(gh, _) in &sb.gunners {
                         if let Some(gp) = g.ped_from_handle(gh) {
                             let _ = gp.fight(&cop_p);
                         }
@@ -1363,17 +1385,17 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
         if should_retarget_gunners(sb.gunner_target, cop_h_opt) {
             sb.gunner_target = cop_h_opt;
             if let Some(cop_p) = cop_h_opt.and_then(|h| g.ped_from_handle(h)) {
-                for &gh in &sb.gunners {
+                for &(gh, _) in &sb.gunners {
                     if let Some(gp) = g.ped_from_handle(gh) {
                         let _ = gp.fight(&cop_p);
                     }
                 }
             }
         }
-        if now.saturating_sub(sb.last_volley_ms) >= 450 && tp.distance(pv_pos) <= 320.0 {
+        if now.saturating_sub(sb.last_volley_ms) >= 350 && tp.distance(pv_pos) <= 350.0 {
             sb.last_volley_ms = now;
             let ignore_vh = sb.player_veh.unwrap_or(ScriptHandle::NONE);
-            for (gidx, &gh) in sb.gunners.iter().enumerate() {
+            for (gidx, &(gh, _)) in sb.gunners.iter().enumerate() {
                 if let Some(gunner) = g.ped_from_handle(gh) {
                     if let Ok(gp) = gunner.position() {
                         let _ = gunner.shoot_at_coord(tp, Some(1_200), FIRING_PATTERN_FULL_AUTO, true);
@@ -1385,7 +1407,7 @@ pub(crate) fn tick_sandbox_fast(g: &Game<'_>, st: &mut ModState) {
                             gp.y + (dir.y / len) * 3.8 + (dir.x / len) * side_sign * 1.6,
                             gp.z + (dir.z / len) * 3.8 + 0.3,
                         );
-                        let _ = natives::shoot_projectile(g, from, tp, 38, WEAPON_CARBINE_HASH, gh, ignore_vh);
+                        let _ = natives::shoot_projectile(g, from, tp, 42, WEAPON_CARBINE_HASH, gh, ignore_vh);
                     }
                 }
             }

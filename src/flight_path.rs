@@ -993,48 +993,74 @@ pub(crate) fn compute_smooth_flight_velocity(
     cmd
 }
 
-/// v1.0.0-beta.23: Applies smooth physics velocity + bounded upright torque steering to an aircraft
-/// WITHOUT EVER calling `set_heading(...)` or `set_position(...)`, releasing handbrake & applying
-/// clean `SET_VEHICLE_FORWARD_SPEED` on runway rolls!
+/// v1.0.0-beta.25: One sequential invisible 3D waypoint extracted from a recorded flight path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FlightWaypoint {
+    pub(crate) pos: Vec3,
+    pub(crate) speed: f32,
+    pub(crate) on_ground: bool,
+    pub(crate) phase_id: u8,
+}
+
+/// v1.0.0-beta.25: Extracts clean sequential invisible waypoints from a recorded flight path
+/// (`spacing_air_m` airborne, `spacing_ground_m` on ground) so the pilot AI flies naturally from
+/// waypoint to waypoint (closed-loop!) instead of being dragged by an open-loop wall clock!
+pub(crate) fn extract_flight_waypoints(
+    samples: &[FlightSample],
+    start: usize,
+    end: usize,
+    spacing_air_m: f32,
+    spacing_ground_m: f32,
+) -> Vec<FlightWaypoint> {
+    if samples.is_empty() || start >= samples.len() || end >= samples.len() || end < start {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut last_pos: Option<Vec3> = None;
+    for idx in start..=end {
+        let s = &samples[idx];
+        let p = Vec3::new(s.pos[0], s.pos[1], s.pos[2]);
+        let spacing = if s.on_ground { spacing_ground_m } else { spacing_air_m };
+        let keep = idx == start
+            || idx == end
+            || last_pos.is_none_or(|lp| lp.distance(p) >= spacing)
+            || out.last().is_some_and(|prev: &FlightWaypoint| prev.phase_id != s.phase_id || prev.on_ground != s.on_ground);
+        if keep {
+            out.push(FlightWaypoint {
+                pos: p,
+                speed: s.speed,
+                on_ground: s.on_ground,
+                phase_id: s.phase_id,
+            });
+            last_pos = Some(p);
+        }
+    }
+    out
+}
+
+/// v1.0.0-beta.25: Applies clean, balanced physics velocity guidance toward a closed-loop waypoint
+/// WITHOUT unbalanced single-wingtip `apply_force_to_vehicle` (which caused net Z-force roll-spin
+/// into the ocean!). Enforces a hard minimum airborne altitude floor so the jet can NEVER crash
+/// into water!
 pub(crate) fn drive_aircraft_smooth_physics(
     g: &viper::Game<'_>,
     v: &viper::Vehicle<'_>,
     cur_pos: Vec3,
     target_pos: Vec3,
     target_vel: Vec3,
-    target_hdg: f32,
+    _target_hdg: f32,
     on_ground: bool,
     max_spd: f32,
 ) {
     let cur_vel = v.velocity().unwrap_or(target_vel);
-    let cmd = compute_smooth_flight_velocity(cur_pos, cur_vel, target_pos, target_vel, on_ground, max_spd);
-
-    let rot = v.rotation().ok();
-    let cur_hdg = rot.map_or_else(|| v.heading().unwrap_or(target_hdg), |r| r.yaw);
-    let cur_pitch = rot.map_or(0.0, |r| r.pitch);
-    let cur_roll = rot.map_or(0.0, |r| r.roll);
-    let flat_spd = sqrt_f32(cmd.x * cmd.x + cmd.y * cmd.y).max(1.0);
-    let target_pitch = if on_ground {
-        0.0
-    } else {
-        (cmd.z / flat_spd).clamp(-0.30, 0.30)
-    };
-    let yaw_err = angle_diff(cur_hdg, target_hdg);
-    let target_roll = if on_ground {
-        0.0
-    } else {
-        (-yaw_err * 0.55).clamp(-0.45, 0.45)
-    };
-
-    let (yaw_f, pitch_f, roll_f) = compute_smooth_flight_torques(
-        cur_hdg,
-        target_hdg,
-        cur_pitch,
-        target_pitch,
-        cur_roll,
-        target_roll,
-        on_ground,
-    );
+    let mut safe_target = target_pos;
+    if !on_ground {
+        // Hard safety altitude floor when airborne (never dive into the ocean!).
+        if safe_target.z < 35.0 && target_vel.z > -4.0 {
+            safe_target.z = 35.0;
+        }
+    }
+    let cmd = compute_smooth_flight_velocity(cur_pos, cur_vel, safe_target, target_vel, on_ground, max_spd);
     let _ = v.set_engine_on(true, true, false);
     if on_ground {
         let _ = crate::natives::set_vehicle_handbrake(g, v, false);
@@ -1042,24 +1068,6 @@ pub(crate) fn drive_aircraft_smooth_physics(
         let _ = crate::natives::set_vehicle_forward_speed(g, v, fwd_spd);
     }
     let _ = v.set_velocity(cmd);
-    if yaw_f.abs() > 0.05 || pitch_f.abs() > 0.05 {
-        let _ = crate::natives::apply_force_to_vehicle(
-            g,
-            v,
-            Vec3::new(yaw_f, 0.0, pitch_f),
-            Vec3::new(0.0, 7.0, 0.0),
-            true,
-        );
-    }
-    if !on_ground && roll_f.abs() > 0.05 {
-        let _ = crate::natives::apply_force_to_vehicle(
-            g,
-            v,
-            Vec3::new(0.0, 0.0, roll_f),
-            Vec3::new(5.5, 0.0, 0.0),
-            true,
-        );
-    }
 }
 
 #[cfg(test)]

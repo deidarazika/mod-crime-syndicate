@@ -3823,7 +3823,7 @@ pub(crate) fn apply_scuba_state(g: &Game<'_>, on: bool) {
 }
 
 /// Resolves the first matching weapon from `g.weapons()` by case-insensitive substring candidates.
-fn find_weapon_by_candidates(g: &Game<'_>, candidates: &[&str]) -> Option<(viper::Weapon, String)> {
+pub(crate) fn find_weapon_by_candidates(g: &Game<'_>, candidates: &[&str]) -> Option<(viper::Weapon, String)> {
     let list = g.weapons();
     for want in candidates {
         if let Some(w) = list.iter().find(|w| w.name.eq_ignore_ascii_case(want)) {

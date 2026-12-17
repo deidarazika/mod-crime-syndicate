@@ -734,17 +734,19 @@ pub(crate) fn should_suppress_post_skyfall_base_jet(
 }
 
 fn attach_coord_jet_blip(g: &Game<'_>, pos: [f32; 3], label: &str) -> Option<Blip> {
+    // v1.0.0-beta.25 ROOT-CAUSE FIX: NEVER layer `BlipType::ENEMY` on top of `BlipType::OBJECTIVE`
+    // + `BlipType::RED` (that conflicted/hid the red blip icon in GTA VI 1.0.2.1!). Match the
+    // exact verified GTA VI pattern from `collectibles-highlighter` & `heist.rs`: `OBJECTIVE` + `RED`!
     let bl = g
         .add_blip(SKYFALL_TARGET_BLIP_KIND, Vec3::new(pos[0], pos[1], pos[2]))
         .ok()?;
-    let _ = g.set_blip_style(bl, BlipType::ENEMY, true);
     let _ = g.set_blip_style(bl, SKYFALL_TARGET_BLIP_STYLE, true);
     let _ = g.set_blip_name(bl, label);
     Some(bl)
 }
 
-/// v1.0.0-beta.10: Attaches a guaranteed visible hostile red blip to a target jet using
-/// `BlipType::LOCATION` + `BlipType::ENEMY` + `BlipType::RED` (with coordinate fallback).
+/// v1.0.0-beta.25: Attaches a guaranteed visible long-range red blip to a target jet using
+/// `BlipType::OBJECTIVE` + `BlipType::RED` (NO conflicting `BlipType::ENEMY` layer!).
 fn attach_hostile_jet_blip(g: &Game<'_>, v: &Vehicle<'_>, label: &str) -> Option<Blip> {
     let bl = g
         .add_blip_on_vehicle(SKYFALL_TARGET_BLIP_KIND, v)
@@ -753,7 +755,6 @@ fn attach_hostile_jet_blip(g: &Game<'_>, v: &Vehicle<'_>, label: &str) -> Option
             g.add_blip(SKYFALL_TARGET_BLIP_KIND, pos)
         })
         .ok()?;
-    let _ = g.set_blip_style(bl, BlipType::ENEMY, true);
     let _ = g.set_blip_style(bl, SKYFALL_TARGET_BLIP_STYLE, true);
     let _ = g.set_blip_name(bl, label);
     Some(bl)
@@ -850,6 +851,61 @@ pub(crate) struct KidnapJetScene {
     pub(crate) pickup_boarded: bool,
     pub(crate) pickup_arrived_wild_hog: bool,
     pub(crate) pickup_enroute_order_ms: u64,
+    /// v1.0.0-beta.25: Closed-loop sequential invisible waypoints extracted from `recorded_path`
+    /// (`deidarazika`'s exact flight data!) + native `TASK_PLANE_MISSION` order throttle + VCIA clearance!
+    pub(crate) leg1_wps: Vec<flight_path::FlightWaypoint>,
+    pub(crate) leg2_wps: Vec<flight_path::FlightWaypoint>,
+    pub(crate) circle_wps: Vec<flight_path::FlightWaypoint>,
+    pub(crate) wp_idx: usize,
+    pub(crate) last_ai_wp_ms: u64,
+    pub(crate) vcia_clearance_active: bool,
+}
+
+/// v1.0.0-beta.25: Validated road-node spawner for the Skyfall Part 2 Pickup SUV — probes 8 compass
+/// directions × 2 radii, rejects any node in water (`z <= water_z + 0.8`) or midair, and prefers
+/// road lanes pointing TOWARD the player so the SUV never spawns in water or drives against traffic!
+fn find_safe_road_spawn_toward_player(g: &Game<'_>, me_pos: Vec3, me_hdg: f32) -> (Vec3, f32) {
+    let mut best: Option<(f32, Vec3, f32)> = None;
+    let angles = [0.0f32, 1.57, -1.57, 3.14, 0.78, -0.78, 2.35, -2.35];
+    for &dist in &[35.0f32, 65.0] {
+        for &a in &angles {
+            let (s, c) = sin_cos(me_hdg + a);
+            let probe = Vec3::new(me_pos.x - s * dist, me_pos.y + c * dist, me_pos.z);
+            if let Some((np, nhdg)) = natives::road_node_near(g, probe) {
+                let d = np.distance(me_pos);
+                if !(18.0..=110.0).contains(&d) || !natives::on_road(g, np).unwrap_or(true) {
+                    continue;
+                }
+                // Reject any road node submerged in or skimming water!
+                if g.water_height(Vec3::new(np.x, np.y, np.z + 2.0))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|wz| np.z <= wz + 0.8)
+                {
+                    continue;
+                }
+                // Prefer lanes whose heading points TOWARD Jason (so SUV arrives WITH traffic flow!).
+                let (ns, nc) = sin_cos(nhdg);
+                let to_me_x = me_pos.x - np.x;
+                let to_me_y = me_pos.y - np.y;
+                let to_len = sqrt_f32(to_me_x * to_me_x + to_me_y * to_me_y).max(1.0);
+                let toward_dot = ((-ns) * to_me_x + nc * to_me_y) / to_len;
+                let score = (d - 40.0).abs() - toward_dot * 28.0;
+                if best.is_none_or(|(bs, _, _)| score < bs) {
+                    best = Some((score, Vec3::new(np.x, np.y, np.z + 0.5), nhdg));
+                }
+            }
+        }
+    }
+    if let Some((_, p, h)) = best {
+        return (p, h);
+    }
+    if let Some((np, nh)) = natives::road_node_near(g, me_pos) {
+        return (Vec3::new(np.x, np.y, np.z + 0.5), nh);
+    }
+    let gz = crate::resolve_ground_z(g, me_pos.x + 25.0, me_pos.y + 15.0, me_pos.z + 8.0);
+    let p = Vec3::new(me_pos.x + 25.0, me_pos.y + 15.0, gz + 0.5);
+    (p, crate::heading_toward(p, me_pos))
 }
 
 /// v1.0.0-beta.22: Pure helper — should Skyfall Part 2 dispatch a Syndicate Pickup SUV to drive
@@ -1746,8 +1802,8 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
     let lazer_h = st.lazer_world.vehicle;
     let base_blip = g.add_blip(SKYFALL_TARGET_BLIP_KIND, MILE_ZERO_BASE).ok();
     if let Some(b) = base_blip {
-        let _ = g.set_blip_style(b, BlipType::ENEMY, true);
         let _ = g.set_blip_style(b, SKYFALL_TARGET_BLIP_STYLE, true);
+        let _ = g.set_blip_style(b, BlipType::FLASH, true);
         let _ = g.set_blip_name(b, "Mile Zero Airbase Targets");
     }
     let _ = g.set_waypoint(MILE_ZERO_BASE);
@@ -1892,6 +1948,18 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         chute::give(&me);
     }
 
+    let leg1_wps = recorded_path
+        .as_ref()
+        .and_then(|r| r.leg1_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 180.0, 35.0)))
+        .unwrap_or_default();
+    let leg2_wps = recorded_path
+        .as_ref()
+        .and_then(|r| r.leg2_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 180.0, 35.0)))
+        .unwrap_or_default();
+    let circle_wps = recorded_path
+        .as_ref()
+        .and_then(|r| r.wide_circle_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 220.0, 40.0)))
+        .unwrap_or_default();
     st.skyfall_kidnap = Some(KidnapJetScene {
         stage: KidnapStage::BoardAndFlyToVcia,
         stage_ms: now,
@@ -1945,6 +2013,12 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         pickup_boarded: false,
         pickup_arrived_wild_hog: false,
         pickup_enroute_order_ms: 0,
+        leg1_wps,
+        leg2_wps,
+        circle_wps,
+        wp_idx: 0,
+        last_ai_wp_ms: 0,
+        vcia_clearance_active: false,
     });
     st.push_log(format!(
         "[SKYFALL] Part 2 LIVE (Player Required, {}): Private Jet parked dead-center on Wild Hog runway -> VCIA ({:.0},{:.0}) -> Drop Zone ({:.0},{:.0})!",
@@ -2302,9 +2376,10 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
     // v1.0.0-beta.1: Uniform WASTED fail guard — dying during Skyfall Part 1 immediately fails & cleans up (ZERO payout!).
     if !me.is_alive() {
         cleanup_airbase_scene(g, &mut sc);
+        crate::flush_op_notifications(g, st);
         st.push_log(String::from("[SKYFALL] Part 1 FAILED — player went down (WASTED). No payout."));
         save_store(g, st);
-        let _ = g.notify("Operation Skyfall Part 1 FAILED — you went down! No payout.");
+        let _ = crate::cs_notify(g, "Operation Skyfall Part 1 FAILED — you went down! No payout.");
         return;
     }
 
@@ -2353,11 +2428,11 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
 
     let dist_base = me_pos.distance(MILE_ZERO_BASE);
 
-    // v1.0.0-beta.10: Always keep the Military Base map marker alive during ApproachBase/DestroyJets!
+    // v1.0.0-beta.25: Always keep the Military Base map marker alive during ApproachBase/DestroyJets!
     if sc.stage != AirbaseStage::EscapeAirspace && sc.base_blip.map_or(true, |b| !g.blip_exists(b)) {
         if let Ok(b) = g.add_blip(SKYFALL_TARGET_BLIP_KIND, MILE_ZERO_BASE) {
-            let _ = g.set_blip_style(b, BlipType::ENEMY, true);
             let _ = g.set_blip_style(b, SKYFALL_TARGET_BLIP_STYLE, true);
+            let _ = g.set_blip_style(b, BlipType::FLASH, true);
             let _ = g.set_blip_name(b, "Mile Zero Airbase Targets");
             sc.base_blip = Some(b);
         }
@@ -2403,9 +2478,10 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
             let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
             if v.is_alive() && hp > 0.0 {
-                // v1.0.0-beta.24: Enable homing missile lock-on + mission persistence + seat a
-                // stationary hostile military pilot (`ARMY`, mutual `Hate` vs `PLAYER`) so Lazer
-                // homing missiles lock onto EVERY parked Mile Zero jet!
+                // v1.0.0-beta.25: Enable homing missile lock-on + mission persistence + seat a
+                // stationary hostile military pilot (`ARMY`, mutual `Hate` vs `PLAYER`) AND freeze
+                // the parked jet in place (`FREEZE_ENTITY_POSITION(true)`) so it NEVER wanders or
+                // taxis into a hangar while remaining 100% missile-lockable & destructible!
                 let _ = natives::set_vehicle_allow_homing_lockon(g, &v, true);
                 let _ = natives::set_entity_as_mission_entity(g, vh);
                 if v.driver().ok().flatten().is_none() && vp.distance(me_pos) <= 750.0 {
@@ -2420,6 +2496,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         let _ = natives::set_vehicle_handbrake(g, &v, true);
                         let _ = hp_ped.put_in_vehicle(&v, Seat::Driver);
                         let _ = natives::set_vehicle_doors_locked(g, &v, 4);
+                        let _ = natives::freeze_entity(g, vh, true);
                         if let Ok(ph) = hp_ped.handle() {
                             sc.target_pilots.push(ph);
                         }
@@ -2500,6 +2577,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             if let Some(b) = blip {
                 let _ = g.remove_blip(b);
             }
+            let _ = natives::freeze_entity(g, vh, false);
             if !sc.counted_dead.contains(&vh) {
                 sc.counted_dead.push(vh);
                 sc.destroyed_count = sc.destroyed_count.saturating_add(1);
@@ -2531,6 +2609,7 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             if let Some(b) = blip {
                 let _ = g.remove_blip(b);
             }
+            let _ = natives::freeze_entity(g, vh, false);
         }
     }
     sc.targets = alive_targets;
@@ -2545,9 +2624,10 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         sc.empty_base_since_ms = None;
     }
 
+    // v1.0.0-beta.25: NEVER call `g.help_text(...)` in a 3-second loop (that flooded GTA VI's
+    // feed queue with 60+ queued notifications that kept popping for 10+ minutes!). Only update an
+    // instant non-queued subtitle on actual kill events!
     if newly_killed > 0 {
-        let hud = format_skyfall_target_hud(sc.destroyed_count, sc.target_count, sc.targets.len());
-        let _ = g.help_text(&hud, 4_500);
         sc.last_hud_ms = now;
         let _ = crate::cs_subtitle(
             g,
@@ -2557,10 +2637,6 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             ),
             3_600,
         );
-    } else if sc.stage == AirbaseStage::DestroyJets && now.saturating_sub(sc.last_hud_ms) >= 3_000 {
-        sc.last_hud_ms = now;
-        let hud = format_skyfall_target_hud(sc.destroyed_count, sc.target_count, sc.targets.len());
-        let _ = g.help_text(&hud, 3_400);
     }
 
     // Transition to Escape Airspace once target quota is met!
@@ -2630,6 +2706,7 @@ pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
         }
     }
     for (vh, b, spawned_by_us) in sc.targets.drain(..) {
+        let _ = natives::freeze_entity(g, vh, false);
         if let Some(bl) = b {
             let _ = g.remove_blip(bl);
         }
@@ -2884,12 +2961,38 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
     sc.last_frame_ms = now;
     let dt_s = (dt_ms as f32) * 0.001;
 
-    // Reset segment playback timer when advancing between major flight stages.
+    // Reset segment waypoint/playback state when advancing between major flight stages.
     if sc.playback_stage != sc.stage {
         sc.playback_stage = sc.stage;
         sc.playback_t_ms = 0.0;
         sc.roll_speed = 0.0;
         sc.go_around_active = false;
+        sc.wp_idx = 0;
+        sc.last_ai_wp_ms = 0;
+    }
+
+    // v1.0.0-beta.25: Full every-frame VCIA restricted-airspace wanted suppression (`<= 1200 m`
+    // around VCIA during approach, boarding & departure) using `SET_POLICE_IGNORE_PLAYER(true)` +
+    // `SET_MAX_WANTED_LEVEL(0)` + `clear_wanted_level()`, restored cleanly once clear of VCIA!
+    let want_vcia_clearance = matches!(
+        sc.stage,
+        KidnapStage::BoardAndFlyToVcia | KidnapStage::VciaSenatorBoarding | KidnapStage::ClimbToDropZone
+    ) && jp.distance(sc.vcia_pos) <= 1_200.0;
+    if want_vcia_clearance {
+        sc.vcia_clearance_active = true;
+        let _ = natives::set_max_wanted_level(g, 0);
+        if let Ok(me) = g.player() {
+            let _ = natives::set_police_ignore_player(g, &me, true);
+            if me.wanted_level().unwrap_or(0) > 0 {
+                let _ = me.clear_wanted_level();
+            }
+        }
+    } else if sc.vcia_clearance_active {
+        sc.vcia_clearance_active = false;
+        if let Ok(me) = g.player() {
+            let _ = natives::set_police_ignore_player(g, &me, false);
+        }
+        let _ = natives::set_max_wanted_level(g, 5);
     }
 
     let jet_addr = jet.address();
@@ -3005,57 +3108,75 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                 }
             }
 
-            // 3. Recorded Flight Path Playback (Leg 1: TakeoffStart -> LandingSequence -> Taxiing)
-            if let Some(ref rec) = sc.recorded_path {
-                if let Some((start, end)) = rec.leg1_range() {
-                    if let Some(pose) = flight_path::sample_segment_spline(
-                        &rec.samples,
-                        start,
-                        end,
-                        sc.playback_t_ms,
-                        false,
-                    ) {
-                        // Live ATC Go-Around check during LandingSequence (< 350 m from VCIA)!
-                        if pose.phase_id == FlightPhase::LandingSequence.id() {
-                            let obs = gather_obstacles(230.0);
-                            if flight_path::should_trigger_go_around(jp, cur_hdg, sc.vcia_pos, &obs) {
-                                sc.go_around_active = true;
-                                sc.go_around_until_ms = now + 9_500;
-                                if now.saturating_sub(sc.last_atc_callout_ms) >= 5_000 {
-                                    sc.last_atc_callout_ms = now;
-                                    let _ = crate::cs_subtitle(
-                                        g,
-                                        "Vega: Traffic on the active runway — executing go-around!",
-                                        4_200,
-                                    );
-                                }
-                                return;
-                            }
-                        }
-                        // Live Taxiing Obstacle Yield (< 22 m forward cone)!
-                        if pose.phase_id == FlightPhase::Taxiing.id() && pose.on_ground {
-                            let obs = gather_obstacles(30.0);
-                            if flight_path::should_yield_taxi(jp, cur_hdg, &obs) {
-                                let _ = jet.set_velocity(Vec3::ZERO);
-                                if now.saturating_sub(sc.last_atc_callout_ms) >= 5_000 {
-                                    sc.last_atc_callout_ms = now;
-                                    let _ = crate::cs_subtitle(
-                                        g,
-                                        "Vega: Holding short for ramp traffic...",
-                                        3_000,
-                                    );
-                                }
-                                return;
-                            }
-                        }
-                        sc.playback_t_ms += dt_ms as f32;
-                        apply_spline_pose(pose, &mut sc.gear_state);
-                        if pose.finished {
-                            sc.leg1_finished = true;
+            // 3. v1.0.0-beta.25: Natural Straight-Line Takeoff + Closed-Loop Invisible Waypoint
+            //    Flight along `deidarazika`'s exact recorded `leg1_wps` (ZERO open-loop clock drift,
+            //    ZERO stuttering takeoff stops, ZERO unbalanced wingtip roll-spin!).
+            if !sc.leg1_wps.is_empty() {
+                // Smooth monotonic straight-line runway takeoff roll until airborne (`hag >= 5 m`)!
+                if sc.wp_idx == 0 && hag_now < 5.0 && flat_vcia > 400.0 {
+                    let _ = natives::set_vehicle_handbrake(g, &jet, false);
+                    let _ = jet.set_engine_on(true, true, false);
+                    sc.roll_speed = (sc.roll_speed + 8.5 * dt_s).min(64.0);
+                    let (s, c) = sin_cos(cur_hdg);
+                    let vz = if sc.roll_speed >= 46.0 { 9.5 } else { 0.0 };
+                    let _ = natives::set_vehicle_forward_speed(g, &jet, sc.roll_speed);
+                    let _ = jet.set_velocity(Vec3::new(-s * sc.roll_speed, c * sc.roll_speed, vz));
+                    sync_gear(&mut sc.gear_state, true, FlightPhase::TakeoffStart.id());
+                    return;
+                }
+                // Advance past initial ground takeoff waypoints once airborne!
+                while sc.wp_idx + 1 < sc.leg1_wps.len() && sc.leg1_wps[sc.wp_idx].on_ground && sc.leg1_wps[sc.wp_idx].phase_id == FlightPhase::TakeoffStart.id() {
+                    sc.wp_idx += 1;
+                }
+                let wp = sc.leg1_wps[sc.wp_idx.min(sc.leg1_wps.len() - 1)];
+                let cap_r = if wp.on_ground { 36.0 } else { 155.0 };
+                if jp.distance(wp.pos) <= cap_r {
+                    if sc.wp_idx + 1 < sc.leg1_wps.len() {
+                        sc.wp_idx += 1;
+                        sc.last_ai_wp_ms = 0; // Immediately issue next invisible waypoint to Pilot AI!
+                    } else {
+                        sc.leg1_finished = true;
+                        let _ = jet.set_velocity(Vec3::ZERO);
+                        return;
+                    }
+                }
+                let wp = sc.leg1_wps[sc.wp_idx.min(sc.leg1_wps.len() - 1)];
+                // Live ATC Go-Around check during LandingSequence (< 350 m from VCIA)!
+                if wp.phase_id == FlightPhase::LandingSequence.id() && !wp.on_ground {
+                    let obs = gather_obstacles(230.0);
+                    if flight_path::should_trigger_go_around(jp, cur_hdg, sc.vcia_pos, &obs) {
+                        sc.go_around_active = true;
+                        sc.go_around_until_ms = now + 9_500;
+                        if now.saturating_sub(sc.last_atc_callout_ms) >= 5_000 {
+                            sc.last_atc_callout_ms = now;
+                            let _ = crate::cs_subtitle(g, "Vega: Traffic on the active runway — executing go-around!", 4_200);
                         }
                         return;
                     }
                 }
+                // Issue native `TASK_PLANE_MISSION` / `TASK_PLANE_LAND` to Pilot Vega for natural AI banking!
+                if now.saturating_sub(sc.last_ai_wp_ms) >= 1_600 {
+                    sc.last_ai_wp_ms = now;
+                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                        if !wp.on_ground {
+                            let _ = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(58.0));
+                        } else if wp.phase_id == FlightPhase::LandingSequence.id() {
+                            let _ = natives::plane_land(g, &pilot, &jet, wp.pos, sc.vcia_pos);
+                        }
+                    }
+                }
+                let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
+                let dlen = dir.length().max(1.0);
+                let spd = if wp.on_ground {
+                    wp.speed.clamp(12.0, 48.0)
+                } else {
+                    wp.speed.clamp(56.0, 92.0)
+                };
+                let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
+                let thdg = crate::heading_toward(jp, wp.pos);
+                flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, wp.on_ground, 115.0);
+                sync_gear(&mut sc.gear_state, wp.on_ground, wp.phase_id);
+                return;
             }
 
             // 4. Default Zero-Jitter Smooth Hybrid Flight Mode (no recorded file yet):
@@ -3120,23 +3241,45 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
             }
         }
         KidnapStage::ClimbToDropZone => {
-            if let Some(ref rec) = sc.recorded_path {
-                if let Some((start, end)) = rec.leg2_range() {
-                    if let Some(pose) = flight_path::sample_segment_spline(
-                        &rec.samples,
-                        start,
-                        end,
-                        sc.playback_t_ms,
-                        false,
-                    ) {
-                        sc.playback_t_ms += dt_ms as f32;
-                        apply_spline_pose(pose, &mut sc.gear_state);
-                        if pose.finished {
-                            sc.leg2_finished = true;
-                        }
-                        return;
+            if !sc.leg2_wps.is_empty() {
+                if sc.wp_idx == 0 && hag_now < 5.0 {
+                    let _ = natives::set_vehicle_handbrake(g, &jet, false);
+                    let _ = jet.set_engine_on(true, true, false);
+                    sc.roll_speed = (sc.roll_speed + 8.5 * dt_s).min(64.0);
+                    let (s, c) = sin_cos(cur_hdg);
+                    let vz = if sc.roll_speed >= 46.0 { 10.5 } else { 0.0 };
+                    let _ = natives::set_vehicle_forward_speed(g, &jet, sc.roll_speed);
+                    let _ = jet.set_velocity(Vec3::new(-s * sc.roll_speed, c * sc.roll_speed, vz));
+                    sync_gear(&mut sc.gear_state, true, FlightPhase::TakeoffStartVcia.id());
+                    return;
+                }
+                while sc.wp_idx + 1 < sc.leg2_wps.len() && sc.leg2_wps[sc.wp_idx].on_ground {
+                    sc.wp_idx += 1;
+                }
+                let wp = sc.leg2_wps[sc.wp_idx.min(sc.leg2_wps.len() - 1)];
+                if jp.distance(wp.pos) <= 155.0 {
+                    if sc.wp_idx + 1 < sc.leg2_wps.len() {
+                        sc.wp_idx += 1;
+                        sc.last_ai_wp_ms = 0;
+                    } else {
+                        sc.leg2_finished = true;
                     }
                 }
+                let wp = sc.leg2_wps[sc.wp_idx.min(sc.leg2_wps.len() - 1)];
+                if now.saturating_sub(sc.last_ai_wp_ms) >= 1_600 {
+                    sc.last_ai_wp_ms = now;
+                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                        let _ = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(62.0));
+                    }
+                }
+                let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
+                let dlen = dir.length().max(1.0);
+                let spd = wp.speed.clamp(58.0, 92.0);
+                let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
+                let thdg = crate::heading_toward(jp, wp.pos);
+                flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, false, 115.0);
+                sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStartVcia.id());
+                return;
             }
             // Default smooth VCIA takeoff roll -> climb to 420 m AGL toward Drop Zone!
             let hag = natives::vehicle_height_above_ground(g, &jet).unwrap_or(0.0);
@@ -3162,25 +3305,32 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
             sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStartVcia.id());
         }
         KidnapStage::MidairPitch | KidnapStage::StickyBombAndBailout => {
-            if let Some(ref rec) = sc.recorded_path {
-                if let Some((start, end)) = rec.wide_circle_range() {
-                    if let Some(pose) = flight_path::sample_segment_spline(
-                        &rec.samples,
-                        start,
-                        end,
-                        sc.playback_t_ms,
-                        true, // Seamless endless Wide Circle loop!
-                    ) {
-                        let loop_dur = (rec.samples[end].t_ms.saturating_sub(rec.samples[start].t_ms)).max(1) as f32;
-                        let prog = (sc.playback_t_ms / loop_dur).clamp(0.0, 1.0);
-                        if prog > sc.wide_circle_progress {
-                            sc.wide_circle_progress = prog;
-                        }
-                        sc.playback_t_ms += dt_ms as f32;
-                        apply_spline_pose(pose, &mut sc.gear_state);
-                        return;
+            if !sc.circle_wps.is_empty() {
+                let total = sc.circle_wps.len();
+                let wp = sc.circle_wps[sc.wp_idx % total];
+                if jp.distance(wp.pos) <= 170.0 {
+                    sc.wp_idx = (sc.wp_idx + 1) % total;
+                    sc.last_ai_wp_ms = 0;
+                }
+                let prog = ((sc.wp_idx as f32) / (total.saturating_sub(1).max(1) as f32)).clamp(0.0, 1.0);
+                if prog > sc.wide_circle_progress {
+                    sc.wide_circle_progress = prog;
+                }
+                let wp = sc.circle_wps[sc.wp_idx % total];
+                if now.saturating_sub(sc.last_ai_wp_ms) >= 1_600 {
+                    sc.last_ai_wp_ms = now;
+                    if let Some(pilot) = sc.pilot.and_then(|h| g.ped_from_handle(h)) {
+                        let _ = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(66.0));
                     }
                 }
+                let dir = Vec3::new(wp.pos.x - jp.x, wp.pos.y - jp.y, wp.pos.z - jp.z);
+                let dlen = dir.length().max(1.0);
+                let spd = wp.speed.clamp(62.0, 92.0);
+                let tvel = Vec3::new((dir.x / dlen) * spd, (dir.y / dlen) * spd, (dir.z / dlen) * spd);
+                let thdg = crate::heading_toward(jp, wp.pos);
+                flight_path::drive_aircraft_smooth_physics(g, &jet, jp, wp.pos, tvel, thdg, false, 115.0);
+                sync_gear(&mut sc.gear_state, false, FlightPhase::WideCirclePath.id());
+                return;
             }
             // Default smooth 280 m-radius wide holding circle at 420 m over the Drop Zone!
             let gz = engine::ground_z(Vec3::new(sc.drop_zone.x, sc.drop_zone.y, sc.drop_zone.z + 60.0))
@@ -3211,9 +3361,10 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
     // v1.0.0-beta.1: Uniform WASTED fail guard — dying during Skyfall Part 2 immediately fails & cleans up (ZERO payout!).
     if !me.is_alive() {
         cleanup_kidnap_scene(g, &mut sc);
+        crate::flush_op_notifications(g, st);
         st.push_log(String::from("[SKYFALL] Part 2 FAILED — player went down (WASTED). No payout."));
         save_store(g, st);
-        let _ = g.notify("Operation Skyfall Part 2 FAILED — you went down! No payout.");
+        let _ = crate::cs_notify(g, "Operation Skyfall Part 2 FAILED — you went down! No payout.");
         return;
     }
 
@@ -3250,16 +3401,8 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let _ = g.request_model(sc.pickup_suv_model);
                     let _ = g.request_model(Model::from_hash(empire::SPECIALIST_CHAUFFEUR.model_hash));
                     if g.is_model_loaded(sc.pickup_suv_model).unwrap_or(false) {
-                        let (sp, shdg) = natives::road_node_near(
-                            g,
-                            Vec3::new(me_pos.x + 35.0, me_pos.y + 25.0, me_pos.z),
-                        )
-                        .or_else(|| natives::road_node_near(g, me_pos))
-                        .map(|(p, h)| (Vec3::new(p.x, p.y, p.z + 0.5), h))
-                        .unwrap_or_else(|| {
-                            let gz = crate::resolve_ground_z(g, me_pos.x + 28.0, me_pos.y + 18.0, me_pos.z + 10.0);
-                            (Vec3::new(me_pos.x + 28.0, me_pos.y + 18.0, gz + 0.5), crate::heading_toward(Vec3::new(me_pos.x + 28.0, me_pos.y + 18.0, gz), me_pos))
-                        });
+                        let me_hdg = me.heading().unwrap_or(0.0);
+                        let (sp, shdg) = find_safe_road_spawn_toward_player(g, me_pos, me_hdg);
                         if let Ok(suv) = g.spawn_vehicle(sc.pickup_suv_model, sp, shdg) {
                             let _ = suv.set_engine_on(true, true, false);
                             let _ = natives::set_vehicle_doors_locked(g, &suv, 1);
@@ -3999,6 +4142,13 @@ fn detonate_kidnap_jet_midair(g: &Game<'_>, sc: &mut KidnapJetScene) {
 }
 
 pub(crate) fn cleanup_kidnap_scene(g: &Game<'_>, sc: &mut KidnapJetScene) {
+    if sc.vcia_clearance_active {
+        sc.vcia_clearance_active = false;
+        if let Ok(me) = g.player() {
+            let _ = natives::set_police_ignore_player(g, &me, false);
+        }
+        let _ = natives::set_max_wanted_level(g, 5);
+    }
     if let Some(b) = sc.blip.take() {
         let _ = g.remove_blip(b);
     }
@@ -4436,6 +4586,15 @@ mod tests {
         assert!(!crate::empire::should_fallback_pending_board(200, false, false));
         assert!(crate::empire::should_fallback_pending_board(350, false, false), "inactive enter anim must seat immediately at 350ms!");
         assert!(!crate::empire::should_fallback_pending_board(1_500, true, false), "active enter anim must be allowed to finish!");
-        assert!(crate::empire::should_fallback_pending_board(4_000, true, false));
+        assert!(crate::empire::should_fallback_pending_board(2_200, true, false));
+
+        // v1.0.0-beta.25: Notification dedupe & flood guard + closed-loop flight waypoint extraction!
+        assert!(!crate::should_allow_feed_notify(0x1234, 0x1234, 10_000, 10_000, 13_000, true), "identical msg within 25s must be suppressed!");
+        assert!(crate::should_allow_feed_notify(0x1234, 0x1234, 10_000, 10_000, 36_000, true), "identical msg after 25s allowed!");
+        assert!(!crate::should_allow_feed_notify(0x5678, 0x1234, 10_000, 10_000, 10_500, false), "rapid non-urgent feed toast must be rate-limited!");
+        let baked = crate::baked_skyfall_path::baked_skyfall_flight_recording();
+        let (s1, e1) = baked.leg1_range().unwrap();
+        let wps1 = crate::flight_path::extract_flight_waypoints(&baked.samples, s1, e1, 180.0, 35.0);
+        assert!(wps1.len() >= 15 && wps1.len() <= 120, "leg1 waypoints should be compact & sequential (got {})", wps1.len());
     }
 }

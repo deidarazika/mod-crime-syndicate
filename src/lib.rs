@@ -276,42 +276,98 @@ pub(crate) fn should_show_hint(mode: HintMode, seen_count: u32, last_ms: u64, no
     }
 }
 
-/// v0.5.9: Cutscene-safe notification — suppresses all mod notifications while a cutscene plays.
+/// v1.0.0-beta.25: Centralized notification deduplication & rate-limit guard so Crime Syndicate
+/// can NEVER flood GTA VI's feed queue with repeated notifications!
+static LAST_NOTIFY_HASH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LAST_NOTIFY_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LAST_ANY_NOTIFY_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Pure deduplication + flood-guard check (unit-tested):
+/// - Identical message hash is suppressed for `25_000 ms` (never repeats every 3s!).
+/// - Any back-to-back feed notification within `1_200 ms` is dropped unless `urgent`.
+pub(crate) fn should_allow_feed_notify(
+    msg_hash: u64,
+    last_hash: u64,
+    last_same_ms: u64,
+    last_any_ms: u64,
+    now_ms: u64,
+    urgent: bool,
+) -> bool {
+    if msg_hash == last_hash && now_ms.saturating_sub(last_same_ms) < 25_000 {
+        return false;
+    }
+    if !urgent && last_any_ms != 0 && now_ms.saturating_sub(last_any_ms) < 1_200 {
+        return false;
+    }
+    true
+}
+
+fn fnv1a_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
+
+fn emit_guarded_notify(g: &Game<'_>, msg: &str, urgent: bool) -> Result<()> {
+    use core::sync::atomic::Ordering;
+    let now = g.now_ms();
+    let h = fnv1a_hash(msg);
+    let prev_h = LAST_NOTIFY_HASH.load(Ordering::Relaxed);
+    let prev_same = LAST_NOTIFY_MS.load(Ordering::Relaxed);
+    let prev_any = LAST_ANY_NOTIFY_MS.load(Ordering::Relaxed);
+    if !should_allow_feed_notify(h, prev_h, prev_same, prev_any, now, urgent) {
+        return Ok(());
+    }
+    LAST_NOTIFY_HASH.store(h, Ordering::Relaxed);
+    LAST_NOTIFY_MS.store(now, Ordering::Relaxed);
+    LAST_ANY_NOTIFY_MS.store(now, Ordering::Relaxed);
+    g.notify(msg)
+}
+
+/// Flushes queued op notifications & deferred toasts immediately when an op ends, aborts, or
+/// the player dies (`WASTED`), so stale op notifications NEVER keep popping minutes later!
+pub(crate) fn flush_op_notifications(g: &Game<'_>, st: &mut ModState) {
+    st.deferred_notifies.clear();
+    let _ = natives::flush_thefeed_queue(g);
+}
+
+/// v0.5.9 / v1.0.0-beta.25: Cutscene-safe, deduplicated notification.
 pub(crate) fn cs_notify(g: &Game<'_>, msg: &str) -> Result<()> {
     if g.cutscene_active() {
         return Ok(());
     }
-    g.notify(msg)
+    emit_guarded_notify(g, msg, true)
 }
 
-/// v0.9.4: Cutscene-safe AND high-profile-heist-safe ambient notification.
-/// Silently suppresses trivial background notifications (passive jobs, vehicle deliveries,
-/// SUV pull-ups, scouts, digests, front payouts) while the player is inside an active
-/// high-profile heist (`Prison Break`, `Skyfall`, `Debt Ceiling`, `Reserve Bank`, `Yacht`, `Jet`).
+/// v0.9.4 / v1.0.0-beta.25: Cutscene-safe AND high-profile-heist-safe ambient notification
+/// (deduplicated & rate-limited so background chatter NEVER floods the feed!).
 pub(crate) fn cs_notify_ambient(g: &Game<'_>, st: &ModState, msg: &str) {
     if g.cutscene_active() || st.is_high_profile_heist_active() {
         return;
     }
-    let _ = g.notify(msg);
+    let _ = emit_guarded_notify(g, msg, false);
 }
 
-/// v0.5.9: Cutscene-safe notification that defers important updates (e.g. heist/prep completions)
-/// until the cutscene finishes instead of dropping them silently.
+/// v0.5.9 / v1.0.0-beta.25: Cutscene-safe notification that defers important updates (e.g.
+/// heist/prep completions) until the cutscene finishes, deduplicated against feed spam!
 pub(crate) fn cs_notify_or_defer(g: &Game<'_>, st: &mut ModState, msg: impl Into<String>) {
     let text = msg.into();
     if g.cutscene_active() {
-        if st.deferred_notifies.len() < 8 && !st.deferred_notifies.contains(&text) {
+        if st.deferred_notifies.len() < 4 && !st.deferred_notifies.contains(&text) {
             st.deferred_notifies.push(text);
         }
     } else {
-        let _ = g.notify(&text);
+        let _ = emit_guarded_notify(g, &text, true);
     }
 }
 
-/// v0.5.9: Cutscene-safe help text.
+/// v0.5.9 / v1.0.0-beta.25: Cutscene-safe help text (deduplicated — NEVER queues duplicates!).
 pub(crate) fn cs_help_text(g: &Game<'_>, msg: &str, ms: u32) {
     if !g.cutscene_active() {
-        let _ = g.help_text(msg, ms);
+        let _ = g.subtitle(msg, ms);
     }
 }
 

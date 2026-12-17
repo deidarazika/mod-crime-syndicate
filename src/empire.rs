@@ -5798,7 +5798,7 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
                         .is_some();
                         if should_lockout_enter(true, dist, 9.5, spd, true, free_seat) {
                             if best.map_or(true, |(bd, _, _, _)| dist < bd) {
-                                best = Some((dist, sh, false, "Skyfall Pickup SUV"));
+                                best = Some((dist, sh, true, "Skyfall Pickup SUV"));
                             }
                         }
                     }
@@ -5821,7 +5821,7 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
                         let free_seat = v.is_seat_free(cabin_seat).unwrap_or(true);
                         if should_lockout_enter(true, dist, 14.0, spd, true, free_seat) {
                             if best.map_or(true, |(bd, _, _, _)| dist < bd) {
-                                best = Some((dist, jh, false, "Syndicate Private Jet"));
+                                best = Some((dist, jh, true, "Syndicate Private Jet"));
                             }
                         }
                     }
@@ -5901,7 +5901,7 @@ pub(crate) fn should_fallback_pending_board(
     if elapsed_ms >= 350 && !enter_task_active {
         return true;
     }
-    let max_ms = if is_driver_seat { 1_200 } else { 4_000 };
+    let max_ms = if is_driver_seat { 1_200 } else { 2_200 };
     elapsed_ms >= max_ms
 }
 
@@ -6809,9 +6809,15 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
         st.pending_board = Some((vh, seat, now));
     }
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
-    // v1.0.0-beta.24: Release `FREEZE_ENTITY_POSITION` BEFORE `enter_vehicle` so RAGE's native
-    // door-opening & seat-entry animation is NEVER blocked by a frozen vehicle!
+    // v1.0.0-beta.25: Release `FREEZE_ENTITY_POSITION`, pause the driver's drive task in-seat,
+    // and hold vehicle cleanly at `0.0 m/s` with handbrake BEFORE `enter_vehicle` so RAGE's native
+    // door-opening & seat-entry animation plays immediately with zero driver/freeze conflict!
     release_vehicle_full_stop(g, &v);
+    let _ = v.set_velocity(Vec3::ZERO);
+    let _ = natives::set_vehicle_handbrake(g, &v, true);
+    if let Some(drv_ped) = &drv {
+        let _ = natives::clear_tasks_in_seat(g, drv_ped);
+    }
     let _ = v.set_engine_on(true, true, false);
     // Cancel any native enter walk toward the driver's door, then play the REAL animated
     // `TASK_ENTER_VEHICLE` into the open passenger seat (opening the door / climbing into chopper
