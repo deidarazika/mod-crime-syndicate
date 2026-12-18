@@ -493,7 +493,7 @@ let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 const DOUBLE_BACK_MS = 380;
 let state = {
-  version: "0.9.6",
+  version: "0.9.7",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -2022,7 +2022,7 @@ function reportNavDepth() {
   const depth = onHome ? 0 : 1;
   if (depth !== lastReportedDepth) {
     lastReportedDepth = depth;
-    send({ action: "ui_nav_depth", idx: depth });
+    send("ui_nav_depth", { idx: depth });
   }
 }
 
@@ -2450,8 +2450,9 @@ function onHostMessage(raw) {
   try {
     const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!msg) return;
-    if (msg.type === "nav" && msg.dir === "back") {
-      handleBackAction();
+    if (msg.type === "opened") {
+      lastReportedDepth = -1;
+      reportNavDepth();
       return;
     }
     if (msg.type === "state") {

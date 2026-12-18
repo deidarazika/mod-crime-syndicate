@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.7
+
+- SYNDICATE OS phone: B / Circle (and Backspace / Esc on keyboard) on any tab now goes back to the
+  phone's Home Screen instead of putting the phone away; B on the Home Screen closes the phone.
+  The page reported which screen it was on in a form the mod could not read, so the phone never
+  knew it was on a tab; it now does, and uses the framework's back capture (also after closing and
+  reopening the phone on a tab). Thanks to deidarazika for the report.
+
 ## v0.9.6 (Mainline Release — SYNDICATE OS Playtest Missions QA Runner & Major Polish Rollup)
 
 - **Gamified In-Game `Playtest Missions` QA Runner (`src/playtest_missions.rs`, `src/phone.rs`, `src/phone_ui.html`)**:

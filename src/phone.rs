@@ -1431,10 +1431,6 @@ pub(crate) struct SyndicatePhone {
     /// Ensures the persisted `phone_ui_default = false` preference hands off to Stock GTA Phone on
     /// first open without blocking the player from switching back to SYNDICATE OS with `Y / Tab`!
     synced_default_pref: bool,
-    /// v1.0.0-beta.19: `true` while SYNDICATE OS is inside a tab/subscreen (not on Home Screen),
-    /// so Circle (`○`) / `B` / `Backspace` intercepts `INPUT_CELLPHONE_CANCEL` and returns to Home!
-    in_subtab: bool,
-    back_held: bool,
 }
 
 impl SyndicatePhone {
@@ -1444,8 +1440,6 @@ impl SyndicatePhone {
             last_push_ms: 0,
             last_sent_json: String::new(),
             synced_default_pref: false,
-            in_subtab: false,
-            back_held: false,
         }
     }
 
@@ -1493,6 +1487,9 @@ impl PhoneApp for SyndicatePhone {
         }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
         self.state.borrow_mut().talk.phone_open = true;
+        // The framework resets back capture on close; ask the page (which may still be on a tab)
+        // to report its depth again.
+        phone.send_json(r#"{"type":"opened"}"#);
         self.push_state(g, phone, true);
         // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
         self.state.borrow_mut().auto_open_inbox = false;
@@ -1991,7 +1988,9 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::DivSandboxSaveToggle => crate::diversion_trainer::action_sandbox_save_toggle(g, &self.state),
             PhoneAction::DivSandboxCleanup => crate::diversion_trainer::action_cleanup_sandbox(g, &self.state),
             PhoneAction::UiNavDepth(depth) => {
-                self.in_subtab = depth > 0;
+                // On a tab, B / Circle / Backspace / Esc go back to Home (nav::BACK to the page);
+                // on Home they close the phone.
+                phone.set_capture_back(depth > 0);
                 return Ok(());
             }
             PhoneAction::SkyfallRoute => {
@@ -2074,28 +2073,6 @@ impl PhoneApp for SyndicatePhone {
 
     fn on_tick(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
         let now = g.now_ms();
-        // v1.0.0-beta.19: Intercept Circle (`○`) / `B` / `Backspace` while inside a tab/app so it
-        // returns to the SYNDICATE OS Home Screen instead of closing the phone!
-        if self.in_subtab {
-            let cancel_cell = viper::controls::Control::named("INPUT_CELLPHONE_CANCEL");
-            let cancel_fe = viper::controls::Control::named("INPUT_FRONTEND_CANCEL");
-            let cancel_just = viper::controls::just_pressed(g, cancel_cell)
-                || viper::controls::just_pressed(g, cancel_fe);
-            viper::controls::disable(g, cancel_cell);
-            viper::controls::disable(g, cancel_fe);
-            let pad_b = (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_B != 0)
-                || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_B != 0);
-            let kb = viper_rt::keys::read_game_keyboard();
-            let key_back = kb.vk_down(0x08) || kb.vk_down(0x1B);
-            let held = pad_b || key_back;
-            let pressed = cancel_just || (held && !self.back_held);
-            self.back_held = held;
-            if pressed {
-                phone.send_json(r#"{"type":"nav","dir":"back"}"#);
-            }
-        } else {
-            self.back_held = false;
-        }
         if now.saturating_sub(self.last_push_ms) >= MENU_REFRESH_MS {
             self.push_state(g, phone, false);
         }
@@ -2104,8 +2081,6 @@ impl PhoneApp for SyndicatePhone {
 
     fn on_close(&mut self, _g: &Game<'_>) -> Result<()> {
         self.state.borrow_mut().talk.phone_open = false;
-        self.in_subtab = false;
-        self.back_held = false;
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone closed");
         Ok(())
     }
@@ -2380,6 +2355,9 @@ mod tests {
         assert!(PHONE_UI_HTML.contains("ui_open_inbox"));
         assert!(PHONE_UI_HTML.contains("ui_close_inbox"));
         assert!(PHONE_UI_HTML.contains("autoOpenInbox"));
+        // The page must send the depth as `send(action, extra)` so `PhoneAction::parse` sees
+        // `{"action":"ui_nav_depth","idx":N}` (0.9.6 nested it, so B always closed the phone).
+        assert!(PHONE_UI_HTML.contains(r#"send("ui_nav_depth", { idx: depth })"#));
         assert!(PHONE_UI_HTML.contains("C. Leek"));
         assert!(!PHONE_UI_HTML.contains("Yacht Win"));
         assert!(!PHONE_UI_HTML.contains("Jet Win"));
