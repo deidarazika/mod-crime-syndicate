@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.9.6 (Mainline Release — SYNDICATE OS Playtest Missions QA Runner & Major Polish Rollup)
+
+- **Gamified In-Game `Playtest Missions` QA Runner (`src/playtest_missions.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Embedded all **95 guided playtest missions** across Tiers 1–5 + Bonus (`T1-01`..`T5-04`, `X-01`..`X-07`) directly inside SYNDICATE OS (`Playtest Missions` launcher right on the Home Screen).
+  - **`Random Next Mission`** (bottom-up pyramid picker from the lowest incomplete tier), **`Browse by Tier`** (`T1`–`T5` + `Bonus`), persistent **QA Points** & completion tracking across sessions, **1-tap D-Pad/Enter `CHECK` answers** (`PASS` / `ISSUE` / `SKIP` — zero typing!), and **`Finish & Export Report`** writing structured `=== PLAYTEST_MISSION_REPORT ===` blocks to `viper_crime_syndicate.log` and `mods\viper-crime-syndicate\crime_syndicate_qa_<ID>.txt`.
+- **Operation Skyfall & Private Jet Overhaul**:
+  - Baked all 24 verified Mile Zero Base Lazers with clean red blips, frozen tarmac state, and homing lock-on; eliminated feed notification spam & 3-second loops.
+  - Smooth straight-runway takeoff + mathematically non-reversing forward-only closed-loop flight across all 3 legs + slow safe VCIA taxiing (`5–7 m/s`, `2.8–3.5 m/s` on turns) to the exact recorded parking spot.
+  - Real live **Senator Armstrong NPC** arriving in a **gloss-black executive escort SUV** with chauffeur, stepping out, walking to the Nimbus left cabin door, and boarding the rear passenger cabin!
+  - Fixed Nimbus rear passenger cabin seat selection (`rideable_seats` no longer clamps multi-seat aircraft down to co-pilot seat `0`).
+- **Universal Called-Car, Prison Break & SYNDICATE OS Polish**:
+  - Universal upstream road-node spawner (all called cars spawn upstream driving forward toward Jason, never requiring a U-turn/reverse), zero ground clipping (`SET_VEHICLE_ON_GROUND_PROPERLY`), rear-right backseat boarding on 4-door SUVs, real native door-opening animation, 1-tap `Skip Trip -> Arrive` banner at the top of the phone during any SUV ride, and safe Wild Hog runway drop-off offset clear of the extraction chopper.
+  - Sequential Heists tab (`Op 1`–`Op 5`) + 1-tap `Playtest Bypass`, 2D spatial phone navigation, live GTA VI Criminal Profile alignment (clamped safely at Psycho, never triggering Irredeemable) with alignment-reactive speech bubbles, Gang Color theming across Phone/Vehicles/Crew, and 4-mode Diversion Combat Sandbox.
+
 ## v1.0.0-beta.30 (`dev-v1.0` Milestone 30 — Gamified In-Game SYNDICATE OS Playtest Missions QA Runner)
 
 - **Embedded 95-Mission QA Pyramid (`src/playtest_missions.rs`)**:
