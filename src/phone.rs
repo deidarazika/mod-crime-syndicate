@@ -167,6 +167,13 @@ pub(crate) enum PhoneAction {
     ToggleHeistBypass,
     DebugAction(usize),
     Playtest(usize),
+    QaRandomNext,
+    QaStart(usize),
+    QaSelectTier(u8),
+    QaToggleCheck(usize),
+    QaFinish,
+    QaSkip,
+    QaAbandon,
 }
 
 impl PhoneAction {
@@ -323,6 +330,13 @@ impl PhoneAction {
             "toggle_heist_bypass" => Some(Self::ToggleHeistBypass),
             "dbg" => Some(Self::DebugAction(idx()?)),
             "playtest" => Some(Self::Playtest(idx()?)),
+            "qa_random" => Some(Self::QaRandomNext),
+            "qa_start" => Some(Self::QaStart(idx()?)),
+            "qa_tier" => Some(Self::QaSelectTier(idx()? as u8)),
+            "qa_check" => Some(Self::QaToggleCheck(idx()?)),
+            "qa_finish" => Some(Self::QaFinish),
+            "qa_skip" => Some(Self::QaSkip),
+            "qa_abandon" => Some(Self::QaAbandon),
             _ => None,
         }
     }
@@ -1403,7 +1417,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str(&json_escape(line));
         j.push('"');
     }
-    j.push_str("]}");
+    j.push(']');
+    crate::playtest_missions::append_playtest_json(&mut j, st, st.playtest.last_now_ms);
+    j.push('}');
     j
 }
 
@@ -1440,6 +1456,8 @@ impl SyndicatePhone {
             st.last_waypoint = g.waypoint();
             st.resolved_style = prompt_style(g);
             st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
+            st.playtest.last_now_ms = self.last_push_ms;
+            crate::playtest_missions::load_progress_if_needed(g, &mut st);
         }
         let json = build_phone_state_json(&self.state.borrow());
         // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
@@ -2034,8 +2052,21 @@ impl PhoneApp for SyndicatePhone {
                     },
                 )
             }
-            PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
-            PhoneAction::Playtest(idx) => run_playtest_action(g, &self.state, idx),
+            PhoneAction::DebugAction(idx) => {
+                self.state.borrow_mut().playtest.record_debug_shortcut(&format!("Debug #{idx}"));
+                debug_action(g, &self.state, idx)
+            }
+            PhoneAction::Playtest(idx) => {
+                self.state.borrow_mut().playtest.record_debug_shortcut(&format!("Playtest #{idx}"));
+                run_playtest_action(g, &self.state, idx)
+            }
+            PhoneAction::QaRandomNext => crate::playtest_missions::action_random_next(g, &self.state),
+            PhoneAction::QaStart(idx) => crate::playtest_missions::action_start_mission(g, &self.state, idx),
+            PhoneAction::QaSelectTier(tier) => crate::playtest_missions::action_select_tier(g, &self.state, tier),
+            PhoneAction::QaToggleCheck(qi) => crate::playtest_missions::action_toggle_check(g, &self.state, qi),
+            PhoneAction::QaFinish => crate::playtest_missions::action_finish_and_export(g, &self.state),
+            PhoneAction::QaSkip => crate::playtest_missions::action_skip_mission(g, &self.state),
+            PhoneAction::QaAbandon => crate::playtest_missions::action_abandon_mission(g, &self.state),
         };
         self.push_state(g, phone, true);
         res

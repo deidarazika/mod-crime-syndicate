@@ -112,6 +112,7 @@ mod skyfall;
 mod baked_skyfall_path;
 mod flight_path;
 mod diversion_trainer;
+mod playtest_missions;
 /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Option A Starry Stratosphere + News Wire).
 mod debt_ceiling;
 /// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).
@@ -2986,6 +2987,7 @@ struct ModState {
     pub(crate) skyfall_kidnap: Option<skyfall::KidnapJetScene>,
     pub(crate) skyfall_soldier_sortie: Option<skyfall::SoldierSortieScene>,
     pub(crate) flight_recorder: flight_path::FlightRecorder,
+    pub(crate) playtest: playtest_missions::PlaytestRunnerState,
     pub(crate) diversion_ai: diversion_trainer::DiversionAiProfiles,
     pub(crate) diversion_sandbox: Option<diversion_trainer::DiversionSandbox>,
     /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer + Option A Stratosphere + News + Aftermath).
@@ -3176,6 +3178,7 @@ impl Default for ModState {
             skyfall_kidnap: None,
             skyfall_soldier_sortie: None,
             flight_recorder: flight_path::FlightRecorder::default(),
+            playtest: playtest_missions::PlaytestRunnerState::default(),
             diversion_ai: diversion_trainer::DiversionAiProfiles::default(),
             diversion_sandbox: None,
             debt_ceiling: debt_ceiling::DebtCeilingState::default(),

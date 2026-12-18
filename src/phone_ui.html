@@ -2060,8 +2060,95 @@ function applyGangTheme() {
   document.body.classList.toggle("hc-mode", !!state.phoneHighContrast);
 }
 
+function fmtQaTimer(sec) {
+  const s = Math.max(0, sec | 0);
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+function renderQaMissions() {
+  const qa = state.qa || { points: 0, done: 0, total: 95, nextTier: 1, selTier: 1, active: null, tierMissions: [] };
+  const act = qa.active;
+  if (act) {
+    const checksHtml = (act.checks || []).map((c, i) => {
+      const cls = c.a === "PASS" ? "ok" : (c.a === "ISSUE" ? "crimson" : (c.a === "SKIP" ? "gold" : ""));
+      return `
+        <button class="btn ${cls} rowbtn" data-act="qa_check" data-idx="${i}">
+          <div style="text-align:left;padding-right:8px;">Q${i + 1}: ${esc(c.q)}</div>
+          <span class="btn-val">[${esc(c.a)}]</span>
+        </button>
+      `;
+    }).join("");
+    return `
+      <div class="sec-title">Playtest Mission <span class="sec-sub">${esc(act.id)} &bull; ${act.pts} pts &bull; ${fmtQaTimer(act.sec)}</span></div>
+      <div class="card accent">
+        <div style="font-weight:900;font-size:15px;color:var(--gold);">[${esc(act.id)}] ${esc(act.title)}</div>
+        <div class="btn-sub" style="margin-top:3px;">${esc(act.tierLabel)} &bull; ${esc(act.diff)} &bull; Total QA: ${qa.points} pts</div>
+      </div>
+      ${act.setup ? `<div class="card"><div style="font-size:11px;font-weight:800;color:var(--gold);margin-bottom:3px;">SETUP</div><div style="font-size:12px;line-height:1.35;">${esc(act.setup)}</div></div>` : ""}
+      <div class="card">
+        <div style="font-size:11px;font-weight:800;color:var(--gold);margin-bottom:3px;">STEPS</div>
+        <div style="font-size:12px;line-height:1.35;">${esc(act.steps)}</div>
+        ${act.note ? `<div class="btn-sub" style="margin-top:6px;color:var(--gold);">NOTE: ${esc(act.note)}</div>` : ""}
+      </div>
+      <div class="sec-title">Checks <span class="sec-sub">Tap to cycle PASS / ISSUE / SKIP</span></div>
+      <div class="card">
+        ${checksHtml}
+      </div>
+      <div class="card">
+        <button class="btn primary" data-act="qa_finish">Finish &amp; Export Report (+${act.pts} pts)</button>
+        <div class="row-btns" style="margin-top:6px;">
+          <button class="btn sm gold" data-act="qa_skip">Mark Skipped</button>
+          <button class="btn sm crimson" data-act="qa_abandon">Abandon</button>
+          <button class="btn sm" data-act="ui_go_home">Home</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const tiers = [
+    [1, "T1"], [2, "T2"], [3, "T3"], [4, "T4"], [5, "T5"], [6, "Bonus"]
+  ];
+  const tierBtns = tiers.map(([t, lbl]) =>
+    `<button class="btn sm ${qa.selTier === t ? "primary" : ""}" data-act="qa_tier" data-idx="${t}">${lbl}</button>`
+  ).join("");
+  const listHtml = (qa.tierMissions || []).map(m => {
+    const stCls = m.st === "PASS" ? "ok" : (m.st === "ISSUE" ? "crimson" : (m.st === "SKIP" ? "gold" : ""));
+    return `
+      <button class="btn ${stCls} rowbtn" data-act="qa_start" data-idx="${m.idx}">
+        <div style="text-align:left;">
+          <div>[${esc(m.id)}] ${esc(m.title)}</div>
+          <div class="btn-sub">${m.pts} pts</div>
+        </div>
+        <span class="btn-val">[${esc(m.st)}]</span>
+      </button>
+    `;
+  }).join("");
+
+  return `
+    <div class="sec-title">Playtest Missions <span class="sec-sub">${qa.points} pts &bull; ${qa.done}/${qa.total}</span></div>
+    <div class="card accent">
+      <button class="btn primary" data-act="qa_random">🎲 Random Next Mission (Tier ${qa.nextTier <= 5 ? qa.nextTier : "Bonus"})</button>
+      <div class="btn-sub" style="margin-top:5px;">Picks an unfinished mission from the lowest incomplete tier. Reports save to mods\\viper-crime-syndicate\\ &amp; log.</div>
+      ${qa.lastExport ? `<div class="btn-sub" style="margin-top:4px;color:var(--gold);">Last export: ${esc(qa.lastExport)}</div>` : ""}
+    </div>
+    <div class="card">
+      <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:5px;">BROWSE BY TIER</div>
+      <div class="row-btns">${tierBtns}</div>
+    </div>
+    <div class="card">
+      ${listHtml || `<div class="btn-sub">No missions in this tier.</div>`}
+    </div>
+    <div class="card">
+      <button class="btn sm" data-act="ui_go_home">◀ Back to Home</button>
+    </div>
+  `;
+}
+
 function renderHomeGrid() {
   const s = state;
+  const qa = s.qa || { points: 0, done: 0, total: 95, active: null };
   const heistAlert = s.activeHeistKind
     ? `<div class="chase-banner">
         <div style="font-weight:900;color:var(--gold);font-size:15px;">ACTIVE HEIST IN PROGRESS</div>
@@ -2078,6 +2165,15 @@ function renderHomeGrid() {
       <button class="home-tile" data-act="ui_open_tab" data-sec="hq"><span class="ico">💰</span><span>Money & HQ</span><span class="sub">${esc(s.safeLabel)} clean</span></button>
       <button class="home-tile" data-act="ui_open_tab" data-sec="ops"><span class="ico">🗺️</span><span>Ops & Raids</span><span class="sub">${s.avail} ready</span></button>
       <button class="home-tile" data-act="ui_open_tab" data-sec="comms"><span class="ico">⚙️</span><span>News & Settings</span><span class="sub">${esc(s.colourName)}</span></button>
+    </div>
+    <div class="card accent">
+      <button class="btn ${qa.active ? "gold" : "primary"} rowbtn" data-act="ui_open_tab" data-sec="qa">
+        <div>
+          <div>${qa.active ? `🧪 Active QA: [${esc(qa.active.id)}] ${esc(qa.active.title)}` : "🧪 Playtest Missions (QA Runner)"}</div>
+          <div class="btn-sub" style="color:rgba(255,255,255,0.88)">${qa.points} QA pts &bull; ${qa.done}/${qa.total} done</div>
+        </div>
+        <span class="btn-val">${qa.active ? "OPEN" : "PLAY"}</span>
+      </button>
     </div>
     <div class="card">
       <div class="row-btns">
@@ -2126,6 +2222,7 @@ function render(preserveFocus) {
   else if (activeTab === "ops") view.innerHTML = renderOps();
   else if (activeTab === "heists") view.innerHTML = renderHeists();
   else if (activeTab === "garage") view.innerHTML = renderGarage();
+  else if (activeTab === "qa") view.innerHTML = renderQaMissions();
   else view.innerHTML = renderComms();
   reportNavDepth();
 

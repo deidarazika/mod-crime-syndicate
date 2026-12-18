@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.0-beta.30 (`dev-v1.0` Milestone 30 — Gamified In-Game SYNDICATE OS Playtest Missions QA Runner)
+
+- **Embedded 95-Mission QA Pyramid (`src/playtest_missions.rs`)**:
+  - Embedded and parsed all **95 guided playtest missions** (`T1-01`..`T5-04` + Bonus `X-01`..`X-07`) from `crime_syndicate_playtest_missions.txt` in `no_std` with full ID, title, tier (`1..5` + Bonus), difficulty, QA points, `SETUP`, `STEPS`, `NOTE`, and per-question `CHECK` lists.
+- **SYNDICATE OS `Playtest Missions` App (`src/phone.rs`, `src/phone_ui.html`)**:
+  - Accessible in 1 tap right from the SYNDICATE OS Home Screen (showing earned **QA Points**, completion count `done/95`, and active mission badge).
+  - **`Random Next Mission`**: Picks a random unfinished mission from the **lowest incomplete tier** (`Tier 1 -> Tier 5 -> Bonus`), honoring the bottom-up testing pyramid.
+  - **`Browse by Tier`**: Filter across `T1`..`T5` + `Bonus`, displaying `[OPEN]` / `[PASS]` / `[ISSUE]` / `[SKIP]` badges and points.
+  - **Active Mission View + 1-Tap `CHECK` Answers**: Displays `SETUP`, `STEPS`, live elapsed timer (`mm:ss`), and 1-tap D-Pad/Enter `PASS` / `ISSUE` / `SKIP` toggles for every check question (zero typing required!).
+  - **`Finish & Export Report`**: Persists completed missions & QA Points to `mods\viper-crime-syndicate\crime_syndicate_playtest_progress.txt`, appends a structured `=== PLAYTEST_MISSION_REPORT ===` block (version, duration, coords, wanted level, active op, debug shortcuts used, every `CHECK` answer) directly to `viper_crime_syndicate.log`, AND writes standalone `mods\viper-crime-syndicate\crime_syndicate_qa_<ID>.txt` (zero extra PE imports, zero network).
+
 ## v1.0.0-beta.29 (`dev-v1.0` Milestone 29 — Safe VCIA Taxiway & Recorded Parking + Live Senator Escort SUV Arrival)
 
 - **Precision VCIA Landing Rollout, Slow Safe Taxiway & Exact Recorded Parking Spot (`src/flight_path.rs`, `src/skyfall.rs`)**:
