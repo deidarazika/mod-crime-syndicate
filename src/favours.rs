@@ -411,6 +411,30 @@ impl FavourKind {
     }
 
     /// The ask, said over a few lines.
+    /// v1.0.0-beta.7: Alignment-reactive request lines based on the player's real-time GTA VI
+    /// Criminal Profile (`Professional` = calm/respectful, `Street` = regular crew, `Psycho` =
+    /// visibly nervous and scared of setting you off!).
+    pub(crate) fn ask_lines_for_tone(self, cost: &str, tone: crate::natives::ProfileTone) -> Vec<String> {
+        let mut lines = self.ask_lines(cost);
+        match tone {
+            crate::natives::ProfileTone::Professional => {
+                if let Some(first) = lines.first_mut() {
+                    *first = format!("Boss, quick word — {first}");
+                }
+            }
+            crate::natives::ProfileTone::Street => {}
+            crate::natives::ProfileTone::Psycho => {
+                if let Some(first) = lines.first_mut() {
+                    *first = format!("Uh, boss—don't get mad, please... {first}");
+                }
+                if let Some(second) = lines.get_mut(1) {
+                    *second = format!("{second} I swear I wouldn't ask if I had another choice!");
+                }
+            }
+        }
+        lines
+    }
+
     fn ask_lines(self, cost: &str) -> Vec<String> {
         let v: [String; 2] = match self {
             Self::Recruit => [
@@ -549,6 +573,12 @@ pub(crate) fn favour_cost(kind: FavourKind, seed: u64) -> u32 {
 /// The lines of the ask.
 pub(crate) fn ask_lines(f: &Favour) -> Vec<String> {
     f.kind.ask_lines(&fmt_money(f.cost as u64))
+}
+
+/// v1.0.0-beta.7: Real-time alignment-reactive driver request lines.
+pub(crate) fn ask_lines_live(g: &Game<'_>, fallback_alignment: i32, f: &Favour) -> Vec<String> {
+    let tone = crate::natives::read_profile_tone(g, fallback_alignment);
+    f.kind.ask_lines_for_tone(&fmt_money(f.cost as u64), tone)
 }
 
 /// Starts a request (the lines are said by the caller): remembered and logged.
@@ -821,6 +851,10 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
     talk::drop_request_lines(&mut st.talk);
     let (up, _) = f.kind.morale();
     add_morale(&mut st, up);
+    // v1.0.0-beta.6: Paying driver/crew requests positively nudges real GTA VI Criminal Profile
+    // toward Professional!
+    st.alignment = apply_alignment_shift(st.alignment, -4);
+    sync_criminal_profile_by(g, &st, -4);
     let paid_via = paid.summary();
     let mut msg = match f.kind {
         FavourKind::Recruit => {
@@ -885,6 +919,9 @@ pub(crate) fn answer_no(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<(
     let (_, down) = f.kind.morale();
     talk::drop_request_lines(&mut st.talk);
     add_morale(&mut st, down);
+    // v1.0.0-beta.6: Refusing/stiffing a driver/crew request gently nudges alignment toward ruthless.
+    st.alignment = apply_alignment_shift(st.alignment, 2);
+    sync_criminal_profile_by(g, &st, 2);
     let m = st.morale;
     st.push_log(format!("[REQUEST] Said no to {}: {} (morale {m})", f.asker, f.kind.summary()));
     let msg = format!("Said no to {}. Morale {} ({down:+}).", f.asker, st.morale);

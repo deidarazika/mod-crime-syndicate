@@ -11,6 +11,8 @@
     --card: rgba(18, 21, 34, 0.94);
     --card-hi: rgba(28, 32, 52, 0.96);
     --crimson: #ff2e63;
+    --accent: #ff2e63;
+    --accent-rgb: 255, 46, 99;
     --gold: #f5b942;
     --cyan: #00e5ff;
     --green: #00e676;
@@ -19,15 +21,36 @@
     --muted: #b8c2df;
     --border: rgba(255, 255, 255, 0.14);
   }
+  /* v1.0.0-beta.2: Couch-readable Text Size & High-Contrast modes + Vanilla Home Grid & Chase Mode */
+  body.fs-lg { font-size: 112%; }
+  body.fs-lg .btn { font-size: 17px; padding: 11px 12px; }
+  body.fs-xl { font-size: 124%; }
+  body.fs-xl .btn { font-size: 19px; padding: 12px 14px; }
+  body.hc-mode { --bg: #000000; --card: #0b0b0b; --card-hi: #161616; --text: #ffffff; --muted: #e5e7eb; --border: rgba(255,255,255,0.45); }
+  .home-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 4px 0; }
+  .home-tile {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    padding: 18px 10px; border-radius: 16px;
+    background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.22), rgba(14, 17, 30, 0.95));
+    border: 1.5px solid rgba(var(--accent-rgb), 0.55);
+    color: #fff; font-weight: 900; font-size: 17px; letter-spacing: 0.4px; cursor: pointer;
+  }
+  .home-tile .ico { font-size: 30px; line-height: 1; }
+  .home-tile .sub { font-size: 12px; font-weight: 700; color: var(--muted); }
+  .chase-banner {
+    background: linear-gradient(135deg, rgba(239, 35, 60, 0.32), rgba(15, 18, 30, 0.96));
+    border: 2px solid #ef233c; border-radius: 15px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .back-bar { display: flex; gap: 8px; margin-bottom: 4px; }
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
   html, body {
     width: 100%;
     height: 100%;
     overflow: hidden;
     background:
-      radial-gradient(circle at 12% 8%, rgba(255, 46, 99, 0.30), transparent 44%),
-      radial-gradient(circle at 88% 18%, rgba(245, 185, 66, 0.22), transparent 42%),
-      radial-gradient(circle at 50% 92%, rgba(0, 229, 255, 0.14), transparent 50%),
+      radial-gradient(circle at 12% 8%, rgba(var(--accent-rgb), 0.32), transparent 46%),
+      radial-gradient(circle at 88% 18%, rgba(245, 185, 66, 0.20), transparent 42%),
+      radial-gradient(circle at 50% 92%, rgba(var(--accent-rgb), 0.16), transparent 50%),
       linear-gradient(180deg, #0b0d17 0%, #07080e 100%);
     color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -63,8 +86,8 @@
 
   /* Header banner */
   .hdr {
-    background: linear-gradient(135deg, rgba(255, 46, 99, 0.22), rgba(245, 185, 66, 0.14) 55%, rgba(16, 18, 30, 0.95));
-    border: 1.5px solid rgba(255, 46, 99, 0.48);
+    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.26), rgba(245, 185, 66, 0.12) 55%, rgba(16, 18, 30, 0.95));
+    border: 1.5px solid rgba(var(--accent-rgb), 0.58);
     border-radius: 17px;
     padding: 10px 12px;
     display: flex;
@@ -78,14 +101,14 @@
     width: 38px;
     height: 38px;
     border-radius: 11px;
-    background: linear-gradient(135deg, var(--crimson), #ff7a00);
+    background: linear-gradient(135deg, var(--accent), #ff7a00);
     display: flex;
     align-items: center;
     justify-content: center;
     font-weight: 900;
     font-size: 22px;
     color: #fff;
-    box-shadow: 0 0 14px rgba(255, 46, 99, 0.55);
+    box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.65);
   }
   .brand-title { font-size: 23px; font-weight: 900; letter-spacing: 1px; line-height: 1.05; }
   .brand-sub { font-size: 13px; font-weight: 800; color: var(--gold); letter-spacing: 0.6px; text-transform: uppercase; }
@@ -376,6 +399,20 @@
     border-color: rgba(255, 46, 99, 0.65);
     color: #fff;
   }
+  /* v1.0.0-beta.19: High-specificity Text Size scaling (overrides .btn.sm / .btn-sub / .sec-title!) */
+  body.fs-lg { font-size: 114% !important; }
+  body.fs-lg .btn, body.fs-lg .btn.sm { font-size: 18px !important; padding: 11px 12px !important; }
+  body.fs-lg .btn-sub, body.fs-lg .home-tile .sub { font-size: 14px !important; }
+  body.fs-lg .sec-title { font-size: 15px !important; }
+  body.fs-lg .home-tile { font-size: 19px !important; }
+  body.fs-lg .card, body.fs-lg .chat-msg { font-size: 15.5px !important; }
+
+  body.fs-xl { font-size: 128% !important; }
+  body.fs-xl .btn, body.fs-xl .btn.sm { font-size: 20px !important; padding: 13px 14px !important; }
+  body.fs-xl .btn-sub, body.fs-xl .home-tile .sub { font-size: 16px !important; }
+  body.fs-xl .sec-title { font-size: 17px !important; }
+  body.fs-xl .home-tile { font-size: 21px !important; }
+  body.fs-xl .card, body.fs-xl .chat-msg { font-size: 17.5px !important; }
 </style>
 </head>
 <body>
@@ -424,7 +461,7 @@
 
   <div class="view" id="view"></div>
 
-  <div class="hint-bar">
+  <div class="hint-bar" id="hintBar">
     <span><b>LB/RB</b> Tabs</span>
     <span><b>A/Enter</b> Act</span>
     <span><b>Y/Tri/Tab</b> Stock Phone</span>
@@ -444,11 +481,27 @@
 <script>
 const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
 let activeTab = "hq";
+let homeMode = true;
+let chaseMode = false;
 let crewInboxOpen = false;
 let garageCat = "cars";
 let divDropdownOpen = false;
+let debugDrawerOpen = false;
+let lastNavMs = 0;
+let lastBackMs = 0;
+let preferredNavX = null;
+const NAV_DEBOUNCE_MS = 110;
+const DOUBLE_BACK_MS = 380;
 let state = {
-  version: "0.9.5",
+  version: "0.9.6",
+  resolvedPromptStyle: "Xbox",
+  playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
+  colourHex: "#ff2e63",
+  colourRgb: "255, 46, 99",
+  wantedLevel: 0,
+  activeHeistKind: "",
+  phoneTextSize: 0,
+  phoneHighContrast: false,
   clock: "00:00",
   debtCeiling: {},
   news: [],
@@ -600,7 +653,8 @@ let state = {
   },
   unreadMsgs: 0,
   specialists: { hackerUnlocked: false, hackerHired: false, sovietUnlocked: false, sovietHired: false, copUnlocked: false, copHired: false, copIncident: false, prisonBonus: 0, accountantUnlocked: false, accountantHired: false, lawyerUnlocked: false, lawyerHired: false, polUnlocked: false, polHired: false, polFlipped: false, polDue: "", polWarn: 0 },
-  skyfall: { ready: false, met: 0, missing: "", accepted: false, route: "Train Jet Crew", targets: "5 Jets", pilots: 0, crewOdds: 42, trainTxt: "", p1Done: false, p1Active: false, p1Stage: "", p2Done: false, p2Active: false, p2Stage: "", p2Armed: false, p2Cabin: false, p2Preps: 0, prep1: "$140K", prep2: "$90K", prep3: "$110K", pinVcia: false, pinDrop: false, dbg: false },
+  skyfall: { ready: false, met: 0, missing: "", accepted: false, route: "Train Jet Crew", targets: "5 Jets", pilots: 0, crewOdds: 42, trainTxt: "", p1Done: false, p1Active: false, p1Stage: "", p2Done: false, p2Active: false, p2Stage: "", p2Armed: false, p2Cabin: false, p2Preps: 0, prep1: "$140K", prep2: "$90K", prep3: "$110K", pinVcia: false, pinDrop: false, dbg: false, scanned: 0, destroyedSpots: 0, recActive: false, recKf: 0, recMaxKf: 6, recPts: 0, recNext: "initial_position", recProf: "Skyfall Jet", recProfIdx: 0 },
+  divSandbox: { active: false, kind: "Idle", rec: false, pts: 0, profiles: 0 },
   messages: [],
   gangBases: [],
   props: { owned: 0, fronts: 0, tower: false, guards: true, gym: 0, pawn: 0, launder: "$0", rev: "$0", totL: "$0", totR: "$0", ward: [0, 0, 0], near: null, cat: [], cust: [] },
@@ -622,7 +676,25 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
+function renderHintBar() {
+  const bar = document.getElementById("hintBar");
+  if (!bar) return;
+  const dev = (state.resolvedPromptStyle || "Xbox").toLowerCase();
+  const onHome = homeMode && !chaseMode && !crewInboxOpen;
+  if (dev.includes("playstation") || dev.includes("ps")) {
+    const backTxt = onHome ? "Close" : "Back · 2× Close";
+    bar.innerHTML = `<span><b>L1/R1</b> Tabs</span><span><b>✕</b> Select</span><span><b>△</b> Stock Phone</span><span><b>○</b> ${backTxt}</span>`;
+  } else if (dev.includes("keyboard") || dev.includes("kb")) {
+    const backTxt = onHome ? "Close" : "Back · 2× Close";
+    bar.innerHTML = `<span><b>Q/E</b> Tabs</span><span><b>Enter</b> Select</span><span><b>Tab</b> Stock Phone</span><span><b>Esc</b> ${backTxt}</span>`;
+  } else {
+    const backTxt = onHome ? "Close" : "Back · 2× Close";
+    bar.innerHTML = `<span><b>LB/RB</b> Tabs</span><span><b>A</b> Select</span><span><b>Y</b> Stock Phone</span><span><b>B</b> ${backTxt}</span>`;
+  }
+}
+
 function renderHeader() {
+  renderHintBar();
   document.getElementById("clockText").textContent = state.clock || "00:00";
   const sign = state.alignment > 0 ? "+" : "";
   document.getElementById("alignText").textContent =
@@ -642,11 +714,12 @@ function renderHeader() {
 function renderRidingBar() {
   if (!state.riding) return "";
   return `
-    <div class="card crimson">
-      <button class="btn primary rowbtn" data-act="pull_over">
-        <div><div>Pull Over &amp; Stop</div><div class="btn-sub" style="color:rgba(255,255,255,0.88)">Stop ${esc(state.riding.label)} cleanly</div></div>
-        <span class="btn-val" style="color:#fff">STOP</span>
-      </button>
+    <div class="card accent">
+      <div style="font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--gold);margin-bottom:6px;">RIDING: ${esc(state.riding.label)}</div>
+      <div class="row-btns">
+        <button class="btn primary sm" data-act="garage_skip">Skip Trip &rarr; Arrive</button>
+        <button class="btn crimson sm" data-act="pull_over">Pull Over</button>
+      </div>
     </div>
   `;
 }
@@ -856,6 +929,10 @@ function renderHQ() {
             <div><div>Export Coords &rarr; syndicate_locations.txt</div><div class="btn-sub">${pr.pins || 0} pinned &bull; copy/paste scouted spots</div></div>
             <span class="btn-val gold">EXPORT</span>
           </button>
+          <button class="btn sm cyan rowbtn" style="margin-top:6px" data-act="skyfall_scan_lazers">
+            <div><div>Scan Base Lazers &rarr; skyfall_lazer_coords.txt</div><div class="btn-sub">${(state.skyfall && state.skyfall.scanned) || 0} saved &bull; fly over Mile Zero to catalog jets</div></div>
+            <span class="btn-val cyan">SCAN</span>
+          </button>
           ${(pr.cat || []).map(p => `
             <div class="unit" style="margin-top:5px;padding:8px 10px;gap:6px">
               <button class="btn sm rowbtn" data-act="${p.o ? "prop_travel" : "prop_buy_cat"}" data-idx="${p.i}">
@@ -993,7 +1070,8 @@ function renderCrew() {
             <span class="btn-sub">Cut ${m.cut}% &bull; ${m.ops} done &bull; ${esc(m.note)}</span>
             <div class="actions-row">
               <button class="btn sm cyan" data-act="cycle_mgr_squad" data-idx="${i}">${m.locked ? esc(m.squad) : "Squad"}</button>
-              <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Order</button>
+              <button class="btn sm gold" data-act="cycle_mgr" data-idx="${i}">Role</button>
+              <button class="btn sm ${m.ruthless ? "crimson" : "green"}" data-act="mgr_standing_order" data-idx="${i}">${esc(m.standingOrder || "Clean. In and out.")}</button>
             </div>
           </div>
         </div>
@@ -1210,11 +1288,11 @@ function renderHeists() {
     `;
   }
 
-  // Op 1: Luxury Yacht
+  // Op 2: Luxury Yacht
   let yachtBlock = "";
   if (h.yachtOwned) {
     yachtBlock = `
-      <div class="sec-title">Owned Superyacht <span class="sec-sub">${esc(h.yachtModel || "Calder CB69")} &bull; ${esc(h.yachtAnchor || "1950,-850")}</span></div>
+      <div class="sec-title">Op 2: Owned Superyacht <span class="sec-sub">${esc(h.yachtModel || "Calder CB69")} &bull; ${esc(h.yachtAnchor || "1950,-850")}</span></div>
       <div class="card cyan">
         <div class="row">
           <span class="pill avail">${h.yachtSailing ? "SAILING (CAPT. BRIGGS)" : h.yachtTransit ? "CONVOY IN TRANSIT" : "CB69 ANCHORED"}</span>
@@ -1256,7 +1334,7 @@ function renderHeists() {
       ? "Meet Managers first"
       : `Prep ${h.yachtPreps}/3 \u2022 ${h.yachtOdds}% odds`;
     yachtBlock = `
-      <div class="sec-title">Op 1: The Yacht Job <span class="sec-sub">${esc(yStatus)}</span></div>
+      <div class="sec-title">Op 2: The Yacht Job <span class="sec-sub">${esc(yStatus)}</span></div>
       <div class="card accent">
         <div class="btn-sub">Steal a luxury yacht off Ocean Beach. Reward: $1.25M + Owned Yacht, moored Sea Sparrow &amp; deck armory. Max 80% odds, real KIA risk!</div>
         <button class="btn gold rowbtn" data-act="meet_managers" data-idx="0">
@@ -1288,13 +1366,13 @@ function renderHeists() {
     `;
   }
 
-  // Emergency Op: Scripted Prison Break Heist (only visible when an Elite is captured!)
+  // Emergency Op: Scripted Prison Break Heist (visible when an Elite is captured OR Bypass is ON!)
   let prisonBlock = "";
-  if (h.prisonAvail) {
+  if (h.prisonAvail || h.bypass) {
     const sp = state.specialists || {};
     const copTag = sp.copHired ? ` &bull; +${sp.prisonBonus || 15}% Kovacs` : "";
     prisonBlock = `
-      <div class="sec-title">EMERGENCY: Prison Break Heist <span class="sec-sub">${h.prisonOdds}% odds${copTag}</span></div>
+      <div class="sec-title">Emergency Op: Prison Break Heist <span class="sec-sub">${h.prisonOdds}% odds${copTag}</span></div>
       <div class="card crimson">
         <div class="btn-sub">Your Elite <b>${esc(h.prisonCaptive || "Soldier")}</b> is locked inside Leonida State Penitentiary (no bail). Extract by helicopter!</div>
         <button class="btn sm rowbtn ${h.prisonHeliRig ? "green" : ""}" data-act="prison_heli_rig">
@@ -1415,6 +1493,13 @@ function renderHeists() {
   const skyfallBlock = `
     <div class="sec-title">Op 4: Operation Skyfall <span class="sec-sub">${esc(sfStatus)}</span></div>
     <div class="card violet">
+      <div class="grid2" style="margin-bottom:6px">
+        <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${sf.scanned || 0})</button>
+        <button class="btn sm gold" data-act="export_locs">Export Locations</button>
+        <button class="btn sm violet" data-act="skyfall_rec_profile">Profile: ${esc(sf.recProf || "Skyfall Jet")}</button>
+        <button class="btn sm ${sf.recActive ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${sf.recActive ? "Stop &amp; Save Rec [Ins]" : "Flight Rec [Ins]"}</button>
+      </div>
+      ${sf.recActive ? `<div class="grid2" style="margin-bottom:6px"><button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp] (${sf.recKf || 0}/${sf.recMaxKf || 6})</button><button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button></div><div class="btn-sub" style="margin-bottom:6px">Next: ${esc(sf.recNext || "initial_position")} (${sf.recPts || 0} pts)</div>` : ""}
       ${!sf.ready ? `<div class="btn-sub" style="margin-bottom:6px">Late-Game Finale (4/4 reqs) &mdash; Missing: ${esc(sf.missing || "Lazer, Soviet, Hacker, Private Jet")}</div>` : `
       <div class="btn-sub" style="margin-bottom:6px">Part 1: Wipe Mile Zero's jets (High-Stakes Lazer rule!). Part 2: Midair Senator Armstrong Private-Jet Kidnapping &rarr; Politician Associate!</div>
       <div class="grid2" style="margin-bottom:6px">
@@ -1465,7 +1550,15 @@ function renderHeists() {
       ${dc.futureHook ? `<div class="btn-sub" style="margin-top:4px;color:var(--gold)">C. Leek Intel: Tech Billionaire safehouse trace active (Future Op Hook Ready).</div>` : ""}`}
     </div>
   `;
-  return `${renderBriefingCard()}${activeBanner}${skyfallLiveBar}${prisonBlock}${debtBlock}${skyfallBlock}${yachtBlock}${bankBlock}${jetBlock}`;
+  const bypassBar = `
+    <div class="card ${h.bypass ? "green" : ""}" style="margin-bottom:8px">
+      <button class="btn sm rowbtn ${h.bypass ? "green" : "cyan"}" data-act="toggle_heist_bypass">
+        <div><div>Playtest Bypass: Unlock &amp; Launch Any Heist</div><div class="btn-sub">Skip prerequisites &amp; preps for Prison Break, Skyfall &amp; Debt Ceiling</div></div>
+        <span class="btn-val ${h.bypass ? "green" : "cyan"}">${h.bypass ? "ON" : "OFF"}</span>
+      </button>
+    </div>
+  `;
+  return `${renderBriefingCard()}${bypassBar}${activeBanner}${skyfallLiveBar}${prisonBlock}${bankBlock}${yachtBlock}${jetBlock}${skyfallBlock}${debtBlock}`;
 }
 
 function renderGarage() {
@@ -1645,6 +1738,34 @@ function renderComms() {
       }).join("");
 
   return `
+    <div class="sec-title">Flight Telemetry Recorder &amp; Scanner <span class="sec-sub">${(state.skyfall && state.skyfall.recActive) ? `REC ${(state.skyfall.recKf || 0)}/${(state.skyfall.recMaxKf || 6)} (${state.skyfall.recPts || 0} pts)` : esc((state.skyfall && state.skyfall.recProf) || "Skyfall Jet")}</span></div>
+    <div class="card">
+      <div class="grid3" style="margin-bottom:6px">
+        <button class="btn sm ${((state.skyfall && state.skyfall.recProfIdx) || 0) === 0 ? "violet" : ""}" data-act="skyfall_rec_set_profile" data-idx="0">Skyfall Jet</button>
+        <button class="btn sm ${((state.skyfall && state.skyfall.recProfIdx) || 0) === 1 ? "violet" : ""}" data-act="skyfall_rec_set_profile" data-idx="1">Prison Chopper</button>
+        <button class="btn sm ${((state.skyfall && state.skyfall.recProfIdx) || 0) === 2 ? "violet" : ""}" data-act="skyfall_rec_set_profile" data-idx="2">Soldier Sortie</button>
+      </div>
+      <div class="grid2">
+        <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${(state.skyfall && state.skyfall.scanned) || 0})</button>
+        <button class="btn sm gold" data-act="export_locs">Export Locations</button>
+        <button class="btn sm ${(state.skyfall && state.skyfall.recActive) ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${(state.skyfall && state.skyfall.recActive) ? "Stop &amp; Save [Ins]" : "Start Flight Rec [Ins]"}</button>
+        <button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp]: ${esc((state.skyfall && state.skyfall.recNext) || "initial_position")}</button>
+        <button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button>
+      </div>
+    </div>
+
+    <div class="sec-title">Diversion Combat Sandbox <span class="sec-sub">${(state.divSandbox && state.divSandbox.active) ? `${esc(state.divSandbox.kind)} (${state.divSandbox.pts || 0} pts)` : `${(state.divSandbox && state.divSandbox.profiles) || 0}/4 AI Tuned`}</span></div>
+    <div class="card">
+      <div class="grid2">
+        <button class="btn sm cyan" data-act="div_sandbox_start" data-idx="0">Test Chopper Diversion</button>
+        <button class="btn sm gold" data-act="div_sandbox_start" data-idx="1">Test Car Diversion</button>
+        <button class="btn sm cyan" data-act="div_sandbox_start" data-idx="2">Test Boat Diversion</button>
+        <button class="btn sm violet" data-act="div_sandbox_start" data-idx="3">Test Jet Diversion</button>
+        ${(state.divSandbox && state.divSandbox.active) ? `<button class="btn sm green" data-act="div_sandbox_save">Stop &amp; Save AI [Ins]</button>` : ""}
+        <button class="btn sm crimson" data-act="div_sandbox_clean">Clean Up Sandbox</button>
+      </div>
+    </div>
+
     <div class="sec-title">Settings &amp; Directives</div>
     <div class="card">
       <button class="btn sm rowbtn" data-act="toggle_phone_mode"><span>Phone Mode (Y/Tab Switches)</span><span class="btn-val gold">${s.phoneUiDefault ? "Syndicate OS" : "Stock GTA Phone"}</span></button>
@@ -1668,6 +1789,39 @@ function renderComms() {
     <div class="sec-title">Encrypted Ops Log <span class="sec-sub">${lines.length} msgs</span></div>
     ${logHtml}
 
+    <div class="sec-title">Advanced / Debug Tools <span class="sec-sub">Playtest Only</span></div>
+    <button class="btn sm" data-act="ui_toggle_debug">${debugDrawerOpen ? "▼ Hide Playtest Runner & Debug Tools" : "▶ Show Playtest Runner & Debug Tools"}</button>
+    ${debugDrawerOpen ? `
+    <div class="card" style="border-color:rgba(0,229,255,0.45)">
+      <div style="font-weight:900;color:var(--cyan);font-size:14px;margin-bottom:4px;">PLAYTEST RUNNER — LIVE AUDIT</div>
+      <div class="btn-sub" style="white-space:normal;line-height:1.45;">
+        <b>Op:</b> ${esc((s.playtestAudit && s.playtestAudit.activeOp) || "None")} |
+        <b>Vehs:</b> ${(s.playtestAudit && s.playtestAudit.vehs) || 0} |
+        <b>NPCs:</b> ${(s.playtestAudit && s.playtestAudit.npcs) || 0} |
+        <b>Blips:</b> ${(s.playtestAudit && s.playtestAudit.blips) || 0} |
+        <b>Followers:</b> ${(s.playtestAudit && s.playtestAudit.followers) || 0}<br/>
+        <b>Cleanup:</b> ${esc((s.playtestAudit && s.playtestAudit.cleanup) || "Clean")}
+      </div>
+    </div>
+    <div class="grid2">
+      <button class="btn sm gold" data-act="playtest" data-idx="0">1-Tap Sandbox Prep</button>
+      <button class="btn sm cyan" data-act="playtest" data-idx="5">Test: Wild Hog 4-Pad</button>
+      <button class="btn sm" data-act="playtest" data-idx="1">Test: Gang Base Raid</button>
+      <button class="btn sm" data-act="playtest" data-idx="2">Test: Jewelry Heist</button>
+      <button class="btn sm" data-act="playtest" data-idx="3">Test: Armored Convoy</button>
+      <button class="btn sm" data-act="playtest" data-idx="4">Test: Ransom Op</button>
+      <button class="btn sm cyan" data-act="playtest" data-idx="6">Test: Yacht Sea Heli</button>
+      <button class="btn sm" data-act="playtest" data-idx="7">Test: Sports Bike</button>
+      <button class="btn sm" data-act="playtest" data-idx="8">Test: Race Car</button>
+      <button class="btn sm" data-act="playtest" data-idx="9">Test: Heli Cam</button>
+      <button class="btn sm crimson" data-act="playtest" data-idx="10">Test: Air Diversion 3★</button>
+      <button class="btn sm crimson" data-act="playtest" data-idx="11">Test: Jet Diversion 3★</button>
+      <button class="btn sm violet" data-act="playtest" data-idx="12">Test: Skyfall P1</button>
+      <button class="btn sm violet" data-act="playtest" data-idx="13">Skip P1 -> Skyfall P2</button>
+      <button class="btn sm cyan" data-act="playtest" data-idx="14">Test: Debt Ceiling</button>
+      <button class="btn sm crimson" data-act="playtest" data-idx="15">Test: Chase Mode 2★</button>
+    </div>
+
     <div class="sec-title">Debug &amp; Quick Test</div>
     <div class="grid2">
       <button class="btn sm gold" data-act="dbg" data-idx="15">Unlock High-Risk</button>
@@ -1686,11 +1840,20 @@ function renderComms() {
       <button class="btn sm" data-act="dbg" data-idx="22">+$250K Dirty Cash</button>
       <button class="btn sm cyan" data-act="debug_reset_diversion">Reset Diversion CD</button>
       <button class="btn sm violet" data-act="debug_unlock_skyfall">Unlock Skyfall</button>
+      <button class="btn sm violet" data-act="dbg" data-idx="37">Skip Skyfall P1</button>
       <button class="btn sm cyan" data-act="debug_unlock_debt">Unlock Debt Ceiling</button>
       <button class="btn sm green" data-act="debug_finish_debt_preps">Finish Debt Preps</button>
       <button class="btn sm crimson" data-act="debug_trigger_ambush">Trigger Hit Squad</button>
       <button class="btn sm" data-act="dbg" data-idx="24">Reset Daily Caps</button>
       <button class="btn sm gold" data-act="export_locs">Export Coords</button>
+      <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${(state.skyfall && state.skyfall.scanned) || 0})</button>
+    </div>
+
+    <div class="sec-title">Skyfall Flight Recorder <span class="sec-sub">${(state.skyfall && state.skyfall.recActive) ? `REC ${(state.skyfall.recKf || 0)}/6 (${state.skyfall.recPts || 0} pts)` : "Ins / PgUp / PgDn"}</span></div>
+    <div class="grid2">
+      <button class="btn sm ${(state.skyfall && state.skyfall.recActive) ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${(state.skyfall && state.skyfall.recActive) ? "Stop &amp; Save [Ins]" : "Start Flight Rec [Ins]"}</button>
+      <button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp]: ${esc((state.skyfall && state.skyfall.recNext) || "initial_position")}</button>
+      <button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button>
     </div>
 
     <div class="sec-title">Reset Progression <span class="sec-sub">Playtest / Showcase</span></div>
@@ -1705,6 +1868,7 @@ function renderComms() {
       <button class="btn sm" data-act="dbg" data-idx="32">Reset Heists &amp; Ops</button>
       <button class="btn sm crimson" data-act="dbg" data-idx="33">FULL MOD RESET</button>
     </div>
+    ` : ""}
   `;
 }
 
@@ -1726,7 +1890,7 @@ function btnItemId(el) {
 
 function viewButtons() {
   const view = document.getElementById("view");
-  return view ? Array.from(view.querySelectorAll("button.btn:not(:disabled)")) : [];
+  return view ? Array.from(view.querySelectorAll("button.btn:not(:disabled), button.home-tile:not(:disabled)")) : [];
 }
 
 function ensureVisibleInView(el) {
@@ -1760,27 +1924,284 @@ function setFocused(el, scroll) {
   if (scroll !== false) ensureVisibleInView(el);
 }
 
-// 100% deterministic linear 1D focus list strictly inside `#view`:
-// guarantees EVERY single button (all HQ Investments, all Garage vehicles, all Crew/Ops/Heist
-// actions) is visited in exact DOM order and scrolled smoothly all the way to the bottom!
+// v1.0.0-beta.8: True 2D spatial row/column navigation inside `#view`:
+// - Up / Down ALWAYS moves strictly vertically between visual rows (picking the element whose
+//   horizontal center is closest to `preferredNavX`), NEVER stepping sideways through horizontal buttons!
+// - Left / Right ALWAYS moves strictly horizontally within the current visual row (wrapping cleanly).
+function buildSpatialRows(btns) {
+  const view = document.getElementById("view");
+  const scrollY = view ? view.scrollTop : 0;
+  const items = [];
+  for (let i = 0; i < btns.length; i++) {
+    const el = btns[i];
+    if (view && !view.contains(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) continue;
+    items.push({ el, cx: r.left + r.width * 0.5, cy: r.top + scrollY + r.height * 0.5, h: r.height });
+  }
+  items.sort((a, b) => a.cy - b.cy || a.cx - b.cx);
+  const rows = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const last = rows.length ? rows[rows.length - 1] : null;
+    const tol = last ? Math.max(18, Math.min(last.avgH, it.h) * 0.55) : 18;
+    if (last && Math.abs(it.cy - last.avgCy) <= tol) {
+      last.items.push(it);
+      last.avgCy = last.items.reduce((s, x) => s + x.cy, 0) / last.items.length;
+      last.avgH = last.items.reduce((s, x) => s + x.h, 0) / last.items.length;
+    } else {
+      rows.push({ avgCy: it.cy, avgH: it.h, items: [it] });
+    }
+  }
+  for (let r = 0; r < rows.length; r++) {
+    rows[r].items.sort((a, b) => a.cx - b.cx);
+  }
+  return rows;
+}
+
 function moveFocus(dir) {
   const btns = viewButtons();
   if (!btns.length) return;
-  let idx = focusedEl ? btns.indexOf(focusedEl) : -1;
-  if (idx < 0 && lastFocusKey) {
-    idx = btns.findIndex(b => btnKey(b) === lastFocusKey);
+  const rows = buildSpatialRows(btns);
+  if (!rows.length) return;
+
+  let curRow = -1;
+  let curCol = -1;
+  const targetEl = (focusedEl && btns.includes(focusedEl))
+    ? focusedEl
+    : (lastFocusKey ? btns.find(b => btnKey(b) === lastFocusKey) : null);
+
+  if (targetEl) {
+    for (let r = 0; r < rows.length; r++) {
+      const c = rows[r].items.findIndex(it => it.el === targetEl);
+      if (c >= 0) {
+        curRow = r;
+        curCol = c;
+        break;
+      }
+    }
   }
-  if (idx < 0) {
-    idx = Math.max(0, Math.min(btns.length - 1, lastFocusIdx));
-    setFocused(btns[idx], true);
+  if (curRow < 0) {
+    const first = rows[0].items[0];
+    preferredNavX = first.cx;
+    setFocused(first.el, true);
     return;
   }
-  const delta = (dir === "up" || dir === "left") ? -1 : 1;
-  const next = btns[(idx + delta + btns.length) % btns.length];
-  setFocused(next, true);
+
+  const curItem = rows[curRow].items[curCol];
+  if (dir === "left" || dir === "right") {
+    const rowItems = rows[curRow].items;
+    if (rowItems.length <= 1) return;
+    const nextCol = (curCol + (dir === "left" ? -1 : 1) + rowItems.length) % rowItems.length;
+    const nextItem = rowItems[nextCol];
+    preferredNavX = nextItem.cx;
+    setFocused(nextItem.el, true);
+    return;
+  }
+
+  // Up / Down: strictly vertical row jump, preserving column via `preferredNavX`!
+  const targetX = preferredNavX != null ? preferredNavX : curItem.cx;
+  if (preferredNavX == null) preferredNavX = curItem.cx;
+  const nextRow = (curRow + (dir === "up" ? -1 : 1) + rows.length) % rows.length;
+  const destItems = rows[nextRow].items;
+  let best = destItems[0];
+  let bestDist = Math.abs(best.cx - targetX);
+  for (let i = 1; i < destItems.length; i++) {
+    const d = Math.abs(destItems[i].cx - targetX);
+    if (d < bestDist) {
+      bestDist = d;
+      best = destItems[i];
+    }
+  }
+  setFocused(best.el, true);
+}
+
+let lastReportedDepth = -1;
+function reportNavDepth() {
+  const onHome = homeMode && !chaseMode && !crewInboxOpen;
+  const depth = onHome ? 0 : 1;
+  if (depth !== lastReportedDepth) {
+    lastReportedDepth = depth;
+    send({ action: "ui_nav_depth", idx: depth });
+  }
+}
+
+function handleBackAction() {
+  if (crewInboxOpen) {
+    crewInboxOpen = false;
+    lastFocusKey = null;
+    lastFocusIdx = 0;
+    render(false);
+    return true;
+  }
+  if (!homeMode || chaseMode) {
+    homeMode = true;
+    chaseMode = false;
+    crewInboxOpen = false;
+    lastFocusKey = null;
+    lastFocusIdx = 0;
+    render(false);
+    return true;
+  }
+  return false;
+}
+
+function applyGangTheme() {
+  const root = document.documentElement.style;
+  if (state.colourHex) {
+    root.setProperty("--crimson", state.colourHex);
+    root.setProperty("--accent", state.colourHex);
+  }
+  if (state.colourRgb) {
+    root.setProperty("--accent-rgb", state.colourRgb);
+  }
+  document.body.classList.toggle("fs-lg", state.phoneTextSize === 1);
+  document.body.classList.toggle("fs-xl", state.phoneTextSize === 2);
+  document.body.classList.toggle("hc-mode", !!state.phoneHighContrast);
+}
+
+function fmtQaTimer(sec) {
+  const s = Math.max(0, sec | 0);
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+function renderQaMissions() {
+  const qa = state.qa || { points: 0, done: 0, total: 95, nextTier: 1, selTier: 1, active: null, tierMissions: [] };
+  const act = qa.active;
+  if (act) {
+    const checksHtml = (act.checks || []).map((c, i) => {
+      const cls = c.a === "PASS" ? "ok" : (c.a === "ISSUE" ? "crimson" : (c.a === "SKIP" ? "gold" : ""));
+      return `
+        <button class="btn ${cls} rowbtn" data-act="qa_check" data-idx="${i}">
+          <div style="text-align:left;padding-right:8px;">Q${i + 1}: ${esc(c.q)}</div>
+          <span class="btn-val">[${esc(c.a)}]</span>
+        </button>
+      `;
+    }).join("");
+    return `
+      <div class="sec-title">Playtest Mission <span class="sec-sub">${esc(act.id)} &bull; ${act.pts} pts &bull; ${fmtQaTimer(act.sec)}</span></div>
+      <div class="card accent">
+        <div style="font-weight:900;font-size:15px;color:var(--gold);">[${esc(act.id)}] ${esc(act.title)}</div>
+        <div class="btn-sub" style="margin-top:3px;">${esc(act.tierLabel)} &bull; ${esc(act.diff)} &bull; Total QA: ${qa.points} pts</div>
+      </div>
+      ${act.setup ? `<div class="card"><div style="font-size:11px;font-weight:800;color:var(--gold);margin-bottom:3px;">SETUP</div><div style="font-size:12px;line-height:1.35;">${esc(act.setup)}</div></div>` : ""}
+      <div class="card">
+        <div style="font-size:11px;font-weight:800;color:var(--gold);margin-bottom:3px;">STEPS</div>
+        <div style="font-size:12px;line-height:1.35;">${esc(act.steps)}</div>
+        ${act.note ? `<div class="btn-sub" style="margin-top:6px;color:var(--gold);">NOTE: ${esc(act.note)}</div>` : ""}
+      </div>
+      <div class="sec-title">Checks <span class="sec-sub">Tap to cycle PASS / ISSUE / SKIP</span></div>
+      <div class="card">
+        ${checksHtml}
+      </div>
+      <div class="card">
+        <button class="btn primary" data-act="qa_finish">Finish &amp; Export Report (+${act.pts} pts)</button>
+        <div class="row-btns" style="margin-top:6px;">
+          <button class="btn sm gold" data-act="qa_skip">Mark Skipped</button>
+          <button class="btn sm crimson" data-act="qa_abandon">Abandon</button>
+          <button class="btn sm" data-act="ui_go_home">Home</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const tiers = [
+    [1, "T1"], [2, "T2"], [3, "T3"], [4, "T4"], [5, "T5"], [6, "Bonus"]
+  ];
+  const tierBtns = tiers.map(([t, lbl]) =>
+    `<button class="btn sm ${qa.selTier === t ? "primary" : ""}" data-act="qa_tier" data-idx="${t}">${lbl}</button>`
+  ).join("");
+  const listHtml = (qa.tierMissions || []).map(m => {
+    const stCls = m.st === "PASS" ? "ok" : (m.st === "ISSUE" ? "crimson" : (m.st === "SKIP" ? "gold" : ""));
+    return `
+      <button class="btn ${stCls} rowbtn" data-act="qa_start" data-idx="${m.idx}">
+        <div style="text-align:left;">
+          <div>[${esc(m.id)}] ${esc(m.title)}</div>
+          <div class="btn-sub">${m.pts} pts</div>
+        </div>
+        <span class="btn-val">[${esc(m.st)}]</span>
+      </button>
+    `;
+  }).join("");
+
+  return `
+    <div class="sec-title">Playtest Missions <span class="sec-sub">${qa.points} pts &bull; ${qa.done}/${qa.total}</span></div>
+    <div class="card accent">
+      <button class="btn primary" data-act="qa_random">🎲 Random Next Mission (Tier ${qa.nextTier <= 5 ? qa.nextTier : "Bonus"})</button>
+      <div class="btn-sub" style="margin-top:5px;">Picks an unfinished mission from the lowest incomplete tier. Reports save to mods\\viper-crime-syndicate\\ &amp; log.</div>
+      ${qa.lastExport ? `<div class="btn-sub" style="margin-top:4px;color:var(--gold);">Last export: ${esc(qa.lastExport)}</div>` : ""}
+    </div>
+    <div class="card">
+      <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:5px;">BROWSE BY TIER</div>
+      <div class="row-btns">${tierBtns}</div>
+    </div>
+    <div class="card">
+      ${listHtml || `<div class="btn-sub">No missions in this tier.</div>`}
+    </div>
+    <div class="card">
+      <button class="btn sm" data-act="ui_go_home">◀ Back to Home</button>
+    </div>
+  `;
+}
+
+function renderHomeGrid() {
+  const s = state;
+  const qa = s.qa || { points: 0, done: 0, total: 95, active: null };
+  const heistAlert = s.activeHeistKind
+    ? `<div class="chase-banner">
+        <div style="font-weight:900;color:var(--gold);font-size:15px;">ACTIVE HEIST IN PROGRESS</div>
+        <button class="btn primary" data-act="ui_open_tab" data-sec="heists">Open Active Heist Controls</button>
+      </div>`
+    : "";
+  return `
+    ${renderRidingBar()}
+    ${heistAlert}
+    <div class="home-grid">
+      <button class="home-tile" data-act="ui_open_tab" data-sec="crew"><span class="ico">👥</span><span>Crew</span><span class="sub">${s.crewCount}/${s.crewCap} soldiers</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="heists"><span class="ico">🎯</span><span>Heists</span><span class="sub">${s.activeHeistKind ? "LIVE OP" : "6 Major Ops"}</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="garage"><span class="ico">🚗</span><span>Garage</span><span class="sub">Call ride & paint</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="hq"><span class="ico">💰</span><span>Money & HQ</span><span class="sub">${esc(s.safeLabel)} clean</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="ops"><span class="ico">🗺️</span><span>Ops & Raids</span><span class="sub">${s.avail} ready</span></button>
+      <button class="home-tile" data-act="ui_open_tab" data-sec="comms"><span class="ico">⚙️</span><span>News & Settings</span><span class="sub">${esc(s.colourName)}</span></button>
+    </div>
+    <div class="card accent">
+      <button class="btn ${qa.active ? "gold" : "primary"} rowbtn" data-act="ui_open_tab" data-sec="qa">
+        <div>
+          <div>${qa.active ? `🧪 Active QA: [${esc(qa.active.id)}] ${esc(qa.active.title)}` : "🧪 Playtest Missions (QA Runner)"}</div>
+          <div class="btn-sub" style="color:rgba(255,255,255,0.88)">${qa.points} QA pts &bull; ${qa.done}/${qa.total} done</div>
+        </div>
+        <span class="btn-val">${qa.active ? "OPEN" : "PLAY"}</span>
+      </button>
+    </div>
+    <div class="card">
+      <div class="row-btns">
+        <button class="btn sm gold" data-act="cycle_colour">Theme: ${esc(s.colourName)}</button>
+        <button class="btn sm" data-act="cycle_text_size">Text: ${s.phoneTextSize === 2 ? "XL" : (s.phoneTextSize === 1 ? "Large" : "Normal")}</button>
+        <button class="btn sm" data-act="toggle_high_contrast">Contrast: ${s.phoneHighContrast ? "High" : "Std"}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderChaseMode() {
+  const s = state;
+  return `
+    <div class="chase-banner">
+      <div style="font-weight:900;color:#ff4d6d;font-size:18px;letter-spacing:0.6px;">CHASE MODE — ${s.wantedLevel}★ WANTED</div>
+      <div style="font-size:13px;color:var(--muted);">Quick escape controls — zero scrolling needed.</div>
+      <button class="btn primary" data-act="launch_diversion_auto">Launch Crew Diversion (Auto)</button>
+      <button class="btn gold" data-act="clear_wanted">Call Sgt. Kovacs — Clear Wanted</button>
+      <button class="btn" data-act="pull_over">Pull Over / Stop Driver</button>
+      <button class="btn" data-act="ui_open_tab" data-sec="garage">Call Escape Vehicle</button>
+      <button class="btn sm" data-act="ui_go_home">◀ Back to Full SYNDICATE OS</button>
+    </div>
+  `;
 }
 
 function render(preserveFocus) {
+  applyGangTheme();
   const view = document.getElementById("view");
   const savedScroll = preserveFocus ? view.scrollTop : 0;
   const prevKey = preserveFocus ? (btnKey(focusedEl) || lastFocusKey) : null;
@@ -1789,22 +2210,49 @@ function render(preserveFocus) {
 
   renderHeader();
   document.querySelectorAll(".tab").forEach(el => {
-    el.classList.toggle("active", el.dataset.tab === activeTab);
+    el.classList.toggle("active", !homeMode && !chaseMode && el.dataset.tab === activeTab);
   });
 
-  if (activeTab === "hq") view.innerHTML = renderHQ();
+  // v1.0.0-beta.6: B/○/Esc returns to Home from any tab, closes phone on Home,
+  // and double-pressing B/○/Esc anywhere closes the phone immediately!
+  if (chaseMode) view.innerHTML = renderChaseMode();
+  else if (homeMode) view.innerHTML = renderHomeGrid();
+  else if (activeTab === "hq") view.innerHTML = renderHQ();
   else if (activeTab === "crew") view.innerHTML = renderCrew();
   else if (activeTab === "ops") view.innerHTML = renderOps();
   else if (activeTab === "heists") view.innerHTML = renderHeists();
   else if (activeTab === "garage") view.innerHTML = renderGarage();
+  else if (activeTab === "qa") view.innerHTML = renderQaMissions();
   else view.innerHTML = renderComms();
+  reportNavDepth();
 
   const btns = viewButtons();
   btns.forEach(b => {
     b.addEventListener("click", () => {
       setFocused(b, false);
       const act = b.dataset.act;
+      if (act === "ui_go_home") {
+        homeMode = true;
+        chaseMode = false;
+        crewInboxOpen = false;
+        lastFocusKey = null;
+        lastFocusIdx = 0;
+        render(false);
+        return;
+      }
+      if (act === "ui_open_tab" && b.dataset.sec) {
+        homeMode = false;
+        chaseMode = false;
+        crewInboxOpen = false;
+        activeTab = b.dataset.sec;
+        lastFocusKey = null;
+        lastFocusIdx = 0;
+        render(false);
+        return;
+      }
       if (act === "open_heists") {
+        homeMode = false;
+        chaseMode = false;
         crewInboxOpen = false;
         activeTab = "heists";
         lastFocusKey = null;
@@ -1833,6 +2281,11 @@ function render(preserveFocus) {
       }
       if (act === "ui_garage_cat" && b.dataset.sec) {
         garageCat = b.dataset.sec;
+        render(true);
+        return;
+      }
+      if (act === "ui_toggle_debug") {
+        debugDrawerOpen = !debugDrawerOpen;
         render(true);
         return;
       }
@@ -1875,6 +2328,8 @@ function render(preserveFocus) {
 
 document.querySelectorAll(".tab").forEach(el => {
   el.addEventListener("click", () => {
+    homeMode = false;
+    chaseMode = false;
     activeTab = el.dataset.tab;
     crewInboxOpen = false;
     lastFocusKey = null;
@@ -1884,6 +2339,8 @@ document.querySelectorAll(".tab").forEach(el => {
 });
 
 function cycleTab(dir) {
+  homeMode = false;
+  chaseMode = false;
   const i = TABS.indexOf(activeTab);
   activeTab = TABS[(i + dir + TABS.length) % TABS.length];
   crewInboxOpen = false;
@@ -1892,20 +2349,51 @@ function cycleTab(dir) {
   render(false);
 }
 
-// v0.5.3: Intercept CEF bridge's `viper-nav` CustomEvent directly for flicker-free, exact
-// navigation across all 6 tabs (leaving `back` un-cancelled so Circle/B closes the phone!).
+// v0.5.3 / v1.0.0-beta.6: Intercept CEF bridge's `viper-nav`:
+// - B/○/Esc (`back`): on any subtab/Chase/Inbox returns to Home; on Home closes phone;
+//   double-press within 380ms anywhere closes the phone immediately!
+// - 110ms debounce on directional/tab nav to eliminate Down->Up / L1/R1 bounce.
 window.addEventListener("viper-nav", (e) => {
   const dir = e && e.detail && e.detail.dir;
-  if (!dir || dir === "back") return;
-  if (dir === "next") { e.preventDefault(); cycleTab(1); return; }
-  if (dir === "prev") { e.preventDefault(); cycleTab(-1); return; }
+  if (!dir) return;
+  const now = performance.now();
+  if (dir === "back") {
+    if (lastBackMs > 0 && (now - lastBackMs) <= DOUBLE_BACK_MS) {
+      // Double-press B/○/Esc anywhere -> put phone away immediately!
+      lastBackMs = 0;
+      return;
+    }
+    if (handleBackAction()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+      lastBackMs = now;
+      return;
+    }
+    // Already on Home Screen -> let native host put phone away!
+    lastBackMs = 0;
+    return;
+  }
+  if ((dir === "up" || dir === "down" || dir === "left" || dir === "right" || dir === "next" || dir === "prev") && now - lastNavMs < NAV_DEBOUNCE_MS) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
+    return;
+  }
+  lastNavMs = now;
+  if (dir === "next") { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); preferredNavX = null; cycleTab(1); return; }
+  if (dir === "prev") { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); preferredNavX = null; cycleTab(-1); return; }
   if (dir === "up" || dir === "down" || dir === "left" || dir === "right") {
     e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
     moveFocus(dir);
     return;
   }
   if (dir === "select") {
     e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
     const btns = viewButtons();
     const target = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
     if (target) target.click();
@@ -1913,10 +2401,20 @@ window.addEventListener("viper-nav", (e) => {
   }
   if (dir === "home") {
     e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
     const btns = viewButtons();
     const view = document.getElementById("view");
     if (view) view.scrollTop = 0;
     if (btns.length) setFocused(btns[0], false);
+  }
+}, true);
+
+// v1.0.0-beta.10: Block browser default ArrowUp/ArrowDown/ArrowLeft/ArrowRight focus traversal
+// so holding or tapping Up/Down can NEVER escape `#view` onto the bottom `.tab` bar (Crew tab)!
+window.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault();
   }
 }, true);
 
@@ -1930,6 +2428,7 @@ function onHostInput(ev) {
   if (code === "down" || code === 1) { moveFocus("down"); return; }
   if (code === "left" || code === 2) { moveFocus("left"); return; }
   if (code === "right" || code === 3) { moveFocus("right"); return; }
+  if (code === "back" || code === 5) { handleBackAction(); return; }
   if (code === "select" || code === 4) {
     const btns = viewButtons();
     const target = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
@@ -1951,16 +2450,34 @@ function onHostMessage(raw) {
   try {
     const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!msg) return;
+    if (msg.type === "nav" && msg.dir === "back") {
+      handleBackAction();
+      return;
+    }
     if (msg.type === "state") {
       const autoInbox = !!msg.autoOpenInbox;
+      const firstOpen = !lastBodySig;
       state = Object.assign(state, msg);
-      if (autoInbox) {
+      applyGangTheme();
+      if (autoInbox && firstOpen) {
+        homeMode = false;
+        chaseMode = false;
         activeTab = "crew";
         crewInboxOpen = true;
         lastFocusKey = null;
         lastBodySig = computeBodySig(msg);
         render(false);
         return;
+      }
+      if (firstOpen) {
+        if ((state.wantedLevel || 0) > 0) {
+          chaseMode = true;
+          homeMode = false;
+        } else if (state.activeHeistKind) {
+          chaseMode = false;
+          homeMode = false;
+          activeTab = "heists";
+        }
       }
       renderHeader();
       const sig = computeBodySig(msg);

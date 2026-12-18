@@ -36,6 +36,7 @@ pub(crate) enum PhoneAction {
     SoldierCut(u32),
     CycleManager(usize),
     CycleManagerSquad(usize),
+    ToggleManagerStandingOrder(usize),
     ToggleFund,
     ThrowParty,
     CycleMission,
@@ -103,6 +104,8 @@ pub(crate) enum PhoneAction {
     PullOver,
     CycleColour,
     PaintCar,
+    CycleTextSize,
+    ToggleHighContrast,
     ToggleHeliCam,
     TogglePhoneMode,
     ToggleStance,
@@ -132,6 +135,16 @@ pub(crate) enum PhoneAction {
     PinPropertyHere(usize),
     ResetPropertyPin(usize),
     ExportLocations,
+    SkyfallScanLazers,
+    SkyfallFlightRecToggle,
+    SkyfallFlightRecMark,
+    SkyfallFlightRecUndo,
+    SkyfallFlightRecCycleProfile,
+    SkyfallFlightRecSetProfile(usize),
+    DivSandboxStart(usize),
+    DivSandboxSaveToggle,
+    DivSandboxCleanup,
+    UiNavDepth(usize),
     SkyfallRoute,
     SkyfallTargetCount,
     SkyfallTrainJet,
@@ -151,7 +164,16 @@ pub(crate) enum PhoneAction {
     DebugUnlockDebtCeiling,
     DebugFinishDebtPreps,
     DebugTriggerAmbush,
+    ToggleHeistBypass,
     DebugAction(usize),
+    Playtest(usize),
+    QaRandomNext,
+    QaStart(usize),
+    QaSelectTier(u8),
+    QaToggleCheck(usize),
+    QaFinish,
+    QaSkip,
+    QaAbandon,
 }
 
 impl PhoneAction {
@@ -177,6 +199,7 @@ impl PhoneAction {
             "soldier_cut" => Some(Self::SoldierCut(id()?)),
             "cycle_mgr" => Some(Self::CycleManager(idx()?)),
             "cycle_mgr_squad" => Some(Self::CycleManagerSquad(idx()?)),
+            "mgr_standing_order" => Some(Self::ToggleManagerStandingOrder(idx()?)),
             "toggle_fund" => Some(Self::ToggleFund),
             "throw_party" => Some(Self::ThrowParty),
             "cycle_mission" => Some(Self::CycleMission),
@@ -244,6 +267,8 @@ impl PhoneAction {
             "pull_over" => Some(Self::PullOver),
             "cycle_colour" => Some(Self::CycleColour),
             "paint_car" => Some(Self::PaintCar),
+            "cycle_text_size" => Some(Self::CycleTextSize),
+            "toggle_high_contrast" => Some(Self::ToggleHighContrast),
             "toggle_helicam" => Some(Self::ToggleHeliCam),
             "toggle_phone_mode" => Some(Self::TogglePhoneMode),
             "toggle_stance" => Some(Self::ToggleStance),
@@ -273,6 +298,16 @@ impl PhoneAction {
             "pin_prop" => Some(Self::PinPropertyHere(idx()?)),
             "reset_prop_pin" => Some(Self::ResetPropertyPin(idx()?)),
             "export_locs" => Some(Self::ExportLocations),
+            "skyfall_scan_lazers" => Some(Self::SkyfallScanLazers),
+            "skyfall_rec_toggle" => Some(Self::SkyfallFlightRecToggle),
+            "skyfall_rec_mark" => Some(Self::SkyfallFlightRecMark),
+            "skyfall_rec_undo" => Some(Self::SkyfallFlightRecUndo),
+            "skyfall_rec_profile" => Some(Self::SkyfallFlightRecCycleProfile),
+            "skyfall_rec_set_profile" => Some(Self::SkyfallFlightRecSetProfile(idx()?)),
+            "div_sandbox_start" => Some(Self::DivSandboxStart(idx()?)),
+            "div_sandbox_save" => Some(Self::DivSandboxSaveToggle),
+            "div_sandbox_clean" => Some(Self::DivSandboxCleanup),
+            "ui_nav_depth" => Some(Self::UiNavDepth(idx()?)),
             "skyfall_route" => Some(Self::SkyfallRoute),
             "skyfall_targets" => Some(Self::SkyfallTargetCount),
             "skyfall_train_jet" => Some(Self::SkyfallTrainJet),
@@ -292,7 +327,16 @@ impl PhoneAction {
             "debug_unlock_debt" => Some(Self::DebugUnlockDebtCeiling),
             "debug_finish_debt_preps" => Some(Self::DebugFinishDebtPreps),
             "debug_trigger_ambush" => Some(Self::DebugTriggerAmbush),
+            "toggle_heist_bypass" => Some(Self::ToggleHeistBypass),
             "dbg" => Some(Self::DebugAction(idx()?)),
+            "playtest" => Some(Self::Playtest(idx()?)),
+            "qa_random" => Some(Self::QaRandomNext),
+            "qa_start" => Some(Self::QaStart(idx()?)),
+            "qa_tier" => Some(Self::QaSelectTier(idx()? as u8)),
+            "qa_check" => Some(Self::QaToggleCheck(idx()?)),
+            "qa_finish" => Some(Self::QaFinish),
+            "qa_skip" => Some(Self::QaSkip),
+            "qa_abandon" => Some(Self::QaAbandon),
             _ => None,
         }
     }
@@ -343,6 +387,21 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     let boss_share = score.saturating_sub(crew_cut);
 
     let colour_name = GANG_COLOURS.get(st.colour as usize).map_or("Stock paint", |c| c.0);
+    let colour_hex = empire::gang_colour_hex(st.colour);
+    let colour_rgb = empire::gang_colour_rgb_css(st.colour);
+    let active_heist_kind = if st.prison_break_scene.is_some() {
+        "prison_break"
+    } else if st.skyfall_airbase.is_some() {
+        "skyfall_p1"
+    } else if st.skyfall_kidnap.is_some() {
+        "skyfall_p2"
+    } else if st.debt_ceiling_scene.is_some() {
+        "debt_ceiling"
+    } else if st.heist.active_op.is_some() {
+        "high_risk"
+    } else {
+        ""
+    };
     let fund_label = fmt_money(favours::family_fund_monthly(st.soldiers.len()) as u64);
     let party_label = fmt_money(favours::party_price(st.soldiers.len()) as u64);
     let pad_chord_label = st.resolved_style.pad_chord(st.pad_menu_chord);
@@ -352,8 +411,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"version\":\"{}\"", json_escape(MOD_VERSION)));
     j.push_str(&format!(",\"clock\":\"{}\"", json_escape(&clock)));
     j.push_str(&format!(",\"rep\":{}", st.rep));
-    j.push_str(&format!(",\"alignment\":{}", st.alignment));
-    j.push_str(&format!(",\"alignLabel\":\"{}\"", json_escape(alignment_label(st.alignment))));
+    let (align_num, align_lbl) = st.live_profile.unwrap_or((st.alignment, alignment_label(st.alignment)));
+    j.push_str(&format!(",\"alignment\":{}", align_num));
+    j.push_str(&format!(",\"alignLabel\":\"{}\"", json_escape(align_lbl)));
     j.push_str(&format!(",\"totalEarned\":\"{}\"", json_escape(&fmt_money(st.total_earned))));
     j.push_str(&format!(",\"totalOps\":{}", st.total_ops));
     j.push_str(&format!(",\"wins\":{}", st.successful_ops));
@@ -472,8 +532,25 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"crewMarkers\":{}", st.crew_markers));
     j.push_str(&format!(",\"heistMasks\":{}", st.heist_masks));
     j.push_str(&format!(",\"promptStyle\":\"{}\"", json_escape(st.prompt_style.label())));
+    j.push_str(&format!(",\"resolvedPromptStyle\":\"{}\"", json_escape(st.resolved_style.label())));
     j.push_str(&format!(",\"padChord\":\"{}\"", json_escape(&pad_chord_label)));
     j.push_str(&format!(",\"colourName\":\"{}\"", json_escape(colour_name)));
+    j.push_str(&format!(",\"colourHex\":\"{colour_hex}\""));
+    j.push_str(&format!(",\"colourRgb\":\"{colour_rgb}\""));
+    j.push_str(&format!(",\"wantedLevel\":{}", st.last_wanted_level));
+    j.push_str(&format!(",\"activeHeistKind\":\"{active_heist_kind}\""));
+    j.push_str(&format!(",\"phoneTextSize\":{}", st.phone_text_size));
+    j.push_str(&format!(",\"phoneHighContrast\":{}", st.phone_high_contrast));
+    let pa = st.playtest_audit();
+    j.push_str(&format!(
+        ",\"playtestAudit\":{{\"activeOp\":\"{}\",\"vehs\":{},\"npcs\":{},\"blips\":{},\"followers\":{},\"cleanup\":\"{}\"}}",
+        json_escape(pa.active_op),
+        pa.tracked_vehs,
+        pa.tracked_npcs,
+        pa.tracked_blips,
+        pa.followers,
+        json_escape(&pa.last_cleanup)
+    ));
     j.push_str(&format!(",\"garageTuned\":{}", st.garage_tuned));
     j.push_str(&format!(",\"debugFreeCalls\":{}", st.debug_free_calls));
     j.push_str(&format!(",\"mgrSlots\":{}", total_manager_slots_for_rep(st.rep)));
@@ -656,7 +733,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             _ => String::from("ready"),
         };
         j.push_str(&format!(
-            "{{\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\"}}",
+            "{{\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\",\"standingOrder\":\"{}\",\"ruthless\":{}}}",
             json_escape(&m.codename),
             json_escape(m.order.label()),
             json_escape(sq),
@@ -664,6 +741,8 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             m.cut_pct,
             m.ops_managed,
             json_escape(&note),
+            json_escape(m.standing_order.label()),
+            m.standing_order == StandingOrder::NoWitnesses,
         ));
     }
     j.push(']');
@@ -898,8 +977,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         String::from("$85K (1d, +12%)")
     };
 
+    let heist_bypass = st.heist.force_unlocked && st.debt_ceiling.force_unlocked;
     j.push_str(",\"heist\":{");
-    j.push_str(&format!("\"forceUnlocked\":{}", st.heist.force_unlocked));
+    j.push_str(&format!("\"bypass\":{},\"forceUnlocked\":{}", heist_bypass, st.heist.force_unlocked));
     j.push_str(&format!(",\"yachtUnlocked\":{}", y_unlocked));
     j.push_str(&format!(",\"yachtAccepted\":{}", st.heist.yacht_accepted));
     j.push_str(&format!(",\"yachtOwned\":{}", st.heist.yacht_owned));
@@ -984,9 +1064,25 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     }
     j.push('}');
 
-    // v0.5.3: active chauffeured ride indicator for the 3D phone "Pull Over & Stop" banner.
+    // v0.5.3 / v1.0.0-beta.27: active chauffeured ride indicator for the 3D phone 1-tap
+    // "Skip Trip -> Arrive Immediately" & "Pull Over & Stop" banner (covers Empire chauffeur,
+    // Manager SUV, Prison Break SUV, AND Skyfall Part 2 SUV!).
+    let op_suv_label: Option<&'static str> = if st.prison_break_scene.as_ref().is_some_and(|sc| {
+        (sc.stage == crate::heist::PrisonBreakStage::SuvDropoff && sc.suv_boss_boarded)
+            || sc.suv_pickup_boarded
+    }) {
+        Some("Prison Break SUV")
+    } else if st
+        .skyfall_kidnap
+        .as_ref()
+        .is_some_and(|sc| sc.pickup_boarded && !sc.pickup_arrived_wild_hog)
+    {
+        Some("Skyfall Pickup SUV")
+    } else {
+        None
+    };
     j.push_str(",\"riding\":");
-    if let Some((lbl, _)) = st.ride_stop_offer {
+    if let Some(lbl) = op_suv_label.or_else(|| st.ride_stop_offer.map(|(l, _)| l)) {
         j.push_str(&format!("{{\"label\":\"{}\"}}", json_escape(lbl)));
     } else {
         j.push_str("null");
@@ -1215,7 +1311,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             }
         };
         j.push_str(&format!(
-            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{}}}",
+            ",\"skyfall\":{{\"ready\":{},\"met\":{},\"missing\":\"{}\",\"accepted\":{},\"route\":\"{}\",\"targets\":\"{}\",\"pilots\":{},\"crewOdds\":{},\"trainTxt\":\"{}\",\"p1Done\":{},\"p1Active\":{},\"p1Stage\":\"{}\",\"p2Done\":{},\"p2Active\":{},\"p2Stage\":\"{}\",\"p2Armed\":{},\"p2Cabin\":{},\"p2Preps\":{},\"prep1\":\"{}\",\"prep2\":\"{}\",\"prep3\":\"{}\",\"pinVcia\":{},\"pinDrop\":{},\"dbg\":{},\"scanned\":{},\"destroyedSpots\":{},\"recActive\":{},\"recKf\":{},\"recMaxKf\":{},\"recPts\":{},\"recNext\":\"{}\",\"recProf\":\"{}\",\"recProfIdx\":{}}}",
             pr.all_met(),
             pr.met_count(),
             json_escape(&pr.missing_summary()),
@@ -1226,7 +1322,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             odds,
             json_escape(&train_txt),
             sf.part1_done,
-            st.skyfall_airbase.is_some() || sf.jet_sortie_end_min > 0,
+            st.skyfall_airbase.is_some() || sf.jet_sortie_end_min > 0 || st.skyfall_soldier_sortie.is_some(),
             json_escape(&p1_stage),
             sf.part2_done,
             st.skyfall_kidnap.is_some(),
@@ -1240,6 +1336,23 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             sf.vcia_spot.is_some(),
             sf.drop_zone.is_some(),
             sf.force_unlocked,
+            sf.scanned_base_lazers.len(),
+            sf.destroyed_jet_spots.len(),
+            st.flight_recorder.active,
+            st.flight_recorder.recording.keyframes.len(),
+            st.flight_recorder.profile.phase_count(),
+            st.flight_recorder.recording.samples.len(),
+            json_escape(st.flight_recorder.next_phase_label()),
+            json_escape(st.flight_recorder.profile.label()),
+            st.flight_recorder.profile.id(),
+        ));
+        j.push_str(&format!(
+            ",\"divSandbox\":{{\"active\":{},\"kind\":\"{}\",\"rec\":{},\"pts\":{},\"profiles\":{}}}",
+            st.diversion_sandbox.is_some(),
+            json_escape(st.diversion_sandbox.as_ref().map_or("Idle", |s| s.kind.label())),
+            st.diversion_sandbox.as_ref().is_some_and(|s| s.recording),
+            st.diversion_sandbox.as_ref().map_or(0, |s| s.samples.len()),
+            st.diversion_ai.count(),
         ));
     }
 
@@ -1304,7 +1417,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         j.push_str(&json_escape(line));
         j.push('"');
     }
-    j.push_str("]}");
+    j.push(']');
+    crate::playtest_missions::append_playtest_json(&mut j, st, st.playtest.last_now_ms);
+    j.push('}');
     j
 }
 
@@ -1316,6 +1431,10 @@ pub(crate) struct SyndicatePhone {
     /// Ensures the persisted `phone_ui_default = false` preference hands off to Stock GTA Phone on
     /// first open without blocking the player from switching back to SYNDICATE OS with `Y / Tab`!
     synced_default_pref: bool,
+    /// v1.0.0-beta.19: `true` while SYNDICATE OS is inside a tab/subscreen (not on Home Screen),
+    /// so Circle (`○`) / `B` / `Backspace` intercepts `INPUT_CELLPHONE_CANCEL` and returns to Home!
+    in_subtab: bool,
+    back_held: bool,
 }
 
 impl SyndicatePhone {
@@ -1325,6 +1444,8 @@ impl SyndicatePhone {
             last_push_ms: 0,
             last_sent_json: String::new(),
             synced_default_pref: false,
+            in_subtab: false,
+            back_held: false,
         }
     }
 
@@ -1334,8 +1455,16 @@ impl SyndicatePhone {
             let mut st = self.state.borrow_mut();
             st.last_waypoint = g.waypoint();
             st.resolved_style = prompt_style(g);
+            st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
+            st.playtest.last_now_ms = self.last_push_ms;
+            crate::playtest_missions::load_progress_if_needed(g, &mut st);
         }
         let json = build_phone_state_json(&self.state.borrow());
+        // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
+        // unlocks (like Operation Skyfall!) NEVER keep yanking the user back to the Crew tab!
+        if self.state.borrow().auto_open_inbox {
+            self.state.borrow_mut().auto_open_inbox = false;
+        }
         if !force && json == self.last_sent_json {
             return;
         }
@@ -1363,6 +1492,7 @@ impl PhoneApp for SyndicatePhone {
             }
         }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
+        self.state.borrow_mut().talk.phone_open = true;
         self.push_state(g, phone, true);
         // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
         self.state.borrow_mut().auto_open_inbox = false;
@@ -1459,6 +1589,20 @@ impl PhoneApp for SyndicatePhone {
                     } else {
                         cs_notify(g, &format!("{name} assigned to {sq_lbl}."))
                     }
+                } else {
+                    Ok(())
+                }
+            }
+            PhoneAction::ToggleManagerStandingOrder(idx) => {
+                let mut st = self.state.borrow_mut();
+                if idx < st.managers.len() {
+                    st.managers[idx].standing_order = st.managers[idx].standing_order.toggle();
+                    let name = st.managers[idx].codename.clone();
+                    let lbl = st.managers[idx].standing_order.label();
+                    st.push_log(format!("[MGR] {name} standing order -> {lbl}"));
+                    save_store(g, &st);
+                    drop(st);
+                    cs_notify(g, &format!("{name} standing order: {lbl}"))
                 } else {
                     Ok(())
                 }
@@ -1667,13 +1811,34 @@ impl PhoneApp for SyndicatePhone {
                 st.colour = ((st.colour as usize + 1) % GANG_COLOURS.len()) as u8;
                 let col = st.colour;
                 let name = GANG_COLOURS[col as usize].0;
-                talk::define(g, col);
-                refresh_crew_markers(g, &mut st);
+                empire::repaint_all_gang_assets(g, &mut st);
                 save_store(g, &st);
                 drop(st);
-                g.notify(&format!("Gang colour: {name}."))
+                g.notify(&format!("Gang colour: {name} (Phone UI, vehicles & crew updated)."))
             }
             PhoneAction::PaintCar => empire::action_paint_current(g, &self.state),
+            PhoneAction::CycleTextSize => {
+                let mut st = self.state.borrow_mut();
+                st.phone_text_size = (st.phone_text_size + 1) % 3;
+                let lbl = match st.phone_text_size {
+                    1 => "Large",
+                    2 => "Extra Large",
+                    _ => "Normal",
+                };
+                drop(st);
+                g.notify(&format!("Phone text size: {lbl}."))
+            }
+            PhoneAction::ToggleHighContrast => {
+                let mut st = self.state.borrow_mut();
+                st.phone_high_contrast = !st.phone_high_contrast;
+                let on = st.phone_high_contrast;
+                drop(st);
+                g.notify(if on {
+                    "Phone high-contrast mode: ON."
+                } else {
+                    "Phone high-contrast mode: OFF."
+                })
+            }
             PhoneAction::ToggleHeliCam => {
                 let mut st = self.state.borrow_mut();
                 st.heli_outside_cam = !st.heli_outside_cam;
@@ -1810,6 +1975,25 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::PinPropertyHere(idx) => properties::action_pin_property_here(g, &self.state, idx),
             PhoneAction::ResetPropertyPin(idx) => properties::action_reset_property_pin(g, &self.state, idx),
             PhoneAction::ExportLocations => properties::action_export_locations(g, &self.state),
+            PhoneAction::SkyfallScanLazers => skyfall::action_scan_base_lazers(g, &self.state),
+            PhoneAction::SkyfallFlightRecToggle => skyfall::action_flight_rec_toggle(g, &self.state),
+            PhoneAction::SkyfallFlightRecMark => skyfall::action_flight_rec_mark(g, &self.state),
+            PhoneAction::SkyfallFlightRecUndo => skyfall::action_flight_rec_undo(g, &self.state),
+            PhoneAction::SkyfallFlightRecCycleProfile => skyfall::action_flight_rec_cycle_profile(g, &self.state),
+            PhoneAction::SkyfallFlightRecSetProfile(idx) => skyfall::action_flight_rec_set_profile(g, &self.state, idx),
+            PhoneAction::DivSandboxStart(idx) => {
+                if let Some(kind) = crate::diversion_trainer::DiversionKind::from_u8(idx as u8) {
+                    crate::diversion_trainer::action_start_sandbox(g, &self.state, kind)
+                } else {
+                    Ok(())
+                }
+            }
+            PhoneAction::DivSandboxSaveToggle => crate::diversion_trainer::action_sandbox_save_toggle(g, &self.state),
+            PhoneAction::DivSandboxCleanup => crate::diversion_trainer::action_cleanup_sandbox(g, &self.state),
+            PhoneAction::UiNavDepth(depth) => {
+                self.in_subtab = depth > 0;
+                return Ok(());
+            }
             PhoneAction::SkyfallRoute => {
                 let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
                     skyfall::AirbaseRoute::FlyYourself
@@ -1836,7 +2020,53 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::DebugUnlockDebtCeiling => debug_action(g, &self.state, ROW_DBG_UNLOCK_DEBT_CEILING),
             PhoneAction::DebugFinishDebtPreps => debug_action(g, &self.state, ROW_DBG_FINISH_DEBT_PREPS),
             PhoneAction::DebugTriggerAmbush => debug_action(g, &self.state, ROW_DBG_TRIGGER_AMBUSH),
-            PhoneAction::DebugAction(idx) => debug_action(g, &self.state, idx),
+            PhoneAction::ToggleHeistBypass => {
+                let enabled = {
+                    let mut st = self.state.borrow_mut();
+                    let next = !(st.heist.force_unlocked && st.debt_ceiling.force_unlocked);
+                    st.heist.force_unlocked = next;
+                    st.skyfall.force_unlocked = next;
+                    st.debt_ceiling.force_unlocked = next;
+                    if next {
+                        if !st.heist.prison_break_available {
+                            st.heist.prison_break_available = true;
+                            if st.heist.prison_break_captive_name.is_empty() {
+                                st.heist.prison_break_captive_name = String::from("Elite Captive");
+                            }
+                        }
+                        st.heist.jet_owned = true;
+                        st.debt_ceiling.lazer_upgraded = true;
+                        st.debt_ceiling.prep_lazer_upgrade = 2;
+                        st.debt_ceiling.prep_shell_loans = 2;
+                        st.debt_ceiling.prep_orbital_telemetry = 2;
+                    }
+                    save_store(g, &st);
+                    next
+                };
+                crate::cs_notify(
+                    g,
+                    if enabled {
+                        "Playtest Bypass ON — All 5 Ops + Prison Break & Debt Ceiling unlocked and ready to launch!"
+                    } else {
+                        "Playtest Bypass OFF — Standard heist progression restored."
+                    },
+                )
+            }
+            PhoneAction::DebugAction(idx) => {
+                self.state.borrow_mut().playtest.record_debug_shortcut(&format!("Debug #{idx}"));
+                debug_action(g, &self.state, idx)
+            }
+            PhoneAction::Playtest(idx) => {
+                self.state.borrow_mut().playtest.record_debug_shortcut(&format!("Playtest #{idx}"));
+                run_playtest_action(g, &self.state, idx)
+            }
+            PhoneAction::QaRandomNext => crate::playtest_missions::action_random_next(g, &self.state),
+            PhoneAction::QaStart(idx) => crate::playtest_missions::action_start_mission(g, &self.state, idx),
+            PhoneAction::QaSelectTier(tier) => crate::playtest_missions::action_select_tier(g, &self.state, tier),
+            PhoneAction::QaToggleCheck(qi) => crate::playtest_missions::action_toggle_check(g, &self.state, qi),
+            PhoneAction::QaFinish => crate::playtest_missions::action_finish_and_export(g, &self.state),
+            PhoneAction::QaSkip => crate::playtest_missions::action_skip_mission(g, &self.state),
+            PhoneAction::QaAbandon => crate::playtest_missions::action_abandon_mission(g, &self.state),
         };
         self.push_state(g, phone, true);
         res
@@ -1844,6 +2074,28 @@ impl PhoneApp for SyndicatePhone {
 
     fn on_tick(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
         let now = g.now_ms();
+        // v1.0.0-beta.19: Intercept Circle (`○`) / `B` / `Backspace` while inside a tab/app so it
+        // returns to the SYNDICATE OS Home Screen instead of closing the phone!
+        if self.in_subtab {
+            let cancel_cell = viper::controls::Control::named("INPUT_CELLPHONE_CANCEL");
+            let cancel_fe = viper::controls::Control::named("INPUT_FRONTEND_CANCEL");
+            let cancel_just = viper::controls::just_pressed(g, cancel_cell)
+                || viper::controls::just_pressed(g, cancel_fe);
+            viper::controls::disable(g, cancel_cell);
+            viper::controls::disable(g, cancel_fe);
+            let pad_b = (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_B != 0)
+                || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_B != 0);
+            let kb = viper_rt::keys::read_game_keyboard();
+            let key_back = kb.vk_down(0x08) || kb.vk_down(0x1B);
+            let held = pad_b || key_back;
+            let pressed = cancel_just || (held && !self.back_held);
+            self.back_held = held;
+            if pressed {
+                phone.send_json(r#"{"type":"nav","dir":"back"}"#);
+            }
+        } else {
+            self.back_held = false;
+        }
         if now.saturating_sub(self.last_push_ms) >= MENU_REFRESH_MS {
             self.push_state(g, phone, false);
         }
@@ -1851,6 +2103,9 @@ impl PhoneApp for SyndicatePhone {
     }
 
     fn on_close(&mut self, _g: &Game<'_>) -> Result<()> {
+        self.state.borrow_mut().talk.phone_open = false;
+        self.in_subtab = false;
+        self.back_held = false;
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone closed");
         Ok(())
     }
@@ -2068,6 +2323,16 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"pin_prop","idx":2}"#), Some(PhoneAction::PinPropertyHere(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"reset_prop_pin","idx":2}"#), Some(PhoneAction::ResetPropertyPin(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"export_locs"}"#), Some(PhoneAction::ExportLocations));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_scan_lazers"}"#), Some(PhoneAction::SkyfallScanLazers));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_toggle"}"#), Some(PhoneAction::SkyfallFlightRecToggle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_mark"}"#), Some(PhoneAction::SkyfallFlightRecMark));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_undo"}"#), Some(PhoneAction::SkyfallFlightRecUndo));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_profile"}"#), Some(PhoneAction::SkyfallFlightRecCycleProfile));
+        assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_set_profile","idx":1}"#), Some(PhoneAction::SkyfallFlightRecSetProfile(1)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_start","idx":0}"#), Some(PhoneAction::DivSandboxStart(0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_save"}"#), Some(PhoneAction::DivSandboxSaveToggle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"div_sandbox_clean"}"#), Some(PhoneAction::DivSandboxCleanup));
+        assert_eq!(PhoneAction::parse(r#"{"action":"ui_nav_depth","idx":1}"#), Some(PhoneAction::UiNavDepth(1)));
         assert_eq!(PhoneAction::parse(r#"{"action":"debug_reset_diversion"}"#), Some(PhoneAction::DebugResetDiversion));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_dirty_cash_mode"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"bank_intel"}"#), Some(PhoneAction::BankIntel));
@@ -2086,6 +2351,17 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_helicam"}"#), Some(PhoneAction::ToggleHeliCam));
         assert_eq!(PhoneAction::parse(r#"{"action":"toggle_phone_mode"}"#), Some(PhoneAction::TogglePhoneMode));
         assert_eq!(PhoneAction::parse(r#"{"action":"dbg","idx":15}"#), Some(PhoneAction::DebugAction(15)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"toggle_heist_bypass"}"#), Some(PhoneAction::ToggleHeistBypass));
+        // v1.0.0-beta.26: Strictly sequential Heists tab with ZERO duplicate visible "Op 1:" headings!
+        assert_eq!(PHONE_UI_HTML.matches(">Op 1:").count(), 1, "Heists tab must have exactly ONE visible Op 1 heading!");
+        assert_eq!(PHONE_UI_HTML.matches(">Op 2:").count(), 2, "Op 2 (Yacht Job / Owned Superyacht) present!");
+        assert_eq!(PHONE_UI_HTML.matches(">Op 3:").count(), 1);
+        assert_eq!(PHONE_UI_HTML.matches(">Op 4:").count(), 1);
+        assert_eq!(PHONE_UI_HTML.matches(">Op 5:").count(), 1);
+        assert!(PHONE_UI_HTML.contains("Op 3: Military Jet Heist"));
+        assert!(PHONE_UI_HTML.contains("Op 4: Operation Skyfall"));
+        assert!(PHONE_UI_HTML.contains("Op 5: Operation Debt Ceiling"));
+        assert!(PHONE_UI_HTML.contains("toggle_heist_bypass"));
         assert_eq!(PhoneAction::parse(r#"{"action":"unknown_xyz"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"garage_call"}"#), None);
     }

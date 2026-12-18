@@ -1,0 +1,1056 @@
+==============================================================================
+ CRIME SYNDICATE / VICE SYNDICATE - PLAYTEST MISSIONS
+ Bite-sized missions built from the 5-tier testing pyramid
+==============================================================================
+
+WHAT THIS IS
+------------
+A list of short, guided playtest missions. Each one takes 2-15 minutes,
+tells you exactly what to do, and lists the questions to answer afterwards.
+You do NOT need to know the whole mod. Pick a mission, follow the steps,
+answer the questions, send the log.
+
+Several missions were written from the changelog's expected behavior. If
+something in a mission "should" happen and doesn't, that is exactly what we
+want to hear about. If a mission mentions a feature that is not in your
+build yet, mark the mission SKIPPED (not failed).
+
+
+HOW TO PLAY A MISSION
+---------------------
+1. Pick the LOWEST tier that still has missions you haven't done.
+   Tiers build on each other: if Tier 1 is broken, later results are noisy.
+2. Do the SETUP, then the STEPS in order.
+3. Answer every CHECK question with PASS or ISSUE.
+   - PASS  = it happened the way the question describes.
+   - ISSUE = it didn't, or something else weird happened. Write 1 sentence.
+4. Send the report (template at the bottom) + your log file:
+      mods\viper-crime-syndicate\viper_crime_syndicate.log
+   Use the log from the SAME play session as the mission, and do not
+   restart the game between finishing the mission and grabbing the log.
+
+POINTS (for badges / perks later)
+---------------------------------
+   QUICK    = 10 pts   (2-4 min)
+   STANDARD = 20 pts   (5-10 min)
+   BIG      = 40 pts   (10-25 min)
+   SESSION  = 80 pts   (45+ min)
+
+USEFUL DEBUG SHORTCUTS (use them for SETUP, never to skip the thing being tested)
+---------------------------------------------------------------------------------
+   Debug -> Unlock High-Risk Ops / Unlock Debt Ceiling / Finish Debt Preps
+   Debug -> Finish Running Jobs Now      Debug -> Free Vehicle Calls
+   Debug -> Reset Diversion Cooldown     Debug -> Reset Daily Caps
+   Debug -> Own Every Garage Vehicle     Debug -> Log My Position
+   Debug -> Trigger Dirty Cop Incident   Debug -> Trigger Elite Prison Arrest
+   Debug -> Trigger Hit Squad            Debug -> Check Called Vehicle
+   Reset Progression options (Rep, Garage, Soldiers, Managers, Vault, etc.)
+   and FULL MOD RESET (keeps Settings, Hotkeys, Gang Colour, pinned coords).
+   Tip: write down which shortcuts you used in your report.
+
+THE ABSOLUTE BASICS (always note these in your report)
+------------------------------------------------------
+   * Mod version (shown in the mod menu / launcher)
+   * Input: keyboard or controller (which one?)
+   * Fresh save, old save, or FULL MOD RESET?
+   * Anything else running (other VIper mods)?
+
+
+##############################################################################
+ TIER 1 - CORE FOUNDATION
+ (the phone, speech bubbles, saving/loading, and input - everything else
+  depends on these)
+##############################################################################
+
+--- 1A. SYNDICATE OS PHONE ---------------------------------------------------
+
+[T1-01] OPEN, FLIP, CLOSE                                  QUICK, 10 pts
+  SETUP:  On foot, no wanted level.
+  STEPS:  1) Open the phone (D-Pad Up / Up Arrow).
+          2) Flip to the stock GTA phone (Triangle / Y / Tab), then back.
+          3) Close it with Circle / B / Backspace.
+          4) Repeat steps 1-3 sitting in any car, then in a helicopter.
+  CHECK:  - Did SYNDICATE OS open on the first press?
+          - Did the stock phone flash on screen before SYNDICATE OS appeared?
+          - Did Circle / B close it on the FIRST press (no double press)?
+          - Inside a vehicle, did flipping/closing ever make your character
+            exit the vehicle?
+
+[T1-02] NAVIGATE EVERY TAB                                 STANDARD, 20 pts
+  SETUP:  On foot. Start on the first tab.
+  STEPS:  1) Switch tabs with L1/R1 (LB/RB) or Q/E. Go through every tab.
+          2) On each tab, scroll with D-Pad/arrows from the top item to the
+             very last item (Garage and HQ Investments are the longest).
+          3) Press Down three times, then Up once. Then Left/Right.
+          4) Activate any harmless option, then see where the highlight is.
+  CHECK:  - Did each L1/R1 press move exactly ONE tab (never skipping)?
+          - Did the highlight ever disappear, double, or flicker?
+          - Did Down-then-Up ever "bounce" to a different row than expected?
+          - Could you reach the LAST item on every tab?
+          - After activating an option, did the highlight/scroll stay put
+            instead of jumping to the top?
+          - Did any tab show a blank page or an error?
+
+[T1-03] BACK AND DOUBLE-BACK                               QUICK, 10 pts
+  SETUP:  Open the phone and go 2-3 screens deep (a tab -> a list -> a
+          detail page, for example a soldier's page).
+  STEPS:  1) Press Back once. 2) Go deep again and press Back twice quickly.
+          3) From a deep screen, press Back until you leave the phone.
+  CHECK:  - Does one Back always go up exactly one level?
+          - Does double-Back land where you'd expect, never skipping the home
+            screen or closing the phone by accident?
+          - Is it always clear how to go back (same button, same place)?
+
+[T1-04] READABILITY TEST                                   QUICK, 10 pts
+  SETUP:  Sit about 2 meters from your screen, as if playing on a couch.
+  STEPS:  Open the phone, visit every tab, then read the HQ, Crew and Garage
+          screens without leaning in.
+  CHECK:  - Can you read titles and buttons from where you sit?
+          - How many items are on screen at once? (rough count per screen)
+          - Do any screens feel cluttered or confusing? Which ones?
+          - Is anything too dim to see, especially in bright sun or when
+            standing near a bright light?
+  NOTE:   If your build has the new big-icon home screen, test that too and
+          say which layout you used.
+
+[T1-05] CHASE MODE                                         STANDARD, 20 pts
+  SETUP:  On foot or in a car. At least 3 available soldiers if you can.
+  STEPS:  1) Commit a crime to get 1-2 stars.
+          2) Open the phone while wanted.
+          3) Look at what the phone shows first.
+          4) Lose the cops completely (0 stars), then open the phone again.
+  CHECK:  - While wanted, did the phone jump to a simple, chase-focused view
+            (Diversion, Clear Wanted, Pull Over, Call Vehicle)?
+          - Could you reach those actions in 1-2 presses?
+          - After you lost the cops, did the phone go back to normal?
+          - Did chase mode ever show up when you were NOT wanted?
+          - Were the fees/cooldowns for Diversion and Clear Wanted visible
+            before you confirmed?
+
+[T1-06] CONTEXTUAL HEIST MODE                              STANDARD, 20 pts
+  SETUP:  Any high-risk op unlocked (use Debug -> Unlock High-Risk Ops).
+  STEPS:  1) Open the Heists tab with no op running. Count what's listed.
+          2) Start any op's prep or launch (cheapest one).
+          3) Open the phone again during the op.
+  CHECK:  - While an op is active, does the phone show mainly THAT op
+            (progress, current objective, abort), without a wall of unrelated
+            heists?
+          - Does the Heists tab open without a "ReferenceError" or blank
+            page? (this broke in v0.9.0-0.9.2)
+          - When the op ends, does the phone return to normal?
+
+[T1-07] BUTTON PROMPTS AND HINTS                           STANDARD, 20 pts
+  SETUP:  Settings page. Know which device you are using.
+  STEPS:  1) Set Button prompts to Auto and play near a vehicle you can ride.
+          2) Switch to PlayStation, then Xbox, then Keyboard. Check hints,
+             notifications and menu help text each time.
+          3) Set Hint Notifications to Always, Occasional, then Never and
+             ride in a gang vehicle 3 times each.
+  CHECK:  - Do prompts match the selected device everywhere (hints, rides,
+            menu help, phone)?
+          - On Occasional, do hints show only a couple of times, then stop
+            appearing on every ride?
+          - On Never, do hints stay quiet? On Always, do they show every time?
+          - Does the setting survive a game restart?
+
+[T1-08] GANG COLOR                                         QUICK, 10 pts
+  SETUP:  Have at least 1 recruited soldier and a Garage vehicle.
+  STEPS:  1) Pick a new Gang Colour. 2) Call a vehicle. 3) Use "Paint the car
+          I'm in" on any car. 4) Look at your crew's map blips and name tags.
+  CHECK:  - Did the called vehicle take the new colour?
+          - Did crew blips / name tags / speech bubbles use the new colour?
+          - Does the colour persist after saving and reloading?
+          - Does the phone's look change to match (if it should)?
+
+[T1-09] SETTINGS THAT MUST STICK                           STANDARD, 20 pts
+  SETUP:  Open Settings in the phone AND in the classic mod menu.
+  STEPS:  Change each: Heist Crew Masks, Crew speech, Hint Notifications,
+          Heli passenger camera, Controller menu hotkey, 3D Phone UI
+          (Syndicate OS / Stock), Kovacs passive toggle (if hired).
+          Save, fully quit the game, relaunch, check them all.
+  CHECK:  - Did EVERY setting keep its value after restart?
+          - Do the phone and the classic menu show the same value?
+          - Does turning Crew speech off silence bubbles but keep subtitles
+            working as expected?
+
+[T1-10] CLASSIC MENU AND HOTKEYS                           QUICK, 10 pts
+  STEPS:  1) Open the mod menu with the controller chord (View + D-Pad Down,
+             or LB + D-Pad Up) or the keyboard.
+          2) Try O (Scan/Recruit), I (Call Backup), U (Send Backup Home).
+          3) Navigate the menu with D-Pad, A/Cross, B/Circle.
+  CHECK:  - Does each shortcut work on a single press?
+          - Does a single press ever count twice (skip a row, or select then
+            close)?
+          - Does the menu fit on screen with no cut-off text?
+
+--- 1B. SPEECH BUBBLES -------------------------------------------------------
+
+[T1-11] BUBBLES: STANDING STILL                            QUICK, 10 pts
+  SETUP:  Stand near a recruited manager or soldier who will talk (scan/
+          recruit, or approach a manager).
+  STEPS:  Watch 3-4 speech bubbles appear and disappear. Slowly rotate the
+          camera while a bubble is up.
+  CHECK:  - Does the bubble stay steady over the speaker's head?
+          - Does it fade in and out smoothly, or in visible steps/chunks?
+          - Is the text readable and fully inside the bubble?
+          - Is the name tag in the right colour for that speaker?
+
+[T1-12] BUBBLES: EVERYTHING MOVING                         STANDARD, 20 pts
+  SETUP:  Call any gang car with a driver. Ride in the back as a passenger
+          (it should chat on longer rides).
+  STEPS:  1) Ride at normal speed for 2-3 minutes, whip the camera left and
+             right.
+          2) Get out and watch the driver speak while you walk around them.
+          3) Have a soldier talk to you while walking (follow/escort).
+  CHECK:  - Does the bubble jitter or shake when the car moves?
+          - When the camera moves quickly?
+          - When the speaker walks or turns?
+          - Does the bubble stay attached to the RIGHT person?
+          - Does it overlap the HUD, subtitles or the phone?
+
+[T1-13] BUBBLES: LONG LINES AND MULTIPLE SPEAKERS          BIG, 40 pts
+  SETUP:  Unlock any high-risk op and open the Manager SUV briefing
+          (Operations Managers -> Meet up with Managers).
+  STEPS:  Listen to the whole briefing with subtitles ON, then again OFF.
+  CHECK:  - Did any bubble end with "..." (cut off)?
+          - Did long lines split into balanced bubbles, or leave a lonely
+            one-word second bubble?
+          - Did two managers ever talk over each other?
+          - Did subtitles and bubbles stay in sync, line by line?
+          - Did every word of each line appear (nothing dropped)?
+          - Did only ONE bubble per speaker show at a time?
+
+[T1-14] BUBBLES: WHEN THEY MUST HIDE                       STANDARD, 20 pts
+  SETUP:  Start a conversation with an NPC so a bubble is on screen.
+  STEPS:  1) Open the Pause menu, then resume. 2) Open the map. 3) Enter
+          Photo Mode, hide the UI, take a shot. 4) Trigger any cutscene.
+          5) Open the phone. 6) Get killed (WASTED) while an NPC is speaking.
+  CHECK:  - Were bubbles/subtitles hidden in Pause, Photo Mode and cutscenes?
+          - Did they come back correctly afterwards?
+          - Did a bubble ever stay stuck on screen or float in the wrong spot?
+          - Were bubbles suppressed while WASTED?
+          - Were important messages delivered AFTER the cutscene ended?
+
+--- 1C. SAVE / LOAD ----------------------------------------------------------
+
+[T1-15] SAVE / LOAD ROUND TRIP                             STANDARD, 20 pts
+  SETUP:  Write down: Dirty cash, Clean cash, Rep, crew count, owned Garage
+          vehicles, owned properties, number of managers, morale.
+  STEPS:  1) Save (sleep in a safehouse or the game's normal save).
+          2) Quit to desktop, relaunch, load.
+          3) Compare every number with your notes.
+  CHECK:  - Did every value and owned item match?
+          - Did soldiers keep names, looks and ranks?
+          - Did Managers/Specialists/Messages inbox come back intact?
+          - Did the Gang Colour and your custom property pins survive?
+
+[T1-16] OLD SAVE UPGRADE                                   STANDARD, 20 pts
+  SETUP:  Only if you have a save from an OLDER mod version (say which).
+  STEPS:  Load it in the new build. Open every phone tab. Call a vehicle.
+          Run one cheap job.
+  CHECK:  - Did it load with no errors?
+          - Was anything lost or duplicated (crew, vehicles, cash)?
+          - Did unlocks stay unlocked and hidden specialists stay hidden?
+
+[T1-17] RELOAD DURING ACTIVITY                             BIG, 40 pts
+  SETUP:  Get something active: a called vehicle waiting, a squad job running,
+          a safehouse guard standing watch.
+  STEPS:  Reload a save while each is active. Then do the same during a
+          heist prep.
+  CHECK:  - After reload, did vehicles, crew or blips get stuck, duplicated,
+            or left floating around?
+          - Did active jobs and preps resume with correct timers?
+          - Did the game ever crash on load?
+
+--- 1D. INPUT CONFLICTS ------------------------------------------------------
+
+[T1-18] INPUT CONFLICTS                                    STANDARD, 20 pts
+  SETUP:  Stand next to a waiting gang car with a driver.
+  STEPS:  1) Open Photo Mode and press Triangle/Y to hide the UI.
+          2) Open the Pause menu / map and press buttons.
+          3) Open the phone near the car and press Circle/B, Triangle/Y.
+          4) Press Square/X on foot with nothing happening.
+          5) Try keyboard AND controller if you have both.
+  CHECK:  - Did Photo Mode or Pause menu ever board you into the car?
+          - Did any button do something unrelated (punch, open stock phone,
+            exit vehicle)?
+          - Did the D-Pad Up phone shortcut ever open the wrong phone?
+          - Did anything conflict with another VIper mod you have installed?
+
+[T1-19] NOTIFICATION HYGIENE                               STANDARD, 20 pts
+  SETUP:  Play normally for 10 minutes: ride, run a job, check the phone.
+  STEPS:  Note every toast and message that appears.
+  CHECK:  - Did more than one toast stack on screen at once?
+          - Did notifications ever appear during a cutscene?
+          - Were any wordings wrong (duplicate words, placeholder text,
+            wrong prices, "Elite Elite")?
+          - Was anything urgent buried by minor messages?
+          - During an active heist, were trivial ambient toasts quiet?
+
+
+##############################################################################
+ TIER 2 - CREW, VEHICLES AND DIVERSIONS
+##############################################################################
+
+--- 2A. CREW AND AI ----------------------------------------------------------
+
+[T2-01] RECRUIT A SOLDIER                                  QUICK, 10 pts
+  STEPS:  Use Scan/Recruit (O) near a street NPC. Recruit one. Call them out
+          by name later from Backup.
+  CHECK:  - Does the soldier have a name that matches their gender?
+          - Do they keep the same look and clothes each time you call them?
+          - Do they have a crew blip in your Gang Colour, with their name?
+
+[T2-02] BACKUP: FOLLOW, STAND DOWN, SEND HOME              STANDARD, 20 pts
+  STEPS:  1) Call Backup (I). Walk, run, climb a fence, enter a car.
+          2) Fire a few shots near them, hold a grenade nearby.
+          3) Use Defuse / Stand Down Crew.
+          4) Send them home (U) and watch them for 3 minutes.
+  CHECK:  - Do they follow, climb fences, and get seats in your car (cabin
+            seats only, never hanging off the roof)?
+          - Do they ever turn on you?
+          - Does Stand Down work even while holding a weapon?
+          - After Send Home, do they holster their weapon and stay friendly?
+
+[T2-03] FRIENDLY-FIRE CROSSHAIR BLOCK                      STANDARD, 20 pts
+  SETUP:  Have these nearby if possible: a driver, a pilot, a soldier, a
+          manager, a specialist.
+  STEPS:  Aim at each of them. Try to fire. Then aim at a normal enemy/cop
+          and fire. If a dismissed soldier is still walking away, aim at them.
+  CHECK:  - Does the game show the "blocked" crosshair on every Syndicate NPC?
+          - Can you NOT fire at them?
+          - Can you still aim and fire at enemies, cops and unhired NPCs?
+          - Does blocking still apply to a soldier you just sent home?
+
+[T2-04] CREW REQUESTS AND MORALE                           STANDARD, 20 pts
+  SETUP:  Take rides until a driver or pilot makes a request.
+  STEPS:  1) Say yes (D-Pad Right / Y) to one request.
+          2) Say no (D-Pad Left / N) to another.
+          3) Ask the driver "what's new" (D-Pad Down / K).
+          4) Check Crew Requests and morale.
+  CHECK:  - Did the request show the price and pay in the right order
+            (wallet -> bank -> gang vault)?
+          - Did yes/no register on a single tap?
+          - Did morale change in the direction you expected?
+          - If you couldn't afford it, did the driver refuse with a line and
+            charge you nothing?
+
+[T2-05] CRIMINAL PROFILE: GO PROFESSIONAL                  BIG, 40 pts
+  SETUP:  Set the Lethality Directive to the most careful/non-lethal option.
+  STEPS:  Run 2-3 jobs (squad or led). Check the profile line in each job
+          report and on the Crew/Status screen.
+  CHECK:  - After each job, were you told where your profile stands and how
+            far the next step is?
+          - Did the profile move toward Professional/Hardened?
+          - Is the in-game criminal status updated afterwards?
+
+[T2-06] CRIMINAL PROFILE: GO PSYCHO                        BIG, 40 pts
+  SETUP:  Set the Lethality Directive to the most lethal option.
+  STEPS:  Run 2-3 jobs, include a ransom op if available.
+  CHECK:  - Did the profile move toward Violent/Psycho?
+          - Do the thresholds feel too fast or too slow? (say how many jobs)
+          - Did the profile affect anything you could notice (payouts,
+            morale, crew talk)? If nothing, say so - that is useful.
+
+[T2-07] STANDING ORDERS AND FENCES                         STANDARD, 20 pts
+  STEPS:  Open Orders. Change the Lethality Directive, then look at Fences.
+          Sell something through a fence if possible.
+  CHECK:  - Do the orders save and apply to the next job?
+          - Are the descriptions clear enough to know what each choice does?
+          - Do fence prices/fees make sense and display correctly?
+
+--- 2B. CALLING AND RIDING VEHICLES -----------------------------------------
+
+[T2-08] CALL A SPORTS CAR (THE CLASSIC)                    STANDARD, 20 pts
+  SETUP:  Own a Sports car in the Garage (or Own Every Garage Vehicle).
+  STEPS:  1) Open the phone -> Garage -> call the Sports car. Note the fee.
+          2) Set a waypoint at least 1 mile (about 1.6 km) away.
+          3) Wait for the car. Time how long it takes.
+          4) Tap Triangle/Y / F to get in. Ride to the waypoint.
+  CHECK:  - Did the car arrive in about a minute or less?
+          - Did it stop right beside you ("Pulled up for you, boss")?
+          - Did you get in without a teleport, in the right seat?
+          - Was there dialogue (bubbles and subtitles)?
+          - Did the driver follow the GPS route and not drive in a line
+            through buildings/water?
+          - Did it arrive at the waypoint and wait for you?
+          - Was the fee shown clearly, and charged only once?
+
+[T2-09] TWO-SEATER BOARDING                                STANDARD, 20 pts
+  SETUP:  Call a 2-seat car (Sports/Race/Hypercar) and the Sea Sparrow.
+  STEPS:  1) Tap Triangle/Y to board as passenger. 2) Get out. 3) HOLD
+          Triangle/Y (about half a second) outside the car. 4) Do it again
+          from inside the car.
+  CHECK:  - Did the tap seat you in the passenger seat without shoving the
+            driver/pilot out?
+          - Did the hold make the driver step out and hand you the wheel?
+          - Did the driver then walk away and never climb back in?
+          - Did you ever "steal" the car by accident (wanted stars)?
+
+[T2-10] FOUR-SEATER, PARTNER AND PASSENGERS                STANDARD, 20 pts
+  SETUP:  Play with your partner character following you, plus 2 soldiers.
+  STEPS:  Call the Luxury SUV. Board with everyone nearby.
+  CHECK:  - Did your partner take the seat beside you, not the front?
+          - Did soldiers only take inside cabin seats?
+          - Did anyone get left standing beside the car?
+          - Did the driver stay at the wheel and not get jacked?
+
+[T2-11] PULL OVER AND STOP (Square / X)                    STANDARD, 20 pts
+  STEPS:  Ride as a passenger in: 1) a car, 2) a boat, 3) a helicopter.
+          Press Square/X (or the phone's Pull Over & Stop) in each.
+  CHECK:  - Car: braked smoothly to a full stop and stayed stopped until you
+            set a new waypoint?
+          - Boat: stopped cleanly on the water?
+          - Helicopter: landed at a clear spot, or (over water/bad terrain)
+            started the parachute bail-out?
+          - Could you step out safely afterwards?
+
+[T2-12] CHANGE THE WAYPOINT MID-RIDE                       STANDARD, 20 pts
+  STEPS:  Start a ride to a waypoint, then move the waypoint to a very
+          different place after about 30 seconds. Try with a car, then a
+          helicopter. Try "Skip Trip" once.
+  CHECK:  - Did the driver/pilot react and announce the new course?
+          - Did the car turn sensibly, without driving the wrong way?
+          - Did the helicopter bank onto the new course smoothly?
+          - Did Skip Trip put you at the waypoint without breaking anything?
+
+[T2-13] RIDING DURING A POLICE CHASE                       STANDARD, 20 pts
+  STEPS:  Get 2 stars, then call a car or board a waiting one. Ride while the
+          cops chase you, then lose them.
+  CHECK:  - Did the driver stop the casual chatter and drive aggressively?
+          - Did they say tense, chase-appropriate lines (and a relief line
+            when the heat cleared)?
+          - While WAITING for you with cops close, did the driver warn you
+            and eventually leave?
+          - Did the driver brake for traffic correctly or slam into it?
+
+[T2-14] MOTORCYCLES                                        STANDARD, 20 pts
+  SETUP:  Own the Dirt bike, Sports bike and Highway bike.
+  STEPS:  Call each one. Ride each for a minute.
+  CHECK:  - Did each bike arrive upright (not lying on its side)?
+          - Did a rider appear? Did they stand idle or leave properly?
+          - Did a bike ever drive around "by itself" with no rider?
+          - Could you mount it without trouble?
+
+[T2-15] RACE CAR: DRIVER BEHAVIOR                          QUICK, 10 pts
+  STEPS:  Call the Race car. Ride to a waypoint 2 km away through traffic.
+  CHECK:  - Did the car drive FORWARD the whole way (never reversing for no
+            reason)?
+          - Did it overtake through open lanes instead of ramming slower cars?
+          - Did the car arrive facing the correct way?
+
+[T2-16] HELICOPTER RIDE: TAKEOFF TO LANDING                BIG, 40 pts
+  STEPS:  1) Call a helicopter from open ground, then from a rooftop.
+          2) Ride to a waypoint about 2 km away. 3) Watch the landing.
+          4) Set a waypoint in a place with no safe landing (dense trees or
+             open ocean) and see what happens.
+          5) Repeat the ride with the camera setting on Outside (3rd person).
+  CHECK:  - Did the helicopter spawn in the air and fly in (not on the ground)?
+          - Did it land on a clear flat spot (not a road, tree or building)?
+          - Did it land within a reasonable time (no minutes of circling)?
+          - After landing, did it stay planted on the skids?
+          - With no safe spot, did the pilot warn you and let you bail out
+            with a parachute, and did crew parachute too?
+          - Was the outside 3rd-person camera used, and did it stay outside?
+          - At under 3 stars, did the pilot fly around restricted airspace
+            (VCIA, Mile Zero, the prison) rather than over it?
+
+[T2-17] BOATS                                              STANDARD, 20 pts
+  STEPS:  Call the Speedboat from a beach. Board from the shore (and once
+          while swimming). Set a waypoint over open water.
+  CHECK:  - Did the boat spawn on water connected to you?
+          - Did you get aboard on the first try?
+          - Did it follow the waypoint over open water, avoiding land and docks?
+          - Did the captain stop when you used Pull Over?
+
+[T2-18] PLANE, SEAPLANE AND OWNED JET                      STANDARD, 20 pts
+  SETUP:  Own a Plane, Seaplane and (if you have it) the P-996 LAZER.
+  STEPS:  Call each. Get in. Take off from the call-in spot.
+  CHECK:  - Did each aircraft appear at its spot (Wild Hog Airfield) pointing
+            down the runway, not clipping the ground?
+          - Did boarding give you 0 wanted stars (no "stolen" spike)?
+          - Could you enter the Lazer even with its canopy closed?
+          - Did the previous driver/pilot leave once you boarded something else?
+
+[T2-19] WILD HOG: MANY AIRCRAFT AT ONCE                    BIG, 40 pts
+  SETUP:  Own the Plane, the P-996 LAZER and a helicopter (and the Private
+          Jet if you have it).
+  STEPS:  Call them back-to-back without moving them, within a couple of
+          minutes. Walk around them. Then call a helicopter to the same area.
+  CHECK:  - Did any aircraft spawn inside or on top of another?
+          - Did anything explode or tip over?
+          - Is there clear spacing between each aircraft?
+          - Did old aircraft pile up or disappear unexpectedly?
+
+[T2-20] THE YACHT                                          BIG, 40 pts
+  SETUP:  Own the Luxury Yacht (Debug -> Own Every Garage Vehicle if needed).
+  STEPS:  1) Travel to Yacht. 2) Look around the decks. 3) Ride to Yacht by
+          boat, then by Sea Sparrow. 4) Order a yacht relocation. 5) Use the
+          Radio Station picker. 6) Equip and stow scuba gear.
+  CHECK:  - Are deck NPCs on walkable lower decks (not on the roof)?
+          - Did the Sea Sparrow arrive in the air and land beside the yacht
+            (not spawn half-sunk in the water)?
+          - Did the captain actually sail the yacht during relocation?
+          - Did the radio change stations and play outside on deck?
+          - Did scuba gear equip, protect from drowning, and restore your
+            exact outfit afterwards?
+
+[T2-21] PARTY, FUNERAL AND FAMILY FUND                     STANDARD, 20 pts
+  STEPS:  Crew Requests page: start the family fund, throw an all-night
+          party, and hold a funeral for a fallen veteran (if you have one).
+  CHECK:  - Were costs shown clearly before you confirmed?
+          - Did morale change by the amount shown?
+          - Did a crew member say a few words at the funeral?
+          - Did the party / fund respect their once-per-day and weekly rules?
+
+--- 2C. DIVERSIONS -----------------------------------------------------------
+  For every diversion: you need at least 3 available soldiers, and a wanted
+  level of 1-5 stars. Use Debug -> Reset Diversion Cooldown between tests.
+
+[T2-22] QUICK DIVERSION (AUTO-MATCH)                       STANDARD, 20 pts
+  STEPS:  Get 2-3 stars. Use Quick Diversion while: on foot, in a car, in a
+          boat, in a helicopter (reset the cooldown between each).
+  CHECK:  - Did it pick a sensible vehicle type for your situation?
+          - Did the override dropdown let you pick another type?
+          - Was the soldier count and fee shown beforehand?
+
+[T2-23] AIRCRAFT DIVERSION                                 BIG, 40 pts
+  STEPS:  Escape police in a helicopter, then on the ground. Call the
+          Aircraft diversion each time.
+  CHECK:  - Did the diversion helicopter appear in view, close enough to see
+            (not far behind), facing forward?
+          - Did it avoid crashing into your aircraft?
+          - Did crew in the side doors fire rifles/RPGs at police choppers?
+          - Did it keep chasing police instead of turning away?
+          - Did your stars drop ONLY after you really escaped, not
+            instantly when the diversion appeared?
+
+[T2-24] CAR DIVERSION                                      STANDARD, 20 pts
+  STEPS:  Flee in a car with 3 stars. Call a Car diversion.
+  CHECK:  - Did the diversion car join on the same road and direction,
+            behind you at pursuit speed?
+          - Did it cut off patrol cars?
+          - Were your stars NOT wiped just from calling it?
+
+[T2-25] BOAT DIVERSION                                     STANDARD, 20 pts
+  STEPS:  1) Try calling Boat diversion far inland. 2) Try again near the
+          coast on a boat.
+  CHECK:  - Inland: was it refused with a reason and NO daily charge used?
+          - Coast: did the boat spawn on open water, away from docks, and
+            head the right way?
+          - Did the crew fire at police boats/helicopters?
+
+[T2-26] JET DIVERSION                                      BIG, 40 pts
+  SETUP:  Own the P-996 LAZER and have a trained Standing Jet Crew.
+  STEPS:  Get 4 stars. Call a Jet diversion.
+  CHECK:  - Did the jet bank in smooth turns (no instant 180 snap)?
+          - Did it fire missiles at police aircraft?
+          - Did it fly like it had a pilot (goes after targets, avoids terrain)?
+          - Did it draw police attention WITHOUT instantly wiping your stars?
+
+[T2-27] SEMI-TRUCK BLOCKADE                                BIG, 40 pts
+  SETUP:  Own the Semi Truck. Drive a car at highway speed on a long road.
+  STEPS:  Call the blockade. Drive through the gap. Watch behind you. Look
+          for the getaway Switch Car ahead.
+  CHECK:  - Did two rigs appear ahead in the correct lanes with room to pass,
+            without visibly popping in?
+          - Did they slam across the lanes and stay locked in place?
+          - Did a trailer appear behind each rig (or just the cab)?
+          - Did a clean getaway car with a green blip wait ahead?
+          - If you rode with a Syndicate driver, did they pull beside the
+            Switch Car and stop so you could swap?
+
+[T2-28] DIVERSION RULES                                    STANDARD, 20 pts
+  STEPS:  1) Use a diversion, then try another the same day. 2) Reset the
+          cooldown and use it again. 3) Try it with 6 stars. 4) Try with
+          fewer than 3 available soldiers.
+  CHECK:  - Is it limited to once per in-game day?
+          - Does it refuse 6 stars without burning your daily charge?
+          - Did the soldiers come back, and did you get +15 Rep?
+          - Did the diversion restore the normal wanted state at the end?
+
+
+##############################################################################
+ TIER 3 - SANDBOX LOOP AND LEAD OPS
+##############################################################################
+
+--- 3A. MONEY AND PROPERTIES -------------------------------------------------
+
+[T3-01] FIRST DIRTY MONEY                                  STANDARD, 20 pts
+  STEPS:  Run any cheap squad job and collect the result.
+  CHECK:  - Did earnings go to the Dirty Vault, never straight to your wallet?
+          - Did the report clearly show how much the crew took?
+          - Do Owed Crew Cuts appear, and do they make sense?
+
+[T3-02] LAUNDERING: MANUAL AND EMERGENCY                   STANDARD, 20 pts
+  STEPS:  1) Launder manually up to the daily limit. 2) Try to launder more.
+          3) Use Emergency Instant Launder, repeatedly until it stops.
+          4) Wait for the next in-game day.
+  CHECK:  - Is the daily allowance shown and enforced?
+          - Were crew cuts settled first?
+          - Did Emergency Launder stop at its daily cap?
+          - Did the daily counters reset at the right time?
+
+[T3-03] MANAGER AND ACCOUNTANT LAUNDERING                  STANDARD, 20 pts
+  SETUP:  Have at least 1 manager.
+  STEPS:  Assign a manager to launder, wait 3+ in-game hours, then unlock and
+          hire The Accountant (Debug if needed).
+  CHECK:  - Did the manager launder on schedule and log it to the Digest
+            instead of spamming toasts?
+          - When the Accountant was hired, did the manager's assignment
+            clear to Idle?
+          - Do the amounts match what the screen promised?
+
+[T3-04] WEEKLY PAYROLL                                     BIG, 40 pts
+  STEPS:  Hire crew, 1 manager and 1 specialist. Let a week pass (sleep).
+          Then deliberately leave the Clean Vault empty and let 2-3 weeks pass.
+  CHECK:  - Was payroll one combined bill (single digest line, no spam)?
+          - Did sleeping through time stack missed weeks incorrectly?
+          - Did missed pay escalate: warning -> morale drop -> person leaves?
+          - Did someone who left show up in Skilled Associates to rehire?
+          - Did rehiring restore their stats and cost?
+
+[T3-05] MONEY BALANCE RUN                                  SESSION, 80 pts
+  STEPS:  Play 45-60 minutes as normal. Every 15 minutes write down: Dirty,
+          Clean, Rep, crew size. Note what you bought and how long each
+          purchase took to afford.
+  CHECK:  - How long to first Garage vehicle? First front? First safehouse?
+          - Was there a stage where you had nothing to do with your money?
+          - Was there a stage where you were stuck with no way to earn?
+          - Did any single thing feel far too cheap or far too expensive?
+          - Did payroll ever feel unfair or surprise you?
+
+[T3-06] SAFEHOUSE                                          BIG, 40 pts
+  STEPS:  1) Buy a Safehouse (note it needs Clean money). 2) Enter and
+          explore. 3) Use Sleep & Autosave, the Armory, the Wardrobe (save
+          and wear an outfit). 4) Clear Interior Stray NPCs. 5) Hire a
+          Safehouse Guard. 6) Get 2 stars, then enter the safehouse. 7) Pin
+          a custom location and use Export Coords.
+  CHECK:  - Does Clean-only purchase work (dirty cash refused)?
+          - Do the Sleep, Armory and Wardrobe each work correctly?
+          - Does entering the safehouse clear your stars, but NOT if the
+            police have a direct line of sight?
+          - Does a break-in alarm/trespass star spike get suppressed inside
+            an owned property?
+          - Does the guard stand watch outside?
+          - Does Export Coords write syndicate_locations.txt?
+
+[T3-07] VICE TOWER HQ                                      BIG, 40 pts
+  STEPS:  Buy the HQ (or Debug). Visit it. Use the helipad chopper. Check
+          the laundering and income lines.
+  CHECK:  - Is the building where the pin says, and does it look like a
+            sensible HQ?
+          - Does the helipad chopper spawn clean and usable?
+          - Do laundering and revenue appear in the Money panel?
+
+[T3-08] FRONT BUSINESSES                                   BIG, 40 pts
+  STEPS:  Buy at least two different fronts (and use Buy Current Location for
+          one). Visit each. Use their free perk. Wait for a 3-hour and a
+          12-hour tick.
+  CHECK:  - Did each free perk work (repair, meal, workout, ammo/armor,
+            VIP lounge)?
+          - Did laundering batches and clean revenue arrive on schedule?
+          - Were results logged to the Digest instead of spammy toasts?
+          - Did the Pawn Shop discount apply to vehicle fees and heist preps?
+
+[T3-09] PROPERTY INTERIORS                                 STANDARD, 20 pts
+  STEPS:  Enter and leave every property you own. Use the Ocean View Suite
+          701 elevator if you own it (Lobby <-> Penthouse).
+  CHECK:  - Did you ever get stuck, fall out of the world, or spawn outside?
+          - Are interior NPCs cleaned when you ask?
+          - Do map blips for owned properties appear and stay correct?
+          - Do properties overlap with another safehouse mod's blips?
+
+[T3-10] MONEY PANEL AND WITHDRAWALS                        STANDARD, 20 pts
+  STEPS:  Open the Money panel. Withdraw Clean money to your wallet/bank.
+          Use "Bail All Arrested" (if someone is jailed).
+  CHECK:  - Do Dirty, Clean, Owed and Next Payroll always add up?
+          - Does the Safe pay at most the bank limit per collection and keep
+            the rest?
+          - Does Bail All Arrested work only once per day?
+
+[T3-11] INVESTMENTS AND GARAGE PURCHASES                   STANDARD, 20 pts
+  STEPS:  Buy one tier of Armory, Intel Network and Fronts. Run a job before
+          and after each. Buy a Garage vehicle.
+  CHECK:  - Do the stated bonuses show in job odds/time/payout?
+          - Are the prices charged from the right account (dirty, not clean)?
+
+[T3-12] SPECIALIST HIDING AND UNLOCKS                      STANDARD, 20 pts
+  STEPS:  Open Crew -> Specialists on a fresh save. Then unlock each one
+          through its own trigger (or Debug) and watch the Messages inbox.
+  CHECK:  - Are locked specialists completely hidden before they're earned?
+          - Did an urgent text arrive and jump you to Messages?
+          - Does each specialist's perk actually apply (shorter preps, etc.)?
+
+[T3-13] DIRTY COP ENCOUNTER (KOVACS)                       BIG, 40 pts
+  STEPS:  Use Debug -> Trigger Dirty Cop Incident. Meet him at the rural spot.
+          Pay him. Use Clear Wanted. Let the weekly payment go overdue.
+          (Optional: shoot at him on a second run.)
+  CHECK:  - Did the meeting happen on an isolated road, with cops hidden?
+          - Did his dialogue make sense for a first meeting / second deal?
+          - Did Clear Wanted show its price, escalate on repeat calls, and
+            refuse when police can see you?
+          - Did overdue pay escalate on Day 5, 6 and 7, then flip him?
+          - Did attacking him trigger the betrayal and a high wanted level?
+
+--- 3B. LEAD OPS -------------------------------------------------------------
+
+[T3-14] SQUAD JOB BASICS                                   STANDARD, 20 pts
+  STEPS:  Dispatch a regular job from a waypoint. Then try a waypoint in a
+          forest, and one out at sea.
+  CHECK:  - Does a valid waypoint work and finish with a report?
+          - Are invalid places refused with a reason and nothing charged?
+          - Do managers only send jobs to districts that have them?
+
+[T3-15] LEAD A GANG BASE RAID                              BIG, 40 pts
+  STEPS:  Browse Known Gang Bases. Dispatch "Lead It Yourself" on one. Go
+          there, and fight beside your squad.
+  CHECK:  - Did your squad arrive and follow you in?
+          - Did the REAL gang members defend (no extra guards added)?
+          - Did the fight only start when you or someone was hurt?
+          - If nothing happened for 4 minutes, did the crew leave?
+          - Was the result and payout correct?
+
+[T3-16] LEAD A JEWELRY HEIST                               BIG, 40 pts
+  STEPS:  Choose a jewelry district waypoint. Lead it yourself.
+  CHECK:  - Were the objective, blips and crew present when you arrived?
+          - Did the squad ride with you, then go in with you?
+          - Was the score correct (+50% for leading)?
+
+[T3-17] LEAD A CONVOY HIT                                  BIG, 40 pts
+  STEPS:  Choose a road waypoint. Lead the convoy hit.
+  CHECK:  - Did the convoy spawn on a road in a sensible spot?
+          - Did the crew help fight and the objective complete properly?
+          - Did anything weird happen (e.g. a dirty cop incident text)?
+
+[T3-18] LEAD A RANSOM OP                                   BIG, 40 pts
+  STEPS:  Choose a street waypoint. Lead the ransom op.
+  CHECK:  - Did the target behave sensibly and did the op complete properly?
+          - Did your Criminal Profile update afterwards?
+
+[T3-19] FAIL AND ABORT CLEANLY                             BIG, 40 pts
+  STEPS:  For each of the four lead ops: 1) die (WASTED) on purpose.
+          2) On another attempt, walk away and abort.
+  CHECK:  - Did you get NO payout after dying?
+          - Did soldiers who died stay dead, and soldiers who lived stay safe?
+          - Were all blips, NPCs and vehicles cleaned up?
+          - Could you start the same op again right away?
+          - Did the failure give sensible messages and not "victory" ones?
+
+[T3-20] SQUAD RIDES WITH YOU                               STANDARD, 20 pts
+  STEPS:  Dispatch a "Lead It Yourself" job with 6-10 soldiers. Drive there.
+          Cross some water on the way.
+  CHECK:  - Did the squad join you where you stood?
+          - Did they use every free seat (truck beds too)?
+          - Did the rest catch up when you got out, including through water?
+
+
+##############################################################################
+ TIER 4 - MAJOR STORY OPS  (one per session)
+ Spoiler note: later ops are intentionally described, not named, in public
+ posts. Use Debug unlocks if you don't want to grind.
+##############################################################################
+
+[T4-00] MANAGER SUV BRIEFING (REPEAT FOR EACH OP)         STANDARD, 20 pts
+  STEPS:  Operations Managers -> Meet up with Managers for an unlocked op.
+  CHECK:  - Did the SUV arrive and stop beside you?
+          - Were managers seated inside the cabin only, with a rear seat free?
+          - Did you get in without shoving anyone out?
+          - Did the cruise happen with no waypoint needed?
+          - Did the full briefing play (target, preps, approaches, crew risk,
+            payout, how to launch) in bubbles and subtitles?
+          - Did a call-to-action tell you to open the phone Heists tab?
+          - Did "Maybe later" leave the op available?
+
+--- PRISON BREAK (helicopter rescue) ----------------------------------------
+
+[T4-01] PRISON BREAK A: ARREST AND LAUNCH                  BIG, 40 pts
+  STEPS:  Debug -> Trigger Elite Prison Arrest. Read the message. Do the preps
+          (Finish Running Jobs Now to skip waiting). Launch the op on the
+          SUV + Chopper option. Don't launch while airborne.
+  CHECK:  - Did the arrest message arrive and explain what to do?
+          - Did the SUV spawn on an open road (not in trees) and reach you?
+          - Did it come to a FULL stop before the crew got out?
+          - Did every strike soldier have a rifle visibly in hand and a mask
+            (if Heist Crew Masks is On)?
+          - Did the crew get friendly green blips and follow you?
+          - Did launching while airborne get blocked with a message?
+
+[T4-02] PRISON BREAK B: FLIGHT AND YARD                    BIG, 40 pts
+  STEPS:  Board the extraction helicopter at the Wild Hog Airstrip pickup.
+          Fly to the prison. Land in the yard. Reach the captive.
+  CHECK:  - Did the helicopter appear at the airstrip, stationary, engines
+            off until you boarded (not in front of you)?
+          - Was the pilot masked?
+          - Did it take off forward (not backwards) and play the flight
+            dialogue naming your captive?
+          - Did it avoid VCIA and Mile Zero airspace?
+          - Was the touchdown in the yard quick, smooth, no teleport?
+          - Was the captive already there with a green blip?
+          - Did the spare rifle hand-off happen and did the captive follow you?
+          - Did your crew engage guards nearby and stay with you?
+
+[T4-03] PRISON BREAK C: ESCAPE AND AFTERMATH               BIG, 40 pts
+  STEPS:  Board with the captive, lift off, escape, land at the extraction
+          point, watch the debrief and the SUV pick-up.
+  CHECK:  - Did a friendly Cover Chopper (pilot + gunners) appear visibly
+            overhead as you lifted off?
+          - Could the helicopter survive normal small-arms fire long enough?
+          - Did the extraction go to the Wild Hog Airstrip and land cleanly?
+          - Did the op finish only after you lost the cops?
+          - FAIL TEST: die, destroy the helicopter, or lose the captive.
+            Did the op fail correctly with NO victory message or payout?
+          - Did a Syndicate SUV pick up the freed soldier and crew?
+
+--- AIRBASE STRIKE AND SENATOR KIDNAPPING -----------------------------------
+
+[T4-04] AIRBASE STRIKE, ROUTE B (FLY IT YOURSELF)         BIG, 40 pts
+  SETUP:  Own the P-996 LAZER, hire the needed specialists, brief the op.
+  STEPS:  Do the preps. Fly the jet against the airbase. Destroy the target
+          jets. Watch the counter.
+  CHECK:  - Do the base's real jets scramble when you attack (4 stars)?
+          - Do EVERY target jet and base jet show a clear long-range red blip?
+          - Does the on-screen "Targets Destroyed: X / N" update on each kill?
+          - Does the kill count stay correct (no double-counting)?
+          - Does the op finish after enough jets are down (no soft-lock)?
+          - If you lose the Lazer during Part 1, is ownership revoked as
+            described?
+          - Did the dirty cop's passive stay out of the way (no star shaving)?
+
+[T4-05] AIRBASE STRIKE, ROUTE A (TRAIN A JET CREW)         BIG, 40 pts
+  STEPS:  Start Route A, train the soldiers, run it, and check the crew after.
+  CHECK:  - Did training cost/time scale with the number of soldiers?
+          - Did rookies fail sometimes, and graduates become a Standing Jet
+            Crew?
+          - Is the Standing Jet Crew usable for the Jet diversion (T2-26)?
+
+[T4-06] SENATOR KIDNAPPING A: PREPS AND BOARDING           BIG, 40 pts
+  SETUP:  Own the Private Jet. Do the 3 preps (use Debug to skip time).
+  STEPS:  Optional Pin Here (Scout) at the VCIA apron and Drop Zone. Launch.
+          Board the Private Jet with the pilot and two cabin crew.
+  CHECK:  - Did the jet spawn at the Wild Hog Airstrip, stationary, engines
+            off, with a waypoint and objective blip set right away?
+          - Did you get a parachute only once (no repeated "parachute given")?
+          - Did the Skip Flight and Cabin/Outside Camera options work?
+          - Did the taxi to the VCIA apron work without hitting anything?
+
+[T4-07] SENATOR KIDNAPPING B: THE PICKUP AND BAILOUT       BIG, 40 pts
+  STEPS:  Pick up the senator, climb to the drop zone, run the confrontation,
+          arm the bomb, watch him get pushed out, jump, press DETONATE.
+  CHECK:  - Did the pickup happen on the apron with the senator boarding?
+          - Did the climb reach about 420 m over the Drop Zone smoothly?
+          - Did the dialogue make sense and mention the flight recording?
+          - Did the bomb arm with an audible/visual signal?
+          - Did the crew push him out with a forced parachute, and bail?
+          - Did DETONATE (or the 16 second backup timer) blow up the empty jet?
+          - Did you land at the Drop Zone and did the senator surrender and
+            join your Skilled Associates?
+
+[T4-08] SENATOR PAYROLL AND BETRAYAL                       BIG, 40 pts
+  STEPS:  Keep him on payroll for a week, check each perk, then miss payroll
+          and watch what happens. Use "Pay & Re-Threaten".
+  CHECK:  - Are the four perks listed, and does each one actually apply
+            (wanted cap, extra ops, laundering fee cut, op odds/casualties)?
+          - When payroll is missed, does he flip and drop heat?
+          - Does Pay & Re-Threaten restore perks without redoing the op?
+          - Do the star numbers in messages match what the game really does?
+
+--- HIGH-ALTITUDE ORBITAL STRIKE --------------------------------------------
+
+[T4-09] ORBITAL STRIKE: PREPS AND LOW DOGFIGHT             BIG, 40 pts
+  SETUP:  Meet the prerequisites (or Debug -> Unlock Debt Ceiling), do the 3
+          preps (or Finish Debt Preps).
+  STEPS:  Launch. Fight the enemy jets over the city while staying under
+          the altitude limit.
+  CHECK:  - Did the briefing explain the plan and the altitude rule?
+          - Did climbing too early scramble more enemies?
+          - Did all enemy jets have red blips?
+          - Did the HUD show a clear counter?
+
+[T4-10] ORBITAL STRIKE: THE CLIMB                          BIG, 40 pts
+  STEPS:  Climb into the stratosphere, share the radio chatter, lock and
+          destroy the orbital target.
+  CHECK:  - Did your jet climb to the higher ceiling (about 2,350 m) and the
+            enemy jets stall below?
+          - Did the sky change smoothly to a starry night and then restore
+            your time of day on descent?
+          - Did the radio subtitles/bubbles play without cutting off?
+          - Did the lock-on missiles work only in your own jet?
+          - Did the orbital target blow up in a multi-stage fireball?
+
+[T4-11] ORBITAL STRIKE: THE DESCENT AND AFTERMATH          BIG, 40 pts
+  STEPS:  Defend the airstrip against jets and tanks on the timer. Land.
+          Then look at the aftermath for the next few in-game days.
+  CHECK:  - Were you stopped from landing until every jet was down?
+          - Was the last jet clearly marked, and was there a stuck-watchdog?
+          - Did the 6-minute timer feel fair?
+          - After victory: did money and Rep arrive, civilians turn friendlier
+            with occasional greetings, shop discounts apply, and the news feed
+            react?
+          - Did an ambush with early warning happen, and could you handle it?
+
+--- YACHT, JET AND BANK HEISTS ----------------------------------------------
+
+[T4-12] YACHT JOB                                          BIG, 40 pts
+  STEPS:  Brief, prep (insertion craft, elite training, patrol bribe), launch.
+  CHECK:  - Did each prep have realistic durations with countdowns?
+          - Did the heist play out correctly and pay out only on success?
+          - Did you get the Yacht, its blip and the Sea Sparrow?
+          - Did the Elite soldiers get the YACHT badge and survive/die as
+            described?
+
+[T4-13] MILITARY JET HEIST                                 BIG, 40 pts
+  STEPS:  Brief, prep (inside man, elite air-raid squad, jammer + extraction),
+          launch.
+  CHECK:  - Did the heist pay out and award the Lazer?
+          - Did the Lazer appear on the Wild Hog runway when called?
+          - Did you get the "stolen jet" invite only if you didn't own it yet?
+
+[T4-14] RESERVE BANK HEIST                                 BIG, 40 pts
+  STEPS:  Brief, prep (blueprints, elites, getaway), launch with the
+          configured crew, collect the haul, then hire The Accountant.
+  CHECK:  - Do the briefing prices and elite counts match the phone's launch
+            costs exactly?
+          - Did the heist run and the Dirty Cash arrive in the vault?
+          - Did The Accountant unlock and start laundering?
+          - Did soldiers that were jailed keep their cut until release?
+
+[T4-15] HEIST PAYOUT AND CASUALTY CHOICES                  STANDARD, 20 pts
+  STEPS:  After any heist, check each soldier's cut, the fallen list, and
+          choose Keep vs Send to Family for a fallen soldier.
+  CHECK:  - Are the first and second halves paid at the right times?
+          - Does Send to Family appear in Owed and auto-pay when safe?
+          - Did unpaid cuts affect morale as described?
+
+[T4-16] MASKS AND AMBIENT QUIET                            STANDARD, 20 pts
+  STEPS:  Run any heist with Heist Crew Masks ON, then OFF.
+  CHECK:  - Did crew, the pilot and the captive wear masks on ON, and not on OFF?
+          - During the op, were trivial notifications (job payouts, vehicle
+            deliveries, ambient SUV pull-ups) quiet?
+          - Were only mission-relevant messages shown?
+
+
+##############################################################################
+ TIER 5 - FINAL 1.0 SOAK
+##############################################################################
+
+[T5-01] FOUR-STAR SOAK                                     SESSION, 80 pts
+  STEPS:  Hold 4 stars for as long as you reasonably can for 30 minutes
+          (use cars, helicopters, safehouses, diversions, Kovacs).
+  CHECK:  - Any crash, freeze or hitch?
+          - Did diversions, vehicles and crew keep working normally?
+          - Did stars drop only for real reasons?
+          - Any leftover vehicles, NPCs or blips after it ended?
+
+[T5-02] FIVE-STAR SOAK                                     SESSION, 80 pts
+  STEPS:  Same as above at 5 stars, with the senator's perks active if you
+          have them.
+  CHECK:  - Was 6-star behavior blocked while on payroll?
+          - Did anything behave differently at the maximum star level?
+
+[T5-03] MIXED 90-MINUTE SESSION                            SESSION, 80 pts
+  STEPS:  Play 90 minutes without restarting: rides, jobs, properties,
+          one major op, sleep and save.
+  CHECK:  - Did anything get slower, glitchier or less stable over time?
+          - Did the log show repeated errors?
+          - Did memory/performance feel worse at the end? (describe feel only)
+
+[T5-04] FRESH-SAVE SIGN-OFF RUN                            SESSION, 80 pts
+  STEPS:  FULL MOD RESET. Play from your first recruit to your first
+          high-risk op without using Debug (except unlock if you're stuck).
+  CHECK:  - Did you always know what to do next?
+          - Were there dead ends or points where nothing was available?
+          - Was the pace fun, boring or frustrating? Where?
+
+
+##############################################################################
+ ADDED MISSIONS (areas the tiers don't cover yet)
+##############################################################################
+
+[X-01] FIRST 30 MINUTES (ONBOARDING)                       SESSION, 80 pts
+  SETUP:  Brand-new player, or FULL MOD RESET. Do NOT read any docs first.
+  STEPS:  Play 30 minutes. Write down every time you got lost or confused.
+  CHECK:  - Did the mod guide your first steps (recruit, first job, first
+            vehicle) clearly?
+          - What did you try that didn't work?
+          - What would you have wanted to be told, and when?
+
+[X-02] OTHER MODS                                          STANDARD, 20 pts
+  SETUP:  Install other VIper mods (safehouses, tracker remover, flight
+          ceiling, unlimited wallet, a mod menu).
+  STEPS:  Run T1-10, T1-18, T3-06 and one vehicle ride.
+  CHECK:  - Any duplicated map blips, doubled inputs or stolen prompts?
+          - Any crash or error between the mods?
+
+[X-03] WANTED-LEVEL INTERACTIONS                           BIG, 40 pts
+  STEPS:  Get 3-4 stars and test each one in turn: safehouse sanctuary,
+          Kovacs's passive help, Clear Wanted, a diversion, a driver's
+          escape route.
+  CHECK:  - Which of these lowered your stars, and was it clear WHY?
+          - Did any two stack in a way that wiped stars too easily?
+          - Did any of them fail to work when they should have?
+          - Did stars ever drop with no visible reason?
+
+[X-04] ACCESSIBILITY AND READABILITY                       STANDARD, 20 pts
+  STEPS:  Check text size, contrast, colour choices for blips and Gang Colour,
+          subtitles on/off.
+  CHECK:  - Can you tell friendly, objective and enemy blips apart without
+            relying on colour alone?
+          - Is any text too small in the phone, bubbles or notifications?
+          - Do subtitles show for every spoken line?
+
+[X-05] DEBUG AND RESET TOOLS                               STANDARD, 20 pts
+  STEPS:  Use each Reset option and the FULL MOD RESET. Then check the phone
+          and classic menu.
+  CHECK:  - Did each reset do exactly what its name says?
+          - Did FULL MOD RESET keep Settings, Hotkeys, Gang Colour and pins?
+          - Did the reset clean up live ops, vehicles and blips?
+
+[X-06] DO-NOTHING TEST                                     STANDARD, 20 pts
+  STEPS:  Play passively for 20 minutes: wander, stand, sleep, don't open
+          the phone.
+  CHECK:  - Did any ambient events trigger (managers, vehicles, texts) that
+            were annoying, confusing or too frequent?
+          - Did dialogue repeat too often?
+          - Did anything need your attention that you had no way to notice?
+
+[X-07] CRASH AND ERROR HUNT                                QUICK, 10 pts
+  STEPS:  After any session where the game crashed, froze or showed an error,
+          grab the log immediately and note the last 3 things you did.
+  CHECK:  - What were you doing in the 30 seconds before it happened?
+          - Can you make it happen again? (yes/no, how?)
+
+
+##############################################################################
+ REPORT TEMPLATE (copy, fill in, send with the log)
+##############################################################################
+
+  Mission ID(s):
+  Mod version:
+  Input: keyboard / controller (which?)
+  Save type: fresh / old / full reset
+  Debug shortcuts used:
+  Other mods installed:
+
+  Result: PASS / PARTIAL / ISSUE / SKIPPED
+
+  Per question:
+    Q1: PASS / ISSUE - note
+    Q2: PASS / ISSUE - note
+    ...
+
+  What happened (1-3 sentences):
+  Rough time it took (mm:ss, if timed):
+  Screenshot or clip link (optional):
+  Attach: viper_crime_syndicate.log
+
+  Severity guide:
+    CRASH      game crashed or froze
+    BLOCKER    can't continue the mission / soft-lock / lost progress
+    MAJOR      works but clearly wrong
+    MINOR      cosmetic or small annoyance
+    SUGGESTION not a bug, but would feel better
+
+==============================================================================
+ END OF MISSIONS
+==============================================================================

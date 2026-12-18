@@ -177,6 +177,41 @@ struct SpeechChunk {
 }
 
 /// Runtime speech state (cooldowns, coordinated multi-chunk bubble sequencer, and fight tracking).
+/// v1.0.0-beta.2: Minimum cooldown before the exact same dialogue line can repeat (25 seconds).
+pub(crate) const SPEECH_REPEAT_COOLDOWN_MS: u64 = 25_000;
+
+/// v1.0.0-beta.5: Pure predicate determining whether speech bubbles should be suppressed right now
+/// (cutscenes, Photo Mode / Pause Menu via `!owns_gameplay_pad`, active Phone UI, or ambient
+/// chatter during an active police chase!).
+pub(crate) fn should_suppress_speech(
+    in_cutscene: bool,
+    phone_open: bool,
+    wanted: u32,
+    is_ambient: bool,
+) -> bool {
+    in_cutscene || phone_open || (is_ambient && wanted > 0)
+}
+
+/// v1.0.0-beta.5: Extended suppression check including GTA VI Photo Mode / Pause Menu (`!owns_pad`).
+pub(crate) fn should_suppress_speech_full(
+    in_cutscene: bool,
+    owns_gameplay_pad: bool,
+    phone_open: bool,
+    wanted: u32,
+    is_ambient: bool,
+) -> bool {
+    !owns_gameplay_pad || should_suppress_speech(in_cutscene, phone_open, wanted, is_ambient)
+}
+
+fn hash_speech_line(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 #[derive(Default)]
 pub(crate) struct Talk {
     last_callout_ms: u64,
@@ -184,6 +219,10 @@ pub(crate) struct Talk {
     last_down_ms: u64,
     last_reload_ms: u64,
     last_man_down_ms: u64,
+    /// v1.0.0-beta.2: Recent spoken line hashes `(line_hash, spoken_ms)` to cap dialogue repeats!
+    recent_lines: Vec<(u64, u64)>,
+    /// v1.0.0-beta.2: True while SYNDICATE OS phone is open so bubbles never overlap the phone!
+    pub(crate) phone_open: bool,
     /// Living enemies and crew at the last fight tick (None: a new fight).
     enemies: Option<usize>,
     crew: Option<usize>,
@@ -484,6 +523,17 @@ const GREET_CAR: &[&str] = &[
     "Your ride, boss. Where we headed?",
     "Tank's full. Say the word.",
 ];
+/// v1.0.0-beta.7: Alignment-reactive driver greetings (`Professional` = respected, `Psycho` = nervous/feared).
+pub(crate) const GREET_CAR_PRO: &[&str] = &[
+    "Good to see you, boss. Ride's clean and on schedule.",
+    "Right on time, boss. Everything's squared away.",
+    "Always a pleasure, boss. Where are we headed?",
+];
+pub(crate) const GREET_CAR_PSYCHO: &[&str] = &[
+    "H-hey boss! Car's warmed up, didn't scratch a thing, I swear!",
+    "Right here, boss — please, just tell me where to drive.",
+    "Don't shoot, it's me! Doors unlocked, boss, ready whenever!",
+];
 const GREET_HELI: &[&str] = &[
     "Hey boss, where to?",
     "Ready when you are.",
@@ -516,10 +566,56 @@ const LEAD_WON: &[&str] = &["Good work, boss. Place is ours.", "That's how it's 
 const LEAD_LOST: &[&str] = &["We gotta go, boss!", "Pull back! Pull back!", "This is bad, boss. Move!"];
 const LEAD_IDLE: &[&str] = &["Nothing's happening, boss. We're out.", "Waste of a day, boss."];
 const LEAD_READY: &[&str] = &["Right behind you, boss.", "Say the word, boss.", "We're with you."];
+pub(crate) const LEAD_READY_PRO: &[&str] = &[
+    "Formation locked, boss. Clean angles.",
+    "Disciplined and ready, boss. On your mark.",
+    "Comms clear, boss. In and out like pros.",
+];
+pub(crate) const LEAD_READY_PSYCHO: &[&str] = &[
+    "Say the word, boss — nobody walks out breathing!",
+    "Whatever you want burned down, boss — just don't look at us like that!",
+    "Safeties off! Let's leave 'em in pieces before the boss loses patience!",
+];
 
 const CONTACT: &[&str] = &["Contact!", "Here they come!", "Hostiles!", "They're shooting!"];
+pub(crate) const CONTACT_PRO: &[&str] = &["Targets sighted — keep civilians clear!", "Contact front — clean bursts!", "Armed hostiles — stay tight!"];
+pub(crate) const CONTACT_PSYCHO: &[&str] = &["FRESH MEAT! Tear 'em apart!", "Light 'em ALL up — leave zero witnesses!", "Kill 'em all before the boss gets mad!"];
 const RELOAD: &[&str] = &["Reloading!", "Cover me, reloading!", "Changing mags!"];
 const ENEMY_DOWN: &[&str] = &["Got one!", "He's down!", "One less!"];
+pub(crate) const ENEMY_DOWN_PRO: &[&str] = &["Target neutralized.", "Hostile down — clean shot.", "One down, moving up."];
+pub(crate) const ENEMY_DOWN_PSYCHO: &[&str] = &["Dropped him! Heh — boss is gonna love that!", "Painted the pavement with him!", "Down! Keep shooting or we're next!"];
+
+pub(crate) fn greet_car_pool(tone: crate::natives::ProfileTone) -> &'static [&'static str] {
+    match tone {
+        crate::natives::ProfileTone::Professional => GREET_CAR_PRO,
+        crate::natives::ProfileTone::Street => GREET_CAR,
+        crate::natives::ProfileTone::Psycho => GREET_CAR_PSYCHO,
+    }
+}
+
+pub(crate) fn lead_ready_pool(tone: crate::natives::ProfileTone) -> &'static [&'static str] {
+    match tone {
+        crate::natives::ProfileTone::Professional => LEAD_READY_PRO,
+        crate::natives::ProfileTone::Street => LEAD_READY,
+        crate::natives::ProfileTone::Psycho => LEAD_READY_PSYCHO,
+    }
+}
+
+pub(crate) fn contact_pool(tone: crate::natives::ProfileTone) -> &'static [&'static str] {
+    match tone {
+        crate::natives::ProfileTone::Professional => CONTACT_PRO,
+        crate::natives::ProfileTone::Street => CONTACT,
+        crate::natives::ProfileTone::Psycho => CONTACT_PSYCHO,
+    }
+}
+
+pub(crate) fn enemy_down_pool(tone: crate::natives::ProfileTone) -> &'static [&'static str] {
+    match tone {
+        crate::natives::ProfileTone::Professional => ENEMY_DOWN_PRO,
+        crate::natives::ProfileTone::Street => ENEMY_DOWN,
+        crate::natives::ProfileTone::Psycho => ENEMY_DOWN_PSYCHO,
+    }
+}
 const MAN_DOWN: &[&str] = &["Man down!", "We lost one!", "They got one of ours!"];
 const CLEAR: &[&str] = &["Clear!", "All clear!", "Area's clear, boss!"];
 
@@ -573,11 +669,26 @@ pub(crate) fn tag_colour(colour: u8) -> u32 {
     }
 }
 
-/// Defines (again) all 5 distinct speaker styles in `viper::speech`:
+static CREW_TAG_COLOR: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(COLOR_CREW_DEFAULT);
+
+fn role_color_now(role: SpeakerRole) -> u32 {
+    match role {
+        SpeakerRole::Jason => COLOR_JASON,
+        SpeakerRole::Lucia => COLOR_LUCIA,
+        SpeakerRole::Crew => CREW_TAG_COLOR.load(core::sync::atomic::Ordering::Relaxed),
+        SpeakerRole::Manager => COLOR_MANAGER,
+        SpeakerRole::Specialist => COLOR_SPECIALIST,
+    }
+}
+
+/// Defines (again) all 5 distinct speaker styles in `viper::speech` and updates the active Crew
+/// tag color for our dedicated smooth rounded `speech_ui` renderer:
 /// Jason (sky blue ★), Lucia (rose crimson ♥), Crew (gang colour / emerald ●),
 /// Managers (amber gold ♦), and Specialists (violet ♠).
 pub(crate) fn define(g: &Game<'_>, colour: u8) {
     let crew_col = if colour == 0 { COLOR_CREW_DEFAULT } else { tag_colour(colour) };
+    CREW_TAG_COLOR.store(crew_col, core::sync::atomic::Ordering::Relaxed);
     speech::define_style(g, STYLE_JASON, Style::new(COLOR_JASON).icon(SpeakerRole::Jason.icon()));
     speech::define_style(g, STYLE_LUCIA, Style::new(COLOR_LUCIA).icon(SpeakerRole::Lucia.icon()));
     speech::define_style(g, STYLE, Style::new(crew_col).icon(SpeakerRole::Crew.icon()));
@@ -603,10 +714,12 @@ fn say_raw(
     if g.cutscene_active() || !g.player().is_ok_and(|p| p.is_alive()) {
         return false;
     }
-    // v0.9.2 [MAJOR B3]: Clear any previous active bubble for this exact speaker before emitting
-    // the new chunk so TWO simultaneous bubbles for the same speaker NEVER appear on screen, and
-    // bubble + subtitle stay strictly synchronized!
+    // v0.9.2 / v1.0.0-beta.6: Clear any previous active bubble for this exact speaker before
+    // emitting the new chunk so TWO simultaneous bubbles for the same speaker NEVER appear, and
+    // route through our smooth rounded non-truncated `speech_ui` renderer (with `viper::speech`
+    // fallback if needed)!
     let _ = speech::clear(g, ped);
+    crate::speech_ui::clear_ped(ped);
     let dur_ms = chunk_read_ms(text);
     let dur_secs = dur_ms as f32 / 1000.0;
     if also_subtitle {
@@ -614,6 +727,22 @@ fn say_raw(
     }
     if !on {
         return also_subtitle;
+    }
+    if mode != Mode::Subtitle
+        && crate::speech_ui::push_bubble(
+            g,
+            ped,
+            name,
+            role.icon(),
+            role_color_now(role),
+            text,
+            dur_ms,
+            prio,
+        )
+    {
+        talk.sent += 1;
+        viper::log!("crime-syndicate: speech_ui [{name}/{:?}] ({dur_secs:.1}s) {text:?}", role);
+        return true;
     }
     // When we already drive the game subtitle bar directly in 1:1 lockstep (`also_subtitle`),
     // keep `viper::speech` in `Mode::Bubble` so it never fights over the subtitle bar!
@@ -697,6 +826,26 @@ pub(crate) fn say_coordinated_scoped_role(
         return false;
     }
     let now = g.now_ms();
+    let is_ambient = matches!(prio, Priority::Low | Priority::Normal);
+    let (wanted, pad_ok) = match g.player() {
+        Ok(me) => (
+            me.wanted_level().unwrap_or(0),
+            crate::empire::is_gameplay_pad_allowed(g, &me, now),
+        ),
+        Err(_) => (0, true),
+    };
+    if should_suppress_speech_full(g.cutscene_active(), pad_ok, talk.phone_open, wanted, is_ambient) {
+        return false;
+    }
+    // v1.0.0-beta.2: Cap dialogue repeats so the exact same line never spams within 25 seconds!
+    let line_h = hash_speech_line(text);
+    talk.recent_lines.retain(|&(_, ts)| now.saturating_sub(ts) < SPEECH_REPEAT_COOLDOWN_MS);
+    if is_ambient && talk.recent_lines.iter().any(|&(h, _)| h == line_h) {
+        return false;
+    }
+    if talk.recent_lines.len() < 32 {
+        talk.recent_lines.push((line_h, now));
+    }
     let handle = ped.handle().unwrap_or(ScriptHandle::NONE);
     if (veh.is_some() || max_dist.is_some()) && !speaker_in_range(g, handle, veh, max_dist) {
         cancel_speaker(talk, handle);
@@ -870,7 +1019,8 @@ pub(crate) fn say_pulled_up(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option
 
 /// The boss walked up to the waiting vehicle.
 pub(crate) fn driver_greet(g: &Game<'_>, talk: &mut Talk, on: bool, drv: Option<ScriptHandle>, class: VehicleClass, seed: u64) {
-    let line = pick(class_pool(class, GREET_CAR, GREET_HELI, GREET_BOAT), seed ^ g.now_ms());
+    let tone = crate::natives::read_profile_tone(g, 0);
+    let line = pick(class_pool(class, greet_car_pool(tone), GREET_HELI, GREET_BOAT), seed ^ g.now_ms());
     say_handle(g, talk, on, drv, driver_name_of(g, drv, seed), line, Priority::Normal);
 }
 
@@ -1524,6 +1674,20 @@ fn say_ambient(g: &Game<'_>, talk: &mut Talk, h: Option<ScriptHandle>, name: &st
     }
     let Some(p) = h.and_then(|h| g.ped_from_handle(h)) else { return };
     let dur_ms = chunk_read_ms(text);
+    if crate::speech_ui::push_bubble(
+        g,
+        &p,
+        name,
+        role.icon(),
+        role_color_now(role),
+        text,
+        dur_ms,
+        Priority::Ambient,
+    ) {
+        talk.sent += 1;
+        viper::log!("crime-syndicate: speech_ui [{name}/{:?}] {text:?} (ride chat)", role);
+        return;
+    }
     let opts = SayOpts::new()
         .style(role.style_key())
         .name(name)
@@ -1560,7 +1724,8 @@ pub(crate) fn job_report(g: &Game<'_>, talk: &mut Talk, on: bool, leader: &str, 
 /// The crew follows the boss into a real gang base.
 pub(crate) fn lead_ready(g: &Game<'_>, talk: &mut Talk, on: bool, crew: &[(String, ScriptHandle)]) {
     if let Some((name, h)) = crew.first() {
-        say_handle(g, talk, on, Some(*h), name, pick(LEAD_READY, g.now_ms()), Priority::Normal);
+        let tone = crate::natives::read_profile_tone(g, 0);
+        say_handle(g, talk, on, Some(*h), name, pick(lead_ready_pool(tone), g.now_ms()), Priority::Normal);
     }
 }
 
@@ -1635,9 +1800,10 @@ pub(crate) fn fight_tick(
     }
     // The fight starts (placed guards: the first tick), or more of them turn up.
     let first = prev_enemies.is_none();
+    let tone = crate::natives::read_profile_tone(g, 0);
     if just_engaged || first || (free && now.saturating_sub(talk.last_contact_ms) >= CONTACT_GAP_MS && prev_enemies.is_some_and(|e| enemies > e)) {
         let (n, p) = speaker(2);
-        if say(g, talk, on, p, n, pick(CONTACT, seed), Priority::Normal, Mode::Auto) {
+        if say(g, talk, on, p, n, pick(contact_pool(tone), seed), Priority::Normal, Mode::Auto) {
             talk.last_contact_ms = now;
             talk.last_callout_ms = now;
         }
@@ -1648,7 +1814,7 @@ pub(crate) fn fight_tick(
     }
     if enemies > 0 && prev_enemies.is_some_and(|e| enemies < e) && now.saturating_sub(talk.last_down_ms) >= DOWN_GAP_MS {
         let (n, p) = speaker(3);
-        if say(g, talk, on, p, n, pick(ENEMY_DOWN, seed), Priority::Low, Mode::Auto) {
+        if say(g, talk, on, p, n, pick(enemy_down_pool(tone), seed), Priority::Low, Mode::Auto) {
             talk.last_down_ms = now;
             talk.last_callout_ms = now;
         }
@@ -1734,8 +1900,23 @@ pub(crate) fn manager_chat(g: &Game<'_>, talk: &mut Talk, on: bool, ped: &Ped<'_
         (None, true) => String::from(pick(MANAGER_RECRUITER, now)),
         (None, false) => String::from(pick(MANAGER_IDLE, now)),
     };
-    let opts = SayOpts::new().style(STYLE_MANAGER).name(name).priority(Priority::Ambient);
-    let ok = speech::say(g, ped, &text, opts).is_ok();
+    let dur_ms = chunk_read_ms(&text);
+    let ok = crate::speech_ui::push_bubble(
+        g,
+        ped,
+        name,
+        SpeakerRole::Manager.icon(),
+        role_color_now(SpeakerRole::Manager),
+        &text,
+        dur_ms,
+        Priority::Ambient,
+    ) || speech::say(
+        g,
+        ped,
+        &text,
+        SayOpts::new().style(STYLE_MANAGER).name(name).priority(Priority::Ambient),
+    )
+    .is_ok();
     talk.manager_chat.retain(|(m, _)| *m != id);
     talk.manager_chat.push((id, now));
     if ok {

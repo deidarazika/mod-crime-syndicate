@@ -204,17 +204,25 @@ pub(crate) fn score_mask_candidate(kind: u32, words: &[u32]) -> u8 {
     }
 }
 
-/// Pure deterministic candidate picker given a sorted candidate slice and a per-NPC `seed`.
+/// v1.0.0-beta.11: Pure deterministic candidate picker that STRICTLY filters to full-face
+/// balaclavas & facemasks (`priority >= 80`, excluding `KIND_BANDANAS` & `WORD_BANDANA` which sit
+/// low around the chin/nose like bandanas!) whenever any full-face mask exists in `pool`.
 pub(crate) fn pick_mask_candidates(pool: &[MaskCandidate], seed: u64, max_tries: usize) -> Vec<MaskCandidate> {
     if pool.is_empty() || max_tries == 0 {
         return Vec::new();
     }
-    let n = pool.len();
+    let full_face: Vec<MaskCandidate> = pool
+        .iter()
+        .copied()
+        .filter(|c| c.priority >= 80 && c.kind != KIND_BANDANAS)
+        .collect();
+    let src: &[MaskCandidate] = if !full_face.is_empty() { &full_face } else { pool };
+    let n = src.len();
     let start = (seed as usize) % n;
     let take = max_tries.min(n);
     let mut out = Vec::with_capacity(take);
     for k in 0..take {
-        out.push(pool[(start + k) % n]);
+        out.push(src[(start + k) % n]);
     }
     out
 }
@@ -562,9 +570,10 @@ mod tests {
         let a = pick_mask_candidates(&pool, 1, 2);
         assert_eq!(a.len(), 2);
         assert_eq!(a[0].hash, 2);
-        assert_eq!(a[1].hash, 3);
+        assert_eq!(a[1].hash, 1);
         let b = pick_mask_candidates(&pool, 0, 10);
-        assert_eq!(b.len(), 3);
+        assert_eq!(b.len(), 2);
         assert_eq!(b[0].hash, 1);
+        assert_eq!(b[1].hash, 2);
     }
 }

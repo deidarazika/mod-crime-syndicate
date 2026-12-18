@@ -1,5 +1,425 @@
 # Changelog
 
+## v0.9.6 (Mainline Release — SYNDICATE OS Playtest Missions QA Runner & Major Polish Rollup)
+
+- **Gamified In-Game `Playtest Missions` QA Runner (`src/playtest_missions.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Embedded all **95 guided playtest missions** across Tiers 1–5 + Bonus (`T1-01`..`T5-04`, `X-01`..`X-07`) directly inside SYNDICATE OS (`Playtest Missions` launcher right on the Home Screen).
+  - **`Random Next Mission`** (bottom-up pyramid picker from the lowest incomplete tier), **`Browse by Tier`** (`T1`–`T5` + `Bonus`), persistent **QA Points** & completion tracking across sessions, **1-tap D-Pad/Enter `CHECK` answers** (`PASS` / `ISSUE` / `SKIP` — zero typing!), and **`Finish & Export Report`** writing structured `=== PLAYTEST_MISSION_REPORT ===` blocks to `viper_crime_syndicate.log` and `mods\viper-crime-syndicate\crime_syndicate_qa_<ID>.txt`.
+- **Operation Skyfall & Private Jet Overhaul**:
+  - Baked all 24 verified Mile Zero Base Lazers with clean red blips, frozen tarmac state, and homing lock-on; eliminated feed notification spam & 3-second loops.
+  - Smooth straight-runway takeoff + mathematically non-reversing forward-only closed-loop flight across all 3 legs + slow safe VCIA taxiing (`5–7 m/s`, `2.8–3.5 m/s` on turns) to the exact recorded parking spot.
+  - Real live **Senator Armstrong NPC** arriving in a **gloss-black executive escort SUV** with chauffeur, stepping out, walking to the Nimbus left cabin door, and boarding the rear passenger cabin!
+  - Fixed Nimbus rear passenger cabin seat selection (`rideable_seats` no longer clamps multi-seat aircraft down to co-pilot seat `0`).
+- **Universal Called-Car, Prison Break & SYNDICATE OS Polish**:
+  - Universal upstream road-node spawner (all called cars spawn upstream driving forward toward Jason, never requiring a U-turn/reverse), zero ground clipping (`SET_VEHICLE_ON_GROUND_PROPERLY`), rear-right backseat boarding on 4-door SUVs, real native door-opening animation, 1-tap `Skip Trip -> Arrive` banner at the top of the phone during any SUV ride, and safe Wild Hog runway drop-off offset clear of the extraction chopper.
+  - Sequential Heists tab (`Op 1`–`Op 5`) + 1-tap `Playtest Bypass`, 2D spatial phone navigation, live GTA VI Criminal Profile alignment (clamped safely at Psycho, never triggering Irredeemable) with alignment-reactive speech bubbles, Gang Color theming across Phone/Vehicles/Crew, and 4-mode Diversion Combat Sandbox.
+
+## v1.0.0-beta.30 (`dev-v1.0` Milestone 30 — Gamified In-Game SYNDICATE OS Playtest Missions QA Runner)
+
+- **Embedded 95-Mission QA Pyramid (`src/playtest_missions.rs`)**:
+  - Embedded and parsed all **95 guided playtest missions** (`T1-01`..`T5-04` + Bonus `X-01`..`X-07`) from `crime_syndicate_playtest_missions.txt` in `no_std` with full ID, title, tier (`1..5` + Bonus), difficulty, QA points, `SETUP`, `STEPS`, `NOTE`, and per-question `CHECK` lists.
+- **SYNDICATE OS `Playtest Missions` App (`src/phone.rs`, `src/phone_ui.html`)**:
+  - Accessible in 1 tap right from the SYNDICATE OS Home Screen (showing earned **QA Points**, completion count `done/95`, and active mission badge).
+  - **`Random Next Mission`**: Picks a random unfinished mission from the **lowest incomplete tier** (`Tier 1 -> Tier 5 -> Bonus`), honoring the bottom-up testing pyramid.
+  - **`Browse by Tier`**: Filter across `T1`..`T5` + `Bonus`, displaying `[OPEN]` / `[PASS]` / `[ISSUE]` / `[SKIP]` badges and points.
+  - **Active Mission View + 1-Tap `CHECK` Answers**: Displays `SETUP`, `STEPS`, live elapsed timer (`mm:ss`), and 1-tap D-Pad/Enter `PASS` / `ISSUE` / `SKIP` toggles for every check question (zero typing required!).
+  - **`Finish & Export Report`**: Persists completed missions & QA Points to `mods\viper-crime-syndicate\crime_syndicate_playtest_progress.txt`, appends a structured `=== PLAYTEST_MISSION_REPORT ===` block (version, duration, coords, wanted level, active op, debug shortcuts used, every `CHECK` answer) directly to `viper_crime_syndicate.log`, AND writes standalone `mods\viper-crime-syndicate\crime_syndicate_qa_<ID>.txt` (zero extra PE imports, zero network).
+
+## v1.0.0-beta.29 (`dev-v1.0` Milestone 29 — Safe VCIA Taxiway & Recorded Parking + Live Senator Escort SUV Arrival)
+
+- **Precision VCIA Landing Rollout, Slow Safe Taxiway & Exact Recorded Parking Spot (`src/flight_path.rs`, `src/skyfall.rs`)**:
+  - Tightened VCIA ground waypoint spacing (`14 m` instead of `35 m`) and taxiway capture radius (`11 m` mid-taxi, `3.5 m` at final recorded parking spot `(-1941.67, -1021.19, 5.58)`) so Pilot Vega follows `deidarazika`'s exact recorded VCIA taxiway turns instead of cutting corners!
+  - Added realistic ground taxi speed controller (`flight_path::compute_ground_taxi_speed`): decelerates cleanly after touchdown down to **5.0–7.0 m/s** on straight taxiways, **2.8–4.5 m/s** on turns, and smoothly brakes to **0.0 m/s** right on the recorded VCIA parking spot (ZERO high-speed taxiing or hitting buildings/fences!).
+- **Live Senator Armstrong NPC & Black Executive Escort SUV Arrival Scene (`src/skyfall.rs`)**:
+  - Once parked at the exact recorded VCIA spot, the Nimbus holds parked with handbrake engaged while tower clears Senator Armstrong's escort.
+  - Spawns a **real black executive SUV** (`Baller ST-D` / `Rebla GTS` / `Granger` / `Baller`) ~90 m away on the VCIA apron with a real **chauffeur driver** AND a **real live suited Senator Armstrong NPC** in the rear backseat (blipped yellow on radar).
+  - The escort SUV drives smoothly at ~9.5 m/s up to a clean full stop ~11 m beside the Nimbus's left boarding door (zero collision with the jet!), Senator Armstrong physically steps out of the SUV, delivers his VIP dialogue, walks up to the Nimbus cabin door, and boards a free rear passenger cabin seat beside Jason before Vega seals the doors and departs!
+
+## v1.0.0-beta.28 (`dev-v1.0` Milestone 28 — Skyfall Part 2 Midair Stall/Reverse Root-Cause Fix & Nimbus Rear Cabin Seat Fix)
+
+- **Skyfall Part 2 Midair Stop & Reverse After Takeoff — Root-Cause Fix (`src/flight_path.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: Three interacting bugs immediately after smooth liftoff: (1) `TASK_PLANE_MISSION` passed `.i32(120).i32(40)` instead of `.f32(120.0).f32(40.0)` for `maxAltitude`/`minAltitude` (read as `0.0f` by RAGE, forcing an immediate stall/dive to sea level!) while our velocity controller cut off at the `jp.z < 28.0 m` handoff cliff 2 seconds after liftoff; (2) when the jet lifted off past `leg1_wps[0]`, `wp_idx` stayed locked on a passed waypoint **behind** the plane so `dir = wp.pos - jp` literally commanded reverse velocity in midair!
+  - **Fix**: Preserved `beta.26`'s smooth straight-runway takeoff roll, eliminated the `jp.z < 28.0 m` handoff cliff and conflicting `TASK_PLANE_MISSION` overrides, and added a mathematically non-reversing forward-only flight controller (`flight_path::advance_forward_waypoint` + `flight_path::compute_forward_cruise_velocity`) across **all 3 legs** (Wild Hog -> VCIA, VCIA -> Climb, Wide Circle -> Wild Hog Overflight) that automatically skips passed behind-the-plane waypoints, caps commanded turn lead to `+/- 31 deg`, and enforces a hard `>= 52 m/s` forward airspeed floor so the jet can NEVER stall, stop, or reverse in midair.
+- **Skyfall Private Jet (`Nimbus`) Rear Passenger Cabin Seat — Root-Cause Fix (`src/empire.rs`, `src/skyfall.rs`)**:
+  - **Root cause**: `empire::rideable_seats()` had a car-only heuristic (`wheel_count >= 4 && door_count < 6 => clamp to 1 seat`) which clamped the 7-passenger Nimbus (4+ landing gear wheels, 1 cabin door) down to **`1` seat**, forcing `boss_cabin_seat(1)` to return `Seat::Passenger(0)` (co-pilot cockpit!) instead of `Seat::Passenger(1)` (luxury rear passenger cabin)!
+  - **Fix**: Exempted planes & helicopters (`v.is_plane() || v.is_heli()`) from the car-door seat clamp, explicitly prioritized rear cabin seats `1..pass_seats` (never co-pilot `0`) in both `board_as_passenger` and Skip-to-VCIA, and logged exact `pass_seats`/`chosen_seat` diagnostics.
+
+## v1.0.0-beta.27 (`dev-v1.0` Milestone 27 — Universal Upstream Called-Car Spawning, Zero Ground Clipping, Backseat Boarding & Real Native Door-Opening Animation)
+
+- **Universal Upstream Road-Node Spawner (`src/empire.rs`, `src/heist.rs`, `src/skyfall.rs`)**:
+  - Unified ALL called cars (Empire Chauffeur, Manager SUV, Prison Break SUV, Skyfall SUV) onto `empire::find_upstream_road_spawn` + `is_upstream_towards_player` requiring **`dot(lane_dir, normalize(player_pos - node_pos)) > 0.5`** — called vehicles ALWAYS spawn upstream driving FORWARD toward Jason (never ahead pointing away requiring a reverse/U-turn, and never in water!).
+- **Zero Ground Clipping (`src/empire.rs`, `src/heist.rs`, `src/skyfall.rs`)**:
+  - Computed `z = max(ground_z(node.z + 20.0), node.z) + 0.6` and immediately invoked `natives::on_ground_properly(g, &veh)` on every spawned SUV/called car so vehicles sit squarely on asphalt!
+- **Backseat Boarding on 4-Door SUVs (`src/empire.rs`, `src/heist.rs`)**:
+  - Updated `pick_boss_passenger_seat` to prefer **rear-right curbside `Seat::Passenger(2)`** then **rear-left `Seat::Passenger(1)`** (only falling back to front-right `0` on 2-door coupes!), and moved Prison Break strike soldiers to `Seat::Passenger(0)` (shotgun) & `Seat::Passenger(1)` (rear-left) so **`Seat::Passenger(2)` (backseat!)** is ALWAYS wide open for Jason!
+- **Real Native Door-Opening Animation — Stopped Premature Teleporting (`src/empire.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: `hold_vehicle_full_stop` re-engaged `FREEZE_ENTITY_POSITION(veh, true)` every tick WHILE Jason was walking to the door, aborting `TASK_ENTER_VEHICLE`, and the `350 ms` fallback immediately teleported him inside!
+  - **Fix**: Never re-freeze a vehicle while `st.pending_board` targets it; explicitly unlock `SET_VEHICLE_DOORS_LOCKED(1)` + `SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER(false)`; pause driver cleanly in-seat; and raised `should_fallback_pending_board` to `5.5 s` (inactive) / `7.0 s` (cap) so GTA VI's real walk-to-door + grab-handle + open-door + climb-in animation plays out naturally!
+
+- **Instant 1-Tap `Skip Trip` Banner on Phone Home & Safe Wild Hog Runway Offset (`src/phone_ui.html`, `src/phone.rs`, `src/empire.rs`, `src/heist.rs`)**:
+  - Added a prominent 1-tap **`Skip Trip -> Arrive Immediately`** + `Pull Over` banner right at the top of the phone Home Screen whenever Jason rides in ANY called SUV (Prison Break SUV, Skyfall SUV, or Empire Chauffeur)!
+  - Moved BOTH the Prison Break SUV driving destination and skip-trip arrival point to **`WILD_HOG_HELIPAD_SUV_DROP` (`(-7306.0, 3239.0, 6.3)`, ~20.3 m clear on the Wild Hog runway)** so it NEVER touches or collides with the extraction helicopter (and Skyfall SUV skips cleanly to `WILD_HOG_SUV_APRON`, ~26 m off the runway centerline beside the Nimbus jet!).
+
+## v1.0.0-beta.26 (`dev-v1.0` Milestone 26 — Clean Sequential Heists Tab, Prison Break & Debt Ceiling Playtest Bypass & Non-Conflicting Native Plane AI)
+
+- **Fixed Scrambled Heists Tab & Duplicate `Op 1:` Labels (`src/phone_ui.html`, `src/phone.rs`)**:
+  - **Root cause**: Both Reserve Bank Heist and The Yacht Job were labeled `Op 1:`, there was no `Op 2:`, and `renderHeists()` concatenated cards in scrambled order (`Prison -> Op 5 -> Op 4 -> Op 1 -> Op 1 -> Op 3`), while hiding Prison Break completely unless an Elite happened to be captured!
+  - **Fix**: Reordered strictly sequentially: **Emergency Op: Prison Break** -> **Op 1: Reserve Bank Heist** -> **Op 2: The Yacht Job** -> **Op 3: Military Jet Heist** -> **Op 4: Operation Skyfall** -> **Op 5: Operation Debt Ceiling** (ZERO duplicate `Op 1:` labels!).
+- **Added 1-Tap `Playtest Bypass: Unlock & Launch Any Heist` Toggle (`src/phone_ui.html`, `src/phone.rs`, `src/heist.rs`, `src/debt_ceiling.rs`)**:
+  - Placed right at the top of the **Heists** tab: turning it **ON** unlocks ALL 5 Ops + **Prison Break** (auto-staging a captive Elite so you can launch immediately!) and **Op 5: Operation Debt Ceiling** (bypassing Skyfall Part 2 completion & preps so you can test Debt Ceiling immediately!).
+- **Eliminated Native `TASK_PLANE_MISSION` vs `set_velocity` Conflict (`src/skyfall.rs`)**:
+  - Tracked `sc.native_plane_ai_ok`: when GTA VI accepts `natives::plane_mission_goto` along `deidarazika`'s invisible waypoints, we **stop overwriting `jet.set_velocity(...)` every frame** so GTA VI's real plane pilot AI flies, banks, climbs, and descends naturally (falling back to physics guidance only if `plane_mission_goto` is unavailable or as an emergency low-altitude ocean guard!).
+
+## v1.0.0-beta.25 (`dev-v1.0` Milestone 25 — Skyfall Blip Root-Cause Fix, Notification Queue Overhaul, Closed-Loop Waypoint Plane AI, VCIA Wanted Lift, Road-Only SUV & Seated Aggressive Chopper Gunners)
+
+- **Root-Cause Fix: Skyfall Part 1 Red Blips & Parked Jets Crashing Into Hangars (`src/skyfall.rs`)**:
+  - **Root cause (Blips)**: Layering `BlipType::ENEMY` (`BLIP_STYLE_ENEMY`) on top of `BlipType::OBJECTIVE` + `BlipType::RED` conflicted with/hid the red blip icon in GTA VI `1.0.2.1` (working colored blips in `collectibles-highlighter` & `heist.rs` ONLY layer `BlipType::RED`!).
+  - **Root cause (Wandering jets)**: Seating `ARMY` pilots inside parked Mile Zero jets without `FREEZE_ENTITY_POSITION` let RAGE's pilot AI wake up on 4-star wanted and taxi parked jets straight into hangars.
+  - **Fix**: Removed conflicting `BlipType::ENEMY` layer (using verified `BlipType::OBJECTIVE` + `BlipType::RED`), froze parked target jets in place (`FREEZE_ENTITY_POSITION(true)`) so they stay cleanly parked while remaining 100% missile-lockable & destructible, and unfroze cleanly on destruction/cleanup!
+- **Notification System Overhaul — Eliminated 10-Minute Skyfall Feed Spam (`src/lib.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: `tick_airbase_strike_scene` called `g.help_text(&hud, 3_400)` every `3.0 s` (`g.help_text` queues into GTA VI's feed!), piling up 60+ queued notifications that kept draining every 3–4 s for 10+ minutes even after dying!
+  - **Fix**: Deleted the 3-second `g.help_text` loop (only instant subtitles on actual kills!), added a centralized `should_allow_feed_notify` deduplication (25 s per-message cooldown + 1.2 s spacing) across `cs_notify`/`cs_notify_ambient`/`cs_notify_or_defer`, and added `flush_op_notifications` (`deferred_notifies.clear()` + `THEFEED_FLUSH_QUEUE`) on op death/abort!
+- **Closed-Loop Invisible-Waypoint Plane AI, Natural Straight Takeoff & VCIA Wanted Lift (`src/flight_path.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause (Crash into water & takeoff stops)**: Unbalanced single-wingtip `apply_force_to_vehicle` created net vertical roll-spin into the ocean while open-loop `playback_t_ms` drifted away from the jet!
+  - **Fix**: Extracted sequential invisible 3D waypoints (`extract_flight_waypoints`) from `deidarazika`'s exact recorded `skyfall_flight_path.txt` (closed-loop `wp_idx` progression!), added native `TASK_PLANE_MISSION` + `TASK_PLANE_LAND`, clean monotonic straight-runway takeoff (`roll_speed += 8.5 * dt_s`), hard airborne altitude floor (`>= 35 m`), and removed unbalanced wingtip force!
+  - **VCIA Wanted Lift**: Added every-frame `SET_POLICE_IGNORE_PLAYER(true)` + `SET_MAX_WANTED_LEVEL(0)` + `clear_wanted_level()` within `1,200 m` of VCIA during approach, boarding & departure (restored cleanly once clear or on cleanup!).
+- **Skyfall Part 2 Safe Road-Only Pickup SUV (`src/skyfall.rs`)**:
+  - Added `find_safe_road_spawn_toward_player` (8 compass probes × 2 radii, rejects water `z <= water_z + 0.8`, prefers lanes pointing toward Jason so it never spawns in water or drives against traffic!).
+- **Faster Called-Vehicle Boarding (`src/empire.rs`)**:
+  - Releases `FREEZE_ENTITY_POSITION`, pauses driver's drive task in-seat, sets `instant_passenger = true` for Skyfall SUV & Jet, and tightens `should_fallback_pending_board` cap to `2.2 s` (`350 ms` if enter anim doesn't start!).
+- **Chopper Gunners Seated-Before-Launch & Aggressive Firing (`src/diversion_trainer.rs`, `src/natives.rs`)**:
+  - Fixed gunners spawning outside the moving chopper by verifying BOTH gunners and enemy pilots are seated BEFORE launching `pv`, equipping real GTA VI catalog driveby rifles/SMGs, setting `BF_UseVehicleAttack (52)` + `BF_UseVehicleAttackIfVehicleHasMountedGuns (53)` + `SET_PED_SEEING_RANGE(350.0)`, and firing bursts every `350 ms` out to `350 m`!
+
+## v1.0.0-beta.24 (`dev-v1.0` Milestone 24 — Skyfall Part 1 Long-Range Blips & Homing Lock-On, Zero-Stall Vehicle Boarding, Safe SUV Driving + Guaranteed Wild Hog Jet & Diversion Sandbox Combat/Spawn Fixes)
+
+- **Skyfall Part 1 Long-Range Blips & Homing Missile Lock-On (`src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: `SKYFALL_TARGET_BLIP_KIND` used short-range `BlipType::LOCATION` (invisible from Wild Hog Airstrip!) and empty ambient parked Lazers cannot be locked onto by homing missiles in RAGE.
+  - **Fix**: Switched to long-range `BlipType::OBJECTIVE` (+ `ENEMY`/`RED`) so all 24 Mile Zero targets appear immediately across Leonida as soon as you board your jet, enabled `SET_VEHICLE_ALLOW_HOMING_MISSLE_LOCKON` + `SET_ENTITY_AS_MISSION_ENTITY`, and seated stationary hostile `ARMY` pilots inside parked Mile Zero target jets (cleaned up on op end) so Lazer homing missiles acquire a crisp red lock-on box on every target!
+- **Zero-Stall Called Vehicle Boarding (`src/empire.rs`)**:
+  - **Root cause**: `board_as_passenger` left `FREEZE_ENTITY_POSITION` active from `hold_vehicle_full_stop` and waited a full `7.5 s` before falling back when `TASK_ENTER_VEHICLE` didn't start!
+  - **Fix**: Releases `FREEZE_ENTITY_POSITION` BEFORE calling `enter_vehicle` so native door-opening animations aren't blocked, AND added a `350 ms` `TaskKind::ENTER_VEHICLE` active watchdog (`should_fallback_pending_board`): if GTA's native door-open anim doesn't start within `350 ms`, Jason seats immediately with ZERO multi-second stall (while active door-open anims play out cleanly up to `4.0 s`)!
+- **Skyfall Part 2 Safe SUV Driving & Guaranteed Wild Hog Private Jet (`src/natives.rs`, `src/skyfall.rs`)**:
+  - **Root cause**: `ROAD_DRIVING_PICKUP` set `0x200` (AllowGoingWrongWay) + `0x40000` (ShortestPath), causing the SUV to drive against oncoming traffic and ram trucks; and `sc.jet` wasn't pre-streamed or respawned if the handle streamed out during the SUV drive.
+  - **Fix**: Switched `ROAD_DRIVING_PICKUP` to GTA V's standard safe lane-obeying `ROAD_DRIVING_SAFE = 786_603`, added gentle `12 m/s` approach + `36 m` apron full-stop at Wild Hog, pre-streamed the Nimbus within `900 m`, cleared stray vehicles within `25 m`, and respawned/protected the jet with `SET_ENTITY_AS_MISSION_ENTITY` so it is ALWAYS waiting on the Wild Hog tarmac!
+- **Diversion Combat Sandbox Active Enemy AI, Aggressive Gunners & Verified Road/Ocean Spawns (`src/diversion_trainer.rs`, `src/natives.rs`)**:
+  - **Enemy AI**: Removed `keep_calm` (`SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(true)`) from enemy police pilots/drivers; configured `stop_calm` + `configure_vehicle_gunner` (`CanUseVehicles`, `CanDoDrivebys`, `AlwaysFight`, `CanLeaveVehicle=false`, far range) + active pursuit (`fight` + `heli_fly_intercept` / `drive_on_roads_flags` / `boat_to` refreshed every `3 s`) so enemies immediately bank, chase, and engage!
+  - **Player Gunners**: Configured `stop_calm` + `configure_vehicle_gunner(..., 85)` and tightened aggressive firing cadence to `450 ms` out to `320 m`!
+  - **Car Spawn**: Re-queries `road_node_near` AFTER player streams at `base_pos` + `on_ground_properly` (eliminating midair `+15 m` spawns!).
+  - **Boat Spawn**: Moved from city street `(-1050, -2100)` to verified deep open ocean off Ocean Beach `(2100.0, -900.0, 0.5)` with `g.water_height` Z!
+
+## v1.0.0-beta.23 (`dev-v1.0` Milestone 23 — Skyfall Pickup SUV Boarding Fix, Real GTA VI 1.0.2.1 Landing Gear Retract, Co-Pilot Cockpit Lockout, Straight Runway Roll & Anti-Inversion Upright Flight)
+
+- **Fixed Jason Not Getting Inside Skyfall Part 2 Pickup SUV (`src/empire.rs`)**:
+  - **Root cause**: `sc.pickup_driver` had `NO_JACK` (`protect_driver_from_jack`) enabled, but `sc.pickup_suv` was missing from `poll_passenger_enter` in `src/empire.rs`, so pressing `△` / `F` bounced off `NO_JACK`!
+  - **Fix**: Registered `sc.pickup_suv` directly in `poll_passenger_enter` (just like Prison Break's SUV!) so pressing `△` / `F` cleanly boards Jason into the rear seat!
+- **Real GTA VI `1.0.2.1` Landing Gear Retract & Deploy (`src/natives.rs`)**:
+  - **Root cause**: GTA V native hash `CONTROL_LANDING_GEAR (0xCFC8BE9A5E1FE575)` is a no-op on GTA VI `1.0.2.1`!
+  - **Fix**: Wired `natives::set_landing_gear_retracted` using the exact prologue-verified GTA VI `1.0.2.1` component functions from VIper Multiplayer (`GetVehicleLandingGearComponent` `0x0057_5280` + `LandingGear_GetState` `0x0184_1490` + `LandingGear_SetState` `0x0184_1340` passing `3` to retract and `2` to deploy!), so Pilot Vega visibly retracts gear on climb-out and deploys gear on VCIA approach!
+- **Fixed First-Person Cockpit Regression & Physically Locked Cockpit Seat (`src/skyfall.rs`, `src/lib.rs`)**:
+  - **Root cause**: Clearing `PROP_USE_OUTSIDE_VEH_CAM (0x57A93D1E)` in `beta.22` made GTA VI's plane passenger FP camera jump into the cockpit, AND `Seat::Passenger(0)` (co-pilot cockpit) was left unoccupied.
+  - **Fix**: Seated a **Syndicate Co-Pilot in `Seat::Passenger(0)`** so Jason can NEVER sit in the cockpit (always seated in Rear Passenger Cabin `Seat::Passenger(1)`!), and restored `PROP_USE_OUTSIDE_VEH_CAM` on the Skyfall jet so FP stays inside the passenger cabin!
+- **Fixed Jet Inversion/Crash Regression & Straight-Runway Takeoff Jitter (`src/flight_path.rs`)**:
+  - **Root cause**: `beta.22`'s exponential velocity low-pass filter introduced phase lag against un-damped `APPLY_FORCE_TO_ENTITY` wingtip torque, causing roll overshoot that flipped the Nimbus upside down, while lateral nose force on straight runway rolls fought wheel friction!
+  - **Fix**: Restored zero-lag responsive airborne tracking (`kp = 1.15`), added a hard **upright envelope & anti-inversion guard** (`|target_roll| <= 0.45 rad`, `|target_pitch| <= 0.30 rad`, and strong counter-rolling righting torque whenever `|cur_roll| > 0.65`!), and eliminated lateral nose twitch on straight runway takeoff rolls (`yaw_err < 0.04 rad -> 0` torque + `SET_VEHICLE_HANDBRAKE(false)` + `SET_VEHICLE_FORWARD_SPEED`)!
+
+## v1.0.0-beta.22 (`dev-v1.0` Milestone 22 — Skyfall Part 2 Pickup SUV, Cabin First-Person Free-Look Unlock & Fluid Takeoff/Landing Rollout)
+
+- **Added Real Skyfall Part 2 Pickup SUV to Wild Hog Airstrip (`src/skyfall.rs`)**:
+  - **Root cause**: Launching Operation Skyfall Part 2 away from Wild Hog Airstrip previously jumped straight to `BoardAndFlyToVcia` without dispatching a Syndicate SUV to pick up Jason.
+  - **Fix**: Launching Part 2 more than `220 m` from Wild Hog on solid ground now immediately dispatches your Gang-Color **Syndicate Pickup SUV** + Chauffeur on the nearest open road node (`Syndicate SUV (To Wild Hog)` green blip), pulls up to a rock-solid full stop (`hold_vehicle_full_stop`), drives Jason smoothly to Wild Hog Airstrip apron right beside the Private Jet (never blocking the runway!), and cleans up cleanly if you choose to drive yourself.
+- **Unlocked First-Person Camera Free-Look Inside Aircraft Passenger Cabins (`src/helicam.rs`, `src/lib.rs`, `src/natives.rs`)**:
+  - **Root cause**: `helicam::set_outside_cam(&me, true)` held GTA VI's seat-shuffle property (`PROP_USE_OUTSIDE_VEH_CAM = 0x57A93D1E`) active even when toggling into First-Person camera, causing RAGE's seat-shuffle state to lock first-person head look (`INPUT_LOOK_LR`/`INPUT_LOOK_UD`) inside the Nimbus/Luxor cabin!
+  - **Fix**: Added `natives::follow_vehicle_cam_view_mode` (`GET_FOLLOW_VEHICLE_CAM_VIEW_MODE = 0xA4FF579AC0E3AAAE`) + `helicam::is_first_person_view` & `should_enable_outside_cam_for_view`, synced every frame during Skyfall: toggling into First-Person immediately clears `0x57A93D1E` so you can freely look around inside the cabin, and toggling back to 3rd-person restores outside orbit seamlessly!
+- **Eliminated Takeoff Stutter & Abrupt "On-Rails" Landing Rollout (`src/flight_path.rs`, `src/skyfall.rs`, `src/natives.rs`)**:
+  - **Root cause**: (1) `apply_spline_pose` clamped `max_spd` from `115 m/s -> 58 m/s` the exact frame `pose.on_ground` flipped `true` during `65.8 m/s` touchdown and `63.3 m/s` takeoff rotation (creating an instant `-8 m/s` wall slam!), (2) `err.z * 1.45` jammed the landing gear suspension into the tarmac during takeoff roll while idle parking brakes weren't released, and (3) arrival at VCIA called `set_position`/`set_heading` teleport snaps.
+  - **Fix**: Replaced with `compute_smooth_flight_velocity` (continuous `115 m/s` ceiling, soft bounded position feedback `kp = 0.55/0.72`, exponential velocity low-pass filter, handbrake release `SET_VEHICLE_HANDBRAKE(false)`, natural wheel-suspension Z preservation while rolling on wheels, and zero VCIA arrival teleport snap!).
+
+## v1.0.0-beta.21 (`dev-v1.0` Milestone 21 — Diversion Sandbox Pilot-Seated-Before-Launch Fix Across All 4 Modes, Jet Mixed Heli+Jet 4★ & Zero AI Overrides)
+
+- **Root-Cause Fix: Target Pilots Spawning Outside Vehicles & Falling to Their Death (ALL 4 Diversion Sandbox Modes — `src/diversion_trainer.rs`, `src/natives.rs`)**:
+  - **Root cause**: `beta.18` set `DOOR_LOCK_KEEP_INSIDE = 4` AND launched the target vehicle away at 25–68 m/s **BEFORE** seating the police pilot (with zero seat-confirmation retry), causing RAGE to reject `put_in_vehicle` on frame 0 and leave the pilot falling in mid-air while the empty vehicle stalled!
+  - **Fix**: Added `SandboxPhase::ConfirmingTargetPilots`: every target vehicle now spawns with **doors UNLOCKED (`1`)** and **zero launch drift**, retries `put_in_vehicle(&tv, Seat::Driver)` until `pilot.vehicle() == Some(tv)` is **confirmed**, and ONLY AFTER the pilot is confirmed inside applies matching heading + initial forward speed **ONCE** (`SET_VEHICLE_FORWARD_SPEED` + `set_velocity`, `CONTROL_LANDING_GEAR` retract on jets, `SET_HELI_BLADES_FULL_SPEED` on choppers) and locks doors (`DOOR_LOCK_KEEP_INSIDE = 4`)!
+- **Zero AI Overrides on Targets — Native Wanted Level Drives Police Engagement (`src/diversion_trainer.rs`)**:
+  - Removed all continuous/periodic AI task overrides (`heli_fly_intercept`, `drive_on_roads_flags`, `boat_to`) on spawned police targets — they simply spawn with matching heading & initial speed and let GTA VI's native wanted-level police AI naturally pursue & engage!
+- **Jet Diversion Mixed Police Helicopters + Jets & 4★ Wanted Level (`src/diversion_trainer.rs`)**:
+  - **Jet Diversion** now spawns **2x real Police Helicopters (`Polmav`) + 2x hostile Jets (`Lazer`)** with a **4-star wanted level** (`sandbox_wanted_level(Jet) == 4`, cleared cleanly on **Clean Up Sandbox**!) and tracks combat telemetry against **both helicopters and jets** (up to 600 m scan radius)!
+  - **Chopper Diversion** spawns real Police Helicopters (`Polmav`) ONLY (`3★`); **Car** and **Boat** spawn real Police Cruisers & Patrol Boats (`3★`).
+
+## v1.0.0-beta.20 (`dev-v1.0` Milestone 20 — Bigger Skyfall Jet Cabin Crew & Wild Hog Airstrip Overflight Parachute Gate)
+
+- **Bigger Syndicate Crew Inside the Skyfall Private Jet (`src/skyfall.rs`)**:
+  - Replaced the hardcoded 1–2 crew cap with dynamic `skyfall_cabin_crew_seats(pass_seats)`: fills ALL remaining rear passenger cabin seats (`Seat::Passenger(2)..(last - 1)` — e.g. **5 armed Syndicate crew** on an 8-passenger Nimbus/Luxor, up to **7 crew** on a 10-seat jet) while ALWAYS preserving Pilot Vega (`Seat::Driver`), Jason's rear cabin seat (`Seat::Passenger(1)`), and Senator Armstrong's rear cabin seat (`Seat::Passenger(last)`).
+- **Fixed Early Skyfall Part 2 Parachute Jump — Now Waits Until Right Over Wild Hog Airstrip (`src/skyfall.rs`)**:
+  - **Root cause**: `MidairPitch` previously transitioned to `StickyBombAndBailout` just `12 s` after entering `KF#5 wide_circle_path`, pushing everyone out near the start of the 162-second wide circle instead of over Wild Hog Airstrip.
+  - **Fix**: Added latched `wide_circle_progress` tracking along `wide_circle_range()` + `is_ready_for_wild_hog_bailout(...)` gating so the sticky bomb and parachute jump **NEVER** trigger early mid-circle — they wait until the jet completes the full wide return circle and sweeps directly over **Wild Hog Airstrip** (`progress >= 0.92` & `<= 450 m` from Wild Hog, or `>= 0.97` final overflight).
+  - Updated `DEFAULT_DROP_ZONE` to **Wild Hog Airstrip** (`empire::AIRSTRIP`) and added gentle canopy drift guidance for all bailing crew members alongside Senator Armstrong so Jason, your entire cabin crew, and Senator Armstrong all land cleanly on Wild Hog Airstrip for the final cutscene!
+
+## v1.0.0-beta.19 (`dev-v1.0` Milestone 19 — Zero-Stutter Physics Flight, Landing Gear, Rear Cabin Animated Boarding & Phone OS Circle/Text-Size Fixes)
+
+- **Eliminated Stuttery / Laggy Flight Across Skyfall Jet, Soldier Sortie & Prison Break Chopper (`src/flight_path.rs`, `src/skyfall.rs`, `src/heist.rs`)**:
+  - **Root cause**: Calling `set_heading(...)` and `set_position(...)` on moving aircraft every frame wiped RAGE's 60–240 Hz entity interpolation buffer and snapped pitch/roll to 0.
+  - **Fix**: Replaced all per-frame `set_heading`/`set_position` calls with `flight_path::drive_aircraft_smooth_physics` (`set_velocity` + nose/wingtip `apply_force(Force::Force, ...)` torque steering) — **ZERO `set_heading` and ZERO `set_position` while moving/flying**, giving buttery-smooth banked flight!
+- **Landing Gear Retract & Deploy (`src/natives.rs`, `src/flight_path.rs`, `src/skyfall.rs`)**:
+  - Added `natives::control_landing_gear` (`CONTROL_LANDING_GEAR = 0xCFC8BE9A5E1FE575`): retracts gear cleanly once `AGL > 14 m` after Wild Hog takeoff & VCIA departure, and deploys gear on VCIA final approach & ground taxiing!
+- **Skyfall Jet Rear Passenger Cabin Animated Boarding (`src/skyfall.rs`, `src/empire.rs`)**:
+  - Reserved **`Seat::Passenger(1)` (Rear Passenger Cabin)** for Jason (moving crew to seats `2` & `3`, NEVER co-pilot cockpit `Seat::Passenger(0)`!) and switched Skyfall Private Jet boarding from instant warp to real animated `TASK_ENTER_VEHICLE` (`instant = false`) so Jason opens the airstair door and walks into the passenger cabin!
+- **Phone OS Circle (`○`) Back-to-Home Regression Fix (`src/phone.rs`, `src/phone_ui.html`)**:
+  - `phone_ui.html` now reports navigation depth (`ui_nav_depth`) to Rust; while inside any tab/subscreen, `SyndicatePhone::on_tick` suppresses `INPUT_CELLPHONE_CANCEL` / `INPUT_FRONTEND_CANCEL` and sends `{"type":"nav","dir":"back"}` so pressing Circle (`○` / `B` / `Backspace`) cleanly returns to the SYNDICATE OS Home Screen, and pressing Circle on the Home Screen closes the phone!
+- **Phone OS Text Size Fix (`src/phone_ui.html`)**:
+  - Added high-specificity `.fs-lg` & `.fs-xl` rules at the end of `<style>` covering `.btn.sm`, `.btn-sub`, `.sec-title`, `.home-tile`, `.card`, and `.chat-msg` (previously overridden by later `.btn.sm` fixed `px` rules!).
+
+## v1.0.0-beta.18 (`dev-v1.0` Milestone 18 — Diversion Sandbox Police Pilots, 3★ Natural Engagement & Firing Side-Door Gunners)
+
+- **Fixed Enemy Helicopter Pilots Bailing Out Mid-Air (`src/diversion_trainer.rs`)**:
+  - **Root cause**: Enemy pilots were spawned with no active flight task, unlocked doors, and continuous per-frame velocity overrides that made RAGE AI panic and eject mid-air.
+  - **Fix**: Spawn real Police Helicopters (`Polmav` prioritized) / Cruisers / Boats with Police Officer pilots, set matching heading & forward speed **ONLY ONCE at spawn** (zero continuous velocity overrides!), lock doors inside (`DOOR_LOCK_KEEP_INSIDE = 4`) + `natives::keep_calm` so pilots cannot bail mid-air, assign real RAGE pursuit tasks (`heli_fly_intercept` / `drive_on_roads_flags` / `boat_to`), and grant a **3-star wanted level** on sandbox start (automatically cleared back to `0` on **Clean Up Sandbox**!) so native police naturally pursue and engage!
+- **Fixed Silent Side-Door Gunners (`src/diversion_trainer.rs`)**:
+  - **Root cause**: Re-issuing `gp.fight()` every 2 s thrashed/restarted the gunner aim animation before shots left the barrel, and side-door gunners lacked `shoot_at_coord(..., FIRING_PATTERN_FULL_AUTO)` + `natives::shoot_projectile` bursts and actual-group `COP`/`ARMY` `Hate` mapping.
+  - **Fix**: Armed gunners via `empire::make_friendly` + `natives::fighter` + actual ped group `Hate` vs `COP`/`ARMY`, locked targets with `should_retarget_gunners` (no thrashing!), and wired `shoot_at_coord(..., 0xC6EE_6B4C, true)` + visible Carbine Rifle tracer bursts (`natives::shoot_projectile`) from both left & right side doors at both spawned and native 3-star police targets!
+
+## v1.0.0-beta.17 (`dev-v1.0` Milestone 17 — Baked 24 Mile Zero Lazers, Baked Real Skyfall Flight Path & Bulletproof Diversion Combat Sandbox)
+
+- **Baked All 24 Verified Mile Zero Base Lazer Coordinates (`src/skyfall.rs`)**:
+  - Baked `deidarazika`'s 24 scanned Mile Zero Lazer `(x, y, z, heading_rad)` spots directly into `MILE_ZERO_APRON_SPOTS` so all 24 real base jets are immediately blipped on Operation Skyfall launch out-of-the-box (still overridable by any newer scan, and working seamlessly with per-jet `destroyed_jet_spots` + `800 m` leave-radius suppression!).
+- **Baked Real Recorded Skyfall Part 2 Flight Path (`src/baked_skyfall_path.rs`, `src/skyfall.rs`)**:
+  - Adaptively downsampled `deidarazika`'s 3,614-sample (`451.2 s`) real flight recording into 382 Catmull-Rom control points preserving Wild Hog takeoff, VCIA landing approach, touchdown & full taxi to VIP parking (`-1941.7, -1021.2, 5.6`), VCIA departure roll, climb to `821.8 m`, and wide holding circle over Wild Hog (`KF#5` anchored cleanly), set as the built-in default Skyfall Part 2 autopilot path (still overridden if `skyfall_flight_path.txt` exists on disk!).
+- **Root-Cause Fix: Diversion Combat Sandbox Spawning & Seating (`src/diversion_trainer.rs`)**:
+  - **Root cause**: `beta.15`/`beta.16` called `spawn_vehicle` on the exact same frame as `request_model` (before models streamed in, and remotely across the map before moving the player!) and started recording immediately without confirming the player was seated in `Seat::Driver`.
+  - **Fix**: Rebuilt Diversion Combat Sandbox with a 3-stage streaming state machine (`LoadingModels` -> `SpawningAndSeating` -> `Active`): moves player into streaming range, waits for vehicle/ped models to load (with fallback cascade), spawns the player's vehicle hot & confirms `me.vehicle() == Some(player_veh)` in `Seat::Driver`, seats 2–3 aggressive armed Syndicate side-gunners (`Relationship::Hate` vs `COP`, continuously re-tasked to `fight` targets!), spawns 2–3 moving police targets on the exact same heading, and ONLY arms telemetry recording once confirmed seated (never silently recording on foot!).
+
+## v1.0.0-beta.16 (`dev-v1.0` Milestone 16 — Instant Zero-Queue HUD Banners for Flight Recorder & Diversion Combat Sandbox)
+
+- **Eliminated Per-Second Notification Spam (`src/flight_path.rs`, `src/skyfall.rs`, `src/diversion_trainer.rs`)**:
+  - Removed ALL periodic `g.help_text(...)` and `cs_notify(...)` calls during active Flight Telemetry Recording (all 3 profiles: `Skyfall Jet`, `Prison Break Chopper`, `Skyfall Soldier Sortie`) AND Diversion Combat Sandbox recording (all 4 scenarios: `Chopper`, `Car`, `Boat`, `Jet`).
+- **100% Instant, Zero-Queue In-Place HUD Banner (`remove_subtitle` + `subtitle`)**:
+  - Live recording status renders in-place via `g.remove_subtitle(old)` + `g.subtitle(...)` and ONLY updates on actual state transitions (never every second!), eliminating GTA VI's queued feed notification backlog completely.
+  - Pressing **`PageUp` (Mark)**, **`PageDown` (Undo)**, or **`Insert` (Start / Stop & Save)** tears down the prior banner and flashes snappy confirmation on the **EXACT same frame** (even if pressed 5 times in 2 seconds!) before settling cleanly back to the steady status line.
+
+## v1.0.0-beta.15 (`dev-v1.0` Milestone 15 — Diversion Combat Sandbox & Live Combat AI Telemetry Trainer)
+
+- **4 Instant Diversion Combat Sandbox Scenarios (`src/diversion_trainer.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added an always-visible **Diversion Combat Sandbox** card right under Flight Recorder in SYNDICATE OS **Settings**:
+    1. **`Test Chopper Diversion`**: Spawns you mid-air (`+118 m`, `28 m/s`, engines hot) in a 4-seat Syndicate helicopter with **2 armed side-door crew gunners** (`Passenger(1)` & `Passenger(2)`) + **2 moving police target choppers** flying ahead (`120 m` & `165 m` at `25 m/s`).
+    2. **`Test Car Diversion`**: Spawns you moving (`22 m/s`) on a wide highway in a Syndicate Armored SUV with **2 armed crew gunners** + **2 moving police cruisers** ahead.
+    3. **`Test Boat Diversion`**: Spawns you moving (`18 m/s`) on open Vice Bay water in a Syndicate Patrol Boat with **2 armed crew gunners** + **2 moving police patrol boats** ahead.
+    4. **`Test Jet Diversion`**: Spawns you airborne (`+270 m`, `75 m/s`, engines hot) in a Syndicate P-996 LAZER + **2 moving hostile interceptors** ahead (`250 m` & `340 m`).
+    5. **`Clean Up Sandbox`**: Instantly deletes all sandbox vehicles/peds/blips cleanly (also auto-cleans on WASTED or switching scenarios).
+- **Combat Telemetry Distillation & Live Auto-Load Into Real Diversion AI (`src/diversion_trainer.rs`, `src/diversion.rs`)**:
+  - Launching any sandbox auto-arms 10 Hz combat telemetry with a compact live HUD (standoff distance, altitude offset, speed, broadside side, sample count) and routes `Insert` (Stop & Save Profile), `PageUp` (Mark Maneuver), `PageDown` (Undo).
+  - Distills recorded runs into per-vehicle parameters (`preferred_standoff_m`, `preferred_alt_offset_m`, `preferred_speed_mps`, `orbit_side_bias`, `orbit_radius_m`, `evade_break_rate`) and merges them into **`diversion_ai_profile.txt`** (recording Boat preserves Chopper/Car/Jet!).
+  - Real Chopper, Car, Boat, and Jet Diversion AI in `src/diversion.rs` automatically loads `diversion_ai_profile.txt` on startup & save and applies your tuned combat style live!
+
+## v1.0.0-beta.14 (`dev-v1.0` Milestone 14 — 3-Profile Flight Telemetry Recorder, Prison Break Recorded Chopper Playback & Live Watchable Skyfall Soldier Sortie)
+
+- **Multi-Profile Flight Telemetry & Keyframe Recorder (`src/flight_path.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Generalized the 20 Hz flight recorder into **3 selectable profiles** switchable in 1 click inside SYNDICATE OS **Settings -> Flight Telemetry Recorder** and on the **Heists** tab (same non-conflicting hotkeys: **`Insert`** Start/Stop & Save, **`PageUp`** Mark Next Keyframe, **`PageDown`** Undo Last Keyframe):
+    1. **`Skyfall Jet`** (`skyfall_flight_path.txt`, 6 phases)
+    2. **`Prison Break Chopper`** (`prison_break_flight_path.txt`, 6 phases: `wild_hog_pad`, `outbound_takeoff`, `prison_lz_approach`, `prison_lz_touchdown`, `escape_liftoff`, `wild_hog_return_landing`)
+    3. **`Skyfall Soldier Sortie`** (`skyfall_soldier_path.txt`, 5 phases: `sortie_spawn`, `sortie_takeoff`, `strike_ingress`, `attack_run`, `egress_rtb` — works simultaneously while playtesting Skyfall Part 1!)
+- **Prison Break Recorded Chopper Auto-Load & Every-Frame Playback (`src/heist.rs`, `src/lib.rs`)**:
+  - Automatically loads `prison_break_flight_path.txt` when present and flies Vega's extraction chopper smoothly every frame (`g.every(0)`) for BOTH the outbound leg (`outbound_takeoff -> prison_lz_touchdown`) and hot escape leg (`escape_liftoff -> wild_hog_return_landing`), while keeping the full default autopilot fallback when unrecorded.
+- **Live Watchable & Followable Dispatched Soldier Sortie in Operation Skyfall (`src/skyfall.rs`, `src/lib.rs`)**:
+  - Dispatching your Jet Crew on Skyfall Part 1 now spawns your named soldier in a Syndicate **P-996 LAZER** with a friendly blue map blip (`"Skyfall Sortie: <Name>"`), flying `skyfall_soldier_path.txt` (or a smooth default Wild Hog -> Mile Zero -> Attack Orbit -> RTB timeline) every frame so you can take off beside them, escort them to Mile Zero, watch them blow up base jets during `attack_run` (recording `destroyed_jet_spots` cleanly!), and follow them back to Wild Hog — while ALSO completing reliably via simulated timeline if you stay across the map!
+
+## v1.0.0-beta.13 (`dev-v1.0` Milestone 13 — Skyfall Part 2 Flight Telemetry Recorder, Dead-Center Runway Spawn & Zero-Jitter Hybrid Flight AI)
+
+- **In-Game Skyfall Flight Telemetry & 6-Phase Sequential Keyframe Recorder (`src/flight_path.rs`, `src/skyfall.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a 20 Hz (`50 ms`, up to 12,000 samples / 10 min) aircraft telemetry recorder controlled via clean non-conflicting hotkeys (**`Insert`** Start/Stop & Save, **`PageUp`** Mark Next Keyframe, **`PageDown`** Undo Last Keyframe — never touching `F7`/`F10`!) AND clickable buttons in SYNDICATE OS **Settings -> Tools -> Skyfall Flight Recorder**.
+  - Auto-advances through the exact 6 sequential phases (`initial_position` -> `takeoff_start` -> `landing_sequence` -> `taxiing` -> `takeoff_start_vcia` -> `wide_circle_path`), with instant **Undo** rewind and a compact live HUD showing elapsed time, samples, marked keyframes, and next phase!
+  - Exports **`skyfall_flight_path.txt`** into the mod folder and **immediately auto-loads** it on the very next Operation Skyfall Part 2 launch!
+- **Fixed Skyfall Part 2 Private Jet Spawn, Takeoff & Jitter (`src/empire.rs`, `src/skyfall.rs`)**:
+  - **Dead-Center Wild Hog Runway Spawn**: Moved `AIRSTRIP_PAD_SKYFALL_JET` out of the grass (`(-7102.0, 3435.0, 6.3)`) onto dead-center Wild Hog concrete runway (`(-7190.9, 3438.3, 6.3)`, `>= 34 m` clear of Lazer/Garage Plane/Prison Exfil, ~500 m straight runway ahead) — or uses your exact recorded `initial_position` when `skyfall_flight_path.txt` is present!
+  - **Every-Frame (`g.every(0)`) Zero-Jitter Hybrid Flight Autopilot**: Moved `tick_kidnap_jet_fast` from `100 ms` (`10 Hz`) to every single frame (`g.every(0)`) with Catmull-Rom spline + PD velocity + smooth heading tracking (and seamless endless `wide_circle_path` looping!), plus realistic default runway acceleration roll (`0 -> 56 m/s`, rotate at `42 m/s`, zero instant teleport-into-air!).
+- **Real Pilot AI Obstacle & Traffic Handling (`src/flight_path.rs`, `src/skyfall.rs`)**:
+  - **Proactive Off-Screen ATC Clearance**: Clears unseen runway blockers when still `450–900 m` out.
+  - **Live ATC Go-Around AI**: If the active VCIA runway is blocked within `< 350 m` in view, Vega calls out *"Traffic on the active runway — executing go-around!"*, climbs `+80 m` and re-enters approach instead of pop-despawning objects in front of you!
+  - **Taxiing Obstacle Yield**: Smoothly brakes to `0` (`"Holding short for ramp traffic..."`) when a vehicle is within `< 22 m` ahead on the ramp until clear.
+- **Root-Cause Fix: Phone UI Jumping to Crew Tab After Unlocking Skyfall (`src/phone.rs`, `src/phone_ui.html`)**:
+  - `tick_skyfall` set `st.auto_open_inbox = true` while the phone was already open, and `push_state()` never consumed the flag (`on_open()` was the only place clearing it!) — causing every subsequent state push to force `activeTab = "crew"`. Now `push_state()` immediately consumes `auto_open_inbox = false`, and JS only honors `autoInbox` on `firstOpen`!
+- **Always-Visible `Scan Base Lazers`, `Export Locations` & `Flight Recorder` (`src/phone_ui.html`)**:
+  - Surfaced all three tools ungated right at the top of **SYNDICATE OS -> Heists (Operation Skyfall)** AND **SYNDICATE OS -> Settings** (never hidden behind a collapsed Debug drawer or accordion!).
+- **Fixed Called P-996 LAZER Closed-Canopy Entry Lockout (`src/empire.rs`)**:
+  - Armed a Lazer-only `1.2 s` fallback on `pending_board(Seat::Driver)`: tries unlocked animated `TASK_ENTER_VEHICLE` first, and if GTA VI's closed Lazer canopy rejects on-foot entry while you're standing beside it (`< 7.5 m`), seats you cleanly into `Seat::Driver` (keeping pure animated boarding for SUVs, choppers, boats, and motorcycles!).
+
+## v1.0.0-beta.12 (`dev-v1.0` Milestone 12 — Operation Skyfall Base Lazer Scanner, Immediate Launch Blips & Per-Jet Leave-Radius Persistence)
+
+- **Manual "Scan Base Lazers" + Coordinate Export & Immediate Launch Blips (`src/skyfall.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a **`Scan Base Lazers`** button right next to `Export Coords` (both in SYNDICATE OS Settings -> Debug/Tools and Real Estate -> Locations) so you can fly over Mile Zero Air Station and catalog every spawned Lazer in the vehicle pool (deduplicated within `8 m`, supporting up to 48 spots — all 22+ jets!).
+  - Persists all discovered `(x, y, z, heading)` coordinates in `SkyfallState::scanned_base_lazers` and writes a pasteable `skyfall_lazer_coords.txt` file alongside `syndicate_locations.txt`.
+  - **Immediate Launch Blips**: As soon as Operation Skyfall Part 1 launches, every saved scanned base Lazer coordinate (falling back to baked apron spots if unscanned) is immediately marked with a red hostile blip from anywhere in Leonida, seamlessly handing off to live vehicle-attached blips as jets stream in!
+- **Fixed Immediate Mass Despawning Bug (`src/skyfall.rs`)**:
+  - Replaced the base-wide `base_jets_destroyed` sweep with exact per-jet coordinate tracking (`destroyed_jet_spots: Vec<[f32; 3]>`) + a **leave-radius arming gate (`> 800 m`)**:
+    - While you remain within `800 m` of Mile Zero after Skyfall completes, **ZERO** jets despawn in front of you.
+    - Once you leave `> 800 m` away, suppression arms and on future revisits suppresses **ONLY** ambient unoccupied Lazers spawning within `12 m` of the exact jets you destroyed (e.g., the 6 you blew up), leaving all other ~16 untouched jets parked at the base!
+  - Backward-compatible save migration for `beta.10`/`beta.11` saves so old saves load cleanly without wiping untouched jets.
+
+## v1.0.0-beta.11 (`dev-v1.0` Milestone 11 — SUV Hard Full Stop, Triangle Animated Boarding, Full-Face Follower Masks & Lazer Concrete Pad)
+
+- **Root-Cause Fix: SUV Full Stop + Triangle (`△`/`Y`/`F`) Enter Regression (`src/empire.rs`, `src/heist.rs`)**:
+  - **SUV Full Stop**: Once braked below `0.35 m/s`, `hold_vehicle_full_stop` now engages `FREEZE_ENTITY_POSITION(veh, true)` + `velocity = ZERO` so waiting SUVs hold `speed == 0.000, accel == 0.000` on any slope with zero creeping, while `release_vehicle_full_stop` automatically unfreezes the instant the SUV starts driving or hands over the wheel!
+  - **Triangle (`△`) Enter Regression**: Added `st.prison_break_scene.suv` to `find_near_occupied_ride` (previously missing, so `PedConfigFlag(3)` NO_JACK on the driver blocked native Triangle entry!) and moved the 2 Prison Break strike soldiers to rear seats `Passenger(1)` & `Passenger(2)` so `Passenger(0)` (front-right) is always wide open for the Boss.
+- **Real In-Game Enter Animations Replacing Player Vehicle Teleports (`src/empire.rs`)**:
+  - Replaced instant `me.put_in_vehicle` player teleports across `board_as_passenger`, `action_ride`, and owned P-996 LAZER boarding with native **`me.enter_vehicle(&v, seat, Gait::Run, ...)`** (`TASK_ENTER_VEHICLE` — real door-opening, chopper-climbing, and boat/motorcycle sitting animations!). Extended `pending_board` wait window to `7.5 s` so the animation completes smoothly without premature snap-in.
+- **Follower NPC Full-Face Masks Fix (`src/masks.rs`)**:
+  - Fixed `pick_mask_candidates` randomly selecting low-positioned `KIND_BANDANAS` (`score 60–70`) out of the mixed candidate pool: now strictly filters to full-face balaclavas & facemasks (`priority >= 80`, excluding `KIND_BANDANAS`) whenever any full-face mask exists.
+- **Called Lazer Spawn Shifted `+5 m` Further Right Onto Concrete (`src/empire.rs`)**:
+  - Shifted `AIRSTRIP_PAD_LAZER` from `(-7177.5, 3467.7, 6.3)` (`+14 m` right) to **`(-7181.3, 3471.0, 6.3)`** (`+19 m` right, `+24 m` forward, `30.6 m` from `AIRSTRIP`) so all wheels sit 100% on concrete.
+
+## v1.0.0-beta.10 (`dev-v1.0` Milestone 10 — Phone 2D Nav Isolation, Lazer Right-Runway Spawn, Skyfall Base Blip & Permanent World Persistence, Deferred Prison Vest)
+
+- **Phone UI 2D Nav Bug Fix (`src/phone_ui.html`)**:
+  - Fixed holding/tapping `Up` or `Down` repeatedly jumping into the Crew tab: added `e.stopImmediatePropagation()` + `e.stopPropagation()` on every handled `viper-nav` event (including inside the debounce guard), added a capture-phase `keydown` guard blocking browser Arrow focus traversal out of `#view`, and switched `buildSpatialRows` to scroll-invariant coordinates (`r.top + view.scrollTop`) strictly filtered to `view.contains(el)`.
+- **Called Lazer Runway Spawn Fixed to Right Side (`src/empire.rs`)**:
+  - Moved `AIRSTRIP_PAD_LAZER` from the far-left grass (`(-7126.0, 3456.0, 6.3)`) onto the **right side of the runway pavement** (`(-7173.6, 3472.2, 6.3)`, `+14 m` right / `+18 m` forward along `AIRSTRIP_HEADING = 2.433`) so your called P-996 LAZER spawns cleanly on tarmac without colliding with your Garage Plane.
+- **Operation Skyfall — Base Blip, Live Vehicle Entity Tracking & Permanent Post-Skyfall World Persistence (`src/skyfall.rs`)**:
+  - Switched Skyfall base & target jet blips from `BlipType::OBJECTIVE` to verified `BlipType::LOCATION` + `BlipType::ENEMY` + `BlipType::RED` (with automatic keep-alive on the Mile Zero base blip so the military base is ALWAYS marked on the map from across Leonida!).
+  - Upgraded target scanning to scan the full active vehicle pool (`g.vehicles()`), track live `Vehicle` entity handles with individual red blips removed the exact moment each jet is destroyed, and spawn missing apron Lazers as a fallback if `< target_count` streamed in once inside `450 m`.
+  - Added persisted **`base_jets_destroyed`** world consequence: after completing Operation Skyfall, flying over Mile Zero later automatically clears unoccupied ambient base Lazers (strictly protecting the player's own vehicle and owned Lazer!) so the base visibly stays wiped out.
+- **Prison Break — Player Tactical Vest Deferred Until Boarding SUV (`src/heist.rs`)**:
+  - Moved player `give_armour(2)` out of `launch_live_prison_break` so your tactical vest is granted seamlessly inside the Strike Team SUV once you board (never visibly popping onto the player on the street).
+
+## v1.0.0-beta.9 (`dev-v1.0` Milestone 9 — SUV Rock-Solid Full Stop & Prison Break Wild Hog Helipad Overhaul)
+
+- **Global Rock-Solid SUV Full Stop (`src/empire.rs`)**:
+  - Fixed root cause of pickup SUVs creeping and stopping in a loop: GTA VI's ambient driver AI resumed creeping whenever `TASK_VEHICLE_TEMP_ACTION(27)` expired after 1.5 s.
+  - Added `hold_vehicle_full_stop` (10 Hz continuous handbrake/brake refresh + `set_forward_speed(0.0)` + zeroed horizontal velocity) applied uniformly across Garage deliveries, Manager SUV meetings, and Prison Break SUVs so every waiting vehicle holds `speed == 0, accel == 0` with zero creeping until you climb in!
+- **New Prison Break Launch Flow (`src/heist.rs`)**:
+  - Launching Prison Break now dispatches your crew SUV to your location (rock-solid full stop until you board), plays alignment-reactive briefing dialogue, drives you + your squad to **Wild Hog Airstrip Helipad (`-7320.2, 3224.5, 6.3, hdg -2°`)**, clears any ambient helicopters on the pad, and stages Vega's extraction chopper waiting hot dead-center on the helipad!
+- **Tactical Vests / Body Armor Instead of Parachute (`src/heist.rs`)**:
+  - Removed the parachute grant on Prison Break launch and issued tactical body armor (`give_armour(2)`) to both the player and all strike squad soldiers.
+- **Interior Prison Following (`src/heist.rs`)**:
+  - Tightened strike crew follow tether to `8.0 m` (`PRISON_INTERIOR_FOLLOW_M`) so squad soldiers actively follow you inside prison buildings to the captive and back out to the extraction chopper while fighting guards along the way.
+- **Dead Soldier Blips & Return Mourning Dialogue (`src/heist.rs`)**:
+  - Falling soldiers immediately have their living green blip replaced by a red `KIA: <name>` marker.
+  - If any soldier dies during the assault, the return flight plays dedicated mourning dialogue where the rescued prisoner and surviving crew mourn the fallen by name.
+- **Exact Wild Hog Helipad Return Landing + 120s Waiting SUV Chauffeur Handoff (`src/heist.rs`, `src/empire.rs`)**:
+  - Return chopper clears ambient helis within `45 m` of `(-7320.2, 3224.5, 6.3)` and lands dead-center with heading `-2°` (`358°`) and damped lateral drift.
+  - Payout triggers immediately on landing debrief; the pickup SUV loads the crew, holds a rock-solid full stop for **120 seconds**, asks `"You coming, boss?"`, and if you hop in seamlessly hands off into Chauffeur/Ride mode to drive you straight to your map waypoint!
+
+## v1.0.0-beta.8 (`dev-v1.0` Milestone 8 — 2D Spatial Phone Navigation & Debt Ceiling Adaptive Ace Squadron)
+
+- **True 2D Spatial Row/Column Navigation in SYNDICATE OS (`src/phone_ui.html`)**:
+  - Replaced flat 1D focus stepping with `buildSpatialRows` (`getBoundingClientRect()` visual row grouping + `preferredNavX` column memory):
+    - **Up / Down**: ALWAYS moves strictly vertically one visual row at a time (picking the element closest to `preferredNavX`), never stepping sideways through horizontal buttons or toggles.
+    - **Left / Right**: ALWAYS moves strictly horizontally within the current visual row (wrapping cleanly within multi-button rows; no unintended vertical jumps).
+- **Op Debt Ceiling Dogfight 2 — Coordinated Ace Squadron + Player Flight Telemetry (`src/debt_ceiling.rs`)**:
+  - Added a rolling **Player Flight Telemetry Recorder** (`FlightTelemetry`) capturing the player's turn bias (left vs right breaks), average airspeed, preferred altitude band, and climb/dive bias during Dogfight 1 (and live during Dogfight 2).
+  - Upgraded Dogfight 2 (`Part3DescentAndDefense`) into a **3-role Coordinated Ace Squadron** (Lead tail-presser, Flanker pincer wingman cutting inside `player_pos + vel*2.5s` toward your recorded favorite turn side, and High-Cover boom-and-zoom ace holding `+150 m` above your altitude band and diving when you slow or pitch up).
+  - Added a dynamic Enemy Ace radio callout at Dogfight 2 start reflecting your actual recorded Dogfight 1 flying habits.
+
+## v1.0.0-beta.7 (`dev-v1.0` Milestone 7 — Irredeemable Safety Clamp, Alignment-Reactive Speech, Verified Enterable Safehouses & Headlights Audit)
+
+- **CRITICAL Safety Clamp — NEVER Push Player Into `Irredeemable` (`src/natives.rs`)**:
+  - Crime Syndicate now stops all negative temperament nudges strictly at `PSYCHO_SAFE_FLOOR` (`-95.0`, inside `Psycho`) and NEVER writes `SET_STORY_CHARACTER_TEMPERAMENT_CONDITION` (breaking points).
+  - If the player is already `Irredeemable` (`breaks >= 3`) from their own gameplay, their profile is left completely untouched.
+- **Real-Time Alignment-Reactive Contextual Speech Bubbles (`src/talk.rs`, `src/favours.rs`, `src/natives.rs`)**:
+  - Drivers and soldiers now read the player's live GTA VI Criminal Profile (`Professional` / `Hardened-Violent` / `Psycho+`) in real time:
+    - **Professional**: Respected, composed, tactical driver greetings, calm requests, disciplined combat callouts.
+    - **Hardened / Violent**: Gritty street-crew tone.
+    - **Psycho / Irredeemable**: Drivers sound visibly nervous & hesitant when greeting you or asking for favours (`"Uh, boss—don't get mad, please..."`); soldiers reflect your unhinged aura in combat while still terrified of crossing you!
+- **Verified Enterable Safehouses from `viper-mods/mod-safehouses` (`src/properties.rs`)**:
+  - Replaced both remaining unverified placeholder catalog coordinates with verified enterable GTA VI `1.0.2.1` locations (`Sunlite Auto & Fuel Front`, `Big Day Fight Club & Gym`) and added 6 more verified enterable safehouses (`Raul's Houseboat`, `Kingfishers Stilt House`, `Lake View Cabin`, `Hillside Winery House`, `Watson Bay Safehouse (West)`, `Grayson Motel Hideout` — 16 verified enterable properties total, skipping Jason's House to avoid story conflicts).
+- **Headlights Audit & Owned Vehicle Driving Hygiene (`src/empire.rs`)**:
+  - Audited all vehicle controls & natives: confirmed Crime Syndicate NEVER disables `INPUT_VEH_HEADLIGHT` and NEVER calls `SET_VEHICLE_LIGHTS`.
+  - Stopped `tick_owned_vehicle_theft_guard` from calling `SET_VEHICLE_ALARM(false)` / `STOP_BRINGING_VEHICLE_TO_HALT` every 1 second during normal 0-star driving (only runs on boarding or at 5 s intervals while actively wanted), ensuring zero interference with vehicle subsystems.
+- **Post-v1.0.0 Roadmap (`POST_V1_ROADMAP.md`)**:
+  - Added `deidarazika`'s **Racketeering Ops** and **Two-Way Personal Garage <-> Gang Garage Vehicle Transfer** concepts for `v1.1.0+`.
+
+## v1.0.0-beta.6 (`dev-v1.0` Milestone 6 — Live Playtest Fixes: Prison Break, Speech UI, Friendly Fire, Phone Nav & Real GTA VI Criminal Profile)
+
+- **Dedicated Smooth Rounded Speech-Bubble Renderer (`src/speech_ui/SpeechCs.hx`, `src/speech_ui/mod.rs`, `src/talk.rs`)**:
+  - Built & embedded our own D3D12-safe 9-slice Scaleform speech movie (`cs_speech.gfx`, 12 px rounded corners, zero `graphics.clear()` per frame) driven every render frame (`g.every(0)`).
+  - **Zero jitter**: sub-pixel float coordinates with frame-rate-independent exponential smoothing (snaps cleanly on camera cuts).
+  - **Buttery-smooth continuous fade**: continuous cubic ease-in (220 ms) and ease-out (450 ms) float alpha (`0.0..=100.0`) — zero stepped jumps!
+  - **Zero phrase truncation**: wraps cleanly across up to 8 lines and expands card height dynamically so phrases are never cut short with `…`.
+  - Automatically hides during cutscenes, Photo Mode, Pause Menu, and active SYNDICATE OS phone.
+- **Friendly-Fire Blocked Crosshair Fix (`src/lib.rs`, `src/natives.rs`)**:
+  - Fixed root-cause bug in `poll_friendly_aim_block`: `cam.rotation` is already in **radians**, so calling `.to_radians()` a second time pinned the aim ray near due North! Now uses exact `viper_rt::math::basis_of(cam.rotation)[1]`, checks both torso (`0.72 m`) and head (`0.45 m`) cylinders, sets `SET_CAN_ATTACK_FRIENDLY(false)` + native `set_ped_firing_blocked(true)`, and disables gunfire & melee attack controls while aimed at any friendly crew member.
+- **Prison Break Overhaul (`src/heist.rs`)**:
+  - Bound SUV arrival/drop-off dialogue strictly to `sc.suv_driver` (`Seat::Driver`), never a passenger soldier.
+  - Upgraded strike crew & freed captive weapons from hardcoded GTA V hashes to real GTA VI 1.0.2.1 live-catalog big arms (`AssaultRifle` + `Shotgun`, forced visibly into hand).
+  - Added `panic_bystanders_near_lz` (`p.flee_from_point(lz)`) so any ambient bystanders standing near the chopper landing coords immediately panic and run clear as the bird descends.
+  - Fixed yard shootout AI: `stop_calm`, mutual `Hate` against `COP`/`SECURITY_GUARD`/`PRIVATE_SECURITY`/`ARMY`, aggressive combat attributes, and direct `sp.fight(&hostile)` targeting against live enemies in the yard.
+- **SYNDICATE OS Native Back / Double-Back Navigation (`src/phone_ui.html`)**:
+  - Removed the `"◀ Home"` button from all tabs.
+  - Single-pressing `B` / `○` / `Esc` on any subtab/Chase Mode/Inbox returns to Home; pressing on Home puts the phone away; double-pressing `B` / `○` / `Esc` anywhere within `380 ms` closes the phone immediately. Dynamic `#hintBar` updated to show `Back · 2× Close` vs `Close`.
+- **Real GTA VI 1.0.2.1 Criminal Profile + Per-Manager Standing Orders (`src/natives.rs`, `src/lib.rs`, `src/favours.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Wired directly into GTA VI's real story character temperament natives (`_GET/_SET_STORY_CHARACTER_TEMPERAMENT_VALUE` / `CONDITION`, `-100..=4` + breaking points `0..=3`: `Professional <-> Hardened <-> Violent <-> Psycho <-> Irredeemable`).
+  - Added per-manager/per-squad **Standing Order** toggle in SYNDICATE OS (`Clean. In and out.` -> nudges positively toward Professional; `No witnesses` -> nudges toward Psycho / Irredeemable), persisted cleanly in save data.
+  - Balanced action matrix: paying driver/crew favour requests positively nudges toward Professional (`-4`), while refusing/stiffing nudges gently toward ruthless (`+2`).
+  - Eliminated `"already Psycho"` / `"max psycho level at 100"` notification spam — notifications now fire ONLY on genuine Criminal Profile tier transitions.
+
+## v1.0.0-beta.5 (`dev-v1.0` Milestone 5 — Polish, Prompts, Blips & Save/Load Audit)
+
+- **Device-Matched Phone UI Prompts (`src/phone.rs`, `src/phone_ui.html`)**:
+  - Passed `resolvedPromptStyle` into SYNDICATE OS and dynamically rendered the phone footer (`#hintBar`) to match the active input device: DualSense (`L1/R1`, `✕`, `△`, `○`), Xbox (`LB/RB`, `A`, `Y`, `B`), or KB+M (`Q/E`, `Enter`, `Tab`, `Esc`).
+- **Speech Bubble Photo-Mode & Multi-Speaker Polish (`src/talk.rs`)**:
+  - Added `should_suppress_speech_full` checking `g.owns_gameplay_pad()` so speech bubbles automatically hide in **Photo Mode** and **Pause Menu** as well as cutscenes, active Phone UI, and ambient chases.
+- **Unified Blip Color Language & String Proofread (`src/skyfall.rs`, `src/empire.rs`, `src/specialists.rs`)**:
+  - Standardized objective drop-off blips (`Senator Drop Zone`, `Ransom Exchange Drop-Off`) to **Yellow** (`BlipType::OBJECTIVE` + `YELLOW`), matching the unified language (Friendly = Green, Objective = Yellow, Enemy = Red).
+  - Cleaned up the last 2 stale `6-star` player-facing strings (Senator Armstrong surrender line & Dirty Cop Ambush log -> `5-star`).
+- **Guided First Steps & Save/Load Integrity Tests (`src/lib.rs`)**:
+  - Added `onboarding_step_hint` (first recruit -> first job -> first vehicle -> silent sandbox) and unit tests covering Yacht/Lazer/Skyfall/Debt Ceiling save round-trips and empty/legacy old-save upgrade safety.
+
+## v1.0.0-beta.4 (`dev-v1.0` Milestone 4 — Dedicated Playtest Runner)
+
+- **Dedicated Playtest Runner & Live Audit Readout (`src/lib.rs`, `src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a dedicated **Playtest Runner** inside the collapsed `Advanced / Debug Tools (Playtest)` drawer on SYNDICATE OS with a **Live Entity / Blip / State Audit Readout** (`Active Op`, `Tracked Vehs`, `Tracked NPCs`, `Tracked Blips`, `Followers`, `Last Cleanup`) so testers can visually verify `0` leaked entities/blips after any fail, abort, or `WASTED`.
+  - Added 16 1-tap Playtest actions: `1-Tap Sandbox Prep`, `Test: Gang Base Raid`, `Test: Jewelry Heist`, `Test: Convoy Hit`, `Test: Ransom Op`, `Test: Wild Hog 4-Pad`, `Test: Yacht Sea Heli`, `Test: Sports Bike`, `Test: Race Car`, `Test: Heli Cam`, `Test: Air Diversion 3★`, `Test: Jet Diversion 3★`, `Test: Skyfall P1`, `Skip P1 -> Skyfall P2`, `Test: Debt Ceiling`, and `Test: Chase Mode 2★`.
+- **Post-v1.0.0 Roadmap (`POST_V1_ROADMAP.md`)**:
+  - Documented `deidarazika`'s **K9 & Exotic Pets Specialist** concept for `v1.1.0+` (keeping `v1.0.0` strictly feature-frozen), including verified native GTA VI `1.0.2.1` animal model hashes (German Shepherd, Rottweiler, Doberman, Pit Bull, Florida/Black/Legendary Panther, Bengal Tiger, American/Legendary/Two-Headed Alligator, Burmese Python, Black Bear).
+
+## v1.0.0-beta.3 (`dev-v1.0` Milestone 3)
+
+- **Motorcycle Delivery Ghost-Rider & Idle Rider Fix (`src/empire.rs`)**:
+  - Fixed `driver_profile_for` missing Sports Bike (`idx 12`) in `is_bike` (now dynamically checks `GarageCategory::Motorcycles` for all 3 bikes: Dirt, Sports, Highway).
+  - `seat_driver` now places motorcycles upright on their wheels (`on_ground_properly`) before seating, verifies & retries `Seat::Driver` occupancy so the rider never spawns off-bike ("ghost rider"), and immediately issues `order_drive` so the delivery rider never sits idle!
+- **SYNDICATE OS Home Screen Gamepad Focus & Gated Debug Drawer (`src/phone_ui.html`)**:
+  - Fixed `viewButtons()` to include `.home-tile` buttons so gamepad D-pad & keyboard focus navigate every Vanilla Home Screen tile seamlessly.
+  - Grouped Debug & Reset Progression tools inside a collapsible **Advanced / Debug Tools (Playtest)** drawer (`debugDrawerOpen`, collapsed by default) + added 1-tap `Skip Skyfall P1` button inside the drawer.
+- **Safe Keybind Seeding & Legacy Migration Guard (`src/hotkeys.rs`, `src/lib.rs`)**:
+  - `seed_keybindings_in_dir` & `hotkeys::load_and_migrate` now verify `mods\viper_crime_syndicate.dll` exists in the target directory before writing `mods\viper_crime_syndicate.toml`.
+  - Added `hotkeys::moved_binding_for` checking `is_old_default(action, was)` so one-time legacy key migration NEVER overwrites user-rebound keys.
+
+## v1.0.0-beta.2 (`dev-v1.0` Milestone 2)
+
+- **Gang Color Wired Everywhere (`src/empire.rs`, `src/phone.rs`, `src/phone_ui.html`, `src/lib.rs`, `src/talk.rs`)**:
+  - **SYNDICATE OS Phone UI**: Dynamically themes `--accent`, `--crimson`, `--accent-rgb`, header glow, emblem, home tiles, and highlights directly from your active Gang Color (`colourHex` / `colourRgb`).
+  - **Live Vehicle Repainting**: Changing Gang Color immediately repaints all live Syndicate vehicles (deliveries, Manager SUV, owned Lazer, Yacht Sea Sparrow, and your current owned ride) + refreshes follower crew blips and follower speech-bubble name tags!
+- **SYNDICATE OS Phone UI Vanilla-Style Overhaul (`src/phone.rs`, `src/phone_ui.html`)**:
+  - Added a **Vanilla-Style Big-Icon Home Screen** (Crew, Heists, Garage, Money & HQ, Ops & Raids, News & Settings) themed in your Gang Color, with a single consistent **`◀ Home`** back button.
+  - **Chase Mode**: Opening the phone with a wanted level (`wanted > 0`) opens straight to **Launch Crew Diversion, Clear Wanted (Kovacs), Pull Over, and Call Escape Vehicle**.
+  - **Contextual Heist Mode**: When a high-profile heist is live, opens straight to Heist controls (and locks **Yacht Teleport** during active heists so it can never sequence-break a mission!).
+  - Added **Text Size (`Normal / Large / XL`)** and **High-Contrast Mode** toggles, plus a `110 ms` navigation debounce on `viper-nav` eliminating D-pad Up/Down & L1/R1 double-bounce.
+- **Safehouse, HQ & Front Business Scouting Helper (`src/lib.rs`)**:
+  - Added 1-tap **Scout Waypoint** rows for every Safehouse, HQ, and Front Business inside **Pin Locations** right alongside **Pin Here** & **Export Locations**, making it effortless to inspect and replace any placeholder house in-world.
+- **Speech Bubbles & Dialogue Polish (`src/talk.rs`, `src/phone.rs`)**:
+  - Automatically suppresses speech bubbles while the Phone UI is open, during cutscenes, and suppresses ambient banter during active police chases (`wanted > 0`).
+  - Added a **25-second dialogue repeat cooldown** so identical ambient lines never repeat back-to-back.
+- **Vehicle, Diversion & Camera Audit Fixes (`src/helicam.rs`, `src/diversion.rs`, `src/natives.rs`)**:
+  - **Helicopter Exterior Camera**: Unconditionally refreshes `PROP_USE_OUTSIDE_VEH_CAM = 1` when enabled so GTA VI's seat-shuffle task can never silently flip it back to the interior cabin angle.
+  - **Jet Diversion AI**: Replaced instant 180° heading snaps with smooth banked turning (`smooth_jet_heading_step`, max ~20° per tick) aligned along the nose vector.
+  - **Race-Car Driver Reverse Fix**: Stripped emergency-reverse flag (`0x400`) from `ROAD_DRIVING_RACE` so Rico's sports/race cars never back up in reverse.
+
+## v1.0.0-beta.1 (`dev-v1.0` Milestone 1)
+
+- **Real In-Game Gang Base Raids — Zero Artificial Defender Spawns (`src/empire.rs`, `src/context.rs`)**:
+  - Leading a Gang Base Raid NEVER artificially spawns fake defender waves: your crew follows you into the selected Leonida gang base (`KNOWN_GANG_BASES`) and fights the native GTA VI gang NPCs defending it, with guaranteed long-range red `BlipType::OBJECTIVE` + `RED` blips (fixing the old `BlipType::ENEMY` base-icon bug) and a live `Native Defenders Remaining` HUD counter.
+- **Real In-Game Jewelry Store Heists — Zero Artificial Guard Spawns (`src/context.rs`, `src/empire.rs`, `src/lib.rs`)**:
+  - Added selectable **Known Jewelry Stores (Leonida)** (`KNOWN_JEWELRY_STORES`, 8 curated Vice City / Vice Beach / Starfish Island / Port Gellhorn / Keys stores) right alongside Known Gang Bases.
+  - Leading a Jewelry Heist spawns ZERO fake guards: your crew follows you inside and covers the doors while you smash & grab the display cases (`0% -> 100%` live HUD progress + natural police response) and escape > 180 m!
+- **Properly Scripted Lead Convoy Hits & Lead Ransom Ops (`src/empire.rs`)**:
+  - **Lead Armored Convoy Hit**: Spawns a real moving armored cash van (`Stockade` / `Securicar` / `Insurgent` / `Granger 3600LX`) + armed driver & escorts on the nearest drivable road (`BlipType::OBJECTIVE` + `RED`), stop/disable the van, grab the marked bills, and clean up all entities/blips on win/fail/abort/`WASTED`.
+  - **Lead VIP Ransom Op**: Spawns a real VIP target + 2 armed bodyguards + luxury sedan (`BlipType::OBJECTIVE` yellow VIP blip), neutralize guards & capture the VIP (surrenders peacefully into your vehicle/follow), then escort them alive to the green road drop-off (immediate fail + zero payout if VIP or Boss dies!).
+- **Core Consistency & Audit Fixes (`src/heist.rs`, `src/skyfall.rs`, `src/debt_ceiling.rs`, `src/specialists.rs`, `src/diversion.rs`, `src/lib.rs`)**:
+  - **Uniform `WASTED` Fail Guard & Cleanup**: Dying (`!me.is_alive()`) immediately fails & cleans up with ZERO payout across Skyfall Part 1, Skyfall Part 2, Debt Ceiling, Prison Break, and all Lead Ops.
+  - **Debt Ceiling Live X/N Counter**: Updated Part 3 HUD to display `Jets Destroyed: X/N | Tanks: M | Time: MM:SS` matching Skyfall.
+  - **Wild Hog Airstrip 4-Pad Separation**: Disjoint tarmac pads (`>= 30 m` apart) for Garage Plane, Owned P-996 LAZER, Prison Break Extraction LZ, and Skyfall Part 2 Private Jet so assets never overlap.
+  - **Yacht Sea Sparrow Water-Surface Z Fix**: Raised Yacht moored Sea Sparrow spawn/moor Z clearance (`+1.95 m`) so pontoons float cleanly above swells instead of half-sunk.
+  - **Sgt. Kovacs Skyfall Lockout**: `blocks_kovacs_for_op` now locks out Kovacs during Skyfall Part 1/2 raids as well as Debt Ceiling.
+  - **Skyfall Defaults & Debug Skip**: Default Skyfall Part 1 target count is now `"All Base Jets"` (`0`), and added `Debug: Skip Skyfall Part 1` in the Debug menu.
+  - **5★ Wanted Cap String Consistency**: Cleaned up stale `6-star` / `six stars` UI & dialogue strings across Kovacs, Armstrong, and Diversions to match GTA VI's `5★` max cap.
+
 ## v0.9.5
 
 - **Operation Skyfall Part 2 — Wild Hog Airstrip Spawn & Engines Off (`src/skyfall.rs`)**:

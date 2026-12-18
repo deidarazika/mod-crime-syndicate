@@ -419,6 +419,85 @@ pub(crate) fn gang_colour_name(idx: u8) -> &'static str {
     GANG_COLOURS.get(idx as usize).map_or("Stock paint", |c| c.0)
 }
 
+/// v1.0.0-beta.2: High-contrast CSS hex accent for SYNDICATE OS phone UI & HUD theming.
+pub(crate) fn gang_colour_hex(idx: u8) -> &'static str {
+    match idx {
+        1 => "#ef233c", // Red
+        2 => "#3b82f6", // Blue
+        3 => "#22c55e", // Green
+        4 => "#facc15", // Yellow
+        5 => "#a855f7", // Purple
+        6 => "#f97316", // Orange
+        7 => "#ec4899", // Pink
+        8 => "#14b8a6", // Teal
+        9 => "#94a3b8", // Black -> crisp slate-steel UI accent so dark phone remains legible
+        10 => "#f8fafc", // White
+        _ => "#ff2e63", // Stock paint -> default Syndicate crimson
+    }
+}
+
+/// v1.0.0-beta.2: Matching `r, g, b` triplet for CSS `rgba(var(--accent-rgb), ...)` glows.
+pub(crate) fn gang_colour_rgb_css(idx: u8) -> &'static str {
+    match idx {
+        1 => "239, 35, 60",
+        2 => "59, 130, 246",
+        3 => "34, 197, 94",
+        4 => "250, 204, 21",
+        5 => "168, 85, 247",
+        6 => "249, 115, 22",
+        7 => "236, 72, 153",
+        8 => "20, 184, 166",
+        9 => "148, 163, 184",
+        10 => "248, 250, 252",
+        _ => "255, 46, 99",
+    }
+}
+
+/// v1.0.0-beta.2: Immediately repaints all live Syndicate vehicles (deliveries, Manager SUV,
+/// owned Lazer, Yacht Sea Sparrow, and boss's current ride if owned) + refreshes follower speech
+/// bubble tag color & map markers whenever Gang Colour changes!
+pub(crate) fn repaint_all_gang_assets(g: &Game<'_>, st: &mut ModState) {
+    crate::talk::define(g, st.colour);
+    crate::refresh_crew_markers(g, st);
+    let rgb = gang_colour(st.colour);
+    for d in &mut st.deliveries {
+        if let Some(vh) = d.vehicle {
+            if let Some(v) = g.vehicle_from_handle(vh) {
+                d.painted = match rgb {
+                    None => true,
+                    Some((r, gg, b)) => v.tint().is_ok() && v.set_tint(r, gg, b).is_ok(),
+                };
+            }
+        }
+    }
+    if let Some(ref m) = st.meeting {
+        if let Some(vh) = m.vehicle {
+            if let Some(v) = g.vehicle_from_handle(vh) {
+                let _ = paint(st, &v);
+            }
+        }
+    }
+    if let Some(vh) = st.lazer_world.vehicle {
+        if let Some(v) = g.vehicle_from_handle(vh) {
+            let _ = paint(st, &v);
+        }
+    }
+    if let Some(vh) = st.yacht_world.sea_heli {
+        if let Some(v) = g.vehicle_from_handle(vh) {
+            let _ = paint(st, &v);
+        }
+    }
+    if let Ok(me) = g.player() {
+        if let Ok(Some(v)) = me.vehicle() {
+            if let Ok(vh) = v.handle() {
+                if st.owned_vehicles.contains(&vh) {
+                    let _ = paint(st, &v);
+                }
+            }
+        }
+    }
+}
+
 // -------------------------------------------------------------------------------------------------
 // Paying for things
 // -------------------------------------------------------------------------------------------------
@@ -1108,6 +1187,18 @@ impl Delivery {
 /// runway than 0.3.11's spot, which had a cluster of props within a wingspan: 31 objects in the
 /// wingspan box there, none ahead of this one; the ground is flat across the runway here).
 pub(crate) const AIRSTRIP: (f32, f32, f32) = (-7151.3, 3476.8, 6.3);
+/// v1.0.0-beta.1: Disjoint, non-overlapping Wild Hog Airstrip tarmac pads (spaced >= 30 m apart)
+/// so Garage Plane, Owned Lazer, Prison Break Extraction LZ, and Skyfall Part 2 Private Jet NEVER
+/// spawn on top of each other!
+/// v1.0.0-beta.11: Owned P-996 LAZER runway pad cleanly offset onto the **RIGHT** side concrete
+/// (`+19 m` right, `+24 m` forward along `AIRSTRIP_HEADING = 2.433` -> `(-7181.3, 3471.0, 6.3)`),
+/// sitting 100% on concrete & >= 30 m clear of Garage Plane (`AIRSTRIP`).
+pub(crate) const AIRSTRIP_PAD_LAZER: (f32, f32, f32) = (-7181.3, 3471.0, 6.3);
+pub(crate) const AIRSTRIP_PAD_PRISON_EXFIL: (f32, f32, f32) = (-7178.0, 3499.0, 6.3);
+/// v1.0.0-beta.13: Dead-center on Wild Hog concrete runway (+5 m right to exact centerline, +55 m
+/// forward along `AIRSTRIP_HEADING = 2.433` -> `(-7190.9, 3438.3, 6.3)`), >= 34 m clear of Lazer,
+/// Garage Plane & Prison Exfil, with ~500 m of straight open runway ahead for smooth takeoff!
+pub(crate) const AIRSTRIP_PAD_SKYFALL_JET: (f32, f32, f32) = (-7190.9, 3438.3, 6.3);
 /// Facing SW (139.4 degrees), in radians.
 pub(crate) const AIRSTRIP_HEADING: f32 = 2.433;
 const AIRSTRIP_PLACE_M: f32 = 300.0;
@@ -1131,8 +1222,10 @@ pub(crate) struct DriverDriveProfile {
 ///   and `StopAtTrafficLights (0x80)` so drivers punch straight through police blockades & officers
 ///   instead of reversing politely while you are taking fire!
 pub(crate) fn driver_profile_for(garage_idx: usize, wanted: u32) -> DriverDriveProfile {
-    let is_racer = matches!(garage_idx, 3 | 7 | 10 | 12);
-    let is_bike = matches!(garage_idx, 11 | 13);
+    let is_racer = matches!(garage_idx, 3 | 7 | 10);
+    let is_bike = GARAGE
+        .get(garage_idx)
+        .is_some_and(|it| it.category == GarageCategory::Motorcycles);
     if wanted > 0 {
         DriverDriveProfile {
             speed_mps: if is_racer { 52.0 } else if is_bike { 48.0 } else { 45.0 },
@@ -1415,7 +1508,82 @@ fn ring_point(c: Vec3, angle: f32, dist: f32) -> (f32, f32) {
 /// Prefers road nodes whose lane heading already faces TOWARD the player (`heading_points_toward`),
 /// and otherwise spawns facing `heading_toward(n, me)` so drivers NEVER spawn facing away down a
 /// one-way avenue!
+/// v1.0.0-beta.27: Pure universal upstream-road check for ANY called car — requires
+/// `dot(lane_dir, normalize(player_pos - node_pos)) > 0.5` so called vehicles ALWAYS spawn
+/// upstream driving FORWARD toward the player (NEVER ahead pointing away requiring a reverse/U-turn!).
+pub(crate) fn is_upstream_towards_player(node_pos: Vec3, node_hdg: f32, player_pos: Vec3) -> bool {
+    let (s, c) = crate::heist::sin_cos(node_hdg);
+    let lx = -s;
+    let ly = c;
+    let dx = player_pos.x - node_pos.x;
+    let dy = player_pos.y - node_pos.y;
+    let len = sqrt_f32(dx * dx + dy * dy);
+    if len < 0.01 {
+        return false;
+    }
+    ((lx * dx + ly * dy) / len) > 0.5
+}
+
+/// v1.0.0-beta.27: Unified called-car road-node spawner used by Empire deliveries, Manager SUV,
+/// Prison Break SUV, and Skyfall Part 2 SUV:
+/// - Probes 16 compass angles × 4 radii (`35, 50, 68, 88 m`), rejecting water & midair nodes.
+/// - Strictly prioritizes upstream road lanes where `dot(lane_dir, to_player) > 0.5` (driving
+///   FORWARD toward the player, NEVER ahead pointing away!).
+/// - Computes `z = max(ground_z(node.z + 20.0), node.z) + 0.6` so vehicles NEVER clip into ground!
+pub(crate) fn find_upstream_road_spawn(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
+    let off = (seed % 16) as usize;
+    let mut best_upstream: Option<(f32, Vec3, f32)> = None;
+    let mut best_fallback: Option<(f32, Vec3, f32)> = None;
+    for r in [42.0f32, 58.0, 74.0, 32.0] {
+        for k in 0..16 {
+            let angle = ((k + off) % 16) as f32 * core::f32::consts::TAU / 16.0;
+            let (x, y) = ring_point(me, angle, r);
+            let probe = Vec3::new(x, y, resolve_ground_z(g, x, y, me.z + 10.0));
+            let Some((n, h)) = natives::road_node_near_typed(g, probe, 0)
+                .or_else(|| natives::road_node_near(g, probe))
+            else {
+                continue;
+            };
+            let d = n.distance(me);
+            if !(24.0..=115.0).contains(&d) || (n.z - me.z).abs() > 22.0 {
+                continue;
+            }
+            if !natives::on_road(g, n).unwrap_or(true) {
+                continue;
+            }
+            if matches!(g.water_height(Vec3::new(n.x, n.y, n.z + 2.0)), Ok(Some(w)) if w > n.z - 0.8) {
+                continue;
+            }
+            let gz = engine::ground_z(Vec3::new(n.x, n.y, n.z + 20.0)).unwrap_or(n.z);
+            let safe_z = gz.max(n.z) + 0.6;
+            let at = Vec3::new(n.x, n.y, safe_z);
+            let score = (d - 48.0).abs();
+            if is_upstream_towards_player(n, h, me) {
+                if best_upstream.is_none_or(|(bs, _, _)| score < bs) {
+                    best_upstream = Some((score, at, h));
+                }
+            } else if best_fallback.is_none_or(|(bs, _, _)| score < bs) {
+                best_fallback = Some((score, at, heading_toward(at, me)));
+            }
+        }
+    }
+    if let Some((_, p, h)) = best_upstream {
+        return (p, h);
+    }
+    if let Some((_, p, h)) = best_fallback {
+        return (p, h);
+    }
+    let gz = engine::ground_z(Vec3::new(me.x + 28.0, me.y + 18.0, me.z + 20.0)).unwrap_or(me.z);
+    let p = Vec3::new(me.x + 28.0, me.y + 18.0, gz.max(me.z) + 0.6);
+    (p, heading_toward(p, me))
+}
+
 pub(crate) fn car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
+    find_upstream_road_spawn(g, me, seed)
+}
+
+#[allow(dead_code)]
+fn _legacy_car_start(g: &Game<'_>, me: Vec3, seed: u64) -> (Vec3, f32) {
     let off = (seed % 16) as usize;
     let mut fallback: Option<(Vec3, f32, f32)> = None;
     for r in [70.0f32, 60.0, 80.0, 55.0, 90.0] {
@@ -2671,6 +2839,7 @@ fn order_drive(
     watch: &mut HeliLandWatch,
     now: u64,
 ) {
+    release_vehicle_full_stop(g, v);
     let done = match class {
         VehicleClass::Boat => natives::boat_to(g, drv, v, at, if wanted > 0 { 26.0 } else { 18.0 }, stop),
         VehicleClass::Heli => heli_approach_step(g, drv, v, at, watch, now),
@@ -2798,9 +2967,10 @@ pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
             secure_vehicle(g, v, "owned-board");
         }
     } else if let Some(ref v) = owned_veh {
-        // v0.5.9 / v0.6.1: keep tracker/alarm/immobilizer stripped & personal-owned flags active
-        // continuously (~1 Hz) so police trackers never report the player's location when wanted!
-        if now.saturating_sub(st.last_tracker_strip_ms) >= 1_000 {
+        // v1.0.0-beta.7: Only refresh stolen/tracker flag while actively wanted (at 5s intervals)
+        // instead of hammering SET_VEHICLE_ALARM / STOP_BRINGING_VEHICLE_TO_HALT every 1s during
+        // normal driving so vehicle subsystems (headlights, brakes, horn) are never disturbed!
+        if wanted > 0 && now.saturating_sub(st.last_tracker_strip_ms) >= 5_000 {
             st.last_tracker_strip_ms = now;
             apply_owned_tracker_strip_quiet(g, v);
         }
@@ -2973,31 +3143,140 @@ pub(crate) fn damp_braking_velocity(vel: Vec3) -> Option<Vec3> {
 /// `flat <= 18 m && |dz| <= 4.0 m` of the player's LIVE position, immediately clears its drive
 /// task, transitions to `Waiting` / `WaitingForBoss` (so 1 Hz never re-orders driving!), smoothly
 /// brakes speed to 0, and delivers `"Pulled up for you, boss."` right beside you!
+/// v1.0.0-beta.11: Releases `FREEZE_ENTITY_POSITION` on `v` before driving off or handing over wheel.
+pub(crate) fn release_vehicle_full_stop(g: &Game<'_>, v: &Vehicle<'_>) {
+    if let Ok(vh) = v.handle() {
+        let _ = natives::freeze_entity(g, vh, false);
+    }
+}
+
+/// v1.0.0-beta.11: Pure threshold helper — should a waiting car/SUV engage hard entity position
+/// lock (`FREEZE_ENTITY_POSITION(true)`) once braked below `0.35 m/s`?
+pub(crate) fn should_freeze_stopped_vehicle(is_car: bool, speed_mps: f32) -> bool {
+    is_car && speed_mps < 0.35
+}
+
+/// v1.0.0-beta.9 / v1.0.0-beta.11: Rock-solid RAGE full-stop hold for any waiting pickup car/SUV
+/// (`speed == 0.0, accel == 0.0`, zero creeping on any slope!):
+/// - While rolling (`>= 0.35 m/s`): clears drive task, holds brake/handbrake action 27, damps velocity.
+/// - Once stopped (`< 0.35 m/s`): locks `FREEZE_ENTITY_POSITION(veh, true)` + `velocity = ZERO`
+///   (doors still open & `TASK_ENTER_VEHICLE` animation plays cleanly!), released automatically by
+///   `release_vehicle_full_stop` the instant the player boards or the driver starts moving!
+pub(crate) fn hold_vehicle_full_stop(
+    g: &Game<'_>,
+    v: &Vehicle<'_>,
+    drv_h: Option<ScriptHandle>,
+    is_car: bool,
+    clear_task: bool,
+) {
+    if let Some(drv) = drv_h.and_then(|h| g.ped_from_handle(h)) {
+        if clear_task {
+            let _ = natives::clear_tasks_in_seat(g, &drv);
+        }
+        if is_car {
+            let _ = natives::vehicle_temp_action(g, &drv, v, 27, 2_500);
+        }
+    }
+    let spd = v.speed().unwrap_or(0.0);
+    if should_freeze_stopped_vehicle(is_car, spd) {
+        let _ = v.set_velocity(Vec3::ZERO);
+        if let Ok(vh) = v.handle() {
+            let _ = natives::freeze_entity(g, vh, true);
+        }
+        return;
+    }
+    if let Ok(vel) = v.velocity() {
+        if let Some(next) = damp_braking_velocity(vel) {
+            let _ = v.set_velocity(next);
+        } else if vel.x * vel.x + vel.y * vel.y > 0.0001 {
+            let _ = v.set_velocity(Vec3::new(0.0, 0.0, vel.z.min(0.0)));
+        }
+    } else if is_car {
+        let _ = v.set_velocity(Vec3::ZERO);
+    }
+}
+
+/// v1.0.0-beta.9: Pure state helper deciding whether a waiting vehicle should hold a rock-solid
+/// full stop (`speed == 0, accel == 0`). True whenever waiting for the player (not yet boarded) or
+/// explicitly in `full_stop_hold`.
+pub(crate) fn should_hold_waiting_full_stop(is_waiting: bool, player_in_this_veh: bool, full_stop_hold: bool) -> bool {
+    (is_waiting && !player_in_this_veh) || full_stop_hold
+}
+
+/// v1.0.0-beta.9: Seamlessly adopts an existing Syndicate SUV + driver (such as Prison Break's
+/// post-op waiting SUV at Wild Hog Airstrip) into `st.deliveries` Chauffeur/Ride mode so the
+/// driver immediately takes the player to their map waypoint without calling another vehicle!
+pub(crate) fn adopt_suv_as_chauffeur_ride(
+    st: &mut ModState,
+    veh: ScriptHandle,
+    driver: ScriptHandle,
+    model: Model,
+    pos: Vec3,
+    now: u64,
+) {
+    let suv_idx = crate::heist::LUXURY_SUV_GARAGE_IDX.min(GARAGE.len().saturating_sub(1));
+    st.deliveries.push(Delivery {
+        item: suv_idx,
+        model,
+        stage: DeliveryStage::Waiting,
+        vehicle: Some(veh),
+        driver: Some(driver),
+        blip: None,
+        dest: pos,
+        started_ms: now,
+        stage_ms: now,
+        last_order_ms: 0,
+        stuck_told: false,
+        driver_model: Some(Model::from_hash(SPECIALIST_CHAUFFEUR.model_hash)),
+        painted: true,
+        start_pos: Some(pos),
+        taxi_to: None,
+        skip_to: None,
+        placed_at: None,
+        placed_checked: true,
+        last_leg: None,
+        faded: false,
+        jump_at_ms: 0,
+        still_at: None,
+        greeted: true,
+        gone_since_ms: 0,
+        hinted: true,
+        ride_ms: Some(now),
+        done_wp: None,
+        trouble_since_ms: 0,
+        trouble_last_ms: 0,
+        trouble_warned: false,
+        stand_orders: 0,
+        goal: None,
+        goal_for: None,
+        goal_checked_ms: 0,
+        bail: Bail::None,
+        bail_ms: 0,
+        drop_off: false,
+        jumpers: Vec::new(),
+        opened: Vec::new(),
+        jump_log_ms: 0,
+        land_watch: HeliLandWatch::default(),
+        partner_wait_ms: 0,
+        detour_queue: Vec::new(),
+        takeoff_climb_z: None,
+        takeoff_climb_ms: 0,
+        wrong_way: WrongWayWatch::default(),
+        boss_took_wheel: false,
+        was_wanted_chase: false,
+        full_stop_hold: false,
+        switch_car_handoff: false,
+    });
+}
+
 pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
-    let boss_in_car = me.vehicle().ok().flatten().is_some();
+    let boss_veh_addr = me.vehicle().ok().flatten().map(|v| v.address());
+    let boss_in_car = boss_veh_addr.is_some();
     let now = g.now_ms();
     let speech_on = st.speech;
     let mut talk = core::mem::take(&mut st.talk);
-
-    let brake_one = |v: &Vehicle<'_>, drv_h: Option<ScriptHandle>, is_car: bool, clear_task: bool| {
-        if let Some(drv) = drv_h.and_then(|h| g.ped_from_handle(h)) {
-            if clear_task {
-                let _ = natives::clear_tasks_in_seat(g, &drv);
-            }
-            if is_car {
-                let _ = natives::vehicle_temp_action(g, &drv, v, 27, 1_500);
-            }
-        }
-        if let Ok(vel) = v.velocity() {
-            if let Some(next) = damp_braking_velocity(vel) {
-                let _ = v.set_velocity(next);
-            } else if vel.x * vel.x + vel.y * vel.y > 0.04 {
-                let _ = v.set_velocity(Vec3::new(0.0, 0.0, vel.z.min(0.0)));
-            }
-        }
-    };
 
     for d in &mut st.deliveries {
         let class = GARAGE[d.item].class;
@@ -3006,12 +3285,13 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
         }
         let is_car = class == VehicleClass::Car;
         let Some(v) = d.vehicle.and_then(|h| g.vehicle_from_handle(h)) else { continue };
+        let player_in_this = boss_veh_addr == Some(v.address());
         match d.stage {
             DeliveryStage::Driving if is_car && !boss_in_car => {
                 if v.position().is_ok_and(|vp| {
                     live_pickup_decision(vp, d.dest, me_pos) == LivePickupAction::StopHere
                 }) {
-                    brake_one(&v, d.driver, true, true);
+                    hold_vehicle_full_stop(g, &v, d.driver, true, true);
                     secure_vehicle(g, &v, "arrived");
                     d.stage = DeliveryStage::Waiting;
                     d.stage_ms = now;
@@ -3025,10 +3305,9 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                 }
             }
             DeliveryStage::Waiting => {
-                let spd = v.speed().unwrap_or(0.0);
-                let creeping = spd > 0.45 || d.full_stop_hold;
-                if creeping {
-                    brake_one(&v, d.driver, is_car, spd > 0.8 || d.full_stop_hold);
+                if should_hold_waiting_full_stop(true, player_in_this, d.full_stop_hold) {
+                    let spd = v.speed().unwrap_or(0.0);
+                    hold_vehicle_full_stop(g, &v, d.driver, is_car, spd > 0.6 || d.full_stop_hold);
                 }
             }
             _ => {}
@@ -3037,12 +3316,13 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
 
     if let Some(ref mut m) = st.meeting {
         if let Some(v) = m.vehicle.and_then(|h| g.vehicle_from_handle(h)) {
+            let player_in_this = boss_veh_addr == Some(v.address());
             match m.stage {
                 crate::heist::MeetingStage::Approaching if !boss_in_car => {
                     if v.position().is_ok_and(|vp| {
                         live_pickup_decision(vp, m.dest, me_pos) == LivePickupAction::StopHere
                     }) {
-                        brake_one(&v, m.driver, true, true);
+                        hold_vehicle_full_stop(g, &v, m.driver, true, true);
                         m.stage = crate::heist::MeetingStage::WaitingForBoss;
                         m.stage_ms = now;
                         crate::talk::say_pulled_up(g, &mut talk, speech_on, m.driver, m.started_ms);
@@ -3054,12 +3334,28 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                     }
                 }
                 crate::heist::MeetingStage::WaitingForBoss => {
-                    let spd = v.speed().unwrap_or(0.0);
-                    if spd > 0.35 {
-                        brake_one(&v, m.driver, true, spd > 0.8);
+                    if should_hold_waiting_full_stop(true, player_in_this, false) {
+                        let spd = v.speed().unwrap_or(0.0);
+                        hold_vehicle_full_stop(g, &v, m.driver, true, spd > 0.6);
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    // v1.0.0-beta.9 / v1.0.0-beta.27: Hold Prison Break SUV rock-solid at 0 m/s while waiting for
+    // Boss to board — EXCEPT while `st.pending_board` is actively playing Jason's walk-to-door &
+    // open-door animation (re-freezing mid-walk aborted `TASK_ENTER_VEHICLE`!).
+    if let Some(ref sc) = st.prison_break_scene {
+        if sc.suv_waiting_for_boss {
+            if let Some(sv) = sc.suv.and_then(|h| g.vehicle_from_handle(h)) {
+                let player_in_this = boss_veh_addr == Some(sv.address());
+                let boarding_this = st.pending_board.is_some_and(|(h, _, _)| Some(h) == sc.suv);
+                if !player_in_this && !boarding_this {
+                    let spd = sv.speed().unwrap_or(0.0);
+                    hold_vehicle_full_stop(g, &sv, sc.suv_driver, true, spd > 0.6);
+                }
             }
         }
     }
@@ -3092,10 +3388,13 @@ where
             .map(Seat::Passenger)
             .find(|s| is_free(*s));
     }
+    // v1.0.0-beta.27: Always prefer BACKSEAT (`Seat::Passenger(2)` rear-right curbside first,
+    // then `Seat::Passenger(1)` rear-left) on 4-door SUVs/sedans — ONLY fall back to front-right
+    // `Seat::Passenger(0)` on 2-door coupes!
     let order: &[u8] = if rideable_passenger_seats == 1 {
         &[0]
     } else {
-        &[1, 2, 0, 3, 4, 5]
+        &[2, 1, 0, 3, 4, 5]
     };
     order
         .iter()
@@ -3264,7 +3563,10 @@ const HELI_PICKUP_LAND_MAX_MS: u64 = 34_000;
 fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
     let _ = v.repair();
     let airborne = GARAGE[d.item].class == VehicleClass::Heli && d.driver_model.is_some();
-    if matches!(GARAGE[d.item].class, VehicleClass::Plane | VehicleClass::Heli) && !airborne {
+    let is_bike = GARAGE
+        .get(d.item)
+        .is_some_and(|it| it.category == GarageCategory::Motorcycles);
+    if (matches!(GARAGE[d.item].class, VehicleClass::Plane | VehicleClass::Heli) || is_bike) && !airborne {
         let placed = natives::on_ground_properly(g, v);
         viper::log!(
             "crime-syndicate: {} set on its wheels: {placed:?}, at {:?}",
@@ -3291,18 +3593,26 @@ fn seat_driver(g: &Game<'_>, st: &ModState, d: &mut Delivery, v: &Vehicle<'_>) {
         if let Ok(p) = g.spawn_ped(m, Vec3::new(at.x + approx_cos(h) * 2.6, at.y + approx_sin(h) * 2.6, at.z), h) {
             make_friendly(g, &p);
             let _ = p.put_in_vehicle(v, Seat::Driver);
+            // v1.0.0-beta.3: Verify driver/rider actually seated (fixes motorcycle ghost-rider / idle rider!).
+            if p.vehicle().ok().flatten().map(|x| x.address()) != Some(v.address()) {
+                let _ = p.put_in_vehicle(v, Seat::Driver);
+            }
             protect_driver_from_jack(&p, true);
             d.driver = p.handle().ok();
             viper::log!("crime-syndicate: delivery driver model {:#x}", m.hash());
+            let now = g.now_ms();
             if airborne {
                 // Flying in from the start: the landing order goes out now (it was falling
                 // without a pilot until this tick).
-                let now = g.now_ms();
                 let _ = v.set_velocity(Vec3::new(0.0, 0.0, 0.0));
                 d.land_watch.reset();
                 order_drive(g, &p, v, VehicleClass::Heli, d.item, 0, d.dest, 2.0, &mut d.land_watch, now);
                 d.last_order_ms = now;
                 viper::log!("crime-syndicate: helicopter in the air at {:?}, flying in", v.position().ok().map(|q| (q.x as i32, q.y as i32, q.z as i32)));
+            } else if is_bike {
+                // Issue immediate ride order so motorcycle delivery rider never sits idle!
+                order_drive(g, &p, v, GARAGE[d.item].class, d.item, 0, d.dest, 4.0, &mut d.land_watch, now);
+                d.last_order_ms = now;
             }
         }
     }
@@ -3598,9 +3908,11 @@ pub(crate) fn action_ride(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result
     // In the back, like a taxi: from the front passenger seat the game shuffles the player over
     // to the wheel, which pulled them back out past the driver (headless test 2026-12-10).
     let (seat, partner_seat) = vip_seats(&v).unwrap_or((Seat::Passenger(0), None));
-    let seated = me.put_in_vehicle(&v, seat);
-    viper::log!("crime-syndicate: ride: boss to seat {seat:?}: {seated:?}");
-    seated?;
+    let seated = me.enter_vehicle(&v, seat, viper::Gait::Run, Some(10_000));
+    viper::log!("crime-syndicate: ride: boss animated-boards seat {seat:?}: {seated:?}");
+    if seated.is_err() {
+        me.put_in_vehicle(&v, seat)?;
+    }
     // v0.3.8 / v0.3.18: the partner (Lucia or Jason) is a VIP too: sits in the backseat beside the boss.
     if let (Some(ps), Some(p)) = (partner_seat, partner_ped(g, ptest)) {
         if is_ped_living(&p) && p.vehicle().ok().flatten().is_none() && p.position().is_ok_and(|q| q.distance(me_pos) <= PARTNER_BOARD_M) {
@@ -3639,12 +3951,49 @@ pub(crate) fn action_skip_trip(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> R
     if crate::heist::skip_yacht_transit(g, state)? {
         return Ok(());
     }
-    let Some((wx, wy)) = g.waypoint() else {
-        return g.notify("Set a map waypoint first.");
-    };
     let me = g.player()?;
     let Some(mine) = me.vehicle()? else {
         return g.notify("Skip the Trip works while relocating your Yacht or riding in a called gang vehicle.");
+    };
+    let mine_addr = mine.address();
+    // v1.0.0-beta.27: 1-tap Skip Trip while riding in the Prison Break SUV (arrives cleanly on the
+    // clear Wild Hog runway ~20 m away from the extraction chopper — NEVER colliding with it!)
+    // OR while riding in the Skyfall Part 2 Pickup SUV (arrives cleanly at WILD_HOG_SUV_APRON ~26 m
+    // off the runway centerline beside the Nimbus Private Jet!).
+    {
+        let mut st = state.borrow_mut();
+        if let Some(ref mut sc) = st.prison_break_scene {
+            if sc.suv.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == mine_addr) {
+                let drop_p = crate::heist::WILD_HOG_HELIPAD_SUV_DROP;
+                let gz = engine::ground_z(Vec3::new(drop_p.x, drop_p.y, drop_p.z + 20.0)).unwrap_or(drop_p.z);
+                release_vehicle_full_stop(g, &mine);
+                let _ = mine.set_position(Vec3::new(drop_p.x, drop_p.y, gz.max(drop_p.z) + 0.6));
+                let _ = mine.set_heading(crate::heading_toward(drop_p, crate::heist::WILD_HOG_HELIPAD));
+                let _ = natives::on_ground_properly(g, &mine);
+                let _ = mine.set_velocity(Vec3::ZERO);
+                hold_vehicle_full_stop(g, &mine, sc.suv_driver, true, true);
+                drop(st);
+                return crate::cs_notify(g, "Arrived at Wild Hog runway — extraction chopper is staged on the helipad!");
+            }
+        }
+        if let Some(ref mut sc) = st.skyfall_kidnap {
+            if sc.pickup_suv.and_then(|h| g.vehicle_from_handle(h)).is_some_and(|v| v.address() == mine_addr) {
+                let drop_p = crate::skyfall::WILD_HOG_SUV_APRON;
+                let gz = engine::ground_z(Vec3::new(drop_p.x, drop_p.y, drop_p.z + 20.0)).unwrap_or(drop_p.z);
+                release_vehicle_full_stop(g, &mine);
+                let _ = mine.set_position(Vec3::new(drop_p.x, drop_p.y, gz.max(drop_p.z) + 0.6));
+                let _ = mine.set_heading(crate::empire::AIRSTRIP_HEADING);
+                let _ = natives::on_ground_properly(g, &mine);
+                let _ = mine.set_velocity(Vec3::ZERO);
+                sc.pickup_arrived_wild_hog = true;
+                hold_vehicle_full_stop(g, &mine, sc.pickup_driver, true, true);
+                drop(st);
+                return crate::cs_notify(g, "Arrived at Wild Hog Airstrip — Vega's got the Private Jet waiting on the tarmac!");
+            }
+        }
+    }
+    let Some((wx, wy)) = g.waypoint() else {
+        return g.notify("Set a map waypoint first.");
     };
     let now = g.now_ms();
     let mut st = state.borrow_mut();
@@ -3880,6 +4229,7 @@ pub(crate) fn action_take_wheel(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> 
         return Ok(());
     };
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
+    release_vehicle_full_stop(g, &v);
     secure_vehicle(g, &v, "take the wheel");
     let drv_h = d.driver.take();
     let started_ms = d.started_ms;
@@ -3927,7 +4277,9 @@ pub(crate) fn take_wheel_gently(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh:
         st.talk = talk;
         return Ok(());
     };
+    release_vehicle_full_stop(g, &v);
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
+    release_vehicle_full_stop(g, &v);
     secure_vehicle(g, &v, "take the wheel");
     let drv_h = d.driver.take();
     let started_ms = d.started_ms;
@@ -4840,7 +5192,8 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
                     && crate::favours::should_ask(st, ride_ms, d.started_ms ^ now, now)
                 {
                     let f = crate::favours::new_favour(st, drv_name, d.driver, d.started_ms ^ now, now);
-                    crate::talk::ride_ask(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, crate::favours::ask_lines(&f), now);
+                    let align_fb = st.alignment;
+                    crate::talk::ride_ask(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, crate::favours::ask_lines_live(g, align_fb, &f), now);
                     crate::favours::open(st, f, ride_ms);
                 } else {
                     crate::talk::ride_chat(g, &mut talk, on, d.driver, d.vehicle, d.started_ms, ride_ms, &ctx, now);
@@ -5490,9 +5843,35 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
             }
         }
     }
-    // v0.7.1: Also include the live Prison Break Extraction Chopper so Boss boards peacefully into
-    // Seat::Passenger(0) without ever shoving Pilot Vega out of the cockpit!
+    // v0.7.1 / v1.0.0-beta.11: Include BOTH the live Prison Break Strike SUV (while waiting for
+    // Boss at initial pickup or post-op Wild Hog pickup!) AND the Extraction Chopper so pressing
+    // Triangle/Y/F ALWAYS triggers animated passenger entry instead of bouncing off NO_JACK!
     if let Some(ref sc) = st.prison_break_scene {
+        if sc.suv_waiting_for_boss {
+            if let (Some(vh), Some(dh)) = (sc.suv, sc.suv_driver) {
+                if let Some(v) = g.vehicle_from_handle(vh) {
+                    let drv_in = g
+                        .ped_from_handle(dh)
+                        .is_some_and(|p| is_ped_living(&p) && p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == v.address()));
+                    if drv_in {
+                        if let Some(p) = g.ped_from_handle(dh) {
+                            protect_driver_from_jack(&p, true);
+                        }
+                        let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
+                        let spd = v.speed().unwrap_or(0.0);
+                        let free_seat = pick_boss_passenger_seat(rideable_seats(&v), false, false, |s| {
+                            v.is_seat_free(s).unwrap_or(false)
+                        })
+                        .is_some();
+                        if should_lockout_enter(true, dist, 9.5, spd, true, free_seat) {
+                            if best.map_or(true, |(bd, _, _, _)| dist < bd) {
+                                best = Some((dist, vh, true, "Strike Team SUV"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let (Some(vh), Some(ph)) = (sc.heli, sc.pilot) {
             if let Some(v) = g.vehicle_from_handle(vh) {
                 let drv_in = g
@@ -5514,9 +5893,35 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
             }
         }
     }
-    // 4. v0.8.0: Check active Operation Skyfall Private Jet (`Nimbus`) so Boss boards cabin
-    //    `Seat::Passenger(0)` peacefully without ever shoving Pilot Vega out of the cockpit!
+    // 4. v1.0.0-beta.23: Include BOTH the Skyfall Part 2 Pickup SUV (so pressing Triangle/Y/F
+    //    cleanly boards Jason into the backseat instead of bouncing off driver NO_JACK!) AND the
+    //    Skyfall Private Jet (`Nimbus`) for animated boarding into Rear Passenger Cabin!
     if let Some(ref sc) = st.skyfall_kidnap {
+        if sc.pickup_settled && !sc.pickup_boarded {
+            if let (Some(sh), Some(dh)) = (sc.pickup_suv, sc.pickup_driver) {
+                if let Some(v) = g.vehicle_from_handle(sh) {
+                    let drv_in = g
+                        .ped_from_handle(dh)
+                        .is_some_and(|p| is_ped_living(&p) && p.vehicle().ok().flatten().is_some_and(|pv| pv.address() == v.address()));
+                    if drv_in {
+                        if let Some(p) = g.ped_from_handle(dh) {
+                            protect_driver_from_jack(&p, true);
+                        }
+                        let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
+                        let spd = v.speed().unwrap_or(0.0);
+                        let free_seat = pick_boss_passenger_seat(rideable_seats(&v), false, false, |s| {
+                            v.is_seat_free(s).unwrap_or(false)
+                        })
+                        .is_some();
+                        if should_lockout_enter(true, dist, 9.5, spd, true, free_seat) {
+                            if best.map_or(true, |(bd, _, _, _)| dist < bd) {
+                                best = Some((dist, sh, true, "Skyfall Pickup SUV"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if sc.jet_settled && !sc.jet_detonated {
             if let (Some(jh), Some(ph)) = (sc.jet, sc.pilot) {
                 if let Some(v) = g.vehicle_from_handle(jh) {
@@ -5529,7 +5934,8 @@ fn find_near_occupied_ride(g: &Game<'_>, st: &ModState, me_pos: Vec3) -> Option<
                         }
                         let dist = v.position().map_or(f32::MAX, |p| p.distance(me_pos));
                         let spd = v.speed().unwrap_or(0.0);
-                        let free_seat = v.is_seat_free(Seat::Passenger(0)).unwrap_or(true);
+                        let cabin_seat = crate::skyfall::boss_cabin_seat(v.passenger_seats().unwrap_or(4) as usize);
+                        let free_seat = v.is_seat_free(cabin_seat).unwrap_or(true);
                         if should_lockout_enter(true, dist, 14.0, spd, true, free_seat) {
                             if best.map_or(true, |(bd, _, _, _)| dist < bd) {
                                 best = Some((dist, jh, true, "Syndicate Private Jet"));
@@ -5601,6 +6007,24 @@ pub(crate) enum PassengerTriangleAction {
     TakeOverWheel,
 }
 
+/// v1.0.0-beta.27: Pure real-door-open boarding watchdog — NEVER teleports Jason at 350 ms!
+/// Lets GTA VI's native `TASK_ENTER_VEHICLE` walk-to-door + grab-handle + open-door + climb-in
+/// animation play out completely! Only falls back if genuinely stuck (`>= 5.5 s` with inactive
+/// task, or `7.0 s` absolute safety cap; `1.2 s` kept ONLY for closed-canopy Lazer `Seat::Driver`).
+pub(crate) fn should_fallback_pending_board(
+    elapsed_ms: u64,
+    enter_task_active: bool,
+    is_driver_seat: bool,
+) -> bool {
+    if is_driver_seat {
+        return elapsed_ms >= 1_200;
+    }
+    if elapsed_ms >= 5_500 && !enter_task_active {
+        return true;
+    }
+    elapsed_ms >= 7_000
+}
+
 pub(crate) fn passenger_hold_decision(down: bool, held_ms: u64, threshold_ms: u64) -> PassengerTriangleAction {
     if down && held_ms >= threshold_ms {
         PassengerTriangleAction::TakeOverWheel
@@ -5627,12 +6051,13 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             if let Some(v) = g.vehicle_from_handle(pvh) {
                 if boss_veh.as_ref().is_some_and(|cv| cv.address() == v.address()) {
                     // If the player somehow ended up in Seat::Driver while a syndicate driver belongs
-                    // there, move them cleanly into `pseat` and re-seat the driver!
-                    let in_driver = v
-                        .driver()
-                        .ok()
-                        .flatten()
-                        .is_some_and(|p| p.address() == me.address());
+                    // there (passenger board only — NEVER when `pseat == Seat::Driver` like our Lazer!),
+                    // move them cleanly into `pseat` and re-seat the driver!
+                    let in_driver = pseat != Seat::Driver
+                        && v.driver()
+                            .ok()
+                            .flatten()
+                            .is_some_and(|p| p.address() == me.address());
                     if in_driver {
                         let _ = me.clear_tasks();
                         let _ = me.put_in_vehicle(&v, pseat);
@@ -5657,13 +6082,31 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         }
                     }
                     state.borrow_mut().pending_board = None;
-                } else if now.saturating_sub(started_ms) >= 150 {
-                    // v0.6.0: Retry cleanly every 150 ms (up to 1.8 s) if `clear_tasks()` left
-                    // `PED_VEHCOMP_PENDING_SEAT` momentarily busy on the first frame!
-                    let res = me.put_in_vehicle(&v, pseat);
-                    if res.is_ok() || now.saturating_sub(started_ms) >= 1_800 {
+                } else {
+                    // v1.0.0-beta.24: Smart zero-stall boarding watchdog! If `TASK_ENTER_VEHICLE`
+                    // did NOT start within 350 ms (e.g. GTA VI rejected walk-in on a jet/SUV),
+                    // immediately seat cleanly instead of freezing Jason for 7.5 seconds!
+                    // If the real native door-opening animation IS active, allow up to 4.0 s.
+                    let enter_active = me
+                        .task_of(TaskKind::ENTER_VEHICLE)
+                        .map(|t| t.status(g).is_active())
+                        .unwrap_or(false);
+                    let elapsed = now.saturating_sub(started_ms);
+                    if should_fallback_pending_board(elapsed, enter_active, pseat == Seat::Driver) {
+                        let near = me
+                            .position()
+                            .ok()
+                            .and_then(|mp| v.position().ok().map(|vp| mp.distance(vp)))
+                            .unwrap_or(0.0);
+                        if pseat != Seat::Driver || near <= 7.5 {
+                            release_vehicle_full_stop(g, &v);
+                            let res = me.put_in_vehicle(&v, pseat);
+                            if pseat == Seat::Driver {
+                                let _ = v.set_engine_on(true, true, false);
+                            }
+                            viper::log!("crime-syndicate: pending board fallback ({pseat:?}, elapsed={elapsed}ms, active={enter_active}) -> {res:?}");
+                        }
                         state.borrow_mut().pending_board = None;
-                        viper::log!("crime-syndicate: pending passenger board retry ({pseat:?}) -> {res:?}");
                     }
                 }
             } else {
@@ -6100,16 +6543,18 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         let just_pressed = (held_now && !was) || latched || ctrl_enter_just;
         if just_pressed {
             st.boss_in_car_ms = now;
+            st.pending_board = Some((lazer_h, Seat::Driver, now));
             register_owned_vehicle(&mut st, Some(lazer_h));
             drop(st);
             if let Some(lazer) = g.vehicle_from_handle(lazer_h) {
                 apply_owned_tracker_strip_quiet(g, &lazer);
                 let _ = natives::set_vehicle_doors_locked(g, &lazer, 1);
                 let _ = me.clear_tasks();
-                let res = me.put_in_vehicle(&lazer, Seat::Driver);
-                viper::log!("crime-syndicate: boarded owned P-996 LAZER directly into cockpit -> {res:?}");
+                let res = me.enter_vehicle(&lazer, Seat::Driver, viper::Gait::Run, Some(8_000));
+                viper::log!("crime-syndicate: animated boarding into owned P-996 LAZER (1.2s canopy fallback armed) -> {res:?}");
                 if res.is_err() {
                     let _ = seat_at_wheel(g, lazer_h, 0);
+                    state.borrow_mut().pending_board = None;
                 }
             }
         }
@@ -6365,7 +6810,10 @@ fn board_hint(g: &Game<'_>, class: VehicleClass) -> String {
 /// and bikes keep every seat.
 pub(crate) fn rideable_seats(v: &Vehicle<'_>) -> u32 {
     let n = v.passenger_seats().unwrap_or(0);
-    if v.wheel_count().unwrap_or(0) < 4 || n >= 8 {
+    // v1.0.0-beta.28: Multi-seat planes/helicopters/vans (n >= 4, e.g. 7-passenger Nimbus with
+    // 4+ landing gear wheels and 1 cabin door!) MUST NOT be clamped down to 1 seat by the car
+    // `door_count >= 6` heuristic — clamping Nimbus to 1 forced Jason into Seat::Passenger(0)!
+    if v.wheel_count().unwrap_or(0) < 4 || n >= 4 {
         return n;
     }
     let cabin = if v.door_count().unwrap_or(0) >= 6 { 3 } else { 1 };
@@ -6397,11 +6845,34 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     let Some(v) = g.vehicle_from_handle(vh) else { return };
     let Ok(me) = g.player() else { return };
     let is_meeting = state.borrow().meeting.as_ref().is_some_and(|m| m.vehicle == Some(vh));
+    let is_skyfall_jet = state.borrow().skyfall_kidnap.as_ref().is_some_and(|sc| sc.jet == Some(vh));
     let item = state.borrow().deliveries.iter().find(|d| d.vehicle == Some(vh)).map(|d| d.item);
     let is_sea_heli = item.is_some_and(|i| GARAGE[i].label == "Sea helicopter");
     let n_seats = rideable_seats(&v);
-    let Some(seat) = pick_boss_passenger_seat(n_seats, is_meeting, is_sea_heli, |s| {
-        v.is_seat_free(s).unwrap_or(false)
+    let Some(seat) = (if is_skyfall_jet {
+        let raw_pass = v.passenger_seats().unwrap_or(n_seats).max(n_seats) as usize;
+        let preferred = crate::skyfall::boss_cabin_seat(raw_pass);
+        let picked = if v.is_seat_free(preferred).unwrap_or(true) {
+            Some(preferred)
+        } else {
+            // Scan rear passenger cabin seats (1..raw_pass) FIRST — NEVER co-pilot cockpit 0!
+            (1..raw_pass)
+                .map(|i| Seat::Passenger(i as u8))
+                .find(|s| v.is_seat_free(*s).unwrap_or(false))
+                .or_else(|| pick_boss_passenger_seat(raw_pass as u32, false, false, |s| v.is_seat_free(s).unwrap_or(false)))
+        };
+        viper::log!(
+            "[skyfall] jet boarding: pass_seats={} rideable={} preferred={:?} picked={:?}",
+            raw_pass,
+            n_seats,
+            preferred,
+            picked
+        );
+        picked
+    } else {
+        pick_boss_passenger_seat(n_seats, is_meeting, is_sea_heli, |s| {
+            v.is_seat_free(s).unwrap_or(false)
+        })
     }) else {
         return;
     };
@@ -6474,18 +6945,28 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
         st.pending_board = Some((vh, seat, now));
     }
     let _ = natives::set_vehicle_doors_locked(g, &v, 1);
+    let _ = natives::set_vehicle_doors_locked_for_player(g, &v, false);
+    // v1.0.0-beta.27: Release `FREEZE_ENTITY_POSITION`, pause the driver's drive task in-seat,
+    // and hold vehicle cleanly at `0.0 m/s` with handbrake BEFORE `enter_vehicle` so RAGE's native
+    // door-opening & seat-entry animation plays completely (and NEVER re-freeze while boarding!).
+    release_vehicle_full_stop(g, &v);
+    let _ = v.set_velocity(Vec3::ZERO);
+    let _ = natives::set_vehicle_handbrake(g, &v, true);
+    if let Some(drv_ped) = &drv {
+        let _ = natives::clear_tasks_in_seat(g, drv_ped);
+    }
     let _ = v.set_engine_on(true, true, false);
-    // Cancel any native enter walk toward the driver's door before seating into the passenger seat.
+    // Cancel any native enter walk toward the driver's door, then play the REAL animated
+    // `TASK_ENTER_VEHICLE` into the open passenger seat (opening the door / climbing into chopper
+    // / sitting down cleanly — ZERO instant teleporting!).
     let _ = me.clear_tasks();
     secure_vehicle(g, &v, "board");
-    let seated = me.put_in_vehicle(&v, seat);
-    viper::log!("crime-syndicate: boss boards the waiting vehicle in seat {seat:?}: {seated:?}");
-    if seated.is_err() {
-        // Retry cleanly up to 6 times (every 120 ms) while `PED_VEHCOMP_PENDING_SEAT` drains!
-        retry_board_passenger(g, state, vh, seat, 1);
-        return;
+    let entering = me.enter_vehicle(&v, seat, viper::Gait::Run, Some(10_000));
+    viper::log!("crime-syndicate: boss animated-boards waiting vehicle in seat {seat:?}: {entering:?}");
+    if entering.is_err() {
+        let _ = me.put_in_vehicle(&v, seat);
+        state.borrow_mut().pending_board = None;
     }
-    state.borrow_mut().pending_board = None;
     {
         let mut st = state.borrow_mut();
         set_passenger_shuffle_lock(g, &mut st, true);
@@ -6626,25 +7107,79 @@ pub(crate) fn lead_guard_count(kind: MissionKind, squad: usize) -> usize {
     (3 + kind.difficulty() as usize / 10 + squad / 2).min(10)
 }
 
+/// v1.0.0-beta.1: Distinct scripted mission modes for player-led Syndicate operations.
+/// - `GangBaseRaid` & `JewelryHeist`: ZERO artificial defender/guard spawns!
+/// - `ConvoyHit`: Real moving armored cash van + escort guards on road -> stop & grab marked bills!
+/// - `RansomOp`: Real VIP target + 2 bodyguards + luxury sedan -> capture VIP & deliver to drop-off!
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LeadMissionMode {
+    GangBaseRaid,
+    JewelryHeist,
+    ConvoyHit,
+    RansomOp,
+}
+
+impl LeadMissionMode {
+    pub(crate) fn from_kind(kind: MissionKind) -> Self {
+        match kind {
+            MissionKind::GangBaseRaid => Self::GangBaseRaid,
+            MissionKind::JewelryHeist => Self::JewelryHeist,
+            MissionKind::ArmoredConvoyHit => Self::ConvoyHit,
+            MissionKind::VipRansomOp | MissionKind::InternationalOp => Self::RansomOp,
+        }
+    }
+
+    /// True if this led mode must NEVER artificially spawn fake defender/guard NPCs.
+    pub(crate) fn forbids_artificial_defenders(self) -> bool {
+        matches!(self, Self::GangBaseRaid | Self::JewelryHeist)
+    }
+}
+
+/// Pure helper advancing a smash-and-grab / loot-bag progress bar (`0..=100`).
+pub(crate) fn step_lead_loot_progress(current: u8, in_zone: bool, delta_pct: u8) -> u8 {
+    if in_zone {
+        current.saturating_add(delta_pct).min(100)
+    } else {
+        current
+    }
+}
+
 pub(crate) struct LeadScene {
     /// Index-free key of the job: its start minute and first soldier.
     pub(crate) started_min: u64,
     pub(crate) first_id: u32,
+    pub(crate) mode: LeadMissionMode,
     pub(crate) center: Vec3,
-    /// The enemies: guards placed for the job, or the real gang members of a real base.
+    /// Native gang defenders (GangBaseRaid), convoy escorts (ConvoyHit), or VIP bodyguards (RansomOp).
+    /// Always empty for JewelryHeist (zero artificial guard spawns!).
     pub(crate) guards: Vec<ScriptHandle>,
     pub(crate) guard_blips: Vec<Blip>,
     /// (soldier id, ped).
     pub(crate) crew: Vec<(u32, ScriptHandle)>,
     pub(crate) started_ms: u64,
-    /// A real gang base: nobody was placed, the gang members who live there are the enemy, and the
-    /// crew follows the boss in until the fight starts.
+    /// A real gang base / real jewelry store: ZERO artificial defender NPCs were spawned.
     pub(crate) real_base: bool,
-    /// The fight has started (always for placed guards).
+    /// The fight / heist action has started.
     pub(crate) engaged: bool,
     pub(crate) boss_health: Option<i32>,
     /// The enemies' health added up when last seen (anyone hurt starts the fight).
     pub(crate) enemy_hp: i32,
+    /// Objective vehicle (armored convoy van for ConvoyHit, VIP luxury sedan for RansomOp).
+    pub(crate) target_veh: Option<ScriptHandle>,
+    pub(crate) target_veh_blip: Option<Blip>,
+    /// VIP hostage ped (RansomOp).
+    pub(crate) vip_ped: Option<ScriptHandle>,
+    pub(crate) vip_blip: Option<Blip>,
+    pub(crate) vip_captured: bool,
+    /// Ransom drop-off point & blip (RansomOp) or store objective blip (JewelryHeist).
+    pub(crate) dropoff_pos: Option<Vec3>,
+    pub(crate) dropoff_blip: Option<Blip>,
+    /// Smash-and-grab / marked-bills loot percentage (`0..=100`).
+    pub(crate) loot_pct: u8,
+    pub(crate) heat_triggered: bool,
+    pub(crate) convoy_last_order_ms: u64,
+    pub(crate) site_clear_since_ms: Option<u64>,
+    pub(crate) last_hud_ms: u64,
 }
 
 fn hostile_group(g: &Game<'_>) -> Option<RelationshipGroup> {
@@ -6694,69 +7229,182 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
         return Err(viper::Error::ModelStreaming);
     }
 
-    let real: Vec<ScriptHandle> = if m.kind == MissionKind::GangBaseRaid {
-        gang_members_near(g, st, center, LEAD_BASE_RADIUS_M)
-            .into_iter()
-            .filter_map(|p| p.handle().ok())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let real_base = real.len() >= LEAD_REAL_MIN;
+    let mode = LeadMissionMode::from_kind(m.kind);
+    let real_base = mode.forbids_artificial_defenders();
     let mut guards = Vec::new();
     let mut guard_blips = Vec::new();
-    if real_base {
-        for h in &real {
-            if let Some(p) = g.ped_from_handle(*h) {
-                if let Ok(b) = g.add_blip_on_ped(BlipType::ENEMY, &p) {
-                    let _ = g.set_blip_style(b, BlipType::RED, true);
-                    guard_blips.push(b);
+    let mut target_veh: Option<ScriptHandle> = None;
+    let mut target_veh_blip: Option<Blip> = None;
+    let mut vip_ped: Option<ScriptHandle> = None;
+    let mut vip_blip: Option<Blip> = None;
+    let mut dropoff_pos: Option<Vec3> = None;
+    let mut dropoff_blip: Option<Blip> = None;
+
+    match mode {
+        LeadMissionMode::GangBaseRaid => {
+            // v1.0.0-beta.1: NEVER artificially spawn fake defender waves for Gang Base Raids!
+            // Scan real native gang NPCs defending this base and mark them with verified red OBJECTIVE blips.
+            let real: Vec<ScriptHandle> = gang_members_near(g, st, center, LEAD_BASE_RADIUS_M)
+                .into_iter()
+                .filter_map(|p| p.handle().ok())
+                .collect();
+            for h in &real {
+                if let Some(p) = g.ped_from_handle(*h) {
+                    if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &p) {
+                        let _ = g.set_blip_style(b, BlipType::RED, true);
+                        let _ = g.set_blip_name(b, "Gang Defender");
+                        guard_blips.push(b);
+                    }
                 }
             }
+            guards = real;
         }
-        guards = real;
-    } else {
-        let n_guards = lead_guard_count(m.kind, m.soldier_ids.len());
-        let grp = hostile_group(g);
-        // Guards carry SMGs (the weapon list has no groups: by name, see `LOADOUTS`).
-        let guard_gun = backup_weapon(g, 5, 1);
-        let base_models = crate::context::gang_base_near((tx, ty)).map(|b| b.models);
-        for i in 0..n_guards {
-            let angle = i as f32 * core::f32::consts::TAU / n_guards as f32;
-            let r = 6.0 + (i % 3) as f32 * 4.0;
-            let (x, y) = ring_point(center, angle, r);
-            let z = resolve_ground_z(g, x, y, cz);
-            let model = base_models
-                .and_then(|ms| {
-                    let h = ms[i % ms.len()];
-                    let m = Model::from_hash(h);
-                    let _ = g.request_model(m);
-                    g.is_model_loaded(m).unwrap_or(false).then_some(m)
-                })
-                .unwrap_or_else(|| pick_human_spawn_model(g, center, 0, i + 3));
-            let p = match g.spawn_ped(model, Vec3::new(x, y, z), heading_toward(Vec3::new(x, y, z), me_pos)) {
-                Ok(p) => p,
-                Err(viper::Error::ModelStreaming) if guards.is_empty() => return Err(viper::Error::ModelStreaming),
-                Err(_) => continue,
+        LeadMissionMode::JewelryHeist => {
+            // v1.0.0-beta.1: ZERO artificial guard spawns for Jewelry Heists!
+            // Mark the real jewelry store with a yellow OBJECTIVE blip; crew covers the doors while you loot.
+            if let Ok(b) = g.add_blip(BlipType::OBJECTIVE, center) {
+                let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                let _ = g.set_blip_name(b, "Jewelry Display Cases");
+                dropoff_blip = Some(b);
+            }
+        }
+        LeadMissionMode::ConvoyHit => {
+            // v1.0.0-beta.1: Properly scripted Armored Convoy Hit on nearest drivable road!
+            let (road_pos, road_hdg) = natives::road_node_near(g, center)
+                .map(|(p, h)| (Vec3::new(p.x, p.y, resolve_ground_z(g, p.x, p.y, p.z + 2.0) + 0.5), h))
+                .unwrap_or((Vec3::new(center.x, center.y, cz + 0.5), 0.0));
+            const CONVOY_VAN_NAMES: &[&str] = &["Stockade", "Securicar", "Insurgent", "Granger 3600LX", "Baller", "Cavalcade"];
+            let van_model = CONVOY_VAN_NAMES
+                .iter()
+                .find_map(|n| g.find_vehicle_models(n).into_iter().next().map(|vm| vm.model));
+            let grp = hostile_group(g);
+            let guard_gun = backup_weapon(g, 6, 1);
+            if let Some(vm) = van_model {
+                let _ = g.request_model(vm);
+                if !g.is_model_loaded(vm).unwrap_or(false) {
+                    return Err(viper::Error::ModelStreaming);
+                }
+                if let Ok(van) = g.spawn_vehicle(vm, road_pos, road_hdg) {
+                    let _ = van.set_engine_on(true, true, false);
+                    let _ = natives::on_ground_properly(g, &van);
+                    if let Ok(vh) = van.handle() {
+                        target_veh = Some(vh);
+                        if let Ok(vb) = g.add_blip_on_vehicle(BlipType::OBJECTIVE, &van) {
+                            let _ = g.set_blip_style(vb, BlipType::RED, true);
+                            let _ = g.set_blip_name(vb, "Armored Convoy Van");
+                            target_veh_blip = Some(vb);
+                        }
+                    }
+                    // Seat armed convoy driver + 2 armed escorts inside the armored van.
+                    for seat_idx in 0..3usize {
+                        let seat = match seat_idx {
+                            0 => Seat::Driver,
+                            1 => Seat::Passenger(0),
+                            _ => Seat::Passenger(1),
+                        };
+                        let pm = pick_human_spawn_model(g, road_pos, 0, seat_idx + 11);
+                        if let Ok(p) = g.spawn_ped(pm, road_pos + Vec3::new(2.0, seat_idx as f32, 0.2), road_hdg) {
+                            if let Some(gr) = grp {
+                                let _ = p.set_relationship_group(gr);
+                            }
+                            if let Some(w) = guard_gun {
+                                let _ = g.give_weapon(&p, w, 240);
+                            }
+                            let _ = p.set_accuracy(35);
+                            let _ = p.put_in_vehicle(&van, seat);
+                            if seat_idx == 0 {
+                                natives::configure_driver(g, &p, 0.85, 0.65, 0.75);
+                                let (sn, cs) = crate::heist::sin_cos(road_hdg);
+                                let dest = Vec3::new(road_pos.x - sn * 520.0, road_pos.y + cs * 520.0, road_pos.z);
+                                let _ = natives::drive_on_roads_flags(g, &p, &van, dest, 18.0, 12.0, natives::ROAD_DRIVING_FAST);
+                            }
+                            if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &p) {
+                                let _ = g.set_blip_style(b, BlipType::RED, true);
+                                let _ = g.set_blip_name(b, "Convoy Escort");
+                                guard_blips.push(b);
+                            }
+                            if let Ok(h) = p.handle() {
+                                guards.push(h);
+                            }
+                        }
+                    }
+                }
+            }
+            if target_veh.is_none() {
+                return Err(viper::Error::Refused("convoy vehicle could not be placed"));
+            }
+        }
+        LeadMissionMode::RansomOp => {
+            // v1.0.0-beta.1: Properly scripted VIP Kidnap & Ransom Exchange!
+            let (road_pos, road_hdg) = natives::road_node_near(g, center)
+                .map(|(p, h)| (Vec3::new(p.x, p.y, resolve_ground_z(g, p.x, p.y, p.z + 2.0) + 0.4), h))
+                .unwrap_or((Vec3::new(center.x, center.y, cz + 0.4), 0.0));
+            const VIP_CAR_NAMES: &[&str] = &["Super Diamond", "Cognoscenti", "Schafter", "Baller", "Windsor"];
+            if let Some(vm) = VIP_CAR_NAMES
+                .iter()
+                .find_map(|n| g.find_vehicle_models(n).into_iter().next().map(|m| m.model))
+            {
+                let _ = g.request_model(vm);
+                if g.is_model_loaded(vm).unwrap_or(false) {
+                    if let Ok(car) = g.spawn_vehicle(vm, road_pos, road_hdg) {
+                        let _ = natives::on_ground_properly(g, &car);
+                        target_veh = car.handle().ok();
+                    }
+                }
+            }
+            // Spawn the VIP target standing beside their luxury sedan (yellow OBJECTIVE blip).
+            let vip_model = Model::from_hash(crate::skyfall::SENATOR_PED_FALLBACKS[0]);
+            let _ = g.request_model(vip_model);
+            let use_vip_m = if g.is_model_loaded(vip_model).unwrap_or(false) {
+                vip_model
+            } else {
+                pick_human_spawn_model(g, road_pos, 0, 21)
             };
-            if let Some(gr) = grp {
-                let _ = p.set_relationship_group(gr);
+            let vip_pos = Vec3::new(road_pos.x + 3.5, road_pos.y + 1.5, resolve_ground_z(g, road_pos.x + 3.5, road_pos.y + 1.5, road_pos.z + 2.0));
+            if let Ok(vp) = g.spawn_ped(use_vip_m, vip_pos, road_hdg) {
+                natives::keep_calm(g, &vp);
+                let _ = vp.set_health(500);
+                if let Ok(vb) = g.add_blip_on_ped(BlipType::OBJECTIVE, &vp) {
+                    let _ = g.set_blip_style(vb, BlipType::YELLOW, true);
+                    let _ = g.set_blip_name(vb, "VIP Ransom Target");
+                    vip_blip = Some(vb);
+                }
+                vip_ped = vp.handle().ok();
             }
-            if let Some(w) = guard_gun {
-                let _ = g.give_weapon(&p, w, 240);
+            if vip_ped.is_none() {
+                return Err(viper::Error::Refused("VIP ransom target could not be placed"));
             }
-            let _ = p.set_accuracy(30);
-            let _ = p.fight_nearby(center, 90.0);
-            if let Ok(b) = g.add_blip_on_ped(BlipType::ENEMY, &p) {
-                let _ = g.set_blip_style(b, BlipType::RED, true);
-                guard_blips.push(b);
+            // Spawn 2 armed VIP bodyguards protecting the VIP.
+            let grp = hostile_group(g);
+            let guard_gun = backup_weapon(g, 5, 1);
+            for i in 0..2usize {
+                let off_x = if i == 0 { -2.8 } else { 2.8 };
+                let gp = Vec3::new(vip_pos.x + off_x, vip_pos.y + 2.0, resolve_ground_z(g, vip_pos.x + off_x, vip_pos.y + 2.0, vip_pos.z + 2.0));
+                let pm = pick_human_spawn_model(g, gp, 0, i + 25);
+                if let Ok(p) = g.spawn_ped(pm, gp, heading_toward(gp, me_pos)) {
+                    if let Some(gr) = grp {
+                        let _ = p.set_relationship_group(gr);
+                    }
+                    if let Some(w) = guard_gun {
+                        let _ = g.give_weapon(&p, w, 200);
+                    }
+                    let _ = p.set_accuracy(30);
+                    if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &p) {
+                        let _ = g.set_blip_style(b, BlipType::RED, true);
+                        let _ = g.set_blip_name(b, "VIP Bodyguard");
+                        guard_blips.push(b);
+                    }
+                    if let Ok(h) = p.handle() {
+                        guards.push(h);
+                    }
+                }
             }
-            if let Ok(h) = p.handle() {
-                guards.push(h);
-            }
-        }
-        if guards.is_empty() {
-            return Err(viper::Error::Refused("no guards could be placed"));
+            // Precompute a clean road ransom drop-off ~460 m away from the kidnap spot.
+            let raw_drop = Vec3::new(center.x + 360.0, center.y - 290.0, cz);
+            let drop_pt = natives::road_node_near(g, raw_drop)
+                .map(|(p, _)| p)
+                .unwrap_or(raw_drop);
+            dropoff_pos = Some(drop_pt);
         }
     }
     // The squad: the ones who came with the boss, plus any missing shown up beside the boss.
@@ -6837,6 +7485,7 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
     Ok(LeadScene {
         started_min: m.started_min,
         first_id: m.soldier_ids.first().copied().unwrap_or(0),
+        mode,
         center,
         guards,
         guard_blips,
@@ -6846,6 +7495,18 @@ fn start_scene(g: &Game<'_>, st: &mut ModState, job: usize, me_pos: Vec3, now: u
         engaged: !real_base,
         boss_health: me.health().ok(),
         enemy_hp: -1,
+        target_veh,
+        target_veh_blip,
+        vip_ped,
+        vip_blip,
+        vip_captured: false,
+        dropoff_pos,
+        dropoff_blip,
+        loot_pct: 0,
+        heat_triggered: false,
+        convoy_last_order_ms: now,
+        site_clear_since_ms: None,
+        last_hud_ms: 0,
     })
 }
 
@@ -6863,8 +7524,34 @@ pub(crate) fn end_scene(g: &Game<'_>, st: &mut ModState, scene: LeadScene, delet
     for b in scene.guard_blips {
         let _ = g.remove_blip(b);
     }
+    if let Some(b) = scene.target_veh_blip {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(b) = scene.vip_blip {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(b) = scene.dropoff_blip {
+        let _ = g.remove_blip(b);
+    }
     for b in st.lead_crew_blips.drain(..) {
         let _ = g.remove_blip(b);
+    }
+    if let Some(vh) = scene.target_veh {
+        if let Some(v) = g.vehicle_from_handle(vh) {
+            if delete {
+                let _ = v.entity().delete();
+            }
+        }
+    }
+    if let Some(vh) = scene.vip_ped {
+        if let Some(p) = g.ped_from_handle(vh) {
+            if delete {
+                let _ = p.entity().delete();
+            } else {
+                let _ = p.clear_tasks();
+                let _ = p.wander();
+            }
+        }
     }
     if delete && !scene.real_base {
         for h in &scene.guards {
@@ -6902,17 +7589,134 @@ pub(crate) fn end_scene(g: &Game<'_>, st: &mut ModState, scene: LeadScene, delet
 /// One second of a running fight: picks up late gang members, starts the fight when it starts,
 /// and keeps every soldier on an enemy (the one attacking the boss first).
 fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_>, me_pos: Vec3, now: u64) {
-    // A real base: gang members who turn up join the enemy.
-    if scene.real_base && now % 5_000 < TICK_INTERVAL_MS {
+    // A real gang base: native gang members who stream in join the enemy with verified red OBJECTIVE blips!
+    if scene.mode == LeadMissionMode::GangBaseRaid && now % 2_000 < TICK_INTERVAL_MS {
         let center = scene.center;
         for p in gang_members_near(g, st, center, LEAD_BASE_RADIUS_M) {
             if let Ok(h) = p.handle() {
                 if !scene.guards.contains(&h) {
                     scene.guards.push(h);
-                    if let Ok(b) = g.add_blip_on_ped(BlipType::ENEMY, &p) {
+                    if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &p) {
                         let _ = g.set_blip_style(b, BlipType::RED, true);
+                        let _ = g.set_blip_name(b, "Gang Defender");
                         scene.guard_blips.push(b);
                     }
+                }
+            }
+        }
+    }
+    // Jewelry Heist: zero artificial guard spawns — crew covers doors & engages responding native cops/security
+    // while player loots the display cases!
+    if scene.mode == LeadMissionMode::JewelryHeist {
+        let in_store = me_pos.distance(scene.center) <= 28.0;
+        if scene.loot_pct < 100 {
+            scene.loot_pct = step_lead_loot_progress(scene.loot_pct, in_store, 6);
+            if scene.loot_pct >= 40 && !scene.heat_triggered {
+                scene.heat_triggered = true;
+                if let Ok(pl) = g.player() {
+                    if pl.wanted_level().unwrap_or(0) < 2 {
+                        let _ = pl.set_wanted_level(2);
+                    }
+                }
+            }
+            if scene.loot_pct >= 100 {
+                if let Some(b) = scene.dropoff_blip.take() {
+                    let _ = g.remove_blip(b);
+                }
+                let _ = g.subtitle("Display cases cleared! Break out of the area (> 180 m) or lose the cops!", 4_500);
+            }
+        }
+        if now.saturating_sub(scene.last_hud_ms) >= 1_500 {
+            scene.last_hud_ms = now;
+            let hud = if scene.loot_pct < 100 {
+                format!("JEWELRY HEIST — Looting Display Cases: {}% (Crew Covering Doors)", scene.loot_pct)
+            } else {
+                String::from("JEWELRY HEIST — Loot Secured! Escape > 180 m from the store!")
+            };
+            let _ = g.help_text(&hud, 2_200);
+        }
+        // Crew follows boss inside and fights any native cops/security who respond.
+        for (i, (_, h)) in scene.crew.iter().enumerate() {
+            let Some(p) = g.ped_from_handle(*h).filter(|p| is_ped_living(p)) else { continue };
+            if !natives::in_combat(g, &p, None) {
+                let off = Formation::Wedge.offset(i, scene.crew.len(), 2.2);
+                let _ = p.follow(&me.entity(), off, Gait::Run, None);
+            }
+        }
+        return;
+    }
+    // Armored Convoy Hit: keep convoy rolling until stopped/disabled, then let player grab marked bills!
+    if scene.mode == LeadMissionMode::ConvoyHit {
+        if let Some(van) = scene.target_veh.and_then(|h| g.vehicle_from_handle(h)) {
+            let vp = van.position().unwrap_or(scene.center);
+            scene.center = vp;
+            let spd = van.velocity().map(|v| sqrt_f32(v.x * v.x + v.y * v.y)).unwrap_or(0.0);
+            let drv_alive = scene.guards.first().and_then(|h| g.ped_from_handle(*h)).is_some_and(|p| is_ped_living(&p));
+            if drv_alive && now.saturating_sub(scene.convoy_last_order_ms) >= 5_000 {
+                scene.convoy_last_order_ms = now;
+                if let Some(drv) = scene.guards.first().and_then(|h| g.ped_from_handle(*h)) {
+                    let hdg = van.heading().unwrap_or(0.0);
+                    let (sn, cs) = crate::heist::sin_cos(hdg);
+                    let ahead = Vec3::new(vp.x - sn * 450.0, vp.y + cs * 450.0, vp.z);
+                    let _ = natives::drive_on_roads_flags(g, &drv, &van, ahead, 20.0, 12.0, natives::ROAD_DRIVING_FAST);
+                }
+            }
+            let stopped = spd < 2.5 && (!drv_alive || !van.is_alive() || van.health().map(|(h, _)| h).unwrap_or(1000.0) < 400.0);
+            if stopped && me_pos.distance(vp) <= 10.0 && scene.loot_pct < 100 {
+                scene.loot_pct = step_lead_loot_progress(scene.loot_pct, true, 20);
+            }
+            if now.saturating_sub(scene.last_hud_ms) >= 1_500 {
+                scene.last_hud_ms = now;
+                let hud = if !stopped {
+                    String::from("CONVOY HIT — Stop the Armored Convoy Van & Neutralize Escorts!")
+                } else if scene.loot_pct < 100 {
+                    format!("CONVOY HIT — Approach Rear Doors to Grab Marked Bills ({}%)", scene.loot_pct)
+                } else {
+                    String::from("CONVOY HIT — Marked Bills Secured!")
+                };
+                let _ = g.help_text(&hud, 2_200);
+            }
+        }
+    }
+    // VIP Ransom Op: neutralize guards -> approach VIP to capture -> escort VIP alive to drop-off!
+    if scene.mode == LeadMissionMode::RansomOp {
+        if let Some(vp_ped) = scene.vip_ped.and_then(|h| g.ped_from_handle(h)) {
+            if is_ped_living(&vp_ped) {
+                let vp_pos = vp_ped.position().unwrap_or(scene.center);
+                if !scene.vip_captured {
+                    if me_pos.distance(vp_pos) <= 7.5 {
+                        scene.vip_captured = true;
+                        make_friendly(g, &vp_ped);
+                        natives::keep_calm(g, &vp_ped);
+                        if let Some(drop_pt) = scene.dropoff_pos {
+                            let _ = g.set_waypoint(drop_pt);
+                            if let Ok(db) = g.add_blip(BlipType::OBJECTIVE, drop_pt) {
+                                let _ = g.set_blip_style(db, BlipType::YELLOW, true);
+                                let _ = g.set_blip_name(db, "Ransom Exchange Drop-Off");
+                                scene.dropoff_blip = Some(db);
+                            }
+                        }
+                        let _ = g.subtitle("VIP secured! Escort them alive to the yellow Ransom Drop-Off!", 4_500);
+                    }
+                } else {
+                    // Keep captured VIP riding in boss's vehicle or following right behind boss!
+                    if let Ok(Some(pv)) = me.vehicle() {
+                        if vp_ped.vehicle().ok().flatten().map(|v| v.address()) != Some(pv.address()) {
+                            let _ = vp_ped.put_in_vehicle(&pv, Seat::Passenger(0));
+                        }
+                    } else if vp_pos.distance(me_pos) > 4.5 {
+                        let _ = vp_ped.follow(&me.entity(), Vec3::new(0.0, -2.2, 0.0), Gait::Run, None);
+                    }
+                    scene.center = me_pos;
+                }
+                if now.saturating_sub(scene.last_hud_ms) >= 1_500 {
+                    scene.last_hud_ms = now;
+                    let hud = if !scene.vip_captured {
+                        String::from("VIP RANSOM — Neutralize Bodyguards & Approach the VIP to Capture!")
+                    } else {
+                        String::from("VIP RANSOM — Deliver the VIP Alive to the Yellow Drop-Off!")
+                    };
+                    let _ = g.help_text(&hud, 2_200);
                 }
             }
         }
@@ -7018,7 +7822,7 @@ pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
         if !boss_dead {
             run_scene(g, &mut st, &mut scene, &me, me_pos, now);
         }
-        // Down, or gone (fled the base, > LEAD_FLED_M from it), counts as beaten.
+        // Mode-specific win / fail evaluation (ALL modes strictly fail with ZERO payout on boss_dead!).
         let standing = scene
             .guards
             .iter()
@@ -7028,18 +7832,83 @@ pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
         let dx = me_pos.x - scene.center.x;
         let dy = me_pos.y - scene.center.y;
         let far = dx * dx + dy * dy > LEAD_ABANDON_M * LEAD_ABANDON_M;
-        let outcome = if scene.engaged && standing == 0 {
-            Some(LeadOutcome::Won)
-        } else if boss_dead {
+        let outcome = if boss_dead {
             Some(LeadOutcome::Lost("you went down"))
-        } else if far {
-            Some(LeadOutcome::Lost("you left the fight"))
-        } else if !scene.engaged && now.saturating_sub(scene.started_ms) > LEAD_IDLE_MS {
-            Some(LeadOutcome::Idle)
-        } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
-            Some(LeadOutcome::Lost("the fight dragged on and the cops closed in"))
         } else {
-            None
+            match scene.mode {
+                LeadMissionMode::GangBaseRaid => {
+                    if now.saturating_sub(scene.last_hud_ms) >= 2_000 {
+                        scene.last_hud_ms = now;
+                        let hud = if standing > 0 {
+                            format!("GANG BASE RAID — Native Defenders Remaining: {standing} (Crew With You)")
+                        } else {
+                            String::from("GANG BASE RAID — Securing Base...")
+                        };
+                        let _ = g.help_text(&hud, 2_500);
+                    }
+                    if scene.engaged && standing == 0 {
+                        Some(LeadOutcome::Won)
+                    } else if standing == 0 && !far {
+                        let since = *scene.site_clear_since_ms.get_or_insert(now);
+                        if now.saturating_sub(since) >= 12_000 {
+                            Some(LeadOutcome::Won)
+                        } else {
+                            None
+                        }
+                    } else {
+                        scene.site_clear_since_ms = None;
+                        if far {
+                            Some(LeadOutcome::Lost("you left the fight"))
+                        } else if !scene.engaged && now.saturating_sub(scene.started_ms) > LEAD_IDLE_MS {
+                            Some(LeadOutcome::Idle)
+                        } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
+                            Some(LeadOutcome::Lost("the fight dragged on and the cops closed in"))
+                        } else {
+                            None
+                        }
+                    }
+                }
+                LeadMissionMode::JewelryHeist => {
+                    let wanted = me.wanted_level().unwrap_or(0);
+                    let dist = me_pos.distance(scene.center);
+                    if scene.loot_pct >= 100 && (dist >= 180.0 || (wanted == 0 && dist >= 60.0)) {
+                        Some(LeadOutcome::Won)
+                    } else if scene.loot_pct < 100 && far {
+                        Some(LeadOutcome::Lost("you abandoned the jewelry store before looting"))
+                    } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
+                        Some(LeadOutcome::Lost("the heist dragged on and the cops locked down the block"))
+                    } else {
+                        None
+                    }
+                }
+                LeadMissionMode::ConvoyHit => {
+                    if scene.loot_pct >= 100 {
+                        Some(LeadOutcome::Won)
+                    } else if far && scene.target_veh.and_then(|h| g.vehicle_from_handle(h)).is_none() {
+                        Some(LeadOutcome::Lost("the armored convoy escaped"))
+                    } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
+                        Some(LeadOutcome::Lost("the convoy escaped into the city"))
+                    } else {
+                        None
+                    }
+                }
+                LeadMissionMode::RansomOp => {
+                    let vip_alive = scene.vip_ped.and_then(|h| g.ped_from_handle(h)).is_some_and(|p| is_ped_living(&p));
+                    if !vip_alive {
+                        Some(LeadOutcome::Lost("the VIP ransom target died"))
+                    } else if scene.vip_captured
+                        && scene.dropoff_pos.is_some_and(|dp| me_pos.distance(dp) <= 22.0)
+                    {
+                        Some(LeadOutcome::Won)
+                    } else if !scene.vip_captured && far {
+                        Some(LeadOutcome::Lost("you abandoned the ransom op"))
+                    } else if now.saturating_sub(scene.started_ms) > LEAD_FIGHT_MS {
+                        Some(LeadOutcome::Lost("ransom window expired"))
+                    } else {
+                        None
+                    }
+                }
+            }
         };
         match outcome {
             None => st.lead_scene = Some(scene),
@@ -7556,10 +8425,10 @@ mod land_watch_tests {
             pick_boss_passenger_seat(3, false, true, |_| true),
             Some(Seat::Passenger(0))
         );
-        // 4-seat Luxury SUV: boss gets backseat (1 or 2), NEVER driver.
+        // 4-seat Luxury SUV: boss gets rear-right curbside backseat (2), NEVER driver or front seat.
         assert_eq!(
             pick_boss_passenger_seat(3, false, false, |_| true),
-            Some(Seat::Passenger(1))
+            Some(Seat::Passenger(2))
         );
         // Manager Luxury SUV with managers in 0 & 1: boss gets rear-right cabin seat 2!
         assert_eq!(

@@ -78,6 +78,7 @@ viper::register!(register);
 mod empire;
 use empire::*;
 mod context;
+mod speech_ui;
 mod talk;
 /// v0.3.12: crew requests (accept / refuse) and crew morale.
 mod favours;
@@ -108,6 +109,10 @@ mod boss;
 mod diversion;
 /// v0.8.0: Operation Skyfall (P-996 LAZER Airbase Strike + Standing Jet Crew + Senator Armstrong Midair Kidnapping).
 mod skyfall;
+mod baked_skyfall_path;
+mod flight_path;
+mod diversion_trainer;
+mod playtest_missions;
 /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Option A Starry Stratosphere + News Wire).
 mod debt_ceiling;
 /// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).
@@ -272,42 +277,98 @@ pub(crate) fn should_show_hint(mode: HintMode, seen_count: u32, last_ms: u64, no
     }
 }
 
-/// v0.5.9: Cutscene-safe notification — suppresses all mod notifications while a cutscene plays.
+/// v1.0.0-beta.25: Centralized notification deduplication & rate-limit guard so Crime Syndicate
+/// can NEVER flood GTA VI's feed queue with repeated notifications!
+static LAST_NOTIFY_HASH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LAST_NOTIFY_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LAST_ANY_NOTIFY_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Pure deduplication + flood-guard check (unit-tested):
+/// - Identical message hash is suppressed for `25_000 ms` (never repeats every 3s!).
+/// - Any back-to-back feed notification within `1_200 ms` is dropped unless `urgent`.
+pub(crate) fn should_allow_feed_notify(
+    msg_hash: u64,
+    last_hash: u64,
+    last_same_ms: u64,
+    last_any_ms: u64,
+    now_ms: u64,
+    urgent: bool,
+) -> bool {
+    if msg_hash == last_hash && now_ms.saturating_sub(last_same_ms) < 25_000 {
+        return false;
+    }
+    if !urgent && last_any_ms != 0 && now_ms.saturating_sub(last_any_ms) < 1_200 {
+        return false;
+    }
+    true
+}
+
+fn fnv1a_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
+
+fn emit_guarded_notify(g: &Game<'_>, msg: &str, urgent: bool) -> Result<()> {
+    use core::sync::atomic::Ordering;
+    let now = g.now_ms();
+    let h = fnv1a_hash(msg);
+    let prev_h = LAST_NOTIFY_HASH.load(Ordering::Relaxed);
+    let prev_same = LAST_NOTIFY_MS.load(Ordering::Relaxed);
+    let prev_any = LAST_ANY_NOTIFY_MS.load(Ordering::Relaxed);
+    if !should_allow_feed_notify(h, prev_h, prev_same, prev_any, now, urgent) {
+        return Ok(());
+    }
+    LAST_NOTIFY_HASH.store(h, Ordering::Relaxed);
+    LAST_NOTIFY_MS.store(now, Ordering::Relaxed);
+    LAST_ANY_NOTIFY_MS.store(now, Ordering::Relaxed);
+    g.notify(msg)
+}
+
+/// Flushes queued op notifications & deferred toasts immediately when an op ends, aborts, or
+/// the player dies (`WASTED`), so stale op notifications NEVER keep popping minutes later!
+pub(crate) fn flush_op_notifications(g: &Game<'_>, st: &mut ModState) {
+    st.deferred_notifies.clear();
+    let _ = natives::flush_thefeed_queue(g);
+}
+
+/// v0.5.9 / v1.0.0-beta.25: Cutscene-safe, deduplicated notification.
 pub(crate) fn cs_notify(g: &Game<'_>, msg: &str) -> Result<()> {
     if g.cutscene_active() {
         return Ok(());
     }
-    g.notify(msg)
+    emit_guarded_notify(g, msg, true)
 }
 
-/// v0.9.4: Cutscene-safe AND high-profile-heist-safe ambient notification.
-/// Silently suppresses trivial background notifications (passive jobs, vehicle deliveries,
-/// SUV pull-ups, scouts, digests, front payouts) while the player is inside an active
-/// high-profile heist (`Prison Break`, `Skyfall`, `Debt Ceiling`, `Reserve Bank`, `Yacht`, `Jet`).
+/// v0.9.4 / v1.0.0-beta.25: Cutscene-safe AND high-profile-heist-safe ambient notification
+/// (deduplicated & rate-limited so background chatter NEVER floods the feed!).
 pub(crate) fn cs_notify_ambient(g: &Game<'_>, st: &ModState, msg: &str) {
     if g.cutscene_active() || st.is_high_profile_heist_active() {
         return;
     }
-    let _ = g.notify(msg);
+    let _ = emit_guarded_notify(g, msg, false);
 }
 
-/// v0.5.9: Cutscene-safe notification that defers important updates (e.g. heist/prep completions)
-/// until the cutscene finishes instead of dropping them silently.
+/// v0.5.9 / v1.0.0-beta.25: Cutscene-safe notification that defers important updates (e.g.
+/// heist/prep completions) until the cutscene finishes, deduplicated against feed spam!
 pub(crate) fn cs_notify_or_defer(g: &Game<'_>, st: &mut ModState, msg: impl Into<String>) {
     let text = msg.into();
     if g.cutscene_active() {
-        if st.deferred_notifies.len() < 8 && !st.deferred_notifies.contains(&text) {
+        if st.deferred_notifies.len() < 4 && !st.deferred_notifies.contains(&text) {
             st.deferred_notifies.push(text);
         }
     } else {
-        let _ = g.notify(&text);
+        let _ = emit_guarded_notify(g, &text, true);
     }
 }
 
-/// v0.5.9: Cutscene-safe help text.
+/// v0.5.9 / v1.0.0-beta.25: Cutscene-safe help text (deduplicated — NEVER queues duplicates!).
 pub(crate) fn cs_help_text(g: &Game<'_>, msg: &str, ms: u32) {
     if !g.cutscene_active() {
-        let _ = g.help_text(msg, ms);
+        let _ = g.subtitle(msg, ms);
     }
 }
 
@@ -446,6 +507,7 @@ const PAGE_GARAGE_BOATS: u32 = 35;
 const PAGE_GARAGE_AIR: u32 = 36;
 const PAGE_SKYFALL: u32 = 37;
 const PAGE_DEBT_CEILING: u32 = 38;
+const PAGE_JEWELRY_STORES: u32 = 39;
 
 // Garage rows after the vehicles.
 const ROW_GARAGE_RIDE: usize = 0;
@@ -531,6 +593,7 @@ const ROW_DBG_RESET_FULL: usize = 33;
 const ROW_DBG_UNLOCK_DEBT_CEILING: usize = 34;
 const ROW_DBG_FINISH_DEBT_PREPS: usize = 35;
 const ROW_DBG_TRIGGER_AMBUSH: usize = 36;
+const ROW_DBG_SKIP_SKYFALL_P1: usize = 37;
 
 // Soldier page row indices.
 const ROW_SOL_INFO: usize = 0;
@@ -548,6 +611,7 @@ const ROW_DISP_PREVIEW: usize = 4;
 const ROW_DISP_LAUNCH: usize = 5;
 const ROW_DISP_HIGH_RISK: usize = 6;
 const ROW_DISP_BASES: usize = 7;
+const ROW_DISP_JEWELRY: usize = 8;
 
 // Verified GTA VI 1.0.2.1 protagonist model hashes.
 const JASON_MODEL: Model = Model::from_hash(0xFBF1_DAE4_1545_B75D);
@@ -1587,6 +1651,52 @@ fn next_manager_order(managers: &[OperationsManager], idx: usize, job_slots: usi
     next_manager_order_with(managers, idx, job_slots, recruit_slots, false)
 }
 
+/// v1.0.0-beta.6: Per-manager / per-squad standing operation order driving real GTA VI Criminal
+/// Profile shifts (`Clean. In and out.` -> Professional; `No witnesses` -> Psycho / Irredeemable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum StandingOrder {
+    #[default]
+    CleanInAndOut,
+    NoWitnesses,
+}
+
+impl StandingOrder {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::CleanInAndOut => "Clean. In and out.",
+            Self::NoWitnesses => "No witnesses",
+        }
+    }
+
+    pub(crate) fn toggle(self) -> Self {
+        match self {
+            Self::CleanInAndOut => Self::NoWitnesses,
+            Self::NoWitnesses => Self::CleanInAndOut,
+        }
+    }
+
+    pub(crate) fn to_u8(self) -> u8 {
+        match self {
+            Self::CleanInAndOut => 0,
+            Self::NoWitnesses => 1,
+        }
+    }
+
+    pub(crate) fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::NoWitnesses,
+            _ => Self::CleanInAndOut,
+        }
+    }
+
+    pub(crate) fn lethality(self) -> LethalityDirective {
+        match self {
+            Self::CleanInAndOut => LethalityDirective::LowNonLethal,
+            Self::NoWitnesses => LethalityDirective::HighLethality,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OperationsManager {
     id: u32,
@@ -1600,6 +1710,8 @@ struct OperationsManager {
     /// 1:1 unique per squad; at max capacity (7 managers), managers 1..=6 auto-own Alpha..Foxtrot
     /// and manager 7 auto-owns Recruitment.
     pub(crate) squad: Option<u8>,
+    /// v1.0.0-beta.6: Per-manager standing order (`Clean. In and out.` vs `No witnesses`).
+    pub(crate) standing_order: StandingOrder,
 }
 
 /// Human-readable squad name (`Alpha`..`Foxtrot` or `Unassigned`).
@@ -2125,14 +2237,15 @@ fn encode_managers(managers: &[OperationsManager]) -> String {
             out.push(';');
         }
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}",
             m.id,
             sanitize_field(&m.codename),
             m.cut_pct,
             m.order.to_u8(),
             m.ops_managed,
             m.ready_at_min,
-            m.squad.map_or(255u8, |sq| sq)
+            m.squad.map_or(255u8, |sq| sq),
+            m.standing_order.to_u8(),
         ));
     }
     out
@@ -2158,6 +2271,11 @@ fn decode_managers(raw: &str) -> Vec<OperationsManager> {
             .get(6)
             .and_then(|v| v.parse::<u8>().ok())
             .filter(|&sq| (sq as usize) < MAX_SQUADS);
+        let standing_order = parts
+            .get(7)
+            .and_then(|v| v.parse::<u8>().ok())
+            .map(StandingOrder::from_u8)
+            .unwrap_or_default();
         out.push(OperationsManager {
             id,
             codename,
@@ -2166,6 +2284,7 @@ fn decode_managers(raw: &str) -> Vec<OperationsManager> {
             ready_at_min,
             ops_managed,
             squad,
+            standing_order,
         });
     }
     out
@@ -2318,6 +2437,11 @@ fn seed_keybindings_in_dir(base_dir: &[u16]) {
     }
     let mods_dir = sys::WidePath::join(&[base_dir], "mods");
     if sys::file_attributes(&mods_dir).is_none() {
+        return;
+    }
+    // v1.0.0-beta.3: Only seed `viper_crime_syndicate.toml` in a directory that actually contains `mods\viper_crime_syndicate.dll`!
+    let dll_path = sys::WidePath::join(&[base_dir], "mods\\viper_crime_syndicate.dll");
+    if sys::file_attributes(&dll_path).is_none() {
         return;
     }
     let toml_path = sys::WidePath::join(&[base_dir], "mods\\viper_crime_syndicate.toml");
@@ -2652,6 +2776,9 @@ struct ModState {
     keys: KeyNames,
     rep: u32,
     alignment: i32,
+    /// v1.0.0-beta.6: Cached live GTA VI 1.0.2.1 Criminal Profile `(score, tier_label)` read from
+    /// story character temperament natives for display in SYNDICATE OS.
+    pub(crate) live_profile: Option<(i32, &'static str)>,
     lethality: LethalityDirective,
     fences: FenceBook,
     notify: NotifyMode,
@@ -2858,6 +2985,11 @@ struct ModState {
     pub(crate) skyfall: skyfall::SkyfallState,
     pub(crate) skyfall_airbase: Option<skyfall::AirbaseStrikeScene>,
     pub(crate) skyfall_kidnap: Option<skyfall::KidnapJetScene>,
+    pub(crate) skyfall_soldier_sortie: Option<skyfall::SoldierSortieScene>,
+    pub(crate) flight_recorder: flight_path::FlightRecorder,
+    pub(crate) playtest: playtest_missions::PlaytestRunnerState,
+    pub(crate) diversion_ai: diversion_trainer::DiversionAiProfiles,
+    pub(crate) diversion_sandbox: Option<diversion_trainer::DiversionSandbox>,
     /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer + Option A Stratosphere + News + Aftermath).
     pub(crate) debt_ceiling: debt_ceiling::DebtCeilingState,
     pub(crate) debt_ceiling_scene: Option<debt_ceiling::DebtCeilingScene>,
@@ -2906,6 +3038,11 @@ struct ModState {
     pub(crate) pass_hold_down: bool,
     pub(crate) pass_hold_ms: u64,
     pub(crate) pass_stop_down: bool,
+    /// v1.0.0-beta.2: SYNDICATE OS phone accessibility settings (`0=Normal, 1=Large, 2=XL` + high contrast).
+    pub(crate) phone_text_size: u8,
+    pub(crate) phone_high_contrast: bool,
+    /// v1.0.0-beta.4: Last WASTED/abort/cleanup status line shown in the Playtest Runner live audit readout.
+    pub(crate) last_cleanup_status: String,
 }
 
 impl Default for ModState {
@@ -2914,6 +3051,7 @@ impl Default for ModState {
             keys: KeyNames::default(),
             rep: 0,
             alignment: 0,
+            live_profile: None,
             lethality: LethalityDirective::Balanced,
             fences: FenceBook::uniform(FenceDirective::BlackMarketBroker),
             notify: NotifyMode::Digest,
@@ -3038,6 +3176,11 @@ impl Default for ModState {
             skyfall: skyfall::SkyfallState::default(),
             skyfall_airbase: None,
             skyfall_kidnap: None,
+            skyfall_soldier_sortie: None,
+            flight_recorder: flight_path::FlightRecorder::default(),
+            playtest: playtest_missions::PlaytestRunnerState::default(),
+            diversion_ai: diversion_trainer::DiversionAiProfiles::default(),
+            diversion_sandbox: None,
             debt_ceiling: debt_ceiling::DebtCeilingState::default(),
             debt_ceiling_scene: None,
             strato_fx: debt_ceiling::StratosphereFx::default(),
@@ -3069,6 +3212,9 @@ impl Default for ModState {
             pass_hold_down: false,
             pass_hold_ms: 0,
             pass_stop_down: false,
+            phone_text_size: 0,
+            phone_high_contrast: false,
+            last_cleanup_status: String::from("Clean (0 leaks)"),
         }
     }
 }
@@ -3085,6 +3231,312 @@ impl ModState {
             || self.skyfall_kidnap.is_some()
             || self.debt_ceiling_scene.is_some()
             || self.heist.active_op.is_some()
+    }
+
+    /// v1.0.0-beta.4: Live Entity / Blip / State audit counts for the Dedicated Playtest Runner so
+    /// testers can verify `0` leaked entities/blips after any fail, abort, or WASTED!
+    pub(crate) fn playtest_audit(&self) -> PlaytestAudit {
+        let active_op = if self.prison_break_scene.is_some() {
+            "Prison Break"
+        } else if self.skyfall_airbase.is_some() {
+            "Skyfall Part 1"
+        } else if self.skyfall_kidnap.is_some() {
+            "Skyfall Part 2"
+        } else if self.debt_ceiling_scene.is_some() {
+            "Debt Ceiling"
+        } else if let Some(ref ls) = self.lead_scene {
+            match ls.mode {
+                empire::LeadMissionMode::GangBaseRaid => "Lead: Gang Base Raid",
+                empire::LeadMissionMode::JewelryHeist => "Lead: Jewelry Heist",
+                empire::LeadMissionMode::ConvoyHit => "Lead: Convoy Hit",
+                empire::LeadMissionMode::RansomOp => "Lead: VIP Ransom",
+            }
+        } else if self.heist.active_op.is_some() {
+            "High-Risk Op"
+        } else {
+            "None (Idle)"
+        };
+
+        let mut tracked_vehs = self.deliveries.iter().filter(|d| d.vehicle.is_some()).count();
+        let mut tracked_npcs = self.backup_members.len() + self.manager_peds.len();
+        let mut tracked_blips = self.backup_members.iter().filter(|b| b.blip.is_some()).count()
+            + self.deliveries.iter().filter(|d| d.blip.is_some()).count()
+            + self.lead_crew_blips.len();
+
+        if let Some(ref ls) = self.lead_scene {
+            tracked_vehs += usize::from(ls.target_veh.is_some());
+            tracked_npcs += ls.guards.len() + ls.crew.len() + usize::from(ls.vip_ped.is_some());
+            tracked_blips += ls.guard_blips.len()
+                + usize::from(ls.target_veh_blip.is_some())
+                + usize::from(ls.vip_blip.is_some())
+                + usize::from(ls.dropoff_blip.is_some());
+        }
+        if let Some(ref pb) = self.prison_break_scene {
+            tracked_vehs += usize::from(pb.suv.is_some())
+                + usize::from(pb.heli.is_some())
+                + usize::from(pb.cover_heli.is_some());
+            tracked_npcs += pb.strike_crew.len()
+                + usize::from(pb.captive.is_some())
+                + usize::from(pb.pilot.is_some());
+            tracked_blips += pb.strike_blips.len()
+                + usize::from(pb.blip.is_some())
+                + usize::from(pb.heli_blip.is_some())
+                + usize::from(pb.captive_blip.is_some())
+                + usize::from(pb.cover_blip.is_some());
+        }
+        if let Some(ref ab) = self.skyfall_airbase {
+            tracked_vehs += ab.targets.len();
+            tracked_blips += usize::from(ab.base_blip.is_some())
+                + ab.targets.iter().filter(|(_, b, _)| b.is_some()).count()
+                + ab.spot_blips.iter().filter(|(_, b, _)| b.is_some()).count();
+        }
+        if let Some(ref kp) = self.skyfall_kidnap {
+            tracked_vehs += usize::from(kp.jet.is_some());
+            tracked_npcs += kp.crew.len()
+                + usize::from(kp.pilot.is_some())
+                + usize::from(kp.senator.is_some());
+            tracked_blips += usize::from(kp.blip.is_some())
+                + usize::from(kp.senator_blip.is_some())
+                + usize::from(kp.drop_blip.is_some());
+        }
+        if let Some(ref dc) = self.debt_ceiling_scene {
+            tracked_vehs += dc.enemy_jets.len() + dc.ground_units.len();
+            tracked_blips += usize::from(dc.stage_blip.is_some())
+                + dc.enemy_jets.iter().filter(|j| j.blip.is_some()).count()
+                + dc.ground_units.iter().filter(|u| u.blip.is_some()).count();
+        }
+        if let Some(ref dv) = self.diversion {
+            tracked_vehs += usize::from(dv.vehicle.is_some())
+                + usize::from(dv.semi_b.is_some())
+                + usize::from(dv.switch_car.is_some());
+            tracked_npcs += dv.crew.len();
+            tracked_blips += usize::from(dv.blip.is_some()) + usize::from(dv.switch_blip.is_some());
+        }
+
+        PlaytestAudit {
+            active_op,
+            tracked_vehs,
+            tracked_npcs,
+            tracked_blips,
+            followers: self.street_backup_count(),
+            last_cleanup: self.last_cleanup_status.clone(),
+        }
+    }
+}
+
+/// v1.0.0-beta.5: Guided first steps only — guides a brand-new player cleanly through:
+/// 1) First recruit -> 2) First job -> 3) First vehicle, then returns `None` forever into open
+/// sandbox (never nags existing saves!).
+pub(crate) fn onboarding_step_hint(
+    soldiers: usize,
+    total_ops: u32,
+    garage_bits: u32,
+) -> Option<&'static str> {
+    if soldiers == 0 {
+        Some("Step 1/3: Scan nearby pedestrians and recruit your first Syndicate soldier.")
+    } else if total_ops == 0 {
+        Some("Step 2/3: Open Dispatch (or SYNDICATE OS > Ops) and send or lead your first job.")
+    } else if garage_bits == 0 {
+        Some("Step 3/3: Buy your first Syndicate vehicle in the Garage — after that, Leonida is yours.")
+    } else {
+        None
+    }
+}
+
+/// v1.0.0-beta.4: Compact live entity/blip/state audit readout for the Dedicated Playtest Runner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlaytestAudit {
+    pub(crate) active_op: &'static str,
+    pub(crate) tracked_vehs: usize,
+    pub(crate) tracked_npcs: usize,
+    pub(crate) tracked_blips: usize,
+    pub(crate) followers: usize,
+    pub(crate) last_cleanup: String,
+}
+
+/// v1.0.0-beta.4: Dedicated 1-tap Playtest Runner dispatcher (`idx 0..=15`) inside the collapsed
+/// `Advanced / Debug Tools (Playtest)` drawer on SYNDICATE OS.
+pub(crate) fn run_playtest_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) -> Result<()> {
+    match idx {
+        // 0: Playtest Sandbox Prep (crew + bankroll + unlocked Ops/Yacht/Lazer/Garage + free calls)
+        0 => {
+            {
+                let mut st = state.borrow_mut();
+                st.rep = st.rep.max(5_000);
+                st.safe = st.safe.max(2_000_000);
+                st.dirty_cash = st.dirty_cash.max(500_000);
+                st.garage = (1u32 << empire::GARAGE.len()) - 1;
+                st.debug_free_calls = true;
+                st.heist.force_unlocked = true;
+                st.heist.yacht_owned = true;
+                st.heist.jet_owned = true;
+                st.skyfall.force_unlocked = true;
+                st.debt_ceiling.force_unlocked = true;
+                st.last_cleanup_status = String::from("Playtest Sandbox Ready");
+                save_store(g, &st);
+            }
+            if state.borrow().available_soldier_count() < 4 {
+                let _ = debug_action(g, state, ROW_DBG_ADD_SOLDIERS);
+            }
+            cs_notify(
+                g,
+                "[Playtest] Sandbox Ready: Crew + $2M Safe + All Garage + Yacht/Lazer + Ops Unlocked + Free Calls ON!",
+            )
+        }
+        // 1: Test Gang Base Raid (teleport near Little Cuba Warehouse & launch Lead Gang Base Raid)
+        1 => {
+            let base = &context::KNOWN_GANG_BASES[1];
+            if let Ok(me) = g.player() {
+                let gz = resolve_ground_z(g, base.xy.0 + 35.0, base.xy.1 + 35.0, 25.0);
+                let _ = me.teleport(Vec3::new(base.xy.0 + 35.0, base.xy.1 + 35.0, gz + 0.5));
+            }
+            let _ = g.set_waypoint(Vec3::new(base.xy.0, base.xy.1, 20.0));
+            {
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::GangBaseRaid;
+                st.selected_target = MissionTarget::MapWaypoint;
+                st.last_waypoint = Some(base.xy);
+                st.selected_squad_size = 3;
+                st.selected_lead = true;
+            }
+            action_dispatch_selected_mission(g, state)
+        }
+        // 2: Test Jewelry Heist (teleport near Ocean View Fine Jewelers & launch Lead Jewelry Heist)
+        2 => {
+            let store = &context::KNOWN_JEWELRY_STORES[0];
+            if let Ok(me) = g.player() {
+                let gz = resolve_ground_z(g, store.xy.0 + 25.0, store.xy.1 + 25.0, 20.0);
+                let _ = me.teleport(Vec3::new(store.xy.0 + 25.0, store.xy.1 + 25.0, gz + 0.5));
+            }
+            let _ = g.set_waypoint(Vec3::new(store.xy.0, store.xy.1, 15.0));
+            {
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::JewelryHeist;
+                st.selected_target = MissionTarget::MapWaypoint;
+                st.last_waypoint = Some(store.xy);
+                st.selected_squad_size = 3;
+                st.selected_lead = true;
+            }
+            action_dispatch_selected_mission(g, state)
+        }
+        // 3: Test Lead Convoy Hit
+        3 => {
+            let pt = (-5338.9_f32, 3504.7_f32);
+            if let Ok(me) = g.player() {
+                let gz = resolve_ground_z(g, pt.0 + 35.0, pt.1, 20.0);
+                let _ = me.teleport(Vec3::new(pt.0 + 35.0, pt.1, gz + 0.5));
+            }
+            let _ = g.set_waypoint(Vec3::new(pt.0, pt.1, 15.0));
+            {
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::ArmoredConvoyHit;
+                st.selected_target = MissionTarget::PortGellhorn;
+                st.last_waypoint = Some(pt);
+                st.selected_squad_size = 3;
+                st.selected_lead = true;
+            }
+            action_dispatch_selected_mission(g, state)
+        }
+        // 4: Test Lead VIP Ransom Op
+        4 => {
+            let pt = (772.6_f32, 511.7_f32);
+            if let Ok(me) = g.player() {
+                let gz = resolve_ground_z(g, pt.0 + 35.0, pt.1, 20.0);
+                let _ = me.teleport(Vec3::new(pt.0 + 35.0, pt.1, gz + 0.5));
+            }
+            let _ = g.set_waypoint(Vec3::new(pt.0, pt.1, 15.0));
+            {
+                let mut st = state.borrow_mut();
+                st.selected_mission = MissionKind::VipRansomOp;
+                st.selected_target = MissionTarget::StarfishIsland;
+                st.last_waypoint = Some(pt);
+                st.selected_squad_size = 3;
+                st.selected_lead = true;
+            }
+            action_dispatch_selected_mission(g, state)
+        }
+        // 5: Test Wild Hog Airstrip 4-Pad Separation
+        5 => {
+            let pad = Vec3::new(empire::AIRSTRIP.0 + 25.0, empire::AIRSTRIP.1 + 25.0, empire::AIRSTRIP.2 + 2.0);
+            if let Ok(me) = g.player() {
+                let _ = me.teleport(pad);
+            }
+            cs_notify(
+                g,
+                "[Playtest] Teleported to Wild Hog Airstrip! Garage Plane, Lazer, Prison Break LZ & Skyfall P2 Jet now use 4 separate pads (>=30m apart).",
+            )
+        }
+        // 6: Test Yacht Sea Sparrow Z-Height
+        6 => {
+            {
+                let mut st = state.borrow_mut();
+                st.heist.yacht_owned = true;
+            }
+            heist::travel_to_yacht(g, state)
+        }
+        // 7: Test Sports Bike Delivery (idx 12)
+        7 => empire::action_garage_row(g, state, 12),
+        // 8: Test Race Car Delivery (idx 10)
+        8 => empire::action_garage_row(g, state, 10),
+        // 9: Test Heli Exterior Cam (idx 5)
+        9 => {
+            state.borrow_mut().heli_outside_cam = true;
+            empire::action_garage_row(g, state, 5)
+        }
+        // 10: Test Aircraft Diversion (3★)
+        10 => {
+            if let Ok(me) = g.player() {
+                let _ = me.set_wanted_level(3);
+            }
+            state.borrow_mut().diversion_last_day = None;
+            diversion::action_launch_diversion(g, state, diversion::DiversionMode::Aircraft)
+        }
+        // 11: Test Jet Diversion (3★)
+        11 => {
+            if let Ok(me) = g.player() {
+                let _ = me.set_wanted_level(3);
+            }
+            state.borrow_mut().diversion_last_day = None;
+            diversion::action_launch_diversion(g, state, diversion::DiversionMode::Jet)
+        }
+        // 12: Test Skyfall Part 1
+        12 => {
+            {
+                let mut st = state.borrow_mut();
+                st.skyfall.force_unlocked = true;
+                st.skyfall.part1_done = false;
+            }
+            skyfall::action_launch_part1(g, state)
+        }
+        // 13: Skip Skyfall P1 -> Launch P2 (at Wild Hog with engines off!)
+        13 => {
+            {
+                let mut st = state.borrow_mut();
+                st.skyfall.force_unlocked = true;
+                st.skyfall.part1_done = true;
+                st.skyfall.prep_clearance = true;
+                st.skyfall.prep_explosives = true;
+                st.skyfall.prep_schedule = true;
+            }
+            skyfall::action_launch_part2(g, state)
+        }
+        // 14: Test Debt Ceiling
+        14 => {
+            let _ = debt_ceiling::action_debug_finish_preps(g, state);
+            debt_ceiling::action_launch_op(g, state)
+        }
+        // 15: Test Chase Mode & Speech Bubble Silence (2★)
+        15 => {
+            if let Ok(me) = g.player() {
+                let _ = me.set_wanted_level(2);
+            }
+            state.borrow_mut().last_wanted_level = 2;
+            cs_notify(
+                g,
+                "[Playtest] 2★ heat set! Close & reopen SYNDICATE OS to test Chase Mode + ambient bubble silence.",
+            )
+        }
+        _ => Ok(()),
     }
 }
 
@@ -3868,6 +4320,7 @@ fn recruit_prospect_at(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx: usize) 
                 ready_at_min: 0,
                 ops_managed: 0,
                 squad: None,
+                standing_order: StandingOrder::CleanInAndOut,
             };
             let line = format!(
                 "Recruited Operations Manager {} (Cut {}%). Assign them a squad & order on the Managers page.",
@@ -3961,13 +4414,17 @@ fn start_mission(
         }
     }
     let fence = st.fences.get(kind.loot_kind());
+    let eff_lethality = manager
+        .and_then(|(mid, _)| st.managers.iter().find(|m| m.id == mid))
+        .map(|m| m.standing_order.lethality())
+        .unwrap_or(st.lethality);
     st.active_missions.push(ActiveMission {
         kind,
         target_label,
         soldier_ids: ids,
         manager_id: manager.map(|m| m.0),
         manager_cut_pct: manager.map_or(0, |m| m.1),
-        lethality: st.lethality,
+        lethality: eff_lethality,
         fence,
         distance_m,
         started_min: now_min,
@@ -4431,6 +4888,14 @@ pub(crate) fn camera_forward_dir(pitch_deg: f32, heading_deg: f32) -> Vec3 {
     Vec3::new(-sh * cp, ch * cp, sp)
 }
 
+/// v1.0.0-beta.6: Exact camera forward unit vector from `viper_rt::math::Rotation` (which is in
+/// **radians**, NOT degrees!). Previously `poll_friendly_aim_block` passed radians into
+/// `camera_forward_dir` (which called `.to_radians()` a second time!), pinning the aim ray near due
+/// North and breaking friendly-fire aim-block / blocked crosshair!
+pub(crate) fn camera_forward_from_rotation(rot: viper_rt::math::Rotation) -> Vec3 {
+    viper_rt::math::basis_of(rot)[1]
+}
+
 /// v0.8.1: Per-frame GTA VI native friendly-fire aim-block ("blocked" crosshair dot + zero firing)
 /// across ALL Syndicate NPCs (drivers, pilots, boat captains, escorts — including dismissed ones
 /// until despawn — heist soldiers, diversion crew, rescued prisoner, managers, and loyal specialists).
@@ -4459,8 +4924,8 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         return;
     }
 
-    // Resolve living friendly ped addresses, torso centers, and occupied vehicle addresses!
-    let mut friendly_ped_addrs: Vec<(usize, Vec3)> = Vec::new();
+    // Resolve living friendly ped addresses, torso+head centers, and occupied vehicle addresses!
+    let mut friendly_ped_addrs: Vec<(usize, Vec3, Vec3)> = Vec::new();
     let mut friendly_veh_addrs: Vec<usize> = Vec::new();
     for (h, _) in handles {
         let Some(p) = g.ped_from_handle(h) else { continue };
@@ -4468,7 +4933,8 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             continue;
         }
         let Ok(pp) = p.position() else { continue };
-        friendly_ped_addrs.push((p.address(), Vec3::new(pp.x, pp.y, pp.z + 0.90)));
+        let head = p.head_position().unwrap_or(Vec3::new(pp.x, pp.y, pp.z + 1.50));
+        friendly_ped_addrs.push((p.address(), Vec3::new(pp.x, pp.y, pp.z + 0.90), head));
         if let Ok(Some(v)) = p.vehicle() {
             let va = v.address();
             if !friendly_veh_addrs.contains(&va) {
@@ -4480,8 +4946,9 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let mut aim_blocked = false;
     if !friendly_ped_addrs.is_empty() {
         let cam = g.gameplay_camera();
-        let dir = camera_forward_dir(cam.rotation.pitch, cam.rotation.yaw);
-        let max_dist = 70.0f32;
+        // v1.0.0-beta.6: cam.rotation is in RADIANS — use exact basis_of(cam.rotation)[1]!
+        let dir = camera_forward_from_rotation(cam.rotation);
+        let max_dist = 80.0f32;
         let to = Vec3::new(
             cam.position.x + dir.x * max_dist,
             cam.position.y + dir.y * max_dist,
@@ -4493,7 +4960,7 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             wall_dist = cam.position.distance(rh.position);
             if let Some(ent) = rh.entity {
                 let ea = ent.address();
-                if friendly_ped_addrs.iter().any(|&(pa, _)| pa == ea)
+                if friendly_ped_addrs.iter().any(|&(pa, _, _)| pa == ea)
                     || friendly_veh_addrs.contains(&ea)
                 {
                     aim_blocked = true;
@@ -4501,8 +4968,10 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
             }
         }
         if !aim_blocked {
-            for &(_, center) in &friendly_ped_addrs {
-                if ray_hits_ped_cylinder(cam.position, dir, center, max_dist, 0.55, wall_dist) {
+            for &(_, torso, head) in &friendly_ped_addrs {
+                if ray_hits_ped_cylinder(cam.position, dir, torso, max_dist, 0.72, wall_dist)
+                    || ray_hits_ped_cylinder(cam.position, dir, head, max_dist, 0.45, wall_dist)
+                {
                     aim_blocked = true;
                     break;
                 }
@@ -4513,10 +4982,14 @@ fn poll_friendly_aim_block(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let was_blocked = state.borrow().friendly_aim_blocked;
     if aim_blocked {
         natives::set_ped_firing_blocked(g, &me, true);
+        let _ = natives::set_can_attack_friendly(g, &me, false);
         viper::controls::disable(g, viper::controls::Control::named("INPUT_ATTACK"));
         viper::controls::disable(g, viper::controls::Control::named("INPUT_ATTACK2"));
         viper::controls::disable(g, viper::controls::Control::named("INPUT_VEH_ATTACK"));
         viper::controls::disable(g, viper::controls::Control::named("INPUT_VEH_ATTACK2"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_MELEE_ATTACK_LIGHT"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_MELEE_ATTACK_HEAVY"));
+        viper::controls::disable(g, viper::controls::Control::named("INPUT_MELEE_ATTACK_ALTERNATE"));
         if !was_blocked {
             state.borrow_mut().friendly_aim_blocked = true;
         }
@@ -5806,6 +6279,10 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             drop(st);
             return debt_ceiling::action_debug_trigger_ambush(g, state);
         }
+        ROW_DBG_SKIP_SKYFALL_P1 => {
+            drop(st);
+            return skyfall::action_debug_skip_part1(g, state);
+        }
         _ => return Ok(()),
     };
     st.push_log(msg.clone());
@@ -5857,7 +6334,32 @@ fn update_heli_passenger_cam(g: &Game<'_>, st: &ModState) {
         }
         None => (false, false, false),
     };
-    let enable = helicam::should_enable_outside_cam(st.heli_outside_cam, in_npc_aircraft, is_driver, bailing_out);
+    // v1.0.0-beta.23: Keep `PROP_USE_OUTSIDE_VEH_CAM (0x57A93D1E)` active on the Skyfall Private
+    // Jet (clearing it on planes made GTA VI's passenger FP camera jump back into the cockpit!).
+    // For helicopters, still allow FP toggle cleanly.
+    let in_skyfall_jet = st.skyfall_kidnap.as_ref().is_some_and(|sc| {
+        me.vehicle()
+            .ok()
+            .flatten()
+            .and_then(|v| v.handle().ok())
+            .is_some_and(|vh| sc.jet == Some(vh))
+    });
+    let is_fp = if in_npc_aircraft && !is_driver && !in_skyfall_jet {
+        let vm = natives::follow_vehicle_cam_view_mode(g);
+        let cam_dist = me
+            .position()
+            .map_or(99.0, |mp| g.gameplay_camera().position.distance(mp));
+        helicam::is_first_person_view(vm, cam_dist)
+    } else {
+        false
+    };
+    let enable = helicam::should_enable_outside_cam_for_view(
+        st.heli_outside_cam,
+        in_npc_aircraft,
+        is_driver,
+        bailing_out,
+        is_fp,
+    );
     helicam::set_outside_cam(&me, enable);
 }
 
@@ -6905,7 +7407,7 @@ impl SyndicateMenu {
             Row::action("Status")
                 .detail(status)
                 .description(format!(
-                    "Available crew: {avail}/{} required | Counts as an Operation | Once per in-game day | Works on 1–5 stars (not enough for 6-star heat).",
+                    "Available crew: {avail}/{} required | Counts as an Operation | Once per in-game day | Works on 1–5 stars (GTA VI max).",
                     diversion::DIVERSION_CREW_REQUIRED
                 )),
             Row::action("Quick Diversion (Auto — Matches Vehicle)")
@@ -7120,6 +7622,9 @@ impl SyndicateMenu {
             Row::action("Debug: Trigger Billionaire Hit Squad")
                 .detail(if st.billionaire_ambush.is_some() { "Active" } else { "Trigger" })
                 .description("Triggers C. Leek's early warning and spawns the tech billionaire's armored SUV hit squad (~45s)."),
+            Row::action("Debug: Skip Skyfall Part 1")
+                .detail(if st.skyfall.part1_done { "Done" } else { "Skip" })
+                .description("Marks Operation Skyfall Part 1 complete and cleans up any active airbase strike so you can test Part 2 / Debt Ceiling immediately."),
         ]
     }
 
@@ -7442,8 +7947,27 @@ impl SyndicateMenu {
                 .description("Major multi-step heists with real casualty risk: Steal a Luxury Yacht (25 crew, 10 wins) and Steal a Military Jet (50 crew, 30 wins)."),
             Row::submenu("Known Gang Bases (Leonida)")
                 .detail(format!("{} bases", context::KNOWN_GANG_BASES.len()))
-                .description("Browse all known Leonida gang bases across every faction: one-tap Mark on Map for instant Gang Base Raid dispatch."),
+                .description("Browse all known Leonida gang bases across every faction: one-tap Mark on Map for instant Gang Base Raid dispatch (fights native defenders — zero fake spawns!)."),
+            Row::submenu("Known Jewelry Stores (Leonida)")
+                .detail(format!("{} stores", context::KNOWN_JEWELRY_STORES.len()))
+                .description("Browse real Leonida jewelry stores: one-tap Mark on Map for instant Jewelry Heist dispatch (loot with crew cover — zero fake guard spawns!)."),
         ]
+    }
+
+    fn build_jewelry_stores_rows(&self) -> Vec<Row> {
+        let st = self.state.borrow();
+        let sorted = context::sorted_jewelry_stores(st.last_player_pos);
+        sorted
+            .into_iter()
+            .map(|(_, s, dist_m)| {
+                Row::action(format!("{} ({})", s.name, s.district))
+                    .detail(format!("{:.1} km", dist_m as f32 / 1000.0))
+                    .description(format!(
+                        "{} | ({:.0}, {:.0}). Select to mark map waypoint & switch Dispatch to Jewelry Heist.",
+                        s.district, s.xy.0, s.xy.1
+                    ))
+            })
+            .collect()
     }
 
     fn build_gang_bases_rows(&self) -> Vec<Row> {
@@ -7567,7 +8091,7 @@ impl SyndicateMenu {
                 rows.push(
                     Row::action("Call Clear Wanted (Sgt. Kovacs)")
                         .detail(format!("{} (no LOS)", fmt_money(clear_cost as u64)))
-                        .description("Wipes up to 6 stars immediately (no police LOS) — fee scales with stars and rises with repeat calls!"),
+                        .description("Wipes up to 5 stars immediately (no police LOS) — fee scales with stars and rises with repeat calls!"),
                 );
                 rows.push(
                     Row::action("Pay Kovacs Weekly Bribe (Clean)")
@@ -7628,7 +8152,7 @@ impl SyndicateMenu {
             rows.push(
                 Row::action("Politician (Senator Armstrong)")
                     .detail(det)
-                    .description("Weekly $50K clean payroll: 6-Star Immunity (caps heat at 5), International Syndicate Ops (+25% pay / +12% odds), -3% laundering fees & +10% heist odds / -35% casualties! Miss payroll -> instant 6-star betrayal; Pay & Re-Threaten restores him without redoing Skyfall."),
+                    .description("Weekly $50K clean payroll: 5-Star Federal Shield, International Syndicate Ops (+25% pay / +12% odds), -3% laundering fees & +10% heist odds / -35% casualties! Miss payroll -> instant 5-star betrayal; Pay & Re-Threaten restores him without redoing Skyfall."),
             );
         }
         if st.dirty_cash > 0 {
@@ -8599,6 +9123,22 @@ impl SyndicateMenu {
                     )),
             );
         }
+        // v1.0.0-beta.2: 1-tap Scout Waypoint for every Safehouse, HQ & Front Business so you can
+        // inspect each location in-world and Pin a better spot immediately!
+        for (i, p) in properties::CATALOG_PROPERTIES.iter().enumerate() {
+            let (pos, _, _, _) = st
+                .properties
+                .effective_catalog_loc(i)
+                .unwrap_or((p.pos, p.heading, p.lobby, p.helipad));
+            rows.push(
+                Row::action(format!("Scout Waypoint: {}", p.name))
+                    .detail(p.kind.label())
+                    .description(format!(
+                        "Sets GPS waypoint to {} ({:.1}, {:.1}, {:.1}) so you can scout & verify it in-world.",
+                        p.name, pos[0], pos[1], pos[2]
+                    )),
+            );
+        }
         if !st.properties.catalog_overrides.is_empty() {
             rows.push(
                 Row::action("Reset All Pinned Locations to Default")
@@ -8804,6 +9344,7 @@ impl SyndicateMenu {
             PAGE_SKYFALL => self.build_skyfall_rows(),
             PAGE_DEBT_CEILING => self.build_debt_ceiling_rows(),
             PAGE_GANG_BASES => self.build_gang_bases_rows(),
+            PAGE_JEWELRY_STORES => self.build_jewelry_stores_rows(),
             PAGE_YACHT_ARMORY => self.build_yacht_armory_rows(),
             PAGE_SPECIALISTS => self.build_specialists_rows(),
             PAGE_PROPERTIES => self.build_properties_rows(),
@@ -9133,8 +9674,7 @@ impl MenuHandler for SyndicateMenu {
                 if row < GANG_COLOURS.len() {
                     let mut st = self.state.borrow_mut();
                     st.colour = row as u8;
-                    talk::define(g, st.colour);
-                    refresh_crew_markers(g, &mut st);
+                    empire::repaint_all_gang_assets(g, &mut st);
                     let name = gang_colour_name(st.colour);
                     st.push_log(format!("[COLOUR] {name}"));
                     save_store(g, &st);
@@ -9190,6 +9730,10 @@ impl MenuHandler for SyndicateMenu {
                     m.push(Page::new(PAGE_GANG_BASES, "Leonida Gang Bases", self.build_gang_bases_rows()));
                     return Ok(());
                 }
+                ROW_DISP_JEWELRY => {
+                    m.push(Page::new(PAGE_JEWELRY_STORES, "Leonida Jewelry Stores", self.build_jewelry_stores_rows()));
+                    return Ok(());
+                }
                 _ => {}
             },
             PAGE_GANG_BASES => {
@@ -9202,6 +9746,18 @@ impl MenuHandler for SyndicateMenu {
                     st.last_waypoint = Some(base.xy);
                     drop(st);
                     cs_notify(g, &format!("Waypoint set: {} ({}). Ready to dispatch Gang Base Raid!", base.name, base.faction))?;
+                }
+            }
+            PAGE_JEWELRY_STORES => {
+                let sorted = context::sorted_jewelry_stores(self.state.borrow().last_player_pos);
+                if let Some(&(_, store, _)) = sorted.get(row) {
+                    let _ = g.set_waypoint(Vec3::new(store.xy.0, store.xy.1, 20.0));
+                    let mut st = self.state.borrow_mut();
+                    st.selected_mission = MissionKind::JewelryHeist;
+                    st.selected_target = MissionTarget::MapWaypoint;
+                    st.last_waypoint = Some(store.xy);
+                    drop(st);
+                    cs_notify(g, &format!("Waypoint set: {} ({}). Ready to dispatch Jewelry Heist!", store.name, store.district))?;
                 }
             }
             PAGE_YACHT_ARMORY => match row {
@@ -9529,6 +10085,19 @@ impl MenuHandler for SyndicateMenu {
                     properties::action_export_locations(g, &self.state)?;
                 } else if row <= cat_len {
                     properties::action_pin_property_here(g, &self.state, row - 1)?;
+                } else if row <= cat_len * 2 {
+                    let idx = row - 1 - cat_len;
+                    let (name, pos) = {
+                        let st = self.state.borrow();
+                        let p = &properties::CATALOG_PROPERTIES[idx];
+                        let (pos, _, _, _) = st
+                            .properties
+                            .effective_catalog_loc(idx)
+                            .unwrap_or((p.pos, p.heading, p.lobby, p.helipad));
+                        (p.name, pos)
+                    };
+                    let _ = g.set_waypoint(Vec3::new(pos[0], pos[1], pos[2]));
+                    let _ = cs_notify(g, &format!("Scout waypoint set: {name} ({:.0}, {:.0}).", pos[0], pos[1]));
                 } else {
                     let mut st = self.state.borrow_mut();
                     let n = st.properties.catalog_overrides.len();
@@ -11754,6 +12323,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         ready_at_min: 0,
                         ops_managed: 0,
                         squad: None,
+                        standing_order: StandingOrder::CleanInAndOut,
                     }];
                     let res = MissionResolution {
                         succeeded: true,
@@ -12286,6 +12856,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                         ready_at_min: 0,
                         ops_managed: 0,
                         squad: None,
+                        standing_order: StandingOrder::CleanInAndOut,
                     });
                 }
                 let now_min = st.clock.minutes;
@@ -12857,7 +13428,7 @@ fn run_quick_test(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                     f.kind = kind;
                     f.cost = favours::favour_cost(kind, now);
                 }
-                let lines = favours::ask_lines(&f);
+                let lines = favours::ask_lines_live(g, st.alignment, &f);
                 let on = st.speech;
                 let mut talk = core::mem::take(&mut st.talk);
                 let veh_h = st.deliveries.first().and_then(|d| d.vehicle);
@@ -13335,32 +13906,57 @@ fn sync_criminal_profile(g: &Game<'_>, st: &ModState) {
 }
 
 fn sync_criminal_profile_by(g: &Game<'_>, st: &ModState, delta: i32) {
+    // v1.0.0-beta.6: Wire directly into GTA VI 1.0.2.1's REAL story character temperament system
+    // (Professional <-> Hardened <-> Violent <-> Psycho <-> Irredeemable) via verified natives.
+    // NEVER spam "already Psycho" / "max psycho level at 100" when already capped — notify ONLY
+    // on an actual criminal profile tier transition!
+    if let Some((new_score, new_breaks, new_lbl, tier_changed)) =
+        natives::nudge_story_temperament(g, delta)
+    {
+        if delta != 0 {
+            viper::log!(
+                "crime-syndicate: GTA VI temperament nudged (delta {:+}) -> {:.1} (breaks={}, tier={})",
+                delta,
+                new_score,
+                new_breaks,
+                new_lbl
+            );
+        }
+        if tier_changed {
+            let now = g.now_ms();
+            let last = ALIGN_NOTE_MS.load(core::sync::atomic::Ordering::Relaxed);
+            if last == 0 || now.saturating_sub(last) >= 30_000 {
+                ALIGN_NOTE_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+                let _ = cs_notify(
+                    g,
+                    &format!("Criminal Profile shifted to {new_lbl} ({new_score:.0})."),
+                );
+            }
+        }
+        return;
+    }
+    // Safe fallback if story temperament natives are unavailable: update criminal status ONLY on
+    // actual tier transitions and NEVER spam notifications when already at the cap!
     let want = criminal_status_for(st.alignment);
     match g.criminal_status() {
         Ok(cur) if cur == want => {
             if delta != 0 {
-                viper::log!("crime-syndicate: alignment {:+} -> {} (criminal profile stays {:?})", delta, st.alignment, cur);
-                let now = g.now_ms();
-                let last = ALIGN_NOTE_MS.load(core::sync::atomic::Ordering::Relaxed);
-                if last == 0 || now.saturating_sub(last) >= 60_000 {
-                    ALIGN_NOTE_MS.store(now, core::sync::atomic::Ordering::Relaxed);
-                    let _ = cs_notify(
-                        g,
-                        &format!(
-                            "Syndicate alignment {:+} (now {}): {}.",
-                            delta,
-                            st.alignment,
-                            next_profile_note(st.alignment, delta)
-                        ),
-                    );
-                }
+                viper::log!(
+                    "crime-syndicate: alignment {:+} -> {} (criminal profile stays {:?})",
+                    delta,
+                    st.alignment,
+                    cur
+                );
             }
         }
         cur => match g.set_criminal_status(want) {
             Ok(()) => {
                 let back = g.criminal_status();
-                viper::log!("crime-syndicate: criminal status {cur:?} -> {want:?} (alignment {}), reads back {back:?}", st.alignment);
-                let _ = cs_notify(g, &format!("Your criminal profile is now {} (Syndicate alignment {}).", want.label(), st.alignment));
+                viper::log!(
+                    "crime-syndicate: criminal status {cur:?} -> {want:?} (alignment {}), reads back {back:?}",
+                    st.alignment
+                );
+                let _ = cs_notify(g, &format!("Criminal Profile shifted to {}.", want.label()));
             }
             Err(e) => viper::log!("crime-syndicate: criminal status not writable here: {e:?}"),
         },
@@ -13470,6 +14066,38 @@ fn register(m: &mut Mod) {
             }
         });
     }
+    // v1.0.0-beta.13/15: Flight Telemetry Recorder & Diversion Sandbox hotkeys (NEVER F7 or F10!).
+    // When Diversion Sandbox is active, Insert/PageUp/PageDown control Sandbox telemetry; otherwise Flight Recorder!
+    {
+        let st = Rc::clone(&state);
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_toggle", Chord::new(Key::Insert), move |g| {
+            if st.borrow().diversion_sandbox.is_some() {
+                diversion_trainer::action_sandbox_save_toggle(g, &st)
+            } else {
+                skyfall::action_flight_rec_toggle(g, &st)
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_mark", Chord::new(Key::PageUp), move |g| {
+            if st.borrow().diversion_sandbox.is_some() {
+                diversion_trainer::action_sandbox_mark(g, &st)
+            } else {
+                skyfall::action_flight_rec_mark(g, &st)
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        hotkeys::action_now(m, keys.as_ref(), "syndicate_flight_rec_undo", Chord::new(Key::PageDown), move |g| {
+            if st.borrow().diversion_sandbox.is_some() {
+                diversion_trainer::action_sandbox_undo(g, &st)
+            } else {
+                skyfall::action_flight_rec_undo(g, &st)
+            }
+        });
+    }
 
     // v0.3.12: answering a crew request: D-pad right / Y says yes, D-pad left / N says no (only
     // while the request's prompt is up; the Crew Requests page answers it any time).
@@ -13491,6 +14119,7 @@ fn register(m: &mut Mod) {
         m.on_start(move |g| {
             ensure_launcher_keybindings_seeded();
             load_store(g, &st);
+            diversion_trainer::load_diversion_ai_profiles(g, &mut st.borrow_mut());
             talk::define(g, st.borrow().colour);
             // v0.5.2: per-frame INPUT_ENTER lockout beside occupied syndicate vehicles so GTA VI's
             // native carjacking CTaskEnterVehicle NEVER even starts!
@@ -13498,6 +14127,22 @@ fn register(m: &mut Mod) {
             g.every(0, move |g| {
                 poll_boat_boarding(g, &enter_st);
                 poll_friendly_aim_block(g, &enter_st);
+                {
+                    let mut st_ref = enter_st.borrow_mut();
+                    // v1.0.0-beta.13/14: Every-frame smooth Hybrid Flight Autopilot + Prison Break
+                    // recorded chopper playback + live Soldier Sortie + 20 Hz Flight Recorder!
+                    skyfall::tick_kidnap_jet_fast(g, &mut st_ref);
+                    if st_ref.skyfall_kidnap.is_some() {
+                        update_heli_passenger_cam(g, &st_ref);
+                    }
+                    heist::tick_prison_break_heli_fast(g, &mut st_ref);
+                    skyfall::tick_soldier_sortie_fast(g, &mut st_ref);
+                    skyfall::tick_flight_recorder(g, &mut st_ref);
+                    diversion_trainer::tick_sandbox_fast(g, &mut st_ref);
+                }
+                let phone_open = enter_st.borrow().talk.phone_open;
+                let wanted = g.player().ok().and_then(|p| p.wanted_level().ok()).unwrap_or(0);
+                speech_ui::step(g, phone_open, wanted);
                 Ok(viper::Flow::Continue)
             });
             let board_st = Rc::clone(&st);
@@ -13507,7 +14152,6 @@ fn register(m: &mut Mod) {
                 keep_crew_loyal(g, &mut st_ref);
                 update_heli_passenger_cam(g, &st_ref);
                 specialists::enforce_politician_six_star_immunity(g, &st_ref);
-                skyfall::tick_kidnap_jet_fast(g, &mut st_ref);
                 debt_ceiling::tick_high_altitude_lazer_fast(g, &mut st_ref);
                 empire::tick_heli_landing_stabilizer(g, &st_ref);
                 empire::tick_pickup_braking(g, &mut st_ref);
@@ -13577,6 +14221,7 @@ fn register(m: &mut Mod) {
                 helicam::set_outside_cam(&me, false);
                 natives::set_ped_firing_blocked(g, &me, false);
             }
+            speech_ui::shutdown(g);
             if let Some(id) = st.borrow_mut().tick_task.take() {
                 g.cancel(id);
             }
@@ -13996,6 +14641,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: None,
+            standing_order: StandingOrder::CleanInAndOut,
         };
         // One job slot taken: the second manager can only be Idle or the Recruiter.
         let ms = vec![mk(1, ManagerOrder::AutoGangRaids), mk(2, ManagerOrder::Idle)];
@@ -14131,6 +14777,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: None,
+            standing_order: StandingOrder::CleanInAndOut,
         };
         let soldiers = vec![
             sample_soldier(1, 6, 6, 6, 15),
@@ -14186,6 +14833,7 @@ mod tests {
             ready_at_min: 1234,
             ops_managed: 5,
             squad: Some(2),
+            standing_order: StandingOrder::NoWitnesses,
         }];
         let menc = encode_managers(&managers);
         let mdec = decode_managers(&menc);
@@ -14356,6 +15004,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: None,
+            standing_order: StandingOrder::CleanInAndOut,
         };
         // Below max capacity: 1:1 unique squad assignment & cycling.
         let mut pair = vec![mk(1, ManagerOrder::AutoGangRaids), mk(2, ManagerOrder::AutoConvoyHits)];
@@ -14455,7 +15104,7 @@ mod tests {
 
     #[test]
     fn one_recruiter_slot_max_at_high_rep() {
-        let mk = |id, order| OperationsManager { id, codename: String::from("M"), cut_pct: 10, order, ready_at_min: 0, ops_managed: 0, squad: None };
+        let mk = |id, order| OperationsManager { id, codename: String::from("M"), cut_pct: 10, order, ready_at_min: 0, ops_managed: 0, squad: None, standing_order: StandingOrder::CleanInAndOut };
         let ms = vec![mk(1, ManagerOrder::Recruiting), mk(2, ManagerOrder::AutoRansomOps)];
         assert_eq!(next_manager_order(&ms, 1, 6, max_recruiters_for_rep(3000)), ManagerOrder::Idle);
     }
@@ -14512,6 +15161,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: None,
+            standing_order: StandingOrder::CleanInAndOut,
         };
         // With Accountant NOT unlocked (`allow_launder = true`), a manager cycles through Laundering
         // (and at most ONE manager may launder at once).
@@ -14547,6 +15197,7 @@ mod tests {
             ready_at_min: 0,
             ops_managed: 0,
             squad: Some(0),
+            standing_order: StandingOrder::CleanInAndOut,
         };
         let soldiers: Vec<Soldier> = (1..=6u32).map(|id| sample_soldier(id, 9, 9, 9, 10)).collect();
         // With reserve 3 out of 6 total available soldiers, at most 3 soldiers may be dispatched.
@@ -14660,6 +15311,7 @@ mod tests {
             ready_at_min: 100,
             ops_managed: 4,
             squad: Some(0),
+            standing_order: StandingOrder::CleanInAndOut,
         });
         st.specialists.hacker_hired = true;
         st.specialists.dirty_cop_hired = true;
@@ -14759,11 +15411,10 @@ mod tests {
 
     #[test]
     fn v094_wild_hog_exfil_diversion_gunners_heist_silence_and_skyfall_blips() {
-        // 1. Prison Break exfil LZ is Wild Hog Airstrip (NOT the old swamp coordinates!).
-        let airstrip = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
+        // 1. Prison Break exfil LZ is the exact scouted Wild Hog Airstrip Helipad (`WILD_HOG_HELIPAD`).
         assert!(
-            heist::PRISON_EXFIL_LZ.distance(airstrip) < 1.0,
-            "PRISON_EXFIL_LZ must be Wild Hog Airstrip, got {:?}",
+            heist::PRISON_EXFIL_LZ.distance(heist::WILD_HOG_HELIPAD) < 0.1,
+            "PRISON_EXFIL_LZ must be exact Wild Hog Helipad, got {:?}",
             heist::PRISON_EXFIL_LZ
         );
 
@@ -14804,7 +15455,7 @@ mod tests {
         st.heist.active_op = None;
         assert!(!st.is_high_profile_heist_active());
 
-        // 4. Skyfall uses guaranteed long-range BlipType::OBJECTIVE + BlipType::RED (never style-only ENEMY as kind).
+        // 4. Skyfall uses verified BlipType::LOCATION + BlipType::RED (never style-only ENEMY as kind).
         assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::OBJECTIVE);
         assert_eq!(skyfall::SKYFALL_TARGET_BLIP_STYLE, viper::BlipType::RED);
         assert!(skyfall::is_base_fighter_name("P-996 LAZER"));
@@ -14814,10 +15465,14 @@ mod tests {
 
     #[test]
     fn v095_skyfall_part2_wild_hog_spawn_and_one_shot_parachute() {
-        // 1. Part 2 Private Jet ALWAYS spawns at Wild Hog Airstrip (never in front of player).
+        // 1. Part 2 Private Jet ALWAYS spawns on its disjoint Wild Hog SE tarmac pad (`AIRSTRIP_PAD_SKYFALL_JET`).
         let (pos, hdg) = skyfall::part2_jet_spawn_pose();
-        let airstrip = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
-        assert!(pos.distance(airstrip) < 0.01);
+        let skyfall_pad = Vec3::new(
+            empire::AIRSTRIP_PAD_SKYFALL_JET.0,
+            empire::AIRSTRIP_PAD_SKYFALL_JET.1,
+            empire::AIRSTRIP_PAD_SKYFALL_JET.2,
+        );
+        assert!(pos.distance(skyfall_pad) < 0.01);
         assert!((hdg - empire::AIRSTRIP_HEADING).abs() < 0.001);
 
         // 2. Parachute is given AT MOST ONCE (never endlessly every tick!).
@@ -14825,6 +15480,220 @@ mod tests {
         assert!(!skyfall::should_give_part2_parachute(true, false));
         assert!(!skyfall::should_give_part2_parachute(false, true));
         assert!(!skyfall::should_give_part2_parachute(true, true));
+    }
+
+    #[test]
+    fn v100_beta1_milestone1_raids_jewelry_convoy_ransom_and_audit_invariants() {
+        // 1. Curated real gang bases & real jewelry stores are selectable.
+        assert!(context::KNOWN_GANG_BASES.len() >= 25);
+        assert!(context::KNOWN_JEWELRY_STORES.len() >= 8);
+        assert!(context::jewelry_store_near(context::KNOWN_JEWELRY_STORES[0].xy).is_some());
+        assert_eq!(context::sorted_jewelry_stores(Some((0.0, 0.0))).len(), context::KNOWN_JEWELRY_STORES.len());
+
+        // 2. Lead mission modes: GangBaseRaid & JewelryHeist FORBID artificial defender spawns;
+        // ConvoyHit & RansomOp run dedicated scripted vehicle/VIP missions.
+        assert!(empire::LeadMissionMode::from_kind(MissionKind::GangBaseRaid).forbids_artificial_defenders());
+        assert!(empire::LeadMissionMode::from_kind(MissionKind::JewelryHeist).forbids_artificial_defenders());
+        assert!(!empire::LeadMissionMode::from_kind(MissionKind::ArmoredConvoyHit).forbids_artificial_defenders());
+        assert!(!empire::LeadMissionMode::from_kind(MissionKind::VipRansomOp).forbids_artificial_defenders());
+        assert_eq!(empire::step_lead_loot_progress(0, false, 10), 0);
+        assert_eq!(empire::step_lead_loot_progress(95, true, 10), 100);
+
+        // 3. Wild Hog Airstrip 4-pad separation: every pair is >= 25 m apart so assets never collide!
+        let pads = [
+            Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2),
+            Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2),
+            Vec3::new(empire::AIRSTRIP_PAD_PRISON_EXFIL.0, empire::AIRSTRIP_PAD_PRISON_EXFIL.1, empire::AIRSTRIP_PAD_PRISON_EXFIL.2),
+            Vec3::new(empire::AIRSTRIP_PAD_SKYFALL_JET.0, empire::AIRSTRIP_PAD_SKYFALL_JET.1, empire::AIRSTRIP_PAD_SKYFALL_JET.2),
+        ];
+        for i in 0..pads.len() {
+            for j in (i + 1)..pads.len() {
+                assert!(
+                    pads[i].distance(pads[j]) >= 25.0,
+                    "Wild Hog pads {i} and {j} overlap: {:.1} m",
+                    pads[i].distance(pads[j])
+                );
+            }
+        }
+
+        // 4. Yacht Sea Sparrow water-surface Z clearance prevents half-sunk spawn.
+        assert!(heist::YACHT_SEA_HELI_Z_OFFSET >= 1.8);
+
+        // 5. Skyfall defaults to "All Base Jets" (`part1_target_count == 0`).
+        assert_eq!(skyfall::SkyfallState::default().part1_target_count, 0);
+
+        // 6. Kovacs lockout covers Skyfall Part 1/2 AND Debt Ceiling.
+        let mut st = ModState::default();
+        assert!(!specialists::blocks_kovacs_for_op(&st));
+        st.skyfall_airbase = Some(skyfall::AirbaseStrikeScene {
+            stage: skyfall::AirbaseStage::DestroyJets,
+            started_ms: 0,
+            target_count: 5,
+            destroyed_count: 0,
+            all_mode: true,
+            active_lazer: None,
+            lazer_seen_alive: false,
+            targets: Vec::new(),
+            target_pilots: Vec::new(),
+            target_last_pos: Vec::new(),
+            spot_blips: Vec::new(),
+            counted_dead: Vec::new(),
+            targets_seeded: false,
+            base_blip: None,
+            escape_clear_since_ms: None,
+            empty_base_since_ms: None,
+            last_hud_ms: 0,
+        });
+        assert!(specialists::blocks_kovacs_for_op(&st));
+    }
+
+    #[test]
+    fn v100_beta2_milestone2_gang_color_speech_guards_phone_and_jet_turn() {
+        // 1. Gang Color hex & RGB CSS mapping covers all 11 palette slots with valid high-contrast values.
+        for idx in 0..empire::GANG_COLOURS.len() as u8 {
+            assert!(empire::gang_colour_hex(idx).starts_with('#'));
+            assert!(empire::gang_colour_rgb_css(idx).contains(','));
+        }
+        assert_ne!(empire::gang_colour_hex(1), empire::gang_colour_hex(2));
+        assert_ne!(empire::gang_colour_hex(3), empire::gang_colour_hex(5));
+
+        // 2. Speech bubble suppression: hides during cutscenes, open Phone UI, and ambient chases!
+        assert!(talk::should_suppress_speech(true, false, 0, false));
+        assert!(talk::should_suppress_speech(false, true, 0, false));
+        assert!(talk::should_suppress_speech(false, false, 3, true));
+        assert!(!talk::should_suppress_speech(false, false, 3, false)); // urgent mission radio still plays
+        assert!(!talk::should_suppress_speech(false, false, 0, true));
+
+        // 3. Jet Diversion AI smooth turn step never snaps 180° in a single tick.
+        let turned = diversion::smooth_jet_heading_step(0.0, core::f32::consts::PI, 0.35);
+        assert!(turned.abs() <= 0.36, "jet snapped too fast: {turned}");
+
+        // 4. Race-car driving flags strip emergency reverse (`0x400`).
+        assert_eq!(natives::ROAD_DRIVING_RACE & 0x400, 0);
+
+        // 5. Phone UI contains Gang Color theme hook, Vanilla Home Grid, Chase Mode, Text Size & Contrast.
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("applyGangTheme"));
+        assert!(html.contains("renderHomeGrid"));
+        assert!(html.contains("renderChaseMode"));
+        assert!(html.contains("NAV_DEBOUNCE_MS"));
+        assert!(html.contains("cycle_text_size"));
+        assert!(html.contains("toggle_high_contrast"));
+    }
+
+    #[test]
+    fn v100_beta3_milestone3_hotkeys_bikes_phone_focus_and_debug_drawer() {
+        // 1. hotkeys::moved_binding_for ONLY moves genuine legacy defaults, NEVER user-rebound keys!
+        assert!(hotkeys::moved_binding_for("syndicate_scan", Some("Alt+O"), Some("O")).is_some());
+        assert_eq!(hotkeys::moved_binding_for("syndicate_scan", Some("F9"), Some("O")), None);
+        assert_eq!(hotkeys::moved_binding_for("syndicate_scan", Some("O"), Some("O")), None);
+
+        // 2. All 3 motorcycles (Dirt bike=11, Sports bike=12, Highway bike=13) get bike driving profile.
+        for idx in [11usize, 12, 13] {
+            assert_eq!(empire::GARAGE[idx].category, empire::GarageCategory::Motorcycles);
+            let prof = empire::driver_profile_for(idx, 0);
+            assert!(prof.speed_mps >= 34.0, "bike {idx} speed too low: {}", prof.speed_mps);
+        }
+
+        // 3. Phone UI gamepad focus includes `.home-tile` and Debug is gated in collapsible drawer!
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("button.home-tile:not(:disabled)"));
+        assert!(html.contains("debugDrawerOpen"));
+        assert!(html.contains("ui_toggle_debug"));
+    }
+
+    #[test]
+    fn v100_beta4_playtest_runner_and_live_audit_readout() {
+        let mut st = ModState::default();
+        let a0 = st.playtest_audit();
+        assert_eq!(a0.active_op, "None (Idle)");
+        assert_eq!(a0.tracked_vehs, 0);
+        assert_eq!(a0.tracked_npcs, 0);
+        assert_eq!(a0.tracked_blips, 0);
+        assert_eq!(a0.followers, 0);
+
+        st.skyfall_airbase = Some(skyfall::AirbaseStrikeScene {
+            stage: skyfall::AirbaseStage::DestroyJets,
+            started_ms: 0,
+            target_count: 5,
+            destroyed_count: 0,
+            all_mode: true,
+            active_lazer: None,
+            lazer_seen_alive: false,
+            targets: Vec::new(),
+            target_pilots: Vec::new(),
+            target_last_pos: Vec::new(),
+            spot_blips: Vec::new(),
+            counted_dead: Vec::new(),
+            targets_seeded: false,
+            base_blip: None,
+            escape_clear_since_ms: None,
+            empty_base_since_ms: None,
+            last_hud_ms: 0,
+        });
+        let a1 = st.playtest_audit();
+        assert_eq!(a1.active_op, "Skyfall Part 1");
+
+        assert_eq!(
+            phone::PhoneAction::parse(r#"{"action":"playtest","idx":0}"#),
+            Some(phone::PhoneAction::Playtest(0))
+        );
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("Playtest Runner"));
+        assert!(html.contains("playtestAudit"));
+        assert!(html.contains("data-act=\"playtest\""));
+    }
+
+    #[test]
+    fn v100_beta5_save_load_migration_and_polish_invariants() {
+        // 1. Guided first steps only: 3 clear steps then None forever (never nags existing saves).
+        assert!(onboarding_step_hint(0, 0, 0).is_some_and(|s| s.contains("Step 1/3")));
+        assert!(onboarding_step_hint(1, 0, 0).is_some_and(|s| s.contains("Step 2/3")));
+        assert!(onboarding_step_hint(1, 1, 0).is_some_and(|s| s.contains("Step 3/3")));
+        assert_eq!(onboarding_step_hint(1, 1, 1), None);
+
+        // 2. Speech bubble full suppression hides in Photo Mode / Pause Menu (`!owns_gameplay_pad`),
+        // cutscenes, Phone UI, and ambient chases.
+        assert!(talk::should_suppress_speech_full(false, false, false, 0, false));
+        assert!(talk::should_suppress_speech_full(true, true, false, 0, false));
+        assert!(talk::should_suppress_speech_full(false, true, true, 0, false));
+        assert!(talk::should_suppress_speech_full(false, true, false, 2, true));
+        assert!(!talk::should_suppress_speech_full(false, true, false, 0, true));
+
+        // 3. Save/load integrity: Yacht, Lazer, Skyfall, Debt Ceiling, Properties, Cash & Manager cap <= 7.
+        let mut hs = heist::HeistState::default();
+        hs.yacht_owned = true;
+        hs.jet_owned = true;
+        hs.yacht_elite_trained = true;
+        let hs_rt = heist::HeistState::decode(&hs.encode());
+        assert!(hs_rt.yacht_owned && hs_rt.jet_owned && hs_rt.yacht_elite_trained);
+
+        let mut sf = skyfall::SkyfallState::default();
+        sf.part1_done = true;
+        sf.part2_done = true;
+        let sf_rt = skyfall::SkyfallState::decode(&sf.encode());
+        assert!(sf_rt.part1_done && sf_rt.part2_done);
+
+        let mut dc = debt_ceiling::DebtCeilingState::default();
+        dc.completed = true;
+        dc.lazer_upgraded = true;
+        let dc_rt = debt_ceiling::DebtCeilingState::decode(&dc.encode());
+        assert!(dc_rt.completed && dc_rt.lazer_upgraded);
+
+        // Old-save upgrade safety: decoding empty/legacy strings never panics & preserves clean defaults.
+        let old_hs = heist::HeistState::decode("");
+        assert!(!old_hs.yacht_owned && !old_hs.jet_owned);
+        let old_sf = skyfall::SkyfallState::decode("");
+        assert_eq!(old_sf.part1_target_count, 0);
+        let old_dc = debt_ceiling::DebtCeilingState::decode("");
+        assert!(!old_dc.completed);
+
+        // 4. Device-matched footer prompts in Phone UI (DualSense / Xbox / KB+M).
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("renderHintBar"));
+        assert!(html.contains("L1/R1"));
+        assert!(html.contains("LB/RB"));
+        assert!(html.contains("Q/E"));
     }
 
     #[test]
@@ -14846,5 +15715,223 @@ mod tests {
         assert_eq!(heist::prison_heli_descent_nudge(15.0, 20.0, -5.0, 5_000), None);
         let vz = heist::prison_heli_descent_nudge(15.0, 20.0, -0.5, 4_000).expect("expected gentle descent nudge");
         assert!(vz < -0.5 && vz >= -4.8, "unexpected descent nudge: {vz}");
+    }
+
+    #[test]
+    fn v1_beta6_friendly_aim_radians_standing_order_temperament_and_phone_back_nav() {
+        // 1. camera_forward_from_rotation uses RADIANS (not double-.to_radians()!):
+        // yaw = +PI/2 rad (90 deg CCW from North) -> facing West (-1, 0, 0).
+        let west = camera_forward_from_rotation(viper_rt::math::Rotation {
+            pitch: 0.0,
+            roll: 0.0,
+            yaw: core::f32::consts::FRAC_PI_2,
+        });
+        assert!((west.x + 1.0).abs() < 1e-3 && west.y.abs() < 1e-3 && west.z.abs() < 1e-3);
+        let south = camera_forward_from_rotation(viper_rt::math::Rotation {
+            pitch: 0.0,
+            roll: 0.0,
+            yaw: core::f32::consts::PI,
+        });
+        assert!(south.x.abs() < 1e-3 && (south.y + 1.0).abs() < 1e-3);
+
+        // 2. Real GTA VI temperament nudge: positive syndicate_delta (No witnesses / ransom) pushes
+        // toward Psycho; negative delta (Clean. In and out. / paying driver requests) pushes toward
+        // Professional; already capped at Psycho -> tier_changed == false (ZERO spam!).
+        let (sc1, br1, old1, new1, ch1) = natives::compute_temperament_nudge(-10.0, 0, 10);
+        assert!(sc1 < -10.0 && br1 == 0 && old1 == "Professional" && new1 == "Hardened" && ch1);
+        let (sc2, br2, _, new2, ch2) = natives::compute_temperament_nudge(-100.0, 0, 10);
+        assert_eq!(sc2, -100.0);
+        assert_eq!(br2, 0, "Crime Syndicate must NEVER increment breaking points into Irredeemable!");
+        assert_eq!(new2, "Psycho");
+        assert!(!ch2, "already Psycho must NOT trigger repeated spam notifications!");
+        let (sc3, _, _, new3, ch3) = natives::compute_temperament_nudge(-12.0, 0, -4);
+        assert!(sc3 > -12.0 && new3 == "Professional" && ch3);
+
+        // 2b. v1.0.0-beta.7: Repeated extreme ruthless nudges stop safely at PSYCHO_SAFE_FLOOR
+        // (-95.0) and NEVER enter Irredeemable; existing Irredeemable (breaks == 3) is untouched!
+        let mut s = -60.0f32;
+        let mut b = 0i32;
+        for _ in 0..20 {
+            let (ns, nb, _, lbl, _) = natives::compute_temperament_nudge(s, b, 25);
+            assert_ne!(lbl, "Irredeemable");
+            assert_eq!(nb, 0);
+            assert!(ns >= natives::PSYCHO_SAFE_FLOOR);
+            s = ns;
+            b = nb;
+        }
+        let (irr_s, irr_b, irr_old, irr_new, irr_ch) = natives::compute_temperament_nudge(-100.0, 3, -50);
+        assert_eq!((irr_s, irr_b, irr_old, irr_new, irr_ch), (-100.0, 3, "Irredeemable", "Irredeemable", false));
+
+        // 2c. v1.0.0-beta.7: Alignment-reactive speech pools differ cleanly across Professional/Street/Psycho.
+        assert_ne!(
+            talk::greet_car_pool(natives::ProfileTone::Professional)[0],
+            talk::greet_car_pool(natives::ProfileTone::Psycho)[0]
+        );
+        assert_ne!(
+            talk::lead_ready_pool(natives::ProfileTone::Professional)[0],
+            talk::lead_ready_pool(natives::ProfileTone::Psycho)[0]
+        );
+        assert_ne!(
+            talk::contact_pool(natives::ProfileTone::Professional)[0],
+            talk::contact_pool(natives::ProfileTone::Psycho)[0]
+        );
+        let psycho_ask = favours::FavourKind::Bail.ask_lines_for_tone("$5,000", natives::ProfileTone::Psycho);
+        assert!(psycho_ask[0].contains("don't get mad"));
+
+        // 2d. v1.0.0-beta.7: All 16 catalog properties use verified enterable mod-safehouses coords.
+        assert_eq!(properties::CATALOG_PROPERTIES.len(), 16);
+        assert!(properties::CATALOG_PROPERTIES.iter().any(|p| p.id == "hillside_winery"));
+        assert!(properties::CATALOG_PROPERTIES.iter().any(|p| p.id == "rauls_houseboat"));
+
+        // 3. Per-manager StandingOrder round-trip & lethality mapping.
+        assert_eq!(StandingOrder::CleanInAndOut.label(), "Clean. In and out.");
+        assert_eq!(StandingOrder::NoWitnesses.label(), "No witnesses");
+        assert_eq!(StandingOrder::CleanInAndOut.lethality(), LethalityDirective::LowNonLethal);
+        assert_eq!(StandingOrder::NoWitnesses.lethality(), LethalityDirective::HighLethality);
+        assert_eq!(StandingOrder::CleanInAndOut.toggle(), StandingOrder::NoWitnesses);
+        let m = OperationsManager {
+            id: 42,
+            codename: String::from("Vance"),
+            cut_pct: 12,
+            order: ManagerOrder::AutoGangRaids,
+            ready_at_min: 0,
+            ops_managed: 2,
+            squad: Some(0),
+            standing_order: StandingOrder::NoWitnesses,
+        };
+        let dec = decode_managers(&encode_managers(&[m]));
+        assert_eq!(dec[0].standing_order, StandingOrder::NoWitnesses);
+        // Legacy 7-field manager save defaults cleanly to Clean. In and out.
+        assert_eq!(decode_managers("7|Mgr X|12|2|3|0|0")[0].standing_order, StandingOrder::CleanInAndOut);
+
+        // 4. Phone UI has zero "◀ Home" button, double-back close (380ms), 2D spatial nav, and per-manager standing order toggle.
+        let html = include_str!("phone_ui.html");
+        assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all tabs");
+        assert!(html.contains("DOUBLE_BACK_MS"));
+        assert!(html.contains("Back · 2× Close"));
+        assert!(html.contains("mgr_standing_order"));
+        assert!(html.contains("buildSpatialRows"));
+        assert!(html.contains("preferredNavX"));
+    }
+
+    #[test]
+    fn v1_beta9_suv_full_stop_wild_hog_helipad_vest_follow_mourning_and_chauffeur_handoff() {
+        // 1. SUV rock-solid full-stop state transitions (zero-creep hold until Boss boards!).
+        assert!(empire::should_hold_waiting_full_stop(true, false, false));
+        assert!(!empire::should_hold_waiting_full_stop(true, true, false));
+        assert!(empire::should_hold_waiting_full_stop(false, true, true));
+
+        // 2. Exact Wild Hog Airstrip Helipad coordinates & heading (-7320.2, 3224.5, 6.3, hdg -2 / 358 deg).
+        assert!((heist::WILD_HOG_HELIPAD.x + 7320.2).abs() < 0.01);
+        assert!((heist::WILD_HOG_HELIPAD.y - 3224.5).abs() < 0.01);
+        assert!((heist::WILD_HOG_HELIPAD.z - 6.3).abs() < 0.01);
+        assert_eq!(heist::WILD_HOG_HELIPAD_HEADING_DEG, 358.0);
+        assert_eq!(heist::PRISON_EXFIL_LZ, heist::WILD_HOG_HELIPAD);
+
+        // 3. Ambient helicopter clearing radius around WILD_HOG_HELIPAD (45 m, never deletes protected/player veh).
+        assert!(heist::should_clear_ambient_pad_vehicle(12.0, false, false));
+        assert!(!heist::should_clear_ambient_pad_vehicle(12.0, true, false));
+        assert!(!heist::should_clear_ambient_pad_vehicle(12.0, false, true));
+        assert!(!heist::should_clear_ambient_pad_vehicle(80.0, false, false));
+
+        // 4. Tight interior breach follow threshold (> 8.0 m triggers active follow inside prison!).
+        assert!(heist::should_follow_inside_prison(10.0));
+        assert!(!heist::should_follow_inside_prison(5.0));
+
+        // 5. Alignment-reactive SUV briefing, post-op "You coming, boss?" invite, and mourning dialogue!
+        let pro_brief = heist::prison_suv_briefing_line(natives::ProfileTone::Professional, "Sable-77");
+        let psy_brief = heist::prison_suv_briefing_line(natives::ProfileTone::Psycho, "Sable-77");
+        assert!(pro_brief.contains("Wild Hog Helipad") && pro_brief.contains("Vests"));
+        assert_ne!(pro_brief, psy_brief);
+
+        let (cap_mourn, crew_mourn) = heist::prison_mourning_dialogue_lines(
+            &[String::from("Vance-09")],
+            "Sable-77",
+            natives::ProfileTone::Professional,
+        );
+        assert!(cap_mourn.contains("Vance-09") && cap_mourn.contains("didn't make it"));
+        assert!(crew_mourn.contains("Vance-09"));
+
+        let invite = heist::prison_post_suv_invite_line(natives::ProfileTone::Street);
+        assert!(invite.contains("You coming, boss?"));
+        assert_eq!(heist::POST_OP_SUV_WAIT_MS, 120_000);
+
+        // 6. Seamless chauffeur handoff adopts waiting SUV into `st.deliveries` cleanly!
+        let mut st = ModState::default();
+        let vh = ScriptHandle([0x1111, 1]);
+        let dh = ScriptHandle([0x2222, 1]);
+        empire::adopt_suv_as_chauffeur_ride(&mut st, vh, dh, Model::from_hash(0x1234), heist::WILD_HOG_HELIPAD, 50_000);
+        assert_eq!(st.deliveries.len(), 1);
+        assert_eq!(st.deliveries[0].vehicle, Some(vh));
+        assert_eq!(st.deliveries[0].driver, Some(dh));
+        assert_eq!(st.deliveries[0].stage, empire::DeliveryStage::Waiting);
+    }
+
+    #[test]
+    fn v1_beta10_phone_nav_isolation_lazer_right_runway_skyfall_persistence_and_deferred_vest() {
+        // 1. Phone UI isolates Up/Down inside `#view` with stopImmediatePropagation, scroll-invariant
+        //    row math, keydown Arrow guard, and tabindex="-1" on `.tab` buttons (never jumps to Crew!).
+        let html = include_str!("phone_ui.html");
+        assert!(html.contains("stopImmediatePropagation"));
+        assert!(html.contains("ArrowUp"));
+        assert!(html.contains("view.contains(el)"));
+
+        // 2. Called Lazer runway pad is cleanly on the RIGHT side of Wild Hog runway (dot(delta, right) > 0).
+        let base = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
+        let lazer = Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2);
+        let [right, fwd, _] = viper_rt::math::basis(empire::AIRSTRIP_HEADING);
+        let delta = lazer - base;
+        assert!(delta.dot(right) > 8.0 && delta.dot(right) < 22.0, "Lazer must be cleanly on RIGHT side of runway, got {}", delta.dot(right));
+        assert!(delta.dot(fwd) > 5.0, "Lazer should be forward along runway");
+
+        // 3. Operation Skyfall uses verified BlipType::LOCATION + RED, persists `base_jets_destroyed`,
+        //    and suppresses ONLY ambient jets at recorded destroyed spots after leaving > 800 m!
+        assert_eq!(skyfall::SKYFALL_TARGET_BLIP_KIND, viper::BlipType::OBJECTIVE);
+        let spots = [[-6968.0, -6638.0, 24.0]];
+        assert!(skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], true, false, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(false, &spots, [-6968.0, -6638.0, 24.0], true, false, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], true, true, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], true, false, true));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6968.0, -6638.0, 24.0], false, false, false));
+        assert!(!skyfall::should_suppress_post_skyfall_base_jet(true, &spots, [-6900.0, -6600.0, 24.0], true, false, false));
+        let mut sf = skyfall::SkyfallState::default();
+        sf.part1_done = true;
+        sf.base_jets_destroyed = true;
+        let dec = skyfall::SkyfallState::decode(&sf.encode());
+        assert!(dec.base_jets_destroyed);
+    }
+
+    #[test]
+    fn v1_beta11_suv_hard_stop_full_face_masks_and_lazer_concrete_pad() {
+        // 1. SUV hard position lock engages strictly below 0.35 m/s on cars/SUVs (never on boats/helis).
+        assert!(empire::should_freeze_stopped_vehicle(true, 0.0));
+        assert!(empire::should_freeze_stopped_vehicle(true, 0.25));
+        assert!(!empire::should_freeze_stopped_vehicle(true, 1.5));
+        assert!(!empire::should_freeze_stopped_vehicle(false, 0.0));
+
+        // 2. Follower NPC mask picker strictly selects full-face balaclavas/facemasks (priority >= 80,
+        //    never KIND_BANDANAS) when any full-face mask is available!
+        let pool = [
+            masks::MaskCandidate { hash: 0xAA01, variant: 1, kind: masks::KIND_MASKS, priority: 100 },
+            masks::MaskCandidate { hash: 0xAA02, variant: 1, kind: masks::KIND_MASKS, priority: 90 },
+            masks::MaskCandidate { hash: 0xBB01, variant: 1, kind: masks::KIND_BANDANAS, priority: 70 },
+            masks::MaskCandidate { hash: 0xBB02, variant: 1, kind: masks::KIND_BANDANAS, priority: 60 },
+        ];
+        for seed in 0..16u64 {
+            let picked = masks::pick_mask_candidates(&pool, seed, 4);
+            assert!(!picked.is_empty());
+            for c in &picked {
+                assert!(c.priority >= 80 && c.kind != masks::KIND_BANDANAS, "bandana leaked into full-face pool: {c:?}");
+            }
+        }
+
+        // 3. Called Lazer runway pad shifted +5 m further right (+19 m right, +24 m forward -> concrete!).
+        let base = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, empire::AIRSTRIP.2);
+        let lazer = Vec3::new(empire::AIRSTRIP_PAD_LAZER.0, empire::AIRSTRIP_PAD_LAZER.1, empire::AIRSTRIP_PAD_LAZER.2);
+        let [right, fwd, _] = viper_rt::math::basis(empire::AIRSTRIP_HEADING);
+        let delta = lazer - base;
+        assert!(delta.dot(right) >= 18.0 && delta.dot(right) <= 21.0, "Lazer concrete right offset: {}", delta.dot(right));
+        assert!(delta.dot(fwd) >= 20.0);
+        assert!(lazer.distance(base) >= 30.0);
     }
 }

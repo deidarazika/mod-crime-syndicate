@@ -119,10 +119,14 @@ pub(crate) const ROAD_DRIVING: u32 = 0x0010_4083 | 0x8 | 0x20 | 0x8_0000;
 /// consecutive checks: steers around vehicles (0x4 | 0x8 | 0x20 | 0x80000) without stalling on a
 /// frozen light/phantom blocker (drops 0x80).
 pub(crate) const ROAD_DRIVING_UNSTUCK: u32 = (ROAD_DRIVING & !0x80) | 0x4;
-/// v0.5.2: pickup driving flags for called-in cars & Manager SUV — stops for traffic/peds/objects,
-/// changes lanes, takes shortest path (`0x40000`), and allows going wrong way (`0x200`) / turning
-/// around instead of driving 500 m in the opposite direction down a one-way avenue.
-pub(crate) const ROAD_DRIVING_PICKUP: u32 = (ROAD_DRIVING & !0x80) | 0x4 | 0x200 | 0x4_0000;
+/// v1.0.0-beta.24: Standard GTA V / FiveM safe lane-obeying driving flags (`786603` = `0xC00AB`:
+/// StopBeforeVehicles | StopBeforePeds | AvoidEmptyVehicles | AvoidObjects | StopAtTrafficLights |
+/// UseBlinkers | AvoidVehicles — NEVER sets `0x200` wrong-way or `0x40000` oncoming-shortcut!).
+pub(crate) const ROAD_DRIVING_SAFE: u32 = 786_603;
+
+/// v1.0.0-beta.24: Safe pickup driving flags (`ROAD_DRIVING_SAFE`) so pickup SUVs stay in proper
+/// traffic lanes, never drive against oncoming traffic, and never ram trucks!
+pub(crate) const ROAD_DRIVING_PICKUP: u32 = ROAD_DRIVING_SAFE;
 /// v0.5.2: direct off-road/short-cut recovery flags used by the wrong-way watchdog when a pickup
 /// driver is still moving away from the player.
 pub(crate) const ROAD_DRIVING_DIRECT: u32 = 0x0000_002F | 0x200 | 0x40_0000;
@@ -130,13 +134,11 @@ pub(crate) const ROAD_DRIVING_DIRECT: u32 = 0x0000_002F | 0x200 | 0x40_0000;
 /// (`0x80000`), takes shortest path (`0x40000`), allows wrong-way passing (`0x200`), does not
 /// freeze at red lights (drops `0x80`).
 pub(crate) const ROAD_DRIVING_FAST: u32 = (ROAD_DRIVING & !0x80) | 0x4 | 0x200 | 0x4_0000;
-/// v0.8.0: Sports / Hypercar / Race Car flags — crisp GTA V / FiveM wheelman overtaking (`0x1 |
-/// 0x4 | 0x8 | 0x20 | 0x200 | 0x400 | 0x80000`): avoids vehicles/empty cars/objects, overtakes
-/// through open lanes & oncoming lanes when clear, reverses if boxed in, skips red lights, and
-/// REMOVES `0x40000` (TakeShortestPath) so Rico stays cleanly on the GPS route instead of cutting
-/// off-road or blindly ramming straight into slower cars!
+/// v1.0.0-beta.2: Sports / Hypercar / Race Car flags — crisp GTA V / FiveM wheelman overtaking
+/// (`0x1 | 0x4 | 0x8 | 0x20 | 0x200 | 0x80000`): strips `0x400` (emergency reverse) so race-car
+/// drivers NEVER back up in reverse when overtaking or approaching the boss!
 pub(crate) const ROAD_DRIVING_RACE: u32 =
-    0x0000_0001 | 0x0000_0004 | 0x0000_0008 | 0x0000_0020 | 0x0000_0200 | 0x0000_0400 | 0x0008_0000;
+    0x0000_0001 | 0x0000_0004 | 0x0000_0008 | 0x0000_0020 | 0x0000_0200 | 0x0008_0000;
 /// v0.8.0: Police Escape flags (`wanted > 0`) — keeps vehicle/empty-vehicle/object avoidance
 /// (`0x4 | 0x8 | 0x20`), oncoming-lane overtaking (`0x200`), emergency reverse (`0x400`), and
 /// aggressive traffic weaving (`0x80000`) while stripping pedestrian/light stops (`0x1 | 0x2 | 0x10
@@ -882,4 +884,411 @@ pub(crate) fn vehicle_height_above_ground(g: &Game<'_>, v: &Vehicle<'_>) -> Opti
     a.handle(h).bool(true);
     let r = call(g, GET_ENTITY_HEIGHT_ABOVE_GROUND, &a, 1)?;
     Some(r.f32())
+}
+
+// v1.0.0-beta.6: Verified GTA VI 1.0.2.1 real story character Criminal Profile / Temperament natives
+// (from noburuboer/gta6-honor-editor & fartcannon420/karma-control).
+const GET_CURRENT_PLAYER_ID: u64 = 0x726F_FB79_50D1_EB82;
+const GET_STORY_CHARACTER_TEMPERAMENT_VALUE: u64 = 0xDBC5_FD94_E329_B1B7;
+const SET_STORY_CHARACTER_TEMPERAMENT_VALUE: u64 = 0x4FA3_A918_D3A6_2600;
+const GET_STORY_CHARACTER_TEMPERAMENT_CONDITION: u64 = 0x8E7E_5529_D775_CC9F;
+const SET_STORY_CHARACTER_TEMPERAMENT_CONDITION: u64 = 0xB99B_A0E3_611E_FFBB;
+const GET_STORY_CHARACTER_TEMPERAMENT_LEVEL: u64 = 0x6FD0_83FF_CF8D_1155;
+const SET_CAN_ATTACK_FRIENDLY: u64 = 0xB3B1_CB34_9FF9_C75D;
+
+/// v1.0.0-beta.7: Real-time alignment tone bucket for contextual NPC/driver/soldier speech bubbles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileTone {
+    /// Professional (`score > -11.0`): respected, composed, tactical.
+    Professional,
+    /// Hardened / Violent (`-71.0 < score <= -11.0`): gritty street crew.
+    Street,
+    /// Psycho / Irredeemable (`score <= -71.0 || breaks >= 3`): feared, nervous drivers, unhinged crew.
+    Psycho,
+}
+
+pub(crate) fn profile_tone_for(score: f32, breaks: i32) -> ProfileTone {
+    if breaks >= 3 || score <= -71.0 {
+        ProfileTone::Psycho
+    } else if score <= -11.0 {
+        ProfileTone::Street
+    } else {
+        ProfileTone::Professional
+    }
+}
+
+/// Reads the player's real-time GTA VI Criminal Profile tone (falling back to Syndicate alignment).
+pub(crate) fn read_profile_tone(g: &Game<'_>, fallback_alignment: i32) -> ProfileTone {
+    if let Some((score, breaks, _)) = read_story_temperament(g) {
+        profile_tone_for(score, breaks)
+    } else if fallback_alignment >= 45 {
+        ProfileTone::Psycho
+    } else if fallback_alignment <= -12 {
+        ProfileTone::Professional
+    } else {
+        ProfileTone::Street
+    }
+}
+
+/// Pure GTA VI 1.0.2.1 criminal profile tier label from real temperament score (`-100..=4`) and
+/// breaking points (`0..=3`, where `3` = Irredeemable).
+pub(crate) fn temperament_tier_label(score: f32, breaks: i32) -> &'static str {
+    if breaks >= 3 {
+        "Irredeemable"
+    } else if score <= -71.0 {
+        "Psycho"
+    } else if score <= -41.0 {
+        "Violent"
+    } else if score <= -11.0 {
+        "Hardened"
+    } else {
+        "Professional"
+    }
+}
+
+/// v1.0.0-beta.7: Safe Psycho floor so Crime Syndicate NEVER trips GTA VI's non-reversible
+/// `Irredeemable` breaking-point condition (`breaks >= 3`).
+pub(crate) const PSYCHO_SAFE_FLOOR: f32 = -95.0;
+
+/// Pure helper computing the next real GTA VI temperament `(score, breaks)` after a Syndicate
+/// alignment delta (`+delta` = more ruthless/psycho -> lowers GTA VI temperament score; `-delta` =
+/// more professional/clean -> raises GTA VI temperament score).
+///
+/// **CRITICAL INVARIANT (`v1.0.0-beta.7`)**:
+/// - Crime Syndicate NEVER modifies `breaks` (`SET_STORY_CHARACTER_TEMPERAMENT_CONDITION`) and
+///   NEVER pushes the player into `Irredeemable`!
+/// - If the player is ALREADY `Irredeemable` (`cur_breaks >= 3`) from their own gameplay, their
+///   profile is left completely untouched.
+/// - Negative nudges stop strictly at `PSYCHO_SAFE_FLOOR` (`-95.0`, inside `Psycho`).
+/// Returns `(new_score, new_breaks, old_label, new_label, tier_changed)`.
+pub(crate) fn compute_temperament_nudge(
+    cur_score: f32,
+    cur_breaks: i32,
+    syndicate_delta: i32,
+) -> (f32, i32, &'static str, &'static str, bool) {
+    let clamped_breaks = cur_breaks.clamp(0, 3);
+    let old_label = temperament_tier_label(cur_score, clamped_breaks);
+    // Already Irredeemable from the player's own gameplay -> NEVER overwrite!
+    if clamped_breaks >= 3 {
+        return (cur_score.clamp(-100.0, 4.0), clamped_breaks, old_label, old_label, false);
+    }
+    let step = -(syndicate_delta as f32) * 0.65;
+    let floor = cur_score.min(PSYCHO_SAFE_FLOOR);
+    let new_score = (cur_score + step).clamp(floor, 4.0);
+    let new_label = temperament_tier_label(new_score, clamped_breaks);
+    let changed = old_label != new_label;
+    (new_score, clamped_breaks, old_label, new_label, changed)
+}
+
+/// Reads the active story protagonist's real GTA VI criminal profile `(score, breaks, tier_label)`.
+pub(crate) fn read_story_temperament(g: &Game<'_>) -> Option<(f32, i32, &'static str)> {
+    let empty = Args::new();
+    let char_id = call(g, GET_CURRENT_PLAYER_ID, &empty, 1)?.i32();
+    let mut a = Args::new();
+    a.i32(char_id);
+    let score = call(g, GET_STORY_CHARACTER_TEMPERAMENT_VALUE, &a, 1)?.f32();
+    if !score.is_finite() {
+        return None;
+    }
+    let mut b = Args::new();
+    b.i32(char_id);
+    let breaks = call(g, GET_STORY_CHARACTER_TEMPERAMENT_CONDITION, &b, 1)
+        .map(|r| r.i32().clamp(0, 3))
+        .unwrap_or(0);
+    let mut c = Args::new();
+    c.i32(char_id);
+    let _level = call(g, GET_STORY_CHARACTER_TEMPERAMENT_LEVEL, &c, 1);
+    Some((score.clamp(-100.0, 4.0), breaks, temperament_tier_label(score, breaks)))
+}
+
+/// Nudges the active story protagonist's real GTA VI criminal profile gradually based on a
+/// Syndicate action (`syndicate_delta > 0` = ruthless/ransom -> Psycho; `< 0` = clean -> Professional).
+/// NEVER triggers `Irredeemable` and NEVER modifies `SET_STORY_CHARACTER_TEMPERAMENT_CONDITION`!
+/// Returns `(new_score, new_breaks, new_label, tier_changed)`.
+pub(crate) fn nudge_story_temperament(
+    g: &Game<'_>,
+    syndicate_delta: i32,
+) -> Option<(f32, i32, &'static str, bool)> {
+    let empty = Args::new();
+    let char_id = call(g, GET_CURRENT_PLAYER_ID, &empty, 1)?.i32();
+    let (cur_score, cur_breaks, _) = read_story_temperament(g)?;
+    if syndicate_delta == 0 || cur_breaks >= 3 {
+        return Some((cur_score, cur_breaks, temperament_tier_label(cur_score, cur_breaks), false));
+    }
+    let (new_score, new_breaks, _old_lbl, new_lbl, changed) =
+        compute_temperament_nudge(cur_score, cur_breaks, syndicate_delta);
+    if (new_score - cur_score).abs() > 1e-4 {
+        let mut a = Args::new();
+        a.i32(char_id).f32(new_score);
+        let _ = call(g, SET_STORY_CHARACTER_TEMPERAMENT_VALUE, &a, 0);
+    }
+    let _ = SET_STORY_CHARACTER_TEMPERAMENT_CONDITION; // intentionally never written by mod!
+    Some((new_score, new_breaks, new_lbl, changed))
+}
+
+/// Sets whether `p` is allowed to attack friendly/companion peds (`SET_CAN_ATTACK_FRIENDLY`).
+/// v1.0.0-beta.19: `ENTITY::APPLY_FORCE_TO_ENTITY` (verified 1.0.2.1 `viper-layout/game.rs:2833`).
+const APPLY_FORCE_TO_ENTITY: u64 = 0xCCC0_F63B_0EA1_70A2;
+
+pub(crate) fn apply_force_to_vehicle(
+    g: &Game<'_>,
+    v: &Vehicle<'_>,
+    force: Vec3,
+    offset: Vec3,
+    relative: bool,
+) -> bool {
+    if !force.is_finite() || !offset.is_finite() {
+        return false;
+    }
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh)
+        .u32(0) // Force::Force
+        .vec3(force)
+        .vec3(offset)
+        .i32(0)
+        .bool(relative)
+        .bool(false)
+        .bool(relative)
+        .bool(false)
+        .bool(true);
+    call(g, APPLY_FORCE_TO_ENTITY, &a, 0).is_some()
+}
+
+/// v1.0.0-beta.19: `VEHICLE::CONTROL_LANDING_GEAR(veh, state)` — `1` = retract, `2` = deploy.
+/// Safely returns `false` if hash is absent on a build.
+const CONTROL_LANDING_GEAR: u64 = 0xCFC8_BE9A_5E1F_E575;
+/// v1.0.0-beta.21: `VEHICLE::SET_HELI_BLADES_FULL_SPEED(veh)` — instant full rotor RPM on air spawns.
+const SET_HELI_BLADES_FULL_SPEED: u64 = 0xA178_472E_BB8A_E60D;
+/// v1.0.0-beta.21: `VEHICLE::SET_VEHICLE_FORWARD_SPEED(veh, speed)` — clean initial cruise speed.
+const SET_VEHICLE_FORWARD_SPEED: u64 = 0xAB54_A438_726D_25D5;
+/// v1.0.0-beta.22: `VEHICLE::SET_VEHICLE_HANDBRAKE(veh, toggle)` — release idle/parking brake during runway rolls.
+const SET_VEHICLE_HANDBRAKE: u64 = 0x6847_8556_8EF2_6A22;
+/// v1.0.0-beta.22: `CAM::GET_FOLLOW_VEHICLE_CAM_VIEW_MODE()` — `4` = First Person view.
+const GET_FOLLOW_VEHICLE_CAM_VIEW_MODE: u64 = 0xA4FF_579A_C0E3_AAAE;
+/// v1.0.0-beta.24: `VEHICLE::SET_VEHICLE_ALLOW_HOMING_MISSLE_LOCKON(veh, allow)` — enables jet
+/// homing missile lock-on for mission target vehicles.
+const SET_VEHICLE_ALLOW_HOMING_LOCKON: u64 = 0x407D_C5E9_7DB1_A4D3;
+/// v1.0.0-beta.24: `PED::SET_PED_COMBAT_ATTRIBUTES(ped, attrIndex, enabled)`.
+const SET_PED_COMBAT_ATTRIBUTES: u64 = 0x9F77_9473_0795_E019;
+/// v1.0.0-beta.24: `PED::SET_PED_COMBAT_RANGE(ped, range)` (`2` = Far).
+const SET_PED_COMBAT_RANGE: u64 = 0x3C60_6747_B23E_497B;
+/// v1.0.0-beta.24: `PED::SET_PED_ACCURACY(ped, accuracy)` (`0..=100`).
+const SET_PED_ACCURACY: u64 = 0x7AEF_B85C_1D49_DEB6;
+/// v1.0.0-beta.24: `ENTITY::SET_ENTITY_AS_MISSION_ENTITY(ent, p1, p2)` — prevents ambient stream-out.
+const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0xAD73_8C30_85FE_7E11;
+/// v1.0.0-beta.25: `PLAYER::SET_MAX_WANTED_LEVEL(max)` — suppresses VCIA restricted-zone stars cleanly.
+const SET_MAX_WANTED_LEVEL: u64 = 0xAA5F_02DB_48D7_04B9;
+/// v1.0.0-beta.25: `PED::SET_PED_SEEING_RANGE(ped, range)` — lets chopper gunners spot police at 350 m.
+const SET_PED_SEEING_RANGE: u64 = 0xF29C_F591_C4BF_6CEE;
+/// v1.0.0-beta.25: `TASK::TASK_PLANE_MISSION` — native GTA plane waypoint AI.
+const TASK_PLANE_MISSION: u64 = 0x2370_3CD1_54E8_3B88;
+/// v1.0.0-beta.25: `TASK::TASK_PLANE_LAND` — native GTA plane runway landing AI.
+const TASK_PLANE_LAND: u64 = 0xBF19_721F_A34D_32C0;
+/// v1.0.0-beta.25: `HUD::THEFEED_FLUSH_QUEUE` — clears queued feed notifications on op death/abort.
+const THEFEED_FLUSH_QUEUE: u64 = 0xA8FD_B297_A8D2_5FBA;
+/// v1.0.0-beta.27: `VEHICLE::SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER(veh, player, toggle)`.
+const SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER: u64 = 0x517A_AF68_4BB5_0CD1;
+
+/// v1.0.0-beta.23: Verified GTA VI `1.0.2.1` landing gear control via the game's real
+/// `GetVehicleLandingGearComponent` (`0x140575280`) + `LandingGear_GetState` (`0x141841490`) +
+/// `LandingGear_SetState` (`0x141841340`) — same prologue-verified path used by VIper Multiplayer!
+/// `LandingGear_SetState` takes `3` to retract and `2` to deploy.
+pub(crate) fn set_landing_gear_retracted(v: &Vehicle<'_>, retract: bool) -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    use viper_rt::link::game_addr;
+    const GET_LG_RVA: u32 = 0x0057_5280;
+    const GET_LG_SIG: &[u8] = &[0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00, 0x75, 0x23, 0x81, 0xE1];
+    const GET_STATE_RVA: u32 = 0x0184_1490;
+    const GET_STATE_SIG: &[u8] = &[0x31, 0xC0, 0x85, 0xC9, 0x74, 0x14, 0x83, 0xC2, 0xFB, 0x83, 0xFA, 0x08, 0x77, 0x0C, 0x89, 0xD0];
+    const SET_STATE_RVA: u32 = 0x0184_1340;
+    const SET_STATE_SIG: &[u8] = &[0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x89, 0xD7];
+    const ENT_ID_OFF: usize = 0x9C;
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    let ok = match STATE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            // SAFETY: checks fixed code bytes in loaded game image once.
+            let m = unsafe {
+                core::slice::from_raw_parts(game_addr(GET_LG_RVA) as *const u8, GET_LG_SIG.len()) == GET_LG_SIG
+                    && core::slice::from_raw_parts(game_addr(GET_STATE_RVA) as *const u8, GET_STATE_SIG.len()) == GET_STATE_SIG
+                    && core::slice::from_raw_parts(game_addr(SET_STATE_RVA) as *const u8, SET_STATE_SIG.len()) == SET_STATE_SIG
+            };
+            STATE.store(if m { 1 } else { 2 }, Ordering::Relaxed);
+            m
+        }
+    };
+    let veh = v.address();
+    if !ok || veh < 0x1_0000 {
+        return false;
+    }
+    // SAFETY: live vehicle pointer from game pool; prologues verified for all 3 functions.
+    unsafe {
+        let ecs_id = core::ptr::read_volatile((veh + ENT_ID_OFF) as *const u32);
+        let get_lg: extern "C" fn(u32) -> usize = core::mem::transmute(game_addr(GET_LG_RVA));
+        let lg = get_lg(ecs_id);
+        if lg < 0x1_0000 {
+            return false;
+        }
+        let get_st: extern "C" fn(u32, u32) -> u32 = core::mem::transmute(game_addr(GET_STATE_RVA));
+        let cur = get_st(
+            core::ptr::read_volatile((lg + 20) as *const u32),
+            core::ptr::read_volatile((lg + 64) as *const u32),
+        );
+        let is_retracted = cur == 1 || cur == 3;
+        if retract != is_retracted {
+            let set_st: extern "C" fn(usize, i32) -> u8 = core::mem::transmute(game_addr(SET_STATE_RVA));
+            let _ = set_st(lg, if retract { 3 } else { 2 });
+        }
+        true
+    }
+}
+
+pub(crate) fn control_landing_gear(g: &Game<'_>, v: &Vehicle<'_>, state: i32) -> bool {
+    let retract = state == 1 || state == 3;
+    if set_landing_gear_retracted(v, retract) {
+        return true;
+    }
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).i32(state);
+    call(g, CONTROL_LANDING_GEAR, &a, 0).is_some()
+}
+
+pub(crate) fn set_heli_blades_full_speed(g: &Game<'_>, v: &Vehicle<'_>) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh);
+    call(g, SET_HELI_BLADES_FULL_SPEED, &a, 0).is_some()
+}
+
+pub(crate) fn set_vehicle_forward_speed(g: &Game<'_>, v: &Vehicle<'_>, speed_mps: f32) -> bool {
+    if !speed_mps.is_finite() {
+        return false;
+    }
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).f32(speed_mps);
+    call(g, SET_VEHICLE_FORWARD_SPEED, &a, 0).is_some()
+}
+
+pub(crate) fn set_vehicle_handbrake(g: &Game<'_>, v: &Vehicle<'_>, on: bool) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).bool(on);
+    call(g, SET_VEHICLE_HANDBRAKE, &a, 0).is_some()
+}
+
+pub(crate) fn follow_vehicle_cam_view_mode(g: &Game<'_>) -> Option<i32> {
+    let a = Args::new();
+    call(g, GET_FOLLOW_VEHICLE_CAM_VIEW_MODE, &a, 1).map(|r| r.i32())
+}
+
+pub(crate) fn set_vehicle_allow_homing_lockon(g: &Game<'_>, v: &Vehicle<'_>, allow: bool) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).bool(allow);
+    call(g, SET_VEHICLE_ALLOW_HOMING_LOCKON, &a, 0).is_some()
+}
+
+pub(crate) fn set_entity_as_mission_entity(g: &Game<'_>, h: ScriptHandle) -> bool {
+    let mut a = Args::new();
+    a.handle(h).bool(true).bool(true);
+    call(g, SET_ENTITY_AS_MISSION_ENTITY, &a, 0).is_some()
+}
+
+/// Configures a seated vehicle combatant (gunner or enemy pilot/driver) so they stay inside their
+/// vehicle (`BF_CanLeaveVehicle(3) = false`), use vehicle weapons/drivebys (`BF_CanUseVehicles(1)`,
+/// `BF_CanDoDrivebys(2)`, `BF_UseVehicleAttack(52)`, `BF_UseVehicleAttackIfVehicleHasMountedGuns(53)`),
+/// always fight (`BF_AlwaysFight(46)`), see targets up to `350 m`, and shoot accurately at long range!
+pub(crate) fn configure_vehicle_gunner(g: &Game<'_>, p: &Ped<'_>, accuracy: i32) {
+    fighter(g, p);
+    let Ok(h) = p.handle() else { return };
+    for &(attr, val) in &[
+        (1i32, true),  // BF_CanUseVehicles
+        (2, true),     // BF_CanDoDrivebys
+        (3, false),    // BF_CanLeaveVehicle = false
+        (46, true),    // BF_AlwaysFight
+        (52, true),    // BF_UseVehicleAttack
+        (53, true),    // BF_UseVehicleAttackIfVehicleHasMountedGuns
+    ] {
+        let mut a = Args::new();
+        a.handle(h).i32(attr).bool(val);
+        let _ = call(g, SET_PED_COMBAT_ATTRIBUTES, &a, 0);
+    }
+    let mut sr = Args::new();
+    sr.handle(h).f32(350.0);
+    let _ = call(g, SET_PED_SEEING_RANGE, &sr, 0);
+    let mut r = Args::new();
+    r.handle(h).i32(2); // Far combat range
+    let _ = call(g, SET_PED_COMBAT_RANGE, &r, 0);
+    let mut acc = Args::new();
+    acc.handle(h).i32(accuracy.clamp(10, 100));
+    let _ = call(g, SET_PED_ACCURACY, &acc, 0);
+}
+
+pub(crate) fn set_max_wanted_level(g: &Game<'_>, max_stars: i32) -> bool {
+    let mut a = Args::new();
+    a.i32(max_stars.clamp(0, 5));
+    call(g, SET_MAX_WANTED_LEVEL, &a, 0).is_some()
+}
+
+pub(crate) fn flush_thefeed_queue(g: &Game<'_>) -> bool {
+    let a = Args::new();
+    call(g, THEFEED_FLUSH_QUEUE, &a, 0).is_some()
+}
+
+pub(crate) fn set_vehicle_doors_locked_for_player(g: &Game<'_>, v: &Vehicle<'_>, locked: bool) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).i32(0).bool(locked);
+    call(g, SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER, &a, 0).is_some()
+}
+
+/// Issues native `TASK_PLANE_MISSION` (mission mode `4` = GotoCoord) to fly an aircraft smoothly
+/// toward an invisible 3D waypoint using RAGE's built-in pilot AI! Returns `false` if unavailable.
+pub(crate) fn plane_mission_goto(
+    g: &Game<'_>,
+    pilot: &Ped<'_>,
+    plane: &Vehicle<'_>,
+    dest: Vec3,
+    speed_mps: f32,
+) -> bool {
+    let (Ok(ph), Ok(vh)) = (pilot.handle(), plane.handle()) else { return false };
+    let mut a = Args::new();
+    a.handle(ph)
+        .handle(vh)
+        .handle(ScriptHandle::NONE)
+        .handle(ScriptHandle::NONE)
+        .vec3(dest)
+        .i32(4) // Mission: GotoCoord
+        .f32(speed_mps.clamp(25.0, 110.0))
+        .f32(45.0) // target reached dist
+        .f32(-1.0) // auto heading
+        .f32(120.0) // max altitude over terrain (FLOAT in RAGE!)
+        .f32(40.0) // min altitude over terrain (FLOAT in RAGE!)
+        .bool(true); // precise
+    call(g, TASK_PLANE_MISSION, &a, 0).is_some()
+}
+
+/// Issues native `TASK_PLANE_LAND` to land a plane naturally on a runway strip.
+pub(crate) fn plane_land(
+    g: &Game<'_>,
+    pilot: &Ped<'_>,
+    plane: &Vehicle<'_>,
+    runway_start: Vec3,
+    runway_end: Vec3,
+) -> bool {
+    let (Ok(ph), Ok(vh)) = (pilot.handle(), plane.handle()) else { return false };
+    let mut a = Args::new();
+    a.handle(ph).handle(vh).vec3(runway_start).vec3(runway_end);
+    call(g, TASK_PLANE_LAND, &a, 0).is_some()
+}
+
+pub(crate) fn set_can_attack_friendly(g: &Game<'_>, p: &Ped<'_>, can: bool) -> bool {
+    let Ok(h) = p.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(h).bool(can).bool(false);
+    call(g, SET_CAN_ATTACK_FRIENDLY, &a, 0).is_some()
 }

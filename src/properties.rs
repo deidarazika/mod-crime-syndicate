@@ -283,8 +283,8 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     },
     CatalogProperty {
         id: "vice_tower_hq",
-        name: "Downtown Vice — Luxury Tower HQ",
-        district: "Downtown Vice City (Flagship HQ)",
+        name: "Ardler Estate — Flagship HQ",
+        district: "Vice Beach / Ardler (Flagship HQ)",
         kind: PropertyKind::TowerHq,
         price: 5_000_000,
         pos: [1438.60, 2111.10, 5.00],
@@ -294,11 +294,11 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     },
     CatalogProperty {
         id: "keys_gas",
-        name: "Keys Highway Gas & Auto",
-        district: "Key Lento",
+        name: "Sunlite Auto & Fuel Front",
+        district: "Vice Beach / Sunlite (Verified Enterable)",
         kind: PropertyKind::GasStation,
         price: 600_000,
-        pos: [-2400.0, -5647.0, 3.50],
+        pos: [1914.70, 415.46, 7.72],
         heading: 45.0,
         lobby: None,
         helipad: None,
@@ -306,7 +306,7 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     CatalogProperty {
         id: "southside_diner",
         name: "Southside Corner Diner",
-        district: "Southside",
+        district: "Southside (Verified Enterable)",
         kind: PropertyKind::Restaurant,
         price: 450_000,
         pos: [-1356.46, -726.73, 4.48],
@@ -316,11 +316,11 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     },
     CatalogProperty {
         id: "vice_beach_gym",
-        name: "Vice Beach Iron Club Gym",
-        district: "Vice Beach",
+        name: "Big Day Fight Club & Gym",
+        district: "North Leonida / Big Day (Verified Enterable)",
         kind: PropertyKind::Gym,
         price: 750_000,
-        pos: [1785.0, 750.0, 10.00],
+        pos: [-2787.20, 4519.99, 24.24],
         heading: 180.0,
         lobby: None,
         helipad: None,
@@ -328,7 +328,7 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     CatalogProperty {
         id: "sunrise_pawn",
         name: "Sunrise Pawn & Surplus",
-        district: "Sunrise",
+        district: "Sunrise (Verified Enterable)",
         kind: PropertyKind::PawnShop,
         price: 950_000,
         pos: [-947.42, -930.32, 3.20],
@@ -339,11 +339,79 @@ pub(crate) const CATALOG_PROPERTIES: &[CatalogProperty] = &[
     CatalogProperty {
         id: "velvet_palm_club",
         name: "Velvet Palm VIP Club",
-        district: "Vice City",
+        district: "Vice City (Verified Enterable)",
         kind: PropertyKind::Nightclub,
         price: 1_800_000,
         pos: [-1139.60, -971.80, 2.40],
         heading: 180.0,
+        lobby: None,
+        helipad: None,
+    },
+    // v1.0.0-beta.7: Additional verified enterable GTA VI 1.0.2.1 safehouses from viper-mods/mod-safehouses
+    // (skipping Jason's House to avoid story conflicts).
+    CatalogProperty {
+        id: "rauls_houseboat",
+        name: "Raul's Houseboat",
+        district: "Vice Harbor (Verified Enterable)",
+        kind: PropertyKind::Safehouse,
+        price: 320_000,
+        pos: [-785.47, -1984.69, 1.31],
+        heading: 0.0,
+        lobby: None,
+        helipad: None,
+    },
+    CatalogProperty {
+        id: "kingfishers_stilt",
+        name: "Kingfishers Stilt House",
+        district: "Leonida Keys (Verified Enterable)",
+        kind: PropertyKind::Safehouse,
+        price: 380_000,
+        pos: [79.04, -3049.01, 2.40],
+        heading: 0.0,
+        lobby: None,
+        helipad: None,
+    },
+    CatalogProperty {
+        id: "lake_view_cabin",
+        name: "Lake View Cabin",
+        district: "North Leonida / Lake (Verified Enterable)",
+        kind: PropertyKind::Safehouse,
+        price: 420_000,
+        pos: [-2019.21, 7045.94, 41.80],
+        heading: 180.0,
+        lobby: None,
+        helipad: None,
+    },
+    CatalogProperty {
+        id: "hillside_winery",
+        name: "Hillside Winery House",
+        district: "Leonida Hills (Verified Enterable)",
+        kind: PropertyKind::Safehouse,
+        price: 920_000,
+        pos: [-3866.96, 5318.86, 56.51],
+        heading: 90.0,
+        lobby: None,
+        helipad: None,
+    },
+    CatalogProperty {
+        id: "watson_bay_west",
+        name: "Watson Bay Safehouse (West)",
+        district: "Watson Bay (Verified Enterable)",
+        kind: PropertyKind::Safehouse,
+        price: 340_000,
+        pos: [-4582.70, -2945.79, 2.40],
+        heading: 180.0,
+        lobby: None,
+        helipad: None,
+    },
+    CatalogProperty {
+        id: "grayson_motel",
+        name: "Grayson Motel Hideout",
+        district: "North County (Verified Enterable)",
+        kind: PropertyKind::Safehouse,
+        price: 260_000,
+        pos: [-4238.50, 7337.77, 51.92],
+        heading: 0.0,
         lobby: None,
         helipad: None,
     },
@@ -2316,7 +2384,7 @@ mod tests {
 
         let txt = format_locations_export(&p2, Some(Vec3::new(10.0, 20.0, 3.0)), 45.0);
         assert!(txt.contains("CURRENT_PLAYER_POS: [10.00, 20.00, 3.00] heading=45.0"));
-        assert!(txt.contains("Vice Beach Iron Club Gym") && txt.contains("[PINNED]"));
+        assert!(txt.contains("Big Day Fight Club & Gym") && txt.contains("[PINNED]"));
 
         assert!(p2.reset_catalog_pin(7));
         assert!(!p2.is_catalog_pinned(7));

@@ -61,13 +61,18 @@ pub fn migrate(text: &str) -> Option<String> {
     Some(cfg.to_toml())
 }
 
+/// v1.0.0-beta.3: Moves a binding ONLY when `embedded` is a genuine legacy default for `action`
+/// (`is_old_default(action, was)`), NEVER moving a user-rebound key!
+pub fn moved_binding_for(action: &str, embedded: Option<&str>, now: Option<&str>) -> Option<Vec<Chord>> {
+    let (was, now) = (embedded?.trim(), now?.trim());
+    if was.eq_ignore_ascii_case(now) || !is_old_default(action, was) {
+        return None;
+    }
+    parse_bindings(now).ok()
+}
+
 /// The binding an action has from now on, when it differs from the one this start's bindings were
 /// read from (`None` otherwise).
-///
-/// The launcher embeds the config into the game when it starts it, before this mod runs, so this
-/// start's keys come from the file as it was then. A key [`migrate`] has just moved would stay on
-/// its old default until the next start; with the binding returned here the action is registered
-/// on its new key at once.
 pub fn moved_binding(embedded: Option<&str>, now: Option<&str>) -> Option<Vec<Chord>> {
     let (was, now) = (embedded?.trim(), now?.trim());
     if was.eq_ignore_ascii_case(now) {
@@ -93,7 +98,7 @@ where
     F: FnMut(&Game<'_>) -> viper::Result<()> + 'static,
 {
     let now = cfg.and_then(|c| c.get(&format!("keys.{action}")));
-    match moved_binding(m.key_setting(action), now) {
+    match moved_binding_for(action, m.key_setting(action), now) {
         Some(chords) => {
             viper::log!(
                 "crime-syndicate: `{action}` moved from {} to {} (the old default)",
@@ -153,6 +158,7 @@ mod file {
     use viper_rt::sys::{self, WidePath};
 
     const TOML_REL: &str = "mods\\viper_crime_syndicate.toml";
+    const DLL_REL: &str = "mods\\viper_crime_syndicate.dll";
     const MAX: usize = 64 * 1024;
 
     /// The game folder, and the folder above when the game runs from a `.viper-rt-*` folder
@@ -185,6 +191,10 @@ mod file {
     pub fn load_and_migrate() -> Option<Config> {
         let mut first = None;
         for base in base_dirs() {
+            let dll = WidePath::join(&[], &alloc::format!("{base}\\{DLL_REL}"));
+            if sys::file_attributes(&dll).is_none() {
+                continue;
+            }
             let p = path(&base);
             let Some(text) = sys::read_file(&p, MAX).and_then(|b| String::from_utf8(b).ok()) else { continue };
             let text = match super::migrate(&text) {
