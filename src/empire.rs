@@ -449,7 +449,7 @@ pub(crate) fn gang_colour_rgb_css(idx: u8) -> &'static str {
         6 => "249, 115, 22",
         7 => "236, 72, 153",
         8 => "20, 184, 166",
-        9 => "16, 16, 20",
+        9 => "75, 85, 99", // Black -> subtle dark-graphite glow fallback (#4b5563) so glow stays visible
         10 => "248, 250, 252",
         11 => "92, 51, 23",
         _ => "255, 46, 99",

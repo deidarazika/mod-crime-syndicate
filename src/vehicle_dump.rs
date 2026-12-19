@@ -11,7 +11,6 @@ use core::cell::RefCell;
 use core::fmt::Write as _;
 
 use viper::{Door, Game, Result, Vehicle, Wheel};
-use viper_rt::engine::rd;
 use viper_rt::sys;
 
 use crate::{empire, ModState};
@@ -262,8 +261,9 @@ pub(crate) fn action_dump_vehicle(g: &Game<'_>, state: &RefCell<ModState>) -> Re
 
 const MEM_DUMP_LEN: usize = 0x2000;
 
-/// Safely reads up to `max_len` bytes starting at `base`, checking each memory page with
-/// `viper_rt::sys::query` and stopping cleanly before any unreadable/unmapped boundary.
+/// Dev-tool helper: reads up to `max_len` bytes starting at `base`, checking each memory region
+/// with `viper_rt::sys::query` and stopping cleanly before any unreadable/unmapped boundary.
+/// Generated `vehicle_mem_*.bin` dumps are local debugging artifacts and must never be committed.
 fn read_readable_prefix(base: usize, max_len: usize) -> Vec<u8> {
     if !(0x1_0000..0x7FFF_FFFE_0000).contains(&base) {
         return Vec::new();
@@ -280,16 +280,20 @@ fn read_readable_prefix(base: usize, max_len: usize) -> Vec<u8> {
         if region_end <= cur {
             break;
         }
-        let chunk_end = region_end.min(end);
-        while cur < chunk_end {
-            out.push(unsafe { rd::<u8>(cur) });
-            cur += 1;
-        }
+        let chunk_len = region_end.min(end) - cur;
+        // SAFETY: `sys::query(cur)` just confirmed `[cur, cur + chunk_len)` lies within a single
+        // mapped, readable region of the current process address space, and `cur` is a non-null
+        // user-space address checked above. We only read `u8` (alignment 1, no invalid bit
+        // patterns) and immediately copy the bytes into `out` without retaining any borrow.
+        let chunk = unsafe { core::slice::from_raw_parts(cur as *const u8, chunk_len) };
+        out.extend_from_slice(chunk);
+        cur += chunk_len;
     }
     out
 }
 
-/// TestFright > Developer tools > Dump vehicle memory (raw bytes before/after a single shop paint).
+/// TestFright > Developer tools > Dump vehicle memory (dev tool for diffing raw bytes before/after
+/// a single shop paint). Local `vehicle_mem_*.bin` dumps must never be committed to the repo.
 pub(crate) fn action_dump_vehicle_mem(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     let me = g.player().ok();
     let Some(v) = me.as_ref().and_then(|me| me.vehicle().ok().flatten()) else {
