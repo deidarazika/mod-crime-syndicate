@@ -1204,7 +1204,12 @@ pub(crate) fn action_pay_kovacs_bribe(g: &Game<'_>, state: &RefCell<ModState>) -
     st.specialists.dirty_cop_warn_stage = 0;
     // v1.0.0-beta.43: paid, so his pay buttons go until the next demand.
     crate::papergram::settle(&mut st, 3, MsgAction::PayKovacsBribe);
-    st.npc_say = Some(String::from("Envelope received. Your file stays buried another week."));
+    crate::papergram::paid_exchange(
+        &mut st,
+        3,
+        "Here's your money, Sergeant. All of it, clean.",
+        "Envelope received. Your file stays buried another week.",
+    );
     st.push_log(format!(
         "[SPECIALIST] Paid Sgt. Kovacs weekly bribe ({} clean) — good for 7 more days",
         fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
@@ -2418,21 +2423,23 @@ pub(crate) fn action_pay_or_threaten_senator(g: &Game<'_>, state: &RefCell<ModSt
         }
     };
     if was_flipped {
-        push_inbox(
+        crate::papergram::paid_exchange(
             &mut st,
-            "Senator Armstrong",
-            2,
+            8,
+            "Fifty thousand, clean. Pull a stunt like that again and the cockpit recording plays on every network in America by morning.",
             "Fine. The task force stands down and the channels reopen. But hear me: I've buried men holding better leverage than a cockpit tape. Keep the wires clean and on time, and keep that drive in its vault.",
-            MsgAction::None,
         );
         st.push_log(format!(
             "[POLITICIAN] Paid {} clean & re-threatened Senator Armstrong (flight recording + terabyte drive) — all 4 perks RESTORED!",
             fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
         ));
     } else {
-        st.npc_say = Some(String::from(
+        crate::papergram::paid_exchange(
+            &mut st,
+            8,
+            "Your fifty thousand, Senator. Clean, on time, and every wire on record. Remember who keeps the receipts.",
             "Received. Don't mistake this for friendship. The shield holds seven days, and so does my patience.",
-        ));
+        );
         st.push_log(format!(
             "[POLITICIAN] Wired {} clean weekly payroll to Senator Armstrong (good for 7 in-game days)",
             fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)

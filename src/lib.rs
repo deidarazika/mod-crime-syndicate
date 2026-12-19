@@ -2971,6 +2971,8 @@ struct ModState {
     /// v1.0.0-beta.43: a phone action's contextual line for the contact to answer a Papergram reply
     /// with (taken by `papergram::answer`).
     pub(crate) npc_say: Option<String>,
+    /// v1.0.0-beta.44: a Papergram reply is running its action (the chat writes the boss's line).
+    pub(crate) replying: bool,
     /// v1.0.0-beta.43: "Send the boys": strike crews break the pen captives out one at a time.
     pub(crate) prison_auto: bool,
     /// v1.0.0-beta.43: Elite arrest chance after a job, percent (Settings > Crew).
@@ -3187,6 +3189,7 @@ impl Default for ModState {
             auto_open_inbox: false,
             open_thread: None,
             npc_say: None,
+            replying: false,
             prison_auto: false,
             elite_arrest_pct: heist::ELITE_CAPTURE_CHANCE_PCT as u8,
             face_soldiers: Vec::new(),

@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0-beta.44
+
+More from deidarazika's playtest (thank you!):
+
+- Paying Sgt. Kovacs or Senator Armstrong with a Pay button now shows your message in their chat
+  ("Here's your money, Sergeant." / a cold reminder for the Senator of who keeps the receipts) and
+  they answer it.
+- Confirmed and tested for every squad (Alpha to Foxtrot): each keeps its own chat history, and
+  Status report shows your sent "Status report." first, then the squad leader's answer.
+
 ## v1.0.0-beta.43
 
 Fixes and ideas from deidarazika's playtest (thank you!):

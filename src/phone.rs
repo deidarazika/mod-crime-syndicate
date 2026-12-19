@@ -2222,9 +2222,11 @@ impl PhoneApp for SyndicatePhone {
                     (act, ctx)
                 };
                 if !act.is_empty() {
+                    self.state.borrow_mut().replying = true;
                     let _ = self.on_message(g, phone, &format!("{{\"action\":\"{act}\"}}"));
                 }
                 let mut st = self.state.borrow_mut();
+                st.replying = false;
                 crate::papergram::answer(&mut st, thread, choice as usize, sq, &ctx);
                 crate::papergram::mark_thread_read(&mut st, thread);
                 save_store(g, &st);

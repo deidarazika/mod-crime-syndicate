@@ -426,6 +426,21 @@ pub(crate) fn answer(st: &mut ModState, thread: usize, choice: usize, sq: usize,
     }
 }
 
+/// v1.0.0-beta.44: a payment made with a Pay button: the boss's line goes in the chat and the
+/// contact answers it. From a chat reply the reply is the boss's line, so only the answer is left
+/// for `answer`.
+pub(crate) fn paid_exchange(st: &mut ModState, thread: usize, boss: &str, reply: &str) {
+    if st.replying {
+        st.npc_say = Some(String::from(reply));
+        return;
+    }
+    push_reply(st, thread, 0, boss);
+    let (who, role) = contact(st, thread, 0);
+    specialists::push_inbox(st, &who, role, String::from(reply), MsgAction::None);
+    st.inbox[0].unread = false;
+    st.inbox[0].answer = true;
+}
+
 fn money(v: u64) -> String {
     crate::fmt_money(v)
 }
@@ -896,6 +911,47 @@ mod tests {
         assert!(specialists::clear_wanted_answer(6, 0, 30_000, 45_000).contains("Six stars"));
         assert!(specialists::clear_wanted_answer(3, 8, 75_000, 75_000).contains("top rate"));
         assert!(specialists::clear_wanted_answer(2, 0, 10_000, 15_000).contains("2-star APB buried"));
+    }
+
+    #[test]
+    fn b44_every_squad_has_its_own_history_and_the_sent_line_comes_first() {
+        let mut st = ModState::default();
+        for id in 1..=(crate::SQUAD_SIZE * crate::MAX_SQUADS) as u32 {
+            st.soldiers.push(soldier(id, crate::SoldierStatus::Available, false));
+        }
+        let s = idx(&st, T_SQUADS, "Status report.");
+        for sq in 0..crate::MAX_SQUADS {
+            let ctx = ReplyCtx::capture(&st);
+            apply_reply(&mut st, T_SQUADS, s, sq).unwrap();
+            answer(&mut st, T_SQUADS, s, sq, &ctx);
+        }
+        let dec = specialists::decode_messages(&specialists::encode_messages(&st.inbox));
+        for sq in 0..crate::MAX_SQUADS {
+            // Newest first: [leader's answer, the boss's "Status report."]
+            let conv: Vec<&InboxMessage> = dec.iter().filter(|m| thread_of(m) == T_SQUADS && squad_of(m) == sq).collect();
+            assert_eq!(conv.len(), 2, "squad {sq}");
+            assert_eq!(conv[1].role, ROLE_ME);
+            assert_eq!(conv[1].body, "Status report.");
+            assert!(conv[0].id > conv[1].id, "the sent line comes first");
+            assert!(conv[0].body.starts_with(crate::SQUAD_NAMES[sq]), "{}", conv[0].body);
+        }
+    }
+
+    #[test]
+    fn b44_pay_button_sends_the_boss_line_and_the_contact_answers() {
+        let mut st = ModState::default();
+        specialists::push_inbox(&mut st, "Sgt. Kovacs", 2, "Envelope due.", MsgAction::PayKovacsBribe);
+        paid_exchange(&mut st, 3, "Here's your money, Sergeant. All of it, clean.", "Envelope received.");
+        assert_eq!(st.inbox[1].role, ROLE_ME);
+        assert_eq!(st.inbox[1].body, "Here's your money, Sergeant. All of it, clean.");
+        assert_eq!(st.inbox[0].sender, "Sgt. Kovacs");
+        assert_eq!(thread_of(&st.inbox[0]), 3);
+        // From a chat reply only the answer is queued (the reply is the boss's line).
+        let n = st.inbox.len();
+        st.replying = true;
+        paid_exchange(&mut st, 8, "x", "Received.");
+        assert_eq!(st.inbox.len(), n);
+        assert_eq!(st.npc_say.as_deref(), Some("Received."));
     }
 
     #[test]
