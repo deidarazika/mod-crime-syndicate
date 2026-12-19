@@ -40,6 +40,9 @@ pub(crate) enum PhoneAction {
     ToggleFund,
     ThrowParty,
     CycleMission,
+    /// v1.0.0-beta.36 Gigslist: pick a mission type / squad size directly.
+    SetMission(usize),
+    SetSquadSize(usize),
     CycleTarget,
     CycleSquadSize,
     ToggleLead,
@@ -210,6 +213,8 @@ impl PhoneAction {
             "toggle_fund" => Some(Self::ToggleFund),
             "throw_party" => Some(Self::ThrowParty),
             "cycle_mission" => Some(Self::CycleMission),
+            "set_mission" => Some(Self::SetMission(idx()?)),
+            "set_squad_size" => Some(Self::SetSquadSize(idx()?)),
             "cycle_target" => Some(Self::CycleTarget),
             "cycle_squad_size" => Some(Self::CycleSquadSize),
             "toggle_lead" => Some(Self::ToggleLead),
@@ -621,6 +626,26 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"crewPct\":{}", crew_pct));
     j.push_str(&format!(",\"bossShare\":\"{}\"", json_escape(&fmt_money(boss_share as u64))));
     j.push_str(&format!(",\"fence\":\"{}\"", json_escape(&fence.label(loot))));
+    // v1.0.0-beta.36: the job board (every mission type the player can dispatch).
+    j.push_str(&format!(",\"missionIdx\":{},\"missions\":[", kind.to_u8()));
+    let n_kinds = if st.specialists.politician_perks_active() { 5 } else { 4 };
+    for i in 0..n_kinds {
+        let mk = MissionKind::from_u8(i);
+        let (lo, hi) = mk.base_payout_range();
+        if i > 0 {
+            j.push(',');
+        }
+        j.push_str(&format!(
+            "{{\"i\":{},\"name\":\"{}\",\"loot\":\"{}\",\"range\":\"{}-{}\",\"rep\":{}}}",
+            i,
+            json_escape(mk.label()),
+            json_escape(mk.loot_label()),
+            json_escape(&fmt_money(lo as u64)),
+            json_escape(&fmt_money(hi as u64)),
+            mk.rep_reward(),
+        ));
+    }
+    j.push(']');
     j.push('}');
 
     // Active regular operations (capped)
@@ -635,12 +660,16 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             remaining_label(op.complete_at_min, now_min)
         };
         j.push_str(&format!(
-            "{{\"kind\":\"{}\",\"target\":\"{}\",\"crew\":{},\"mgr\":{},\"eta\":\"{}\"}}",
+            "{{\"kind\":\"{}\",\"target\":\"{}\",\"crew\":{},\"mgr\":{},\"eta\":\"{}\",\"pct\":{}}}",
             json_escape(op.kind.label()),
             json_escape(&op.target_label),
             op.soldier_ids.len(),
             op.manager_id.is_some(),
             json_escape(&eta),
+            {
+                let span = op.complete_at_min.saturating_sub(op.started_min).max(1);
+                (now_min.saturating_sub(op.started_min).min(span) * 100 / span) as u32
+            },
         ));
     }
     j.push(']');
@@ -1618,6 +1647,18 @@ impl PhoneApp for SyndicatePhone {
                 st.selected_mission = st.selected_mission.cycle_with_international(intl);
                 Ok(())
             }
+            PhoneAction::SetMission(idx) => {
+                let mut st = self.state.borrow_mut();
+                let intl = st.specialists.politician_perks_active();
+                if idx < 4 || (idx == 4 && intl) {
+                    st.selected_mission = MissionKind::from_u8(idx as u8);
+                }
+                Ok(())
+            }
+            PhoneAction::SetSquadSize(n) => {
+                self.state.borrow_mut().selected_squad_size = n.clamp(1, MAX_SQUAD_DISPATCH);
+                Ok(())
+            }
             PhoneAction::CycleTarget => {
                 let mut st = self.state.borrow_mut();
                 st.selected_target = st.selected_target.cycle();
@@ -2210,6 +2251,8 @@ mod tests {
         assert!(json.contains("\"fences\":["));
         assert!(json.contains("\"heliCam\":true"));
         assert!(json.contains("\"meeting\":null"));
+        assert!(json.contains(r#""missions":[{"i":0,"name":"Gang Base Raid""#));
+        assert!(json.contains("\"missions\":[{\"i\":0,\"name\":\"Gang Base Raid\""));
     }
 
     #[test]
@@ -2470,6 +2513,11 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"ui_open_thread","idx":3}"#), Some(PhoneAction::UiOpenThread(3)));
         assert_eq!(PhoneAction::parse(r#"{"action":"chat_reply","idx":3,"id":1}"#), Some(PhoneAction::ChatReply(3, 1)));
         assert_eq!(PhoneAction::parse(r#"{"action":"soldier_face","id":7}"#), Some(PhoneAction::SoldierFace(7)));
+        // beta.36 Gigslist: board picks a mission type, planner pickers set values directly.
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_mission","idx":2}"#), Some(PhoneAction::SetMission(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_squad_size","idx":7}"#), Some(PhoneAction::SetSquadSize(7)));
+        assert!(PHONE_UI_HTML.contains("function renderGigslist()"));
+        assert!(!PHONE_UI_HTML.contains("data-act=\"launch_diversion_auto\">Quick Diversion") );
         // Embedded art stays small (the page is written to disk and kept in the DLL).
         assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }

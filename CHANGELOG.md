@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.0-beta.36
+
+- Gigslist rebuilt after deidarazika's job screens. The board lists every job type you can send a
+  squad on (pay range and Rep), the running jobs and your fences. Picking a job opens Plan Squad
+  Operation: Mission Type, Target Location, Squad Size and Lead It Yourself as rows you change with
+  A or Left / Right, then odds, duration and your share, and DISPATCH SQUAD NOW.
+- Active Operations lists every running job with its crew, Auto Manager, time left and a progress
+  bar, with a shortcut to your Real Estate & Fronts in Zillion.
+
 ## v1.0.0-beta.35
 
 - Papergram rebuilt after deidarazika's chat screens. The chat list shows every contact you have
