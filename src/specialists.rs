@@ -35,7 +35,8 @@ pub(crate) const STORE_PAYROLL: &str = "syndicate.payroll";
 /// v0.7.0: persisted Emergency Instant Launder daily cap (`"day:used"`).
 pub(crate) const STORE_EMERGENCY_LAUNDER: &str = "syndicate.emg_launder";
 
-pub(crate) const MAX_INBOX: usize = 16;
+/// v1.0.0-beta.35: every Papergram thread keeps `papergram::THREAD_CAP` messages; this caps the total.
+pub(crate) const MAX_INBOX: usize = 240;
 
 /// Retainer / bribe / service fees.
 pub(crate) const COST_HIRE_HACKER: u32 = 250_000;
@@ -402,6 +403,8 @@ pub(crate) enum MsgAction {
     HireLawyer,
     PayKovacsBribe,
     PaySenatorPayroll,
+    /// v1.0.0-beta.35: the unknown number's "Open Turbo" button.
+    OpenGarage,
 }
 
 impl MsgAction {
@@ -418,6 +421,7 @@ impl MsgAction {
             Self::HireLawyer => 8,
             Self::PayKovacsBribe => 9,
             Self::PaySenatorPayroll => 10,
+            Self::OpenGarage => 11,
         }
     }
 
@@ -433,6 +437,7 @@ impl MsgAction {
             8 => Self::HireLawyer,
             9 => Self::PayKovacsBribe,
             10 => Self::PaySenatorPayroll,
+            11 => Self::OpenGarage,
             _ => Self::None,
         }
     }
@@ -450,6 +455,7 @@ impl MsgAction {
             Self::HireLawyer => "hire_lawyer",
             Self::PayKovacsBribe => "pay_kovacs_bribe",
             Self::PaySenatorPayroll => "pay_senator_payroll",
+            Self::OpenGarage => "ui_open_turbo",
         }
     }
 
@@ -466,6 +472,7 @@ impl MsgAction {
             Self::HireLawyer => "Hire Mercer ($200K)",
             Self::PayKovacsBribe => "Pay Weekly Bribe ($35K)",
             Self::PaySenatorPayroll => "Pay / Threaten Senator ($50K)",
+            Self::OpenGarage => "Open Turbo",
         }
     }
 }
@@ -554,6 +561,8 @@ pub(crate) fn push_inbox(
             action,
         },
     );
+    let thread = crate::papergram::thread_of(&st.inbox[0]);
+    crate::papergram::cap_thread(&mut st.inbox, thread);
     if st.inbox.len() > MAX_INBOX {
         st.inbox.truncate(MAX_INBOX);
     }

@@ -99,6 +99,7 @@ mod heist;
 mod phone;
 /// v0.6.0: SYNDICATE OS Messages Inbox & High-Profile Specialists (Hacker, Soviet, Dirty Cop).
 mod specialists;
+mod papergram;
 /// v0.6.5: Real wearable GTA VI Scuba Gear (catalog discovery + prior-outfit save/restore).
 mod scuba;
 /// v0.6.6: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses.
@@ -2962,6 +2963,11 @@ struct ModState {
     pub(crate) next_msg_id: u32,
     /// v0.6.2: when true, opening SYNDICATE OS jumps straight to `Crew > Messages` for urgent texts.
     pub(crate) auto_open_inbox: bool,
+    /// v1.0.0-beta.35: the Papergram thread open on the phone (its messages are sent in full).
+    pub(crate) open_thread: Option<usize>,
+    /// v1.0.0-beta.35: "Change face" choices (soldier id / manager id -> sheet tile), saved.
+    pub(crate) face_soldiers: Vec<(u32, u8)>,
+    pub(crate) face_managers: Vec<(u32, u8)>,
     /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
     pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
     /// v0.6.7: Always-on Dirty Gang Cash in the Vault (all gang earnings land here; spendable
@@ -3165,6 +3171,9 @@ impl Default for ModState {
             inbox: Vec::new(),
             next_msg_id: 1,
             auto_open_inbox: false,
+            open_thread: None,
+            face_soldiers: Vec::new(),
+            face_managers: Vec::new(),
             dirty_cop_encounter: None,
             dirty_cash: 0,
             owed_crew_cuts: 0,
@@ -4011,6 +4020,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(specialists::STORE_SPECIALISTS) {
         st.specialists = specialists::SpecialistsState::decode(&s);
     }
+    if let Some(s) = store.get(papergram::STORE_FACES) {
+        papergram::decode_faces(&mut st, &s);
+    }
     if let Some(s) = store.get(specialists::STORE_MESSAGES) {
         st.inbox = specialists::decode_messages(&s);
         st.next_msg_id = st.inbox.iter().map(|m| m.id).max().unwrap_or(0).saturating_add(1);
@@ -4115,6 +4127,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(heist::STORE_HEIST, st.heist.encode());
     let _ = store.set(specialists::STORE_SPECIALISTS, st.specialists.encode());
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
+    let _ = store.set(papergram::STORE_FACES, papergram::encode_faces(st));
     let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);
     let _ = store.set(
         specialists::STORE_DIRTY_LEDGER,
@@ -6172,6 +6185,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             let bucket = heist::credit_heist_payout(&mut st, heist::BANK_REWARD_CASH as u64);
             st.total_earned = st.total_earned.saturating_add(heist::BANK_REWARD_CASH as u64);
             specialists::on_bank_heist_won(&mut st);
+            papergram::on_bank_heist_won(&mut st);
             format!(
                 "[Debug] Leonida Reserve Bank Heist completed! +{} {bucket} — check SYNDICATE OS > Crew > Messages!",
                 fmt_money(heist::BANK_REWARD_CASH as u64)

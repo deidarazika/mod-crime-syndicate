@@ -65,6 +65,13 @@ pub(crate) enum PhoneAction {
     YachtArmorySmall,
     MarkGangBase(usize),
     MarkMsgsRead,
+    /// v1.0.0-beta.35 Papergram: open a contact thread (`idx` >= thread count closes it).
+    UiOpenThread(usize),
+    /// Reply choice `id` (0 / 1) in thread `idx`.
+    ChatReply(usize, u32),
+    /// "Change face" for soldier `id` / manager row `idx`.
+    SoldierFace(u32),
+    ManagerFace(usize),
     HireHacker,
     HireSoviet,
     TrackDirtyCop,
@@ -228,6 +235,10 @@ impl PhoneAction {
             "armory_small" => Some(Self::YachtArmorySmall),
             "mark_gang_base" => Some(Self::MarkGangBase(idx()?)),
             "mark_msgs_read" => Some(Self::MarkMsgsRead),
+            "ui_open_thread" => Some(Self::UiOpenThread(idx()?)),
+            "chat_reply" => Some(Self::ChatReply(idx()?, id()?)),
+            "soldier_face" => Some(Self::SoldierFace(id()?)),
+            "mgr_face" => Some(Self::ManagerFace(idx()?)),
             "hire_hacker" => Some(Self::HireHacker),
             "hire_soviet" => Some(Self::HireSoviet),
             "track_dirty_cop" => Some(Self::TrackDirtyCop),
@@ -682,8 +693,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             SoldierStatus::Imprisoned { bail_cost } => ("jail", format!("Jail ${bail_cost}"), bail_cost),
         };
         j.push_str(&format!(
-            "{{\"id\":{},\"name\":\"{}\",\"elite\":{},\"spec\":{},\"state\":\"{}\",\"status\":\"{}\",\"cmb\":{},\"stl\":{},\"drv\":{},\"cut\":{},\"ops\":{},\"bail\":{}}}",
+            "{{\"id\":{},\"f\":{},\"name\":\"{}\",\"elite\":{},\"spec\":{},\"state\":\"{}\",\"status\":\"{}\",\"cmb\":{},\"stl\":{},\"drv\":{},\"cut\":{},\"ops\":{},\"bail\":{}}}",
             s.id,
+            crate::papergram::soldier_face(st, s.id, crate::is_female_model(s.model_hash).unwrap_or(false)),
             json_escape(&s.codename),
             s.elite,
             s.elite_ops,
@@ -733,7 +745,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             _ => String::from("ready"),
         };
         j.push_str(&format!(
-            "{{\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\",\"standingOrder\":\"{}\",\"ruthless\":{}}}",
+            "{{\"id\":{},\"f\":{},\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\",\"standingOrder\":\"{}\",\"ruthless\":{}}}",
+            m.id,
+            crate::papergram::manager_face(st, m.id),
             json_escape(&m.codename),
             json_escape(m.order.label()),
             json_escape(sq),
@@ -1124,24 +1138,8 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         json_escape(&sen_due),
         sp.politician_warn_stage,
     ));
-    j.push_str(",\"messages\":[");
-    for (i, msg) in st.inbox.iter().take(12).enumerate() {
-        if i > 0 {
-            j.push(',');
-        }
-        j.push_str(&format!(
-            "{{\"id\":{},\"sender\":\"{}\",\"role\":{},\"time\":\"{}\",\"body\":\"{}\",\"unread\":{},\"act\":\"{}\",\"btn\":\"{}\"}}",
-            msg.id,
-            json_escape(&msg.sender),
-            msg.role,
-            json_escape(&msg.time_str),
-            json_escape(&msg.body),
-            msg.unread,
-            msg.action.code(),
-            json_escape(msg.action.button_label()),
-        ));
-    }
-    j.push(']');
+    // v1.0.0-beta.35: Papergram threads (summaries) + the open thread's messages.
+    crate::papergram::push_json(&mut j, st);
 
     // v0.6.0 / v0.7.0: Nearest 12 curated Leonida Gang Bases for one-tap Mark on Map in Ops tab.
     // Quantize player position to a 500 m grid and distance to 0.5 km steps so driving in a car
@@ -1995,6 +1993,53 @@ impl PhoneApp for SyndicatePhone {
             }
             PhoneAction::DivSandboxSaveToggle => crate::diversion_trainer::action_sandbox_save_toggle(g, &self.state),
             PhoneAction::DivSandboxCleanup => crate::diversion_trainer::action_cleanup_sandbox(g, &self.state),
+            PhoneAction::UiOpenThread(idx) => {
+                let mut st = self.state.borrow_mut();
+                st.open_thread = (idx < crate::papergram::THREADS.len()).then_some(idx);
+                if let Some(t) = st.open_thread {
+                    if crate::papergram::mark_thread_read(&mut st, t) {
+                        save_store(g, &st);
+                    }
+                }
+                Ok(())
+            }
+            PhoneAction::ChatReply(thread, choice) => {
+                let act = {
+                    let mut st = self.state.borrow_mut();
+                    if thread >= crate::papergram::THREADS.len() {
+                        return Ok(());
+                    }
+                    let (line, act) = crate::papergram::replies(&st, thread)[(choice as usize).min(1)];
+                    crate::papergram::push_reply(&mut st, thread, line);
+                    save_store(g, &st);
+                    act
+                };
+                if !act.is_empty() {
+                    let _ = self.on_message(g, phone, &format!("{{\"action\":\"{act}\"}}"));
+                }
+                Ok(())
+            }
+            PhoneAction::SoldierFace(id) => {
+                let mut st = self.state.borrow_mut();
+                let female = st
+                    .soldiers
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| crate::is_female_model(s.model_hash).unwrap_or(false));
+                if let Some(female) = female {
+                    crate::papergram::next_soldier_face(&mut st, id, female);
+                    save_store(g, &st);
+                }
+                Ok(())
+            }
+            PhoneAction::ManagerFace(idx) => {
+                let mut st = self.state.borrow_mut();
+                if let Some(id) = st.managers.get(idx).map(|m| m.id) {
+                    crate::papergram::next_manager_face(&mut st, id);
+                    save_store(g, &st);
+                }
+                Ok(())
+            }
             PhoneAction::UiNavDepth(depth) => {
                 // Inside an app, B / Circle / Backspace / Esc go back a level, then Home
                 // (nav::BACK to the page); on Home they close the phone.
@@ -2376,7 +2421,7 @@ mod tests {
         // Boot screen on the first open of a session (the mod sends `boot: true` once).
         assert!(PHONE_UI_HTML.contains("if (msg.boot) startBoot();"));
         assert!(PHONE_UI_HTML.contains("SYNDICATE OS"));
-        assert!(PHONE_UI_HTML.contains("ui_open_inbox"));
+        assert!(PHONE_UI_HTML.contains(r#"send("ui_open_thread", { idx: k })"#));
         assert!(PHONE_UI_HTML.contains("autoOpenInbox"));
         assert!(PHONE_UI_HTML.contains("C. Leek"));
         assert!(!PHONE_UI_HTML.contains("Yacht Win"));
@@ -2417,6 +2462,14 @@ mod tests {
         // beta.34: one focus outline for every button (the launch pills had none), locked ops hidden.
         assert!(PHONE_UI_HTML.contains("button.btn.focused { outline: 3px solid #fff !important;"));
         assert!(PHONE_UI_HTML.contains("const visible = PH_OPS.filter(phUnlocked);"));
+        // beta.35 Papergram: per-contact chats (only the open one is sent), avatars from his sheets.
+        assert!(PHONE_UI_HTML.contains("function syncOpenThread()"));
+        assert!(PHONE_UI_HTML.contains(".av-s15{background-image:url(data:image/webp;base64,"));
+        assert!(PHONE_UI_HTML.contains(".av-m15{background-image:url(data:image/webp;base64,"));
+        assert!(PHONE_UI_HTML.contains(r#"data-act="chat_reply""#));
+        assert_eq!(PhoneAction::parse(r#"{"action":"ui_open_thread","idx":3}"#), Some(PhoneAction::UiOpenThread(3)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"chat_reply","idx":3,"id":1}"#), Some(PhoneAction::ChatReply(3, 1)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"soldier_face","id":7}"#), Some(PhoneAction::SoldierFace(7)));
         // Embedded art stays small (the page is written to disk and kept in the DLL).
         assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }

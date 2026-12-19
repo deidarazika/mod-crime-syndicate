@@ -3309,6 +3309,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                                 st.heist.bank_getaway_ready = false;
                                 st.heist.bank_elite_trained = count_specialty_elites(&st.soldiers, HighRiskOp::Bank) >= BANK_ELITE_TEAM_SIZE;
                                 specialists::on_bank_heist_won(&mut st);
+                                crate::papergram::on_bank_heist_won(&mut st);
                                 "RESERVE VAULT EMPTIED — hire The Accountant right away in Crew > Messages!"
                             }
                             HighRiskOp::MilitaryJet => {

@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.0.0-beta.35
+
+- Papergram rebuilt after deidarazika's chat screens. The chat list shows every contact you have
+  (Managers and Squads pinned, each specialist once unlocked, the Operations Desk while an arrest is
+  open) with avatar, last message, time and unread count. Every contact keeps its own chat history
+  (the last 30 messages, saved with your game).
+- Every chat ends with two reply choices instead of a text box; some also act (pay Kovacs, clear
+  your stars, pay the Senator, bail everyone out, call backup, send the strike crew or lead the
+  prison break yourself). The lines are drafts for deidarazika to rewrite.
+- Managers chat: a strip of your managers (LB / RB switch), the selected manager's card with
+  Squad / Role / Order, the idle reserve, Meet up (Call SUV) and Scan Nearby with recruits.
+- Squads chat: a strip of squads (LB / RB switch) with available / members, the squad card (Call
+  Backup, Send Home, Stand Down, family fund, party, bail all), and one card per soldier with their
+  stats, status and Call to Me / Send Home / Bail / Break Out. A soldier opens their profile
+  (stats bars, actions, Cut).
+- Faces: soldiers and managers get a face from deidarazika's 16-soldier and 16-manager sheets
+  (soldiers by gender), the same face every time; "Change face" picks another and remembers it.
+  The six specialists and the squad leader use their own portraits.
+- Specialist chats show their real terms pinned at the top (Kovacs' weekly bribe and Clear Wanted
+  price, Elena's laundering, Leek's and Viktor's perks, Mercer's bail terms, the Senator's payroll
+  and perks) with their buttons.
+- The arrest message now shows the Prison Break card and the two choices ("Send the boys to go get
+  him." / "Call my SUV. I'll do it myself."). After your first Reserve Bank win an unknown number
+  texts you.
+- Home: the top card now shows your most important notification (arrest, live heist, unread chat,
+  overdue payroll) with Open Chat; with two or more, a Notifications button lists them all.
+- Fixed: the "Open Heists" button in messages did nothing since beta.32.
+
 ## v1.0.0-beta.34
 
 - SYNDICATE OS: the selected button now always shows a white outline, including the big Launch

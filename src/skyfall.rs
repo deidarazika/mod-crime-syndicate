@@ -4736,7 +4736,7 @@ mod tests {
         // The Home widget renders a 1-tap Skip Trip whenever riding in ANY called SUV!
         let ui_html = include_str!("phone_ui.html");
         assert!(ui_html.contains("data-act=\"garage_skip\">Skip Trip"), "renderRidingBar must expose 1-tap Skip Trip!");
-        assert!(ui_html.contains("if (s.riding) {"), "the Home widget must show Skip Trip while riding!");
+        assert!(ui_html.contains("if (s.riding) notes.push("), "the Home notification must show Skip Trip while riding!");
 
         // v1.0.0-beta.25: Notification dedupe & flood guard + closed-loop flight waypoint extraction!
         assert!(!crate::should_allow_feed_notify(0x1234, 0x1234, 10_000, 10_000, 13_000, true), "identical msg within 25s must be suppressed!");
