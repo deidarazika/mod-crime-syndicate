@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0-beta.37
+
+- WashApp rebuilt after deidarazika's money screens: big Dirty / Clean / Owed balances, the next
+  payroll, Launder and Withdraw.
+- New: launder the amount you choose. The Launder page has a dial: Left / Right change the amount
+  in steps, A or Launder washes exactly that much (same fee and crew-cut settlement as before),
+  with the fee and what you keep shown. Emergency Wash (22%) stays below it.
+- Payroll page: this week's payroll split into crew, managers and specialists with the total and
+  how far through the pay week you are, plus what is owed to families and unpaid crew cuts.
+
 ## v1.0.0-beta.36
 
 - Gigslist rebuilt after deidarazika's job screens. The board lists every job type you can send a

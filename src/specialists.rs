@@ -1921,12 +1921,19 @@ pub(crate) fn compute_busted_refund(cash_before: u32, cash_after: u32, lawyer_hi
 /// Manual Gang Vault laundering action (always capped at `$10,000` boss net per in-game day;
 /// clears `owed_crew_cuts` first and deposits clean cash strictly into the **Clean Vault `st.safe`**!).
 pub(crate) fn action_launder_dirty_cash(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    action_launder_up_to(g, state, None)
+}
+
+/// v1.0.0-beta.36 WashApp: manual wash of at most `limit` dirty cash (None = as much as today's
+/// allowance takes), same fee and crew-cut settlement as the full wash.
+pub(crate) fn action_launder_up_to(g: &Game<'_>, state: &RefCell<ModState>, limit: Option<u64>) -> Result<()> {
     let mut st = state.borrow_mut();
     if st.dirty_cash == 0 {
         drop(st);
         return crate::cs_notify(g, "No Dirty Cash in the Vault to launder right now.");
     }
     let rem_cap = vault_daily_remaining(&mut st);
+    let rem_cap = limit.map_or(rem_cap, |l| rem_cap.min(l.max(1)));
     if rem_cap == 0 && st.owed_crew_cuts == 0 {
         drop(st);
         return crate::cs_notify(

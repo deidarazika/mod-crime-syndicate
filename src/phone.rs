@@ -40,6 +40,8 @@ pub(crate) enum PhoneAction {
     ToggleFund,
     ThrowParty,
     CycleMission,
+    /// v1.0.0-beta.37 WashApp: wash at most this many dollars.
+    LaunderAmount(usize),
     /// v1.0.0-beta.36 Gigslist: pick a mission type / squad size directly.
     SetMission(usize),
     SetSquadSize(usize),
@@ -213,6 +215,7 @@ impl PhoneAction {
             "toggle_fund" => Some(Self::ToggleFund),
             "throw_party" => Some(Self::ThrowParty),
             "cycle_mission" => Some(Self::CycleMission),
+            "launder_amount" => Some(Self::LaunderAmount(idx()?)),
             "set_mission" => Some(Self::SetMission(idx()?)),
             "set_squad_size" => Some(Self::SetSquadSize(idx()?)),
             "cycle_target" => Some(Self::CycleTarget),
@@ -498,6 +501,22 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"nextPayroll\":{weekly_total}"));
     j.push_str(&format!(",\"nextPayrollLabel\":\"{}\"", json_escape(&fmt_money(weekly_total))));
     j.push_str(&format!(",\"nextPayrollEta\":\"{}\"", json_escape(&payroll_eta)));
+    // v1.0.0-beta.37 WashApp payroll breakdown and how far through the pay week we are.
+    {
+        let (_, s_n, m_n, sp_n) = specialists::weekly_payroll_amount(st);
+        let week_pct = if st.last_payroll_min == 0 {
+            0
+        } else {
+            (now_min.saturating_sub(st.last_payroll_min).min(specialists::WEEKLY_PAYROLL_MIN) * 100
+                / specialists::WEEKLY_PAYROLL_MIN.max(1)) as u32
+        };
+        j.push_str(&format!(
+            ",\"payroll\":{{\"crewN\":{s_n},\"crew\":\"{}\",\"mgrN\":{m_n},\"mgr\":\"{}\",\"specN\":{sp_n},\"spec\":\"{}\",\"weekPct\":{week_pct}}}",
+            json_escape(&fmt_money(s_n as u64 * specialists::WEEKLY_SOLDIER_SALARY)),
+            json_escape(&fmt_money(m_n as u64 * specialists::WEEKLY_MANAGER_SALARY)),
+            json_escape(&fmt_money(sp_n as u64 * specialists::WEEKLY_SPECIALIST_SALARY)),
+        ));
+    }
     j.push_str(&format!(",\"missedWeeks\":{}", st.missed_payroll_weeks));
     j.push_str(",\"fallenChoices\":[");
     for (i, f) in st.pending_fallen_choices.iter().take(6).enumerate() {
@@ -1813,6 +1832,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::HireAccountant => specialists::hire_accountant(g, &self.state),
             PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
             PhoneAction::LaunderDirtyCash => specialists::action_launder_dirty_cash(g, &self.state),
+            PhoneAction::LaunderAmount(n) => specialists::action_launder_up_to(g, &self.state, Some(n as u64)),
             PhoneAction::EmergencyLaunder => specialists::action_emergency_launder(g, &self.state),
             PhoneAction::AssignManagerLaunder => crate::action_assign_manager_launder(g, &self.state),
             PhoneAction::FallenFamily(idx) => specialists::action_decide_fallen_cut(g, &self.state, idx, true),
@@ -2252,6 +2272,7 @@ mod tests {
         assert!(json.contains("\"heliCam\":true"));
         assert!(json.contains("\"meeting\":null"));
         assert!(json.contains(r#""missions":[{"i":0,"name":"Gang Base Raid""#));
+        assert!(json.contains(r#""payroll":{"crewN":0,"crew":"$0""#));
         assert!(json.contains("\"missions\":[{\"i\":0,\"name\":\"Gang Base Raid\""));
     }
 
@@ -2518,6 +2539,9 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"set_squad_size","idx":7}"#), Some(PhoneAction::SetSquadSize(7)));
         assert!(PHONE_UI_HTML.contains("function renderGigslist()"));
         assert!(!PHONE_UI_HTML.contains("data-act=\"launch_diversion_auto\">Quick Diversion") );
+        // beta.37 WashApp: wash a chosen amount.
+        assert_eq!(PhoneAction::parse(r#"{"action":"launder_amount","idx":6000}"#), Some(PhoneAction::LaunderAmount(6000)));
+        assert!(PHONE_UI_HTML.contains("function renderWashApp()"));
         // Embedded art stays small (the page is written to disk and kept in the DLL).
         assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }
