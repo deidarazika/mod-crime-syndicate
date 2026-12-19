@@ -1,5 +1,36 @@
 # Changelog
 
+## v1.0.0-beta.43
+
+Fixes and ideas from deidarazika's playtest (thank you!):
+
+- Papergram replies follow real conversation rules in every chat: a reply you used disappears
+  until that contact writes again, and only replies you use often stay (Get over here, Status
+  report, Clear my stars, Get my boys out, the breakout choices).
+- Every contact now answers you, from what is actually happening: Kovacs tells you why he can't
+  clear your stars (cops have eyes on you, six stars, he just did one, you're clean, no cash) or
+  what it cost and how his rate is climbing; Viktor answers Keep the crew sharp with a follow-up;
+  managers send real numbers; the Senator is menacing now, not scared.
+- Pay buttons (Kovacs, the Senator) show only on the newest demand and go away once paid (or once
+  you tell Kovacs to relax) until he asks again. Hire buttons go away once the specialist is hired.
+- Each squad keeps its own chat history. Hold position is replaced by Status report: the squad
+  leader answers with members, where they are and the current orders.
+- Arrested Elites queue up (up to 3): Send the boys to get them breaks them out one at a time
+  automatically, and Call my SUV lets you lead a raid at any point. The urgent notification leaves
+  once you choose and comes back only when that choice is over. The Operations Desk reports each
+  breakout.
+- Elite arrests are half as likely (8% per job, was 16%), with a new setting under Settings > Crew
+  > Elite Arrests: Off, Rare (4%), Normal (8%), Often (16%).
+- Home: the "1 of 2" chip over the urgent Open Chat button is gone (the Notifications button
+  already counts them).
+- Phone brightness: only the wallpaper behind an open app is dimmed (to 85%); Home and app content
+  are no longer darkened.
+- Gigslist: each job shows an icon (balaclava, diamond, armoured truck, money bag, globe) instead of
+  its name repeated in a yellow box.
+- WashApp Launder: Right on the dial raises the amount instead of jumping to the Launder button.
+- Snitch: the map draws in with a radar-sweep reveal the first time it opens, and the same screen
+  is ready as the building state for the upcoming map bake.
+
 ## v1.0.0-beta.42
 
 - TestFright > Developer tools > Dump current vehicle: writes what the game lets mods read about

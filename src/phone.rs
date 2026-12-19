@@ -77,7 +77,10 @@ pub(crate) enum PhoneAction {
     /// v1.0.0-beta.35 Papergram: open a contact thread (`idx` >= thread count closes it).
     UiOpenThread(usize),
     /// Reply choice `id` (0 / 1) in thread `idx`.
-    ChatReply(usize, u32),
+    /// (thread, reply index, squad).
+    ChatReply(usize, u32, usize),
+    PrisonAuto,
+    SetEliteArrest(usize),
     /// "Change face" for soldier `id` / manager row `idx`.
     SoldierFace(u32),
     ManagerFace(usize),
@@ -262,7 +265,13 @@ impl PhoneAction {
             "mark_gang_base" => Some(Self::MarkGangBase(idx()?)),
             "mark_msgs_read" => Some(Self::MarkMsgsRead),
             "ui_open_thread" => Some(Self::UiOpenThread(idx()?)),
-            "chat_reply" => Some(Self::ChatReply(idx()?, id()?)),
+            "chat_reply" => Some(Self::ChatReply(
+                idx()?,
+                id()?,
+                json_get_i64(msg, "sq").and_then(|v| usize::try_from(v).ok()).unwrap_or(0),
+            )),
+            "prison_auto" => Some(Self::PrisonAuto),
+            "set_elite_arrest" => Some(Self::SetEliteArrest(idx()?)),
             "soldier_face" => Some(Self::SoldierFace(id()?)),
             "mgr_face" => Some(Self::ManagerFace(idx()?)),
             "hire_hacker" => Some(Self::HireHacker),
@@ -609,8 +618,10 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         let hints: Vec<&str> = (0..3u8).map(|i| HintMode::from_u8(i).label()).collect();
         let notifies: Vec<&str> = (0..3u8).map(|i| NotifyMode::from_u8(i).label()).collect();
         let leth: Vec<&str> = (0..3u8).map(|i| LethalityDirective::from_u8(i).label()).collect();
+        let arrests: Vec<&str> = heist::ELITE_ARREST_CHOICES.iter().map(|c| c.1).collect();
+        let arrest_idx = heist::ELITE_ARREST_CHOICES.iter().position(|c| c.0 == st.elite_arrest_pct).unwrap_or(2);
         j.push_str(&format!(
-            ",\"opts\":{{\"colours\":[{}],\"colour\":{},\"prompts\":[{}],\"prompt\":{},\"hints\":[{}],\"hint\":{},\"notifies\":[{}],\"notify\":{},\"leth\":[{}],\"lethIdx\":{}}}",
+            ",\"opts\":{{\"colours\":[{}],\"colour\":{},\"prompts\":[{}],\"prompt\":{},\"hints\":[{}],\"hint\":{},\"notifies\":[{}],\"notify\":{},\"leth\":[{}],\"lethIdx\":{},\"arrests\":[{}],\"arrestIdx\":{arrest_idx}}}",
             colours.join(","),
             st.colour,
             list(&prompts),
@@ -621,6 +632,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             st.notify.to_u8(),
             list(&leth),
             st.lethality.to_u8(),
+            list(&arrests),
         ));
     }
     j.push_str(&format!(",\"colourHex\":\"{colour_hex}\""));
@@ -1150,6 +1162,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"bankPreps\":{}", st.heist.bank_preps_done()));
     j.push_str(&format!(",\"bankOdds\":{}", b_odds));
     j.push_str(&format!(",\"prisonAvail\":{}", st.heist.prison_break_available));
+    j.push_str(&format!(",\"urgentNote\":{}", crate::papergram::urgent_note(st)));
+    j.push_str(&format!(",\"penCount\":{}", crate::papergram::pen_count(st)));
+    j.push_str(&format!(",\"prisonBusy\":{}", crate::papergram::prison_busy(st)));
     j.push_str(&format!(",\"prisonDone\":{}", st.heist.prison_break_done));
     j.push_str(&format!(",\"prisonCaptive\":\"{}\"", json_escape(&st.heist.prison_break_captive_name)));
     j.push_str(&format!(",\"prisonHeliRig\":{}", st.heist.prison_break_heli_rig));
@@ -2191,20 +2206,35 @@ impl PhoneApp for SyndicatePhone {
                 }
                 Ok(())
             }
-            PhoneAction::ChatReply(thread, choice) => {
-                let act = {
+            PhoneAction::ChatReply(thread, choice, sq) => {
+                // v1.0.0-beta.43: the line is spent (unless used often), the action runs, then the
+                // contact answers from the game state.
+                let (act, ctx) = {
                     let mut st = self.state.borrow_mut();
                     if thread >= crate::papergram::THREADS.len() {
                         return Ok(());
                     }
-                    let (line, act) = crate::papergram::replies(&st, thread)[(choice as usize).min(1)];
-                    crate::papergram::push_reply(&mut st, thread, line);
+                    let ctx = crate::papergram::ReplyCtx::capture(&st);
+                    let Some(act) = crate::papergram::apply_reply(&mut st, thread, choice as usize, sq) else {
+                        return Ok(());
+                    };
                     save_store(g, &st);
-                    act
+                    (act, ctx)
                 };
                 if !act.is_empty() {
                     let _ = self.on_message(g, phone, &format!("{{\"action\":\"{act}\"}}"));
                 }
+                let mut st = self.state.borrow_mut();
+                crate::papergram::answer(&mut st, thread, choice as usize, sq, &ctx);
+                crate::papergram::mark_thread_read(&mut st, thread);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::PrisonAuto => heist::action_prison_auto(g, &self.state),
+            PhoneAction::SetEliteArrest(i) => {
+                let mut st = self.state.borrow_mut();
+                st.elite_arrest_pct = heist::ELITE_ARREST_CHOICES.get(i).map_or(heist::ELITE_CAPTURE_CHANCE_PCT as u8, |c| c.0);
+                save_store(g, &st);
                 Ok(())
             }
             PhoneAction::SoldierFace(id) => {
@@ -2661,8 +2691,19 @@ mod tests {
         assert!(PHONE_UI_HTML.contains(".av-s15{background-image:url(data:image/webp;base64,"));
         assert!(PHONE_UI_HTML.contains(".av-m15{background-image:url(data:image/webp;base64,"));
         assert!(PHONE_UI_HTML.contains(r#"data-act="chat_reply""#));
+        // v1.0.0-beta.43 (deidarazika): no "1 of N" over the urgent Open Chat button, squad
+        // replies carry their squad, the Launder dial keeps focus on Right, Gigslist uses icons,
+        // only the wallpaper is dimmed in apps.
+        assert!(!PHONE_UI_HTML.contains("stack-chip low"));
+        assert!(PHONE_UI_HTML.contains("data-sq=\"${squadSel}\""));
+        assert!(PHONE_UI_HTML.contains(r#"data-sec="dial""#));
+        assert!(PHONE_UI_HTML.contains("${glIcon(m.name)}") && !PHONE_UI_HTML.contains(r#"<span class="tag-chip gold">${esc(m.name)}</span>"#));
+        assert!(PHONE_UI_HTML.contains(".os.in-app .dim { background: rgba(0, 0, 0, 0.15); }"));
         assert_eq!(PhoneAction::parse(r#"{"action":"ui_open_thread","idx":3}"#), Some(PhoneAction::UiOpenThread(3)));
-        assert_eq!(PhoneAction::parse(r#"{"action":"chat_reply","idx":3,"id":1}"#), Some(PhoneAction::ChatReply(3, 1)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"chat_reply","idx":3,"id":1}"#), Some(PhoneAction::ChatReply(3, 1, 0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"chat_reply","idx":1,"id":1,"sq":2}"#), Some(PhoneAction::ChatReply(1, 1, 2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"prison_auto"}"#), Some(PhoneAction::PrisonAuto));
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_elite_arrest","idx":0}"#), Some(PhoneAction::SetEliteArrest(0)));
         assert_eq!(PhoneAction::parse(r#"{"action":"soldier_face","id":7}"#), Some(PhoneAction::SoldierFace(7)));
         // beta.36 Gigslist: board picks a mission type, planner pickers set values directly.
         assert_eq!(PhoneAction::parse(r#"{"action":"set_mission","idx":2}"#), Some(PhoneAction::SetMission(2)));

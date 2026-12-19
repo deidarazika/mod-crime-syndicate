@@ -2968,6 +2968,13 @@ struct ModState {
     pub(crate) auto_open_inbox: bool,
     /// v1.0.0-beta.35: the Papergram thread open on the phone (its messages are sent in full).
     pub(crate) open_thread: Option<usize>,
+    /// v1.0.0-beta.43: a phone action's contextual line for the contact to answer a Papergram reply
+    /// with (taken by `papergram::answer`).
+    pub(crate) npc_say: Option<String>,
+    /// v1.0.0-beta.43: "Send the boys": strike crews break the pen captives out one at a time.
+    pub(crate) prison_auto: bool,
+    /// v1.0.0-beta.43: Elite arrest chance after a job, percent (Settings > Crew).
+    pub(crate) elite_arrest_pct: u8,
     /// v1.0.0-beta.35: "Change face" choices (soldier id / manager id -> sheet tile), saved.
     pub(crate) face_soldiers: Vec<(u32, u8)>,
     pub(crate) face_managers: Vec<(u32, u8)>,
@@ -3179,6 +3186,9 @@ impl Default for ModState {
             next_msg_id: 1,
             auto_open_inbox: false,
             open_thread: None,
+            npc_say: None,
+            prison_auto: false,
+            elite_arrest_pct: heist::ELITE_CAPTURE_CHANCE_PCT as u8,
             face_soldiers: Vec::new(),
             face_managers: Vec::new(),
             saved_pins: Vec::new(),
@@ -4038,6 +4048,12 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(papergram::STORE_FACES) {
         papergram::decode_faces(&mut st, &s);
     }
+    if let Some(v) = store.get_i64(heist::STORE_PRISON_AUTO) {
+        st.prison_auto = v != 0;
+    }
+    if let Some(v) = store.get_i64(heist::STORE_ELITE_ARREST) {
+        st.elite_arrest_pct = heist::elite_arrest_choice(v as u8);
+    }
     if let Some(s) = store.get(specialists::STORE_MESSAGES) {
         st.inbox = specialists::decode_messages(&s);
         st.next_msg_id = st.inbox.iter().map(|m| m.id).max().unwrap_or(0).saturating_add(1);
@@ -4143,6 +4159,8 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(specialists::STORE_SPECIALISTS, st.specialists.encode());
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
     let _ = store.set(papergram::STORE_FACES, papergram::encode_faces(st));
+    let _ = store.set(heist::STORE_PRISON_AUTO, u8::from(st.prison_auto));
+    let _ = store.set(heist::STORE_ELITE_ARREST, st.elite_arrest_pct);
     let _ = store.set(snitch::STORE_PINS, snitch::encode_pins(&st.saved_pins));
     let _ = store.set(news::STORE_NEWS, news::encode(&st.news));
     let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);

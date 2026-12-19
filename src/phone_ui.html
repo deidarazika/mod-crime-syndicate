@@ -41,8 +41,8 @@
   /* Shell: wallpaper, status bar, app bar, view, home bar */
   .os { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
   .wall { position: absolute; inset: 0; background: #0b0a1a var(--wallpaper) center / cover no-repeat; z-index: 0; }
-  .dim { position: absolute; inset: 0; background: rgba(6, 5, 16, 0.18); transition: background 0.18s; z-index: 0; }
-  .os.in-app .dim { background: rgba(6, 5, 16, 0.5); }
+  .dim { position: absolute; inset: 0; background: transparent; transition: background 0.18s; z-index: 0; }
+  .os.in-app .dim { background: rgba(0, 0, 0, 0.15); }
   .statusbar, .appbar, .view, .homebar { position: relative; z-index: 1; }
   .statusbar {
     display: flex; justify-content: space-between; align-items: center;
@@ -56,7 +56,7 @@
   .sb-batt::after { content: ""; position: absolute; right: -5px; top: 3px; width: 3px; height: 5px; background: rgba(255, 255, 255, 0.85); border-radius: 0 2px 2px 0; }
   .sb-batt i { display: block; height: 100%; width: 80%; background: #fff; border-radius: 1px; }
   .appbar { display: none; align-items: center; gap: 14px; height: 85px; padding: 0 28px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
-  .os.in-app .statusbar, .os.in-app .appbar { background: rgba(4, 3, 12, 0.38); }
+  .os.in-app .statusbar, .os.in-app .appbar { background: transparent; }
   .os.in-app .appbar { display: flex; }
   .appbar .chev { font-size: 44px; line-height: 30px; font-weight: 200; color: #fff; margin-top: -6px; }
   .appbar .title { font-size: 30px; font-weight: 800; letter-spacing: 0.2px; }
@@ -402,6 +402,7 @@
   /* Gigslist (S40-S42) */
   button.btn.mission-card { min-height: 128px; padding: 20px 22px; }
   .job-name { font-size: 24px; font-weight: 700; margin-bottom: 4px; }
+  .job-ico { flex: none; width: 58px; height: 58px; border-radius: 16px; display: flex; align-items: center; justify-content: center; color: var(--gold); background: rgba(255,255,255,.07); border: 1.5px solid rgba(255,255,255,.12); }
   .job-title { font-size: 20px; font-weight: 600; line-height: 1.3; }
   .tag-chip { flex: none; border-radius: 6px; padding: 5px 10px; font-size: 16px; font-weight: 700; white-space: nowrap; max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
   .tag-chip.gold { background: var(--gold); color: #2a1f05; } .tag-chip.teal { background: var(--teal); color: #fff; }
@@ -445,6 +446,17 @@
   button.btn.seg-btn.on { background: var(--pink); color: #fff; }
   .map-card { flex: none; position: relative; border-radius: 22px; overflow: hidden; border: 1.5px solid rgba(255,255,255,.18); line-height: 0; }
   .map-note { position: absolute; left: 12px; bottom: 10px; font-size: 13px; line-height: 1; color: rgba(255,255,255,.55); }
+  /* v1.0.0-beta.43: radar reveal. Delays are negative offsets from the reveal start, so the page
+     re-rendering on every state push never restarts the animation. */
+  .map-card .sweep { transform-origin: 230px 190px; animation: snSweep 1.6s linear infinite; }
+  .map-card .reveal .dot { opacity: 0; animation: snDot .5s ease-out forwards; }
+  .map-card .scan { animation: snScan 1.2s linear infinite; }
+  .map-card .spark { animation: snSpark 1.6s ease-out infinite; opacity: 0; }
+  .map-card .bake-txt { font: 800 15px/1 Consolas, "Courier New", monospace; letter-spacing: 2px; fill: #6ff7d6; }
+  @keyframes snSweep { to { transform: rotate(360deg); } }
+  @keyframes snDot { 0% { opacity: 0; transform: scale(2.2); } 60% { opacity: 1; } 100% { opacity: 1; transform: scale(1); } }
+  @keyframes snScan { from { transform: translateY(-20px); } to { transform: translateY(400px); } }
+  @keyframes snSpark { 0% { opacity: 0; } 20% { opacity: .9; } 100% { opacity: 0; transform: translateY(-14px); } }
   .card.base-row { flex-direction: row; align-items: center; gap: 14px; padding: 16px 18px; }
   .fdot { width: 16px; height: 16px; border-radius: 50%; flex: none; }
   .pin-num { width: 30px; height: 30px; border-radius: 50%; background: var(--pink); display: flex; align-items: center; justify-content: center; font-weight: 800; flex: none; }
@@ -911,7 +923,7 @@ function waLaunder() {
   const step = Math.max(1000, Math.round(max / 20 / 1000) * 1000);
   const up = Math.min(max, amt + step), down = Math.max(Math.min(1000, max), amt - step);
   return `
-    <button class="btn dial" data-act="${max > 0 ? "ui_wa_amount" : "ui_none"}" data-idx="${up}" data-ll="ui_wa_amount:${down}">
+    <button class="btn dial" data-act="${max > 0 ? "ui_wa_amount" : "ui_none"}" data-sec="dial" data-idx="${up}" data-ll="ui_wa_amount:${down}">
       <svg viewBox="0 0 300 300" width="300" height="300">
         <defs><linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff2e88"/><stop offset="1" stop-color="#19c7b8"/></linearGradient></defs>
         <circle cx="150" cy="150" r="146" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.12)"/>
@@ -1216,8 +1228,10 @@ function pgBubbles(k, opts) {
   const th = pgMessages(k);
   let out = "";
   let lastFrom = null;
-  th.msgs.forEach(m => {
-    const urgent = k === 2 && !m.me;
+  // Each squad keeps its own history (m.sq).
+  const msgs = k === 1 ? th.msgs.filter(m => (m.sq || 0) === squadSel) : th.msgs;
+  msgs.forEach(m => {
+    const urgent = k === 2 && !m.me && /URGENT/.test(m.body);
     if (!m.me && m.from !== lastFrom) out += `<div class="bubble-from">${esc(PG[k].name === "Squads" || PG[k].name === "Managers" ? m.from : PG[k].name)}</div>`;
     lastFrom = m.me ? null : m.from;
     out += `
@@ -1230,9 +1244,7 @@ function pgBubbles(k, opts) {
       out += `<div class="bot-row"><button class="btn pill teal-o bot" data-act="${esc(m.act)}">${esc(m.btn || "Open")}</button></div>`;
     }
   });
-  const last = th.msgs[th.msgs.length - 1];
-  if (k === 9 && last && last.me) out += `<div class="sys-chip">Delivered • No reply</div>`;
-  if (!th.msgs.length && (!opts || !opts.quiet)) out += `<div class="empty">No messages yet.</div>`;
+  if (!msgs.length && (!opts || !opts.quiet)) out += `<div class="empty">No messages yet.</div>`;
   return out;
 }
 
@@ -1243,7 +1255,7 @@ function pgReplies(k, wide) {
     <div class="reply-label">Reply</div>
     <div class="${wide ? "reply-col" : "grid2"}">
       ${th.replies.map((r, i) => `
-        <button class="btn pill reply-pill ${i === 0 ? (wide ? "pink-o" : "pink") : (wide ? "gold-o" : "teal-o")}" data-act="chat_reply" data-idx="${k}" data-id="${i}">
+        <button class="btn pill reply-pill ${i === 0 ? (wide ? "pink-o" : "pink") : (wide ? "gold-o" : "teal-o")}" data-act="chat_reply" data-idx="${k}" data-id="${r.i != null ? r.i : i}"${k === 1 ? ` data-sq="${squadSel}"` : ""}>
           <i class="plane">&#10148;</i><span>${esc(r.t)}</span>
         </button>`).join("")}
     </div>`;
@@ -1452,7 +1464,7 @@ function pgUrgentChat() {
   return `
     ${pgBubbles(2)}
     ${brief}
-    ${h.prisonAvail ? pgReplies(2, true) + `<button class="btn plain later" data-act="ui_back">Later</button>` : ""}`;
+    ${pgMessages(2).replies && pgMessages(2).replies.length ? pgReplies(2, true) + `<button class="btn plain later" data-act="ui_back">Later</button>` : ""}`;
 }
 
 function renderPapergram() {
@@ -1524,13 +1536,37 @@ function glJobCard(o) {
     </div>`;
 }
 
+// Job icons (balaclava gang raid, diamond jewelry, armoured truck convoy, money bag ransom, globe
+// international), drawn inline so they follow the gang colour.
+function glIcon(name) {
+  const n = String(name || "").toLowerCase();
+  let g;
+  if (n.includes("gang")) {
+    g = `<path d="M24 5c-9 0-15 7-15 17v11c0 6 6 10 15 10s15-4 15-10V22C39 12 33 5 24 5z" fill="currentColor"/>
+      <rect x="13" y="18" width="22" height="7" rx="3.5" fill="#0b0a1a"/><circle cx="19" cy="21.5" r="2" fill="#fff"/><circle cx="29" cy="21.5" r="2" fill="#fff"/>
+      <ellipse cx="24" cy="33" rx="4" ry="2.6" fill="#0b0a1a"/>`;
+  } else if (n.includes("jewel")) {
+    g = `<path d="M8 18l7-9h18l7 9-16 21z" fill="currentColor"/><path d="M8 18h32M15 9l4 9 5-9 5 9 4-9M19 18l5 21 5-21" fill="none" stroke="#0b0a1a" stroke-width="1.6" stroke-linejoin="round"/>`;
+  } else if (n.includes("convoy") || n.includes("armor")) {
+    g = `<rect x="4" y="13" width="26" height="19" rx="2" fill="currentColor"/><path d="M30 18h8l6 7v7H30z" fill="currentColor"/>
+      <rect x="33" y="20" width="5" height="5" fill="#0b0a1a"/><circle cx="12" cy="35" r="4.5" fill="currentColor" stroke="#0b0a1a" stroke-width="2"/><circle cx="36" cy="35" r="4.5" fill="currentColor" stroke="#0b0a1a" stroke-width="2"/>
+      <path d="M9 19h16M9 24h16" stroke="#0b0a1a" stroke-width="2"/>`;
+  } else if (n.includes("ransom") || n.includes("vip")) {
+    g = `<path d="M18 7h12l-4 7h-4z" fill="currentColor"/><path d="M20 14h8c9 5 14 12 14 19 0 6-6 9-18 9S6 39 6 33c0-7 5-14 14-19z" fill="currentColor"/>
+      <text x="24" y="37" text-anchor="middle" font-size="17" font-weight="900" fill="#0b0a1a">$</text>`;
+  } else {
+    g = `<circle cx="24" cy="24" r="18" fill="currentColor"/><g fill="none" stroke="#0b0a1a" stroke-width="2"><ellipse cx="24" cy="24" rx="8" ry="18"/><path d="M6 24h36M9 15h30M9 33h30"/></g>`;
+  }
+  return `<span class="job-ico"><svg viewBox="0 0 48 48" width="40" height="40" aria-hidden="true">${g}</svg></span>`;
+}
+
 function glBoard() {
   const d = state.dispatch || {};
   const ops = state.activeOps || [];
   const missions = (d.missions || []).map(m => `
     <button class="btn card-btn rowbtn mission-card" data-act="ui_gl_plan" data-idx="${m.i}">
       <div><div class="job-name">${esc(m.name)}</div><div class="btn-sub">${esc(m.loot)} • Base ${esc(m.range)} • +${m.rep} Rep</div></div>
-      <span class="tag-chip gold">${esc(m.name)}</span>
+      ${glIcon(m.name)}
     </button>`).join("");
   return `
     <div class="sec-title"><span>Plan Squad Operation</span></div>
@@ -1643,6 +1679,7 @@ function snMap() {
   const me = state.me;
   const pts = bases.map(b => [b.x, b.y]).concat(pins.map(p => [p.x, p.y]));
   if (me) pts.push(me);
+  if (!pts.length && state.mapBake && state.mapBake.building) pts.push([0, 0]);
   if (!pts.length) return "";
   let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
   pts.forEach(([x, y]) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); });
@@ -1662,16 +1699,65 @@ function snMap() {
   }).join("");
   const meDot = me ? (() => { const [x, y] = P(me[0], me[1]); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="8" fill="#fff" stroke="#4da3ff" stroke-width="4"/>`; })() : "";
   const grid = Array.from({ length: 9 }, (_, i) => `<line x1="${i * 57.5}" y1="0" x2="${i * 57.5}" y2="${H}"/><line x1="0" y1="${i * 47.5}" x2="${W}" y2="${i * 47.5}"/>`).join("");
+  const fx = snRevealFx(W, H, [...bases.map(b => P(b.x, b.y)), ...pins.map(p => P(p.x, p.y))]);
   return `
     <div class="map-card">
       <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}">
-        <defs><radialGradient id="sea" cx="40%" cy="40%" r="80%"><stop offset="0" stop-color="#1d6b78"/><stop offset="1" stop-color="#0d3240"/></radialGradient></defs>
+        <defs><radialGradient id="sea" cx="40%" cy="40%" r="80%"><stop offset="0" stop-color="#1d6b78"/><stop offset="1" stop-color="#0d3240"/></radialGradient>
+          <linearGradient id="swp" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6ff7d6" stop-opacity="0"/><stop offset="1" stop-color="#6ff7d6" stop-opacity=".55"/></linearGradient></defs>
         <rect width="${W}" height="${H}" fill="url(#sea)"/>
         <g stroke="rgba(255,255,255,0.07)" stroke-width="1">${grid}</g>
-        ${dots}${pinDots}${meDot}
+        ${fx.building ? fx.over : `<g class="${fx.reveal ? "reveal" : ""}">${fx.wrapDots(dots + pinDots)}${meDot}</g>${fx.over}`}
       </svg>
-      <span class="map-note">Map art coming • positions to scale</span>
+      <span class="map-note">${fx.reveal ? "" : "Map art coming • positions to scale"}</span>
     </div>`;
+}
+
+// The map's radar reveal. `state.mapBake` (sent by the map bake once it exists:
+// {building, pct, label}) holds the building screen; until then the reveal plays once per phone
+// session the first time the map is drawn.
+let snRevealStart = 0;
+let snRevealTimer = 0;
+const SN_REVEAL_MS = 2200;
+function snRevealFx(W, H, pts) {
+  const bake = state.mapBake || null;
+  const now = performance.now();
+  const building = !!(bake && bake.building);
+  if (!snRevealStart || building) snRevealStart = snRevealStart || now;
+  const t = now - snRevealStart;
+  const reveal = building || t < SN_REVEAL_MS;
+  const cx = W / 2, cy = H / 2;
+  const d = ms => `animation-delay:${(-(t % 100000) + ms).toFixed(0)}ms`;
+  // Dots light up as the sweep passes their bearing.
+  const wrapDots = html => {
+    if (!reveal) return html;
+    let i = 0;
+    return html.replace(/<g opacity=/g, () => {
+      const p = pts[i++] || [cx, cy];
+      const ang = (Math.atan2(p[1] - cy, p[0] - cx) * 180 / Math.PI + 450) % 360;
+      return `<g class="dot" style="transform-origin:${p[0].toFixed(0)}px ${p[1].toFixed(0)}px;${d(ang / 360 * 1600)}" opacity=`;
+    });
+  };
+  if (!reveal) return { building: false, reveal: false, over: "", wrapDots };
+  const rings = [60, 120, 180].map(r => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(111,247,214,.22)" stroke-width="1.2"/>`).join("");
+  const sparks = Array.from({ length: 18 }, (_, i) => {
+    const x = (i * 97 + 31) % W, y = (i * 53 + 17) % H;
+    return `<rect class="spark" x="${x}" y="${y}" width="3" height="3" fill="#6ff7d6" style="${d(i * 89)}"/>`;
+  }).join("");
+  const pct = building ? Math.max(0, Math.min(100, Math.round(bake.pct || 0))) : 0;
+  const label = building ? (bake.label || "BUILDING MAP") : "DECRYPTING MAP";
+  const over = `
+    <g pointer-events="none">
+      ${rings}
+      <line x1="${cx}" y1="0" x2="${cx}" y2="${H}" stroke="rgba(111,247,214,.18)"/><line x1="0" y1="${cy}" x2="${W}" y2="${cy}" stroke="rgba(111,247,214,.18)"/>
+      <path class="sweep" style="${d(0)}" d="M${cx} ${cy} L${cx + 260} ${cy} A260 260 0 0 0 ${(cx + 260 * Math.cos(-0.7)).toFixed(1)} ${(cy + 260 * Math.sin(-0.7)).toFixed(1)} Z" fill="url(#swp)"/>
+      <rect class="scan" style="${d(0)}" x="0" y="0" width="${W}" height="2" fill="rgba(111,247,214,.45)"/>
+      ${sparks}
+      <rect x="${cx - 120}" y="${H - 52}" width="240" height="34" rx="8" fill="rgba(4,12,16,.78)" stroke="rgba(111,247,214,.5)"/>
+      <text class="bake-txt" x="${cx}" y="${H - 30}" text-anchor="middle">${esc(label)}${building ? ` ${pct}%` : ""}</text>
+    </g>`;
+  if (!building && !snRevealTimer) snRevealTimer = setTimeout(() => { if (navStack[0] === "snitch") render(true); }, SN_REVEAL_MS - t + 30);
+  return { building, reveal, over, wrapDots };
 }
 
 function renderSnitch() {
@@ -2248,6 +2334,8 @@ function renderSettings() {
     return `
       ${setSeg("Backup Stance", "toggle_stance", ["Reinforcements", "Hang Out"], s.hangOut ? 1 : 0)}
       ${setSeg("Lethality Directive", "set_lethality", o.leth || [], o.lethIdx)}
+      ${setSeg("Elite Arrests", "set_elite_arrest", o.arrests || [], o.arrestIdx)}
+      <div class="btn-sub center-txt">Chance a veteran Elite is sent to the state pen after a job: Rare 4%, Normal 8%, Often 16%.</div>
       ${setToggle("Crew Map Markers", "toggle_markers", s.crewMarkers)}`;
   }
   if (page === "alerts") {
@@ -2754,7 +2842,8 @@ function homeNotes() {
   const notes = [];
   const t = k => (s.threads || []).find(x => x.k === k);
   const urgent = t(2);
-  if ((urgent && urgent.unread) || (h.prisonAvail && !h.prisonDone)) {
+  // The urgent note leaves once a breakout choice is made and comes back when it is over.
+  if (h.urgentNote) {
     notes.push({
       p: 1, av: "urgent", title: "Operations Desk", sub: urgent ? urgent.last : `${h.prisonCaptive || "An Elite"} is in Leonida State Pen.`,
       urgent: true, act: "ui_open_chat", sec: "2", btn: "Open Chat",
@@ -2764,7 +2853,7 @@ function homeNotes() {
     const op = h.activeOp || {};
     notes.push({ p: 2, live: true, title: op.label || s.activeHeistKind, sub: `${op.crew ? op.crew + " crew • " : ""}${op.eta || "In progress"}`, act: "ui_open_app", sec: "pinheist", btn: "Details" });
   }
-  (s.threads || []).filter(x => x.unread && x.k !== 2 && x.k !== 9).sort((a, b) => b.lastId - a.lastId).forEach(x => {
+  (s.threads || []).filter(x => x.unread && (x.k !== 2 || (!h.urgentNote && !h.prisonBusy)) && x.k !== 9).sort((a, b) => b.lastId - a.lastId).forEach(x => {
     notes.push({ p: 3, av: PG[x.k].av, title: PG[x.k].name, sub: x.last, act: "ui_open_chat", sec: String(x.k), btn: "Open Chat", n: x.unread });
   });
   if ((s.missedWeeks || 0) > 0) {
@@ -2793,7 +2882,6 @@ function noteWidget(n, stacked) {
       ${n.urgent ? `<span class="urgent-chip">URGENT</span>` : chip}
       <div class="row" style="justify-content:flex-start;gap:14px">${avatarHtml(n.av, "md")}<div class="msg-txt"><div class="w-title">${esc(n.title)}</div><div class="w-sub one-line">${esc(n.sub)}</div></div></div>
       <button class="btn pill pink" data-act="${n.act}" data-sec="${esc(n.sec)}">${esc(n.btn)}</button>
-      ${n.urgent && stacked ? `<span class="stack-chip low">1 of ${stacked}</span>` : ""}
     </div>`;
 }
 
@@ -3118,6 +3206,7 @@ function render(preserveFocus) {
       const extra = {};
       if (b.dataset.idx != null) extra.idx = parseInt(b.dataset.idx, 10);
       if (b.dataset.id != null) extra.id = parseInt(b.dataset.id, 10);
+      if (b.dataset.sq != null) extra.sq = parseInt(b.dataset.sq, 10);
       send(act, extra);
     });
   });
