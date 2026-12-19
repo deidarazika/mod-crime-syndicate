@@ -116,6 +116,7 @@ mod baked_skyfall_path;
 mod flight_path;
 mod diversion_trainer;
 mod playtest_missions;
+mod vehicle_dump;
 /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Option A Starry Stratosphere + News Wire).
 mod debt_ceiling;
 /// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).

@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0-beta.42
+
+- TestFright > Developer tools > Dump current vehicle: writes what the game lets mods read about
+  the vehicle you are in (model and its name, tint colour, every customisation item per slot and
+  which are fitted, part flags, tyres, doors, dirt, body health, engine power) to
+  vehicle_dump_<date>_<time>.json in the mod's folder and shows "Saved <file>". Dump a car, paint
+  it at a shop, dump it again and compare the two files. Fields GTA VI does not expose to mods yet
+  (colour indices, livery, mod kit, extras, tyre smoke, window tint, neon, plate) are listed in
+  each file under not_readable.
+
 ## v1.0.0-beta.41
 
 - TestFright rebuilt after deidarazika's playtest screens: your total points with a progress bar,

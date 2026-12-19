@@ -2338,7 +2338,13 @@ function renderTestFright() {
 // Developer tools (flight recorder, diversion sandbox, playtest runner, debug, resets).
 function tfDevTools() {
   const s = state;
+  const vd = (s.qa && s.qa.lastVehDump) || "";
   return `
+    <div class="sec-title">Vehicle Data <span class="sec-sub">Paint job compare</span></div>
+    <div class="card">
+      <button class="btn sm cyan" data-act="dump_vehicle">Dump current vehicle</button>
+      <div class="btn-sub" style="white-space:normal;margin-top:6px">${vd ? esc(vd) : "Sit in a vehicle and dump it, paint it at a shop, then dump it again. Each dump is a JSON file in the mod's folder."}</div>
+    </div>
     <div class="sec-title">Flight Telemetry Recorder &amp; Scanner <span class="sec-sub">${(state.skyfall && state.skyfall.recActive) ? `REC ${(state.skyfall.recKf || 0)}/${(state.skyfall.recMaxKf || 6)} (${state.skyfall.recPts || 0} pts)` : esc((state.skyfall && state.skyfall.recProf) || "Skyfall Jet")}</span></div>
     <div class="card">
       <div class="grid3" style="margin-bottom:6px">
