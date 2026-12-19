@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.0.0-beta.33
+
+- Home screen matched to deidarazika's reference: round app icons at his size and spacing (4 per
+  row, the last row centered), lighter labels, the "All quiet" widget and the app name pill at his
+  size and position, and a red dot (no number) on apps that need you.
+- Pinheist rebuilt after his heist screens. The board shows a LIVE card while an operation runs,
+  the Emergency Op (Prison Break) card with its two preps and Strike Crew / Lead Break, then one
+  card per operation (Op 1 to Op 5) with its status. Each operation opens its own page: the
+  description, the Meet Managers card with Call SUV, one card per prep with its price and boost,
+  and a big Launch button. Skyfall shows the owned jet, Part 1 / Part 2 cards and the prep tiles;
+  Debt Ceiling shows its three preps as tiles and the Armstrong payment. A live panel shows the
+  running operation with its controls.
+- Every heist launch now asks first ("Launch Reserve Bank? 48% odds • 8 crew • ~6h. Real risk of
+  KIA and losses." Not yet / Launch); B is Not yet.
+- The flight recorder and Lazer scan tools left the Skyfall page; they are in TestFright.
+
 ## v1.0.0-beta.32
 
 - SYNDICATE OS 2, phase 1 of the phone overhaul designed by deidarazika (his layout, wallpaper and

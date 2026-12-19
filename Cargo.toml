@@ -1,7 +1,7 @@
 [package]
 name = "viper-crime-syndicate"
 description = "Crime Syndicate: recruit NPCs into your crew (up to 96 across 6 squads of 16), call up to 3 armed followers, send squads on game-clock timed jobs or lead them yourself in a real fight, invest gang money in an armory, intel and fronts, buy cars, boats and aircraft brought to you along the roads, over the water or flown in (player-owned, tracker-stripped, usable trunk), jobs that fit the place, real gang-base raids you lead, gang colours on vehicles, fences per loot, up to 6 squad managers + 1 recruiter (7 max), High-Risk Ops with multi-day prep & specialty-trained Elites, live 3D SYNDICATE OS phone UI, lethality and alignment."
-version = "1.0.0-beta.32"
+version = "1.0.0-beta.33"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

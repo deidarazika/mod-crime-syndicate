@@ -2408,6 +2408,12 @@ mod tests {
         assert!(heists_body.contains("state.debtCeiling"));
         assert!(PHONE_UI_HTML.contains("Alpha Squad"));
         assert!(PHONE_UI_HTML.contains("Foxtrot Squad"));
+        // beta.33 (deidarazika's S01 / S50-S56): round 76 px icons, and every heist launch asks first.
+        assert!(PHONE_UI_HTML.contains("width: 76px; height: 76px; border-radius: 50%;"));
+        assert!(PHONE_UI_HTML.contains("function phConfirmModal()"));
+        for act in ["prison_launch", "bank_launch", "yacht_launch", "jet_launch", "skyfall_launch_p1", "skyfall_launch_p2", "debt_launch"] {
+            assert!(PHONE_UI_HTML.contains(&format!("phLaunchAttrs(\"{act}\"")), "{act} must go through the launch confirmation");
+        }
         // Embedded art stays small (the page is written to disk and kept in the DLL).
         assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }

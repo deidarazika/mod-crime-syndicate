@@ -42,33 +42,38 @@
   .os { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
   .wall { position: absolute; inset: 0; background: #0b0a1a var(--wallpaper) center / cover no-repeat; z-index: 0; }
   .dim { position: absolute; inset: 0; background: rgba(6, 5, 16, 0.18); transition: background 0.18s; z-index: 0; }
-  .os.in-app .dim { background: rgba(6, 5, 16, 0.62); }
+  .os.in-app .dim { background: rgba(6, 5, 16, 0.5); }
   .statusbar, .appbar, .view, .homebar { position: relative; z-index: 1; }
   .statusbar {
     display: flex; justify-content: space-between; align-items: center;
-    height: 52px; padding: 14px 30px 0; font-size: 19px; font-weight: 700; letter-spacing: 0.3px;
+    height: 60px; padding: 18px 28px 0; font-size: 19px; font-weight: 600; letter-spacing: 0.3px;
   }
+  .os.on-home .statusbar { height: 84px; padding: 38px 58px 0; font-weight: 500; }
   .sb-right { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 800; }
   .sb-bars { display: flex; align-items: flex-end; gap: 2px; height: 14px; }
   .sb-bars i { display: block; width: 4px; background: #fff; border-radius: 1px; }
   .sb-batt { width: 27px; height: 13px; border: 2px solid rgba(255, 255, 255, 0.85); border-radius: 4px; padding: 1px; position: relative; }
   .sb-batt::after { content: ""; position: absolute; right: -5px; top: 3px; width: 3px; height: 5px; background: rgba(255, 255, 255, 0.85); border-radius: 0 2px 2px 0; }
   .sb-batt i { display: block; height: 100%; width: 80%; background: #fff; border-radius: 1px; }
-  .appbar { display: none; align-items: center; gap: 12px; padding: 14px 22px 10px; }
+  .appbar { display: none; align-items: center; gap: 14px; height: 85px; padding: 0 28px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+  .os.in-app .statusbar, .os.in-app .appbar { background: rgba(4, 3, 12, 0.38); }
   .os.in-app .appbar { display: flex; }
-  .appbar .chev { font-size: 34px; line-height: 26px; font-weight: 300; color: #fff; margin-top: -4px; }
+  .appbar .chev { font-size: 44px; line-height: 30px; font-weight: 200; color: #fff; margin-top: -6px; }
   .appbar .title { font-size: 30px; font-weight: 800; letter-spacing: 0.2px; }
   .appbar .sub-title { font-size: 15px; font-weight: 700; color: var(--muted); margin-left: auto; text-align: right; }
-  .app-mini { width: 30px; height: 30px; border-radius: 9px; background-size: cover; background-position: center; }
+  .app-mini { width: 30px; height: 30px; border-radius: 50%; background-size: cover; background-position: center; }
+  .app-mini.none { display: none; }
   .view {
     flex: 1; min-height: 0; overflow-y: auto;
-    display: flex; flex-direction: column; gap: 12px;
-    padding: 4px 18px 22px; scrollbar-width: none;
+    display: flex; flex-direction: column; gap: 14px;
+    padding: 22px 22px 24px; scrollbar-width: none;
   }
+  .os.on-home .view { padding: 29px 0 0; gap: 0; }
+  .os.on-home .widget { margin: 0 58px; }
   .view::-webkit-scrollbar { display: none; }
   .homebar { height: 30px; display: flex; justify-content: center; align-items: center; }
+  .os.on-home .homebar { height: 78px; }
   .homebar::after { content: ""; width: 150px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.9); }
-  .os.on-home .homebar::after { display: none; }
 
   /* Boot screen (first open per game session) */
   .boot {
@@ -87,7 +92,7 @@
     color: #fff; font-size: 104px; font-weight: 900; line-height: 1;
     box-shadow: 0 0 60px rgba(255, 46, 136, 0.45);
   }
-  .logo.sm { width: 52px; height: 52px; border-radius: 15px; font-size: 34px; box-shadow: none; flex: none; }
+  .logo.sm { width: 48px; height: 48px; border-radius: 13px; font-size: 32px; box-shadow: none; flex: none; }
   .boot-title { font-size: 34px; font-weight: 900; letter-spacing: 1px; margin-top: 10px; }
   .boot-status { font-size: 19px; font-weight: 600; color: var(--muted); }
   .boot-track { width: 300px; height: 10px; border-radius: 5px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
@@ -98,55 +103,53 @@
 
   /* Home screen */
   .widget {
-    background: var(--glass); border: 1.5px solid var(--line); border-radius: 26px;
-    padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;
+    background: rgba(20, 18, 36, 0.72); border: 1.5px solid rgba(255, 255, 255, 0.22); border-radius: 20px;
+    padding: 16px 20px; display: flex; flex-direction: column; gap: 12px;
   }
-  .widget.quiet { flex-direction: row; align-items: center; gap: 16px; }
+  .widget.quiet { flex-direction: row; align-items: center; gap: 16px; height: 92px; padding: 0 20px; }
   .widget.payroll { border-color: rgba(245, 197, 66, 0.75); box-shadow: 0 0 22px rgba(245, 197, 66, 0.18); }
   .widget.heat {
     background: linear-gradient(160deg, rgba(230, 20, 50, 0.92), rgba(150, 10, 40, 0.92));
     border-color: rgba(255, 120, 130, 0.85); box-shadow: 0 0 34px rgba(255, 40, 60, 0.45);
   }
   .widget.live { border-color: rgba(255, 59, 78, 0.7); }
-  .w-title { font-size: 22px; font-weight: 800; }
-  .w-sub { font-size: 16.5px; font-weight: 600; color: var(--muted); }
+  .w-title { font-size: 21px; font-weight: 600; }
+  .w-sub { font-size: 17px; font-weight: 400; color: var(--muted); }
   .heat .w-title { font-size: 34px; font-weight: 900; letter-spacing: 0.5px; }
   .heat .w-sub { color: rgba(255, 255, 255, 0.85); }
   .live-chip { font-size: 13px; font-weight: 900; color: var(--red); border: 1.5px solid var(--red); border-radius: 999px; padding: 2px 10px; letter-spacing: 0.6px; }
   .prog { height: 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
   .prog > i { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, var(--pink), var(--teal)); }
-  .app-grid { display: grid; grid-template-columns: repeat(4, 1fr); row-gap: 16px; padding: 10px 4px 0; justify-items: center; }
+  /* Home layout from S01: 76 px round icons, 106.5 px columns, 130 px rows, last row centered. */
+  .app-grid { display: flex; flex-wrap: wrap; justify-content: center; row-gap: 26px; width: 426px; margin: 31px auto 0; }
   .os.heat-on .app-grid { opacity: 0.55; }
   button.app {
     appearance: none; background: none; border: none; outline: none; color: #fff; cursor: pointer; font-family: inherit;
-    display: flex; flex-direction: column; align-items: center; gap: 8px; width: 108px; position: relative;
+    display: flex; flex-direction: column; align-items: center; gap: 8px; width: 106.5px; position: relative;
   }
   .app .ico {
-    width: 84px; height: 84px; border-radius: 30%; background-size: cover; background-position: center;
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35); position: relative;
+    width: 76px; height: 76px; border-radius: 50%; background-size: cover; background-position: center;
+    box-shadow: inset 0 -6px 12px rgba(0, 0, 0, 0.22), inset 0 4px 8px rgba(255, 255, 255, 0.16), 0 6px 14px rgba(0, 0, 0, 0.35); position: relative;
   }
-  .app.focused .ico { box-shadow: 0 0 0 4px rgba(11, 10, 26, 0.9), 0 0 0 7px #fff; }
-  .app .lbl { font-size: 15.5px; font-weight: 600; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); white-space: nowrap; }
-  .app .dot { position: absolute; top: -3px; left: -3px; width: 16px; height: 16px; border-radius: 50%; background: var(--red); border: 2px solid rgba(11, 10, 26, 0.9); }
-  .app .badge {
-    position: absolute; top: -6px; right: -8px; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 13px;
-    background: var(--red); color: #fff; font-size: 15px; font-weight: 800; line-height: 26px; text-align: center;
-  }
-  .app .beta { position: absolute; right: -6px; bottom: -4px; font-size: 10px; font-weight: 900; background: #fff; color: #5b21b6; border-radius: 5px; padding: 1px 4px; }
+  .app.focused .ico { box-shadow: 0 0 0 3px rgba(11, 10, 26, 0.85), 0 0 0 6px rgba(255, 255, 255, 0.95), 0 6px 14px rgba(0, 0, 0, 0.35); }
+  .app .lbl { font-size: 17px; font-weight: 400; line-height: 20px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); white-space: nowrap; }
+  .app .dot { position: absolute; top: -1px; left: -1px; width: 16px; height: 16px; border-radius: 50%; background: var(--red); border: 2px solid rgba(11, 10, 26, 0.9); }
+  .app .beta { position: absolute; right: -4px; bottom: 2px; font-size: 10px; font-weight: 800; background: #d9d6e6; color: #3b3650; border-radius: 4px; padding: 1px 4px; }
   .label-pill {
-    align-self: center; margin-top: 10px; min-width: 220px; padding: 14px 30px; border-radius: 20px; text-align: center;
-    background: var(--glass); border: 1.5px solid var(--line); font-size: 22px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; width: 270px; height: 68px; margin: 36px auto 0;
+    border-radius: 18px; background: rgba(24, 22, 40, 0.72); border: 1.5px solid rgba(255, 255, 255, 0.22);
+    font-size: 23px; font-weight: 500;
   }
 
   /* App screens (the Pinheist layout) */
   .sec-title {
-    font-size: 15px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; color: var(--gold);
-    padding: 6px 4px 0; display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    font-size: 17px; font-weight: 700; letter-spacing: 0.2px; text-transform: uppercase; color: var(--gold);
+    padding: 8px 0 0; display: flex; justify-content: space-between; align-items: center; gap: 6px;
   }
-  .sec-sub { color: var(--teal); font-size: 14px; letter-spacing: 0.2px; text-transform: none; font-weight: 700; }
+  .sec-sub { color: var(--teal); font-size: 16px; letter-spacing: 0; text-transform: none; font-weight: 600; text-align: right; }
   .card {
-    background: var(--glass); border: 1.5px solid var(--line); border-radius: 24px;
-    padding: 14px 16px; display: flex; flex-direction: column; gap: 9px;
+    background: rgba(16, 13, 32, 0.74); border: 1.5px solid rgba(255, 255, 255, 0.13); border-radius: 18px;
+    padding: 18px 20px; display: flex; flex-direction: column; gap: 10px;
   }
   .card.accent { border-color: rgba(245, 197, 66, 0.55); }
   .card.crimson { border-color: rgba(255, 46, 136, 0.75); box-shadow: 0 0 22px rgba(255, 46, 136, 0.16); }
@@ -224,6 +227,68 @@
   .news-tag { font-size: 12.5px; font-weight: 900; letter-spacing: 0.8px; color: var(--pink); text-transform: uppercase; }
   .news-head { font-size: 19px; font-weight: 800; line-height: 1.25; }
   .news.hero .news-head { font-size: 23px; }
+
+  /* Pinheist (S50-S56) */
+  .ph-desc { font-size: 19px; line-height: 1.45; }
+  .ph-desc .btn-sub, .card-btn .btn-sub { font-size: 16px; line-height: 1.45; }
+  .ph-name { font-size: 23px; font-weight: 700; }
+  .ph-cap { font-size: 17px; font-weight: 700; color: var(--gold); text-transform: uppercase; }
+  .ph-row-title { font-size: 21px; font-weight: 600; line-height: 1.3; }
+  .card .btn-sub, button.btn.card-btn .btn-sub, button.btn.mgr-card .btn-sub, button.btn.part-card .btn-sub { font-size: 17px; font-weight: 500; line-height: 1.45; }
+  .ph-desc { font-weight: 500; }
+  .em-card > .btn-sub { font-size: 17px; }
+  .gold-txt { color: var(--gold); font-size: 16px; font-weight: 600; }
+  .divider { height: 1px; background: rgba(255, 255, 255, 0.12); margin: 2px 0; }
+  .chip { display: inline-block; font-size: 14px; font-weight: 800; letter-spacing: 0.3px; border-radius: 6px; padding: 4px 10px; color: #fff; }
+  .chip.red { background: var(--red); }
+  .chip.violet { background: #8b5cf6; border-radius: 999px; padding: 4px 12px; }
+  .live-chip.filled { background: var(--red); color: #fff; border: none; border-radius: 6px; padding: 4px 10px; font-size: 14px; }
+  button.btn.card-btn { background: rgba(16, 13, 32, 0.74); border-color: rgba(255, 255, 255, 0.13); padding: 18px 20px; font-size: 18px; font-weight: 500; line-height: 1.45; gap: 6px; }
+  button.btn.live-card { border: 2px solid rgba(255, 59, 78, 0.8); }
+  .card.em-card { border: 2px solid var(--pink); gap: 12px; }
+  button.btn.plain { background: none; border: 1.5px solid transparent; padding: 6px 8px; margin: 0 -8px; font-size: 17px; font-weight: 500; border-radius: 12px; }
+  button.btn.pill { border-radius: 999px; align-items: center; justify-content: center; text-align: center; min-height: 64px; padding: 10px 18px; font-size: 18px; font-weight: 700; }
+  button.btn.pill .btn-sub { font-size: 14.5px; }
+  button.btn.pill.pink { background: linear-gradient(135deg, #ff4fa0, #e8187a); border-color: transparent; color: #fff; box-shadow: 0 6px 18px rgba(255, 46, 136, 0.35); }
+  button.btn.pill.pink .btn-sub { color: rgba(255, 255, 255, 0.9); }
+  button.btn.pill.gold-o { background: rgba(245, 197, 66, 0.12); border: 2px solid var(--gold); }
+  button.btn.pill.gold-o .btn-sub { color: var(--gold); }
+  button.btn.pill.teal-o { background: rgba(25, 199, 184, 0.10); border: 2px solid var(--teal); }
+  button.btn.pill.dark { background: rgba(255, 255, 255, 0.06); border: 1.5px solid rgba(255, 255, 255, 0.2); }
+  .row-btns > .btn.pill { min-height: 52px; font-size: 16px; }
+  button.btn.mgr-card { border: 2px solid var(--gold); background: rgba(60, 46, 14, 0.55); box-shadow: 0 0 18px rgba(245, 197, 66, 0.22); padding: 22px 22px; }
+  .gold-pill { background: var(--gold); color: #1a1408; border-radius: 999px; padding: 10px 18px; font-size: 17px; font-weight: 700; white-space: nowrap; }
+  button.btn.prep-card { background: rgba(16, 13, 32, 0.74); border-color: rgba(255, 255, 255, 0.13); padding: 20px; min-height: 98px; }
+  button.btn.prep-card .btn-val { font-size: 17px; font-weight: 500; text-align: right; white-space: nowrap; }
+  button.btn.prep-card:not(.rowbtn) { justify-content: center; gap: 6px; }
+  button.btn.prep-card:not(.rowbtn) .btn-val { text-align: left; }
+  button.btn.prep-card.done { border-color: rgba(52, 209, 122, 0.6); }
+  button.btn.launch {
+    border-radius: 999px; min-height: 96px; margin-top: 12px; align-items: center; justify-content: center; text-align: center;
+    background: linear-gradient(90deg, #ff2e88, #ff4f9a); border: none; color: #fff; font-size: 21px; font-weight: 700;
+    box-shadow: 0 8px 26px rgba(255, 46, 136, 0.45);
+  }
+  button.btn.launch.sunset { background: linear-gradient(90deg, #ff2e88, #ff7a63 55%, #f5c542); }
+  button.btn.launch .btn-sub { color: #fff; font-size: 16px; font-weight: 500; }
+  button.btn.part-card { background: rgba(16, 13, 32, 0.74); border: 2px solid rgba(255, 255, 255, 0.15); padding: 18px 20px; }
+  button.btn.part-card.done { border-color: var(--green); }
+  button.btn.part-card.hot { background: linear-gradient(135deg, #ff2e88, #e01470); border-color: transparent; }
+  button.btn.part-card.hot .btn-sub { color: rgba(255, 255, 255, 0.9); }
+  .done-pill, .done-chip { background: var(--green); color: #fff; border-radius: 999px; padding: 6px 14px; font-size: 15px; font-weight: 800; }
+  .done-chip { border-radius: 6px; padding: 3px 10px; font-size: 13px; align-self: center; }
+  .launch-pill { background: var(--pink); color: #fff; border-radius: 999px; padding: 10px 18px; font-size: 17px; font-weight: 800; }
+  .teal-pill { background: var(--teal); color: #fff; border-radius: 999px; padding: 12px 20px; font-size: 18px; font-weight: 800; }
+  button.btn.tile { align-items: center; justify-content: center; text-align: center; min-height: 64px; padding: 10px 6px; border-radius: 14px; font-size: 16px; font-weight: 600; }
+  button.btn.tile.done { border: 2px solid var(--green); background: rgba(52, 209, 122, 0.08); color: var(--green); }
+  button.btn.tile.done .btn-sub { color: var(--green); }
+  button.btn.tile.gold-tile { border: 2px solid var(--gold); min-height: 128px; gap: 10px; font-size: 19px; }
+  .live-title { font-size: 30px; font-weight: 700; margin-top: -2px; }
+  .card.live-big { padding: 26px 24px; gap: 14px; }
+  .live-phase { font-size: 36px; font-weight: 800; line-height: 1.15; }
+  .modal { position: fixed; inset: 0; z-index: 20; background: rgba(3, 2, 10, 0.62); display: flex; align-items: center; justify-content: center; }
+  .modal-box { width: 400px; background: rgba(22, 16, 40, 0.97); border: 2px solid var(--pink); border-radius: 20px; padding: 28px 26px; display: flex; flex-direction: column; gap: 18px; text-align: center; }
+  .modal-title { font-size: 26px; font-weight: 700; }
+  .modal-line { font-size: 19px; line-height: 1.5; color: #e6e2f3; }
 
   /* Text size & contrast settings */
   body.fs-lg { font-size: 114% !important; }
@@ -304,7 +369,7 @@ let lastNavMs = 0;
 let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.32",
+  version: "1.0.0-beta.33",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -1029,292 +1094,368 @@ function renderSnitch() {
   `;
 }
 
+// Pinheist (deidarazika's S50-S56): heist board -> op page -> launch confirmation; live panel.
+// Every button keeps the action the mod already handles.
 function renderHeists() {
+  const pages = navStack.slice(1).filter(p => p !== "confirm");
+  const page = pages[pages.length - 1] || "";
+  let body;
+  if (page === "live") body = phLivePage();
+  else if (page.startsWith("op:")) body = phOpPage(page.slice(3));
+  else body = phBoard();
+  return body + (navStack[navStack.length - 1] === "confirm" ? phConfirmModal() : "");
+}
+
+const PH_OPS = ["bank", "yacht", "jet", "skyfall", "debt"];
+
+// The one place each op's title is written (the unit test counts these headings).
+function phTitle(key) {
   const h = state.heist;
-  let activeBanner = "";
-  if (h.activeOp) {
-    activeBanner = `
-      <div class="op-card" style="border-color:rgba(255,46,99,0.6);background:rgba(255,46,99,0.14)">
-        <div>
-          <div class="op-title">ACTIVE HIGH-RISK OP: ${esc(h.activeOp.label)}</div>
-          <div class="op-meta">${h.activeOp.crew} crew committed &bull; heavy resistance</div>
-        </div>
-        <div class="op-eta">${esc(h.activeOp.eta)}</div>
-      </div>
-    `;
-  }
+  if (key === "bank") return `<span>Op 1: Reserve Bank Heist</span>`;
+  if (key === "yacht") return h.yachtOwned ? `<span>Op 2: Owned Superyacht</span>` : `<span>Op 2: The Yacht Job</span>`;
+  if (key === "jet") return `<span>Op 3: Military Jet Heist</span>`;
+  if (key === "skyfall") return `<span>Op 4: Operation Skyfall</span>`;
+  return `<span>Op 5: Operation Debt Ceiling</span>`;
+}
 
-  // Op 2: Luxury Yacht
-  let yachtBlock = "";
-  if (h.yachtOwned) {
-    yachtBlock = `
-      <div class="sec-title">Op 2: Owned Superyacht <span class="sec-sub">${esc(h.yachtModel || "Calder CB69")} &bull; ${esc(h.yachtAnchor || "1950,-850")}</span></div>
-      <div class="card cyan">
-        <div class="row">
-          <span class="pill avail">${h.yachtSailing ? "SAILING (CAPT. BRIGGS)" : h.yachtTransit ? "CONVOY IN TRANSIT" : "CB69 ANCHORED"}</span>
-          <span class="pill backup">Deck: ${h.deckCrew || 0} crew &bull; ${h.deckDancers || 0} dancers</span>
-        </div>
-        <div class="grid2">
-          <button class="btn sm cyan" data-act="yacht_travel"><span>Travel to Yacht</span><span class="btn-sub">Warp onto CB69</span></button>
-          <button class="btn sm" data-act="yacht_ride"><span>Ride to Yacht</span><span class="btn-sub">Boat / Sea Heli</span></button>
-          <button class="btn sm gold" data-act="yacht_relocate"><span>Sail Yacht to GPS</span><span class="btn-sub">Captain sails live</span></button>
-          <button class="btn sm ${h.yachtTransit ? "primary" : ""}" data-act="yacht_skip_transit"><span>Skip Transit</span><span class="btn-sub">${h.yachtTransit ? "Jump now!" : "Anchored"}</span></button>
-          <button class="btn sm ${h.yachtSpawnPoint ? "green" : ""}" data-act="yacht_spawn_toggle">
-            <span>Spawn on Yacht</span>
-            <span class="btn-val ${h.yachtSpawnPoint ? "green" : ""}">${h.yachtSpawnPoint ? "ON" : "OFF"}</span>
-          </button>
-          <button class="btn sm ${h.yachtRadio ? "green" : ""}" data-act="yacht_radio">
-            <span>Yacht Radio</span>
-            <span class="btn-val ${h.yachtRadio ? "green" : ""}">${h.yachtRadio ? "ON" : "OFF"}</span>
-          </button>
-          <button class="btn sm ${h.yachtScuba ? "cyan" : ""}" data-act="yacht_scuba">
-            <span>Scuba Gear</span>
-            <span class="btn-val ${h.yachtScuba ? "cyan" : ""}">${h.yachtScuba ? "ON" : "OFF"}</span>
-          </button>
-          <button class="btn sm gold" data-act="yacht_armory"><span>Equip Armory</span><span class="btn-sub">2 Big + 1 Small</span></button>
-        </div>
-        <button class="btn sm rowbtn ${h.yachtRadio ? "green" : ""}" data-act="yacht_radio_station">
-          <span>Radio Station</span>
-          <span class="btn-val ${h.yachtRadio ? "green" : "gold"}">${esc(h.yachtRadioStation || "Next Station")}</span>
-        </button>
-        <div class="sec-title" style="padding-top:2px">Boat Armory Loadout</div>
-        <button class="btn sm rowbtn" data-act="armory_big1"><span>Big Arm #1</span><span class="btn-val gold">${esc(h.armoryBig1 || "Assault Rifle")}</span></button>
-        <button class="btn sm rowbtn" data-act="armory_big2"><span>Big Arm #2</span><span class="btn-val gold">${esc(h.armoryBig2 || "Sniper Rifle")}</span></button>
-        <button class="btn sm rowbtn" data-act="armory_small"><span>Small Arm</span><span class="btn-val cyan">${esc(h.armorySmall || "Heavy Pistol")}</span></button>
-      </div>
-    `;
-  } else {
-    const yStatus = !h.yachtUnlocked
-      ? `Locked (${state.crewCount}/25 crew, ${state.wins}/10 wins)`
-      : !h.yachtAccepted
-      ? "Meet Managers first"
-      : `Prep ${h.yachtPreps}/3 \u2022 ${h.yachtOdds}% odds`;
-    yachtBlock = `
-      <div class="sec-title">Op 2: The Yacht Job <span class="sec-sub">${esc(yStatus)}</span></div>
-      <div class="card accent">
-        <div class="btn-sub">Steal a luxury yacht off Ocean Beach. Reward: $1.25M + Owned Yacht, moored Sea Sparrow &amp; deck armory. Max 80% odds, real KIA risk!</div>
-        <button class="btn gold rowbtn" data-act="meet_managers" data-idx="0">
-          <div><div>Meet Managers (Yacht SUV)</div><div class="btn-sub">Cruising briefing (always repeatable)</div></div>
-          <span class="btn-val gold">${h.yachtAccepted ? "Accepted" : "Call SUV"}</span>
-        </button>
-        <div class="grid2">
-          <button class="btn sm ${h.yachtApproach === "Speedboat" ? "green" : ""}" data-act="yacht_approach" data-idx="1">
-            <span>1a. Speedboat</span>
-            <span class="btn-sub">${h.yachtApproach === "Speedboat" ? "Staged (+10%)" : "$85K (+10%)"}</span>
-          </button>
-          <button class="btn sm ${h.yachtApproach === "SeaHeli" ? "green" : ""}" data-act="yacht_approach" data-idx="2">
-            <span>1b. Sea Heli</span>
-            <span class="btn-sub">${h.yachtApproach === "SeaHeli" ? "Staged (+20%)" : h.yachtApproach === "Speedboat" ? "Upgrade $135K" : "$220K (+20%)"}</span>
-          </button>
-        </div>
-        <button class="btn sm rowbtn ${h.yachtElite ? "green" : ""}" data-act="yacht_elite">
-          <span>2. Train Elite Squad (12 Yacht)</span>
-          <span class="btn-val ${h.yachtElite ? "green" : "gold"}">${esc(h.yachtEliteTxt || (h.yachtElite ? "DONE (+16%)" : "$150K (+16%)"))}</span>
-        </button>
-        <button class="btn sm rowbtn ${h.yachtBribe ? "green" : ""}" data-act="yacht_bribe">
-          <span>3. Harbor Patrol Bribe &amp; Intel</span>
-          <span class="btn-val ${h.yachtBribe ? "green" : "gold"}">${esc(h.yachtBribeTxt || (h.yachtBribe ? "DONE (+14%)" : "$120K (+14%)"))}</span>
-        </button>
-        <button class="btn primary center" data-act="yacht_launch" style="padding:11px">
-          LAUNCH YACHT JOB (${h.yachtOdds}% &bull; 12 CREW &bull; ~8H)
-        </button>
-      </div>
-    `;
+function phStatus(key) {
+  const h = state.heist;
+  const sf = state.skyfall || {};
+  const dc = state.debtCeiling || {};
+  if (key === "bank") {
+    return !h.bankUnlocked ? `Locked (${state.crewCount}/12 crew, ${state.wins}/5 wins)`
+      : !h.bankAccepted ? "Meet Managers first"
+      : `Prep ${h.bankPreps}/3 • ${h.bankOdds}% odds${h.bankDone ? " • Cleared" : ""}`;
   }
+  if (key === "yacht") {
+    if (h.yachtOwned) return h.yachtSailing ? "Sailing" : h.yachtTransit ? "In transit" : "Anchored";
+    return !h.yachtUnlocked ? `Locked (${state.crewCount}/25 crew, ${state.wins}/10 wins)`
+      : !h.yachtAccepted ? "Meet Managers first"
+      : `Prep ${h.yachtPreps}/3 • ${h.yachtOdds}% odds`;
+  }
+  if (key === "jet") {
+    if (h.jetOwned) return "P-996 LAZER OWNED";
+    return !h.jetUnlocked ? `Locked (${state.crewCount}/50 crew, ${state.wins}/30 wins)`
+      : !h.jetAccepted ? "Meet Managers first"
+      : `Prep ${h.jetPreps}/3 • ${h.jetOdds}% odds`;
+  }
+  if (key === "skyfall") {
+    return sf.p2Done ? "COMPLETE" : sf.p2Active ? ("LIVE: " + sf.p2Stage) : sf.p1Active ? ("P1: " + (sf.p1Stage || "ACTIVE"))
+      : sf.p1Done ? ("P2 PREP " + (sf.p2Preps || 0) + "/3") : sf.ready ? "UNLOCKED" : ("LOCKED " + (sf.met || 0) + "/4");
+  }
+  return dc.done ? "COMPLETE — DEBT WIPED!" : dc.live ? (dc.stage || "LIVE")
+    : dc.ready ? `PREPS ${dc.prepsDone || 0}/3` : `LOCKED (${dc.met || 0}/5)`;
+}
 
-  // Emergency Op: Scripted Prison Break Heist (visible when an Elite is captured OR Bypass is ON!)
-  let prisonBlock = "";
+// [first line, grey line] for the board's summary card and the op page's description card.
+function phSummary(key) {
+  const h = state.heist;
+  const sf = state.skyfall || {};
+  const dc = state.debtCeiling || {};
+  if (key === "bank") return ["Mid-size vault job (12 crew, 5 wins).", "Reward: $2M Dirty Cash + unlocks The Accountant ($96K-$120K/day + 50% Fronts)!"];
+  if (key === "yacht") {
+    if (h.yachtOwned) return [`${h.yachtModel || "Calder CB69"} at ${h.yachtAnchor || "1950,-850"}.`, `Deck: ${h.deckCrew || 0} crew • ${h.deckDancers || 0} dancers.`];
+    return ["Steal a luxury yacht off Ocean Beach.", "Reward: $1.25M + Owned Yacht, moored Sea Sparrow & deck armory. Max 80% odds, real KIA risk!"];
+  }
+  if (key === "jet") {
+    if (h.jetOwned) return ["Hauners P-996 LAZER at Wild Hog Airfield.", "Call it in or travel to the runway."];
+    return ["Raid Mile Zero for a P-996 LAZER.", "Reward: $2.5M + Owned Jet. Max 78% odds, heavy KIA risk even on wins!"];
+  }
+  if (key === "skyfall") {
+    if (!sf.ready) return ["Late-game finale (4/4 requirements).", "Missing: " + (sf.missing || "Lazer, Soviet, Hacker, Private Jet")];
+    return ["Part 1: Wipe Mile Zero's jets. Part 2: Midair Senator Armstrong Private-Jet Kidnapping -- Politician Associate!", ""];
+  }
+  if (!dc.ready) return ["Orbital strike endgame (5/5 requirements).", "Missing: " + (dc.missing || "Skyfall, Lazer, Viktor, Leek, Elena")];
+  return ["Fly your upgraded High-Altitude P-996 LAZER into the starry stratosphere to destroy the billionaire's debt satellite!" + (dc.lazerUpgraded ? " [HIGH-ALT LAZER UPGRADED]" : ""), ""];
+}
+
+function phHeader(key) {
+  return `<div class="sec-title">${phTitle(key)}<span class="sec-sub">${esc(phStatus(key))}</span></div>`;
+}
+
+function phDescCard(key) {
+  const [a, b] = phSummary(key);
+  return `<div class="card ph-desc"><div>${esc(a)}</div>${b ? `<div class="btn-sub">${esc(b)}</div>` : ""}</div>`;
+}
+
+// A launch button that asks first (S55). `line` is the odds / crew / time sentence.
+function phLaunchAttrs(act, title, line) {
+  return `data-act="${act}" data-confirm="1" data-ctitle="${esc(title)}" data-cline="${esc(line)}"`;
+}
+
+function phLiveItems() {
+  const h = state.heist;
+  const sf = state.skyfall || {};
+  const dc = state.debtCeiling || {};
+  const out = [];
+  if (h.activeOp) out.push({ name: h.activeOp.label, big: h.activeOp.eta, line: `${h.activeOp.crew} crew committed • heavy resistance`, controls: "" });
+  if (h.prisonLiveActive) {
+    out.push({
+      name: "Prison Break", big: h.prisonStage || "LIVE", line: "You lead: SUV → chopper → prison yard",
+      controls: h.prisonCanSkip ? `<button class="btn pill teal-o" data-act="prison_skip_flight"><span>Skip Chopper Cruise</span><span class="btn-sub">Jump to the final approach</span></button>` : "",
+    });
+  }
+  if (sf.p1Active) out.push({ name: "Operation Skyfall — Part 1", big: sf.p1Stage || "LIVE", line: "Destroy Mile Zero's jets", controls: "" });
+  if (sf.p2Active) {
+    out.push({
+      name: "Operation Skyfall — Part 2", big: sf.p2Stage || "LIVE", line: "Board Private Jet → VCIA → 420m Bailout",
+      controls: `
+        ${sf.p2Armed ? `<button class="btn pill pink" data-act="skyfall_detonate">DETONATE STICKY BOMB NOW!</button>` : ""}
+        <div class="grid2">
+          <button class="btn pill teal-o" data-act="skyfall_skip">Skip Flight Stage</button>
+          <button class="btn pill gold-o" data-act="skyfall_cam">Cam: ${sf.p2Cabin ? "Cabin" : "Outside"}</button>
+        </div>`,
+    });
+  }
+  if (dc.live) out.push({ name: "Operation Debt Ceiling", big: dc.stage || "LIVE", line: "Orbital strike in progress", controls: "" });
+  return out;
+}
+
+function phBoard() {
+  const h = state.heist;
+  const live = phLiveItems();
+  const liveCard = live.length ? `
+    <button class="btn card-btn live-card" data-act="ui_ph_page" data-sec="live">
+      <div class="row"><span class="live-chip filled">&#9679; LIVE</span><span class="btn-sub">${live.length > 1 ? live.length + " running" : ""}</span></div>
+      <div class="ph-name">${esc(live[0].name)}</div>
+      <div class="btn-sub">${esc(live[0].big)}</div>
+    </button>` : "";
+
+  let emergency = "";
   if (h.prisonAvail || h.bypass) {
     const sp = state.specialists || {};
-    const copTag = sp.copHired ? ` &bull; +${sp.prisonBonus || 15}% Kovacs` : "";
-    prisonBlock = `
-      <div class="sec-title">Emergency Op: Prison Break Heist <span class="sec-sub">${h.prisonOdds}% odds${copTag}</span></div>
-      <div class="card crimson">
-        <div class="btn-sub">Your Elite <b>${esc(h.prisonCaptive || "Soldier")}</b> is locked inside Leonida State Penitentiary (no bail). Extract by helicopter!</div>
-        <button class="btn sm rowbtn ${h.prisonHeliRig ? "green" : ""}" data-act="prison_heli_rig">
-          <span>1. Chopper Extraction Rig</span>
-          <span class="btn-val ${h.prisonHeliRig ? "green" : "gold"}">${esc(h.prisonHeliTxt || "$100K (12h, +14%)")}</span>
-        </button>
-        <button class="btn sm rowbtn ${h.prisonGuardIntel ? "green" : ""}" data-act="prison_guard_intel">
-          <span>2. Guard Shift Intel</span>
-          <span class="btn-val ${h.prisonGuardIntel ? "green" : "gold"}">${esc(h.prisonGuardTxt || "$85K (1d, +12%)")}</span>
-        </button>
+    const copTag = sp.copHired ? ` • +${sp.prisonBonus || 15}% Kovacs` : "";
+    emergency = `
+      <div class="card em-card">
+        <div><span class="chip red">EMERGENCY OP</span></div>
+        <div class="row"><div class="ph-name">Prison Break</div><div class="gold-txt">${h.prisonOdds}% odds${copTag}</div></div>
+        <div class="btn-sub">Elite ${esc(h.prisonCaptive || "Soldier")} locked in Leonida State Penitentiary. No bail. Extract by helicopter!</div>
+        <div class="divider"></div>
+        <button class="btn plain rowbtn" data-act="prison_heli_rig"><span>1. Chopper Extraction Rig</span><span class="btn-val ${h.prisonHeliRig ? "green" : "gold"}">${esc(h.prisonHeliTxt || "$100K (12h, +14%)")}</span></button>
+        <button class="btn plain rowbtn" data-act="prison_guard_intel"><span>2. Guard Shift Intel</span><span class="btn-val ${h.prisonGuardIntel ? "green" : "gold"}">${esc(h.prisonGuardTxt || "$85K (1d, +12%)")}</span></button>
         <div class="grid2">
-          <button class="btn primary center" data-act="prison_launch">
-            <span>Strike Crew</span>
-            <span class="btn-sub" style="color:rgba(255,255,255,0.88)">${h.prisonOdds}% &bull; 8 crew &bull; 6h</span>
+          <button class="btn pill pink" ${phLaunchAttrs("prison_launch", "Send the Strike Crew?", `${h.prisonOdds}% odds • 8 crew • ~6h.`)}>
+            <span>Strike Crew</span><span class="btn-sub">${h.prisonOdds}% • 8 crew • 6h</span>
           </button>
-          <button class="btn gold center" data-act="prison_lead_live">
-            <span>${h.prisonLiveActive ? esc(h.prisonStage || "LIVE") : "Lead Break"}</span>
-            <span class="btn-sub">${h.prisonLiveActive ? "5-phase extraction" : "SUV &rarr; Chopper"}</span>
+          <button class="btn pill gold-o" data-act="prison_lead_live">
+            <span>${h.prisonLiveActive ? esc(h.prisonStage || "LIVE") : "Lead Break"}</span><span class="btn-sub">${h.prisonLiveActive ? "5-phase extraction" : "SUV → Chopper"}</span>
           </button>
         </div>
-        ${h.prisonCanSkip ? `<button class="btn sm cyan rowbtn" style="margin-top:5px" data-act="prison_skip_flight"><div><div>Skip Chopper Cruise &rarr; Prison Yard</div><div class="btn-sub">Jump straight to final approach inside the pen</div></div><span class="btn-val cyan">SKIP</span></button>` : ""}
-      </div>
-    `;
+      </div>`;
   }
 
-  // Op 1: Leonida Reserve Bank Heist (unlocks The Accountant!)
-  const bStatus = !h.bankUnlocked
-    ? `Locked (${state.crewCount}/12 crew, ${state.wins}/5 wins)`
-    : !h.bankAccepted
-    ? "Meet Managers first"
-    : `Prep ${h.bankPreps}/3 \u2022 ${h.bankOdds}% odds${h.bankDone ? " \u2022 Cleared" : ""}`;
-  const bankBlock = `
-    <div class="sec-title">Op 1: Reserve Bank Heist <span class="sec-sub">${esc(bStatus)}</span></div>
-    <div class="card accent">
-      <div class="btn-sub">Mid-size vault job (12 crew, 5 wins). Reward: $2M Dirty Cash + unlocks The Accountant ($96K-$120K/day + +50% Fronts)!</div>
-      <button class="btn gold rowbtn" data-act="meet_managers" data-idx="2">
-        <div><div>Meet Managers (Bank SUV)</div><div class="btn-sub">Cruising Reserve Bank briefing</div></div>
-        <span class="btn-val gold">${h.bankAccepted ? "Accepted" : "Call SUV"}</span>
-      </button>
-      <button class="btn sm rowbtn ${h.bankIntel ? "green" : ""}" data-act="bank_intel">
-        <span>1. Vault Blueprints &amp; Thermal Drill</span>
-        <span class="btn-val ${h.bankIntel ? "green" : "gold"}">${esc(h.bankIntelTxt || "$60K (12h, +16%)")}</span>
-      </button>
-      <button class="btn sm rowbtn ${h.bankElite ? "green" : ""}" data-act="bank_elite">
-        <span>2. Train Vault Squad (6 Bank)</span>
-        <span class="btn-val ${h.bankElite ? "green" : "gold"}">${esc(h.bankEliteTxt || "$75K (1d, +18%)")}</span>
-      </button>
-      <button class="btn sm rowbtn ${h.bankGetaway ? "green" : ""}" data-act="bank_getaway">
-        <span>3. Armored Getaway &amp; Blackout</span>
-        <span class="btn-val ${h.bankGetaway ? "green" : "gold"}">${esc(h.bankGetawayTxt || "$50K (12h, +15%)")}</span>
-      </button>
-      <button class="btn primary center" data-act="bank_launch" style="padding:11px">
-        LAUNCH BANK HEIST (${h.bankOdds}% &bull; 8 CREW &bull; ~6H)
-      </button>
-    </div>
+  const ops = PH_OPS.map(key => {
+    const [a, b] = phSummary(key);
+    return `
+      ${phHeader(key)}
+      <button class="btn card-btn" data-act="ui_ph_page" data-sec="op:${key}">
+        <div>${esc(a)}</div>${b ? `<div class="btn-sub">${esc(b)}</div>` : ""}
+      </button>`;
+  }).join("");
+
+  return `
+    ${liveCard}
+    ${renderBriefingCard()}
+    ${emergency}
+    ${ops}
+    <button class="btn sm rowbtn ${h.bypass ? "green" : ""}" data-act="toggle_heist_bypass">
+      <div><div>Playtest Bypass</div><div class="btn-sub">Unlock and launch any heist without preps</div></div>
+      <span class="btn-val ${h.bypass ? "green" : "cyan"}">${h.bypass ? "ON" : "OFF"}</span>
+    </button>
   `;
+}
 
-  // Op 3: Military Jet
-  let jetBlock = "";
-  if (h.jetOwned) {
-    jetBlock = `
-      <div class="sec-title">Owned Military Jet <span class="sec-sub">Hauners P-996 LAZER</span></div>
-      <div class="card violet">
-        <div class="row">
-          <span class="pill elite">P-996 LAZER OWNED</span>
-          <span class="btn-sub">Wild Hog Airfield</span>
-        </div>
-        <div class="grid2">
-          <button class="btn violet" data-act="jet_call"><span>Call Military Jet</span><span class="btn-val violet">${esc(h.jetCallFee)}</span></button>
-          <button class="btn" data-act="jet_travel"><span>Travel to Airfield</span><span class="btn-sub">Wild Hog runway</span></button>
-        </div>
-      </div>
-    `;
-  } else {
-    const jStatus = !h.jetUnlocked
-      ? `Locked (${state.crewCount}/50 crew, ${state.wins}/30 wins)`
-      : !h.jetAccepted
-      ? "Meet Managers first"
-      : `Prep ${h.jetPreps}/3 \u2022 ${h.jetOdds}% odds`;
-    jetBlock = `
-      <div class="sec-title">Op 3: Military Jet Heist <span class="sec-sub">${esc(jStatus)}</span></div>
-      <div class="card violet">
-        <div class="btn-sub">Raid Mile Zero for a P-996 LAZER. Reward: $2.5M + Owned Jet. Max 78% odds, heavy KIA risk even on wins!</div>
-        <button class="btn gold rowbtn" data-act="meet_managers" data-idx="1">
-          <div><div>Meet Managers (Jet SUV)</div><div class="btn-sub">Cruising Mile Zero briefing</div></div>
-          <span class="btn-val gold">${h.jetAccepted ? "Accepted" : "Call SUV"}</span>
-        </button>
-        <button class="btn sm rowbtn ${h.jetInside ? "green" : ""}" data-act="jet_inside">
-          <span>1. Airfield Inside Man &amp; Keycards</span>
-          <span class="btn-val ${h.jetInside ? "green" : "gold"}">${esc(h.jetInsideTxt || (h.jetInside ? "DONE (+15%)" : "$250K (+15%)"))}</span>
-        </button>
-        <button class="btn sm rowbtn ${h.jetElite ? "green" : ""}" data-act="jet_elite">
-          <span>2. Train Elite Squad (12 Jet)</span>
-          <span class="btn-val ${h.jetElite ? "green" : "gold"}">${esc(h.jetEliteTxt || (h.jetElite ? "DONE (+18%)" : "$300K (+18%)"))}</span>
-        </button>
-        <button class="btn sm rowbtn ${h.jetJammer ? "green" : ""}" data-act="jet_jammer">
-          <span>3. Radar Jammer &amp; Chopper</span>
-          <span class="btn-val ${h.jetJammer ? "green" : "gold"}">${esc(h.jetJammerTxt || (h.jetJammer ? "DONE (+17%)" : "$350K (+17%)"))}</span>
-        </button>
-        <button class="btn primary center" data-act="jet_launch" style="padding:11px">
-          LAUNCH JET HEIST (${h.jetOdds}% &bull; 20 CREW &bull; ~12H)
-        </button>
-      </div>
-    `;
-  }
+function phMeetCard(idx, label, sub, accepted) {
+  return `
+    <button class="btn rowbtn mgr-card" data-act="meet_managers" data-idx="${idx}">
+      <div><div class="ph-row-title">${esc(label)}</div><div class="btn-sub">${esc(sub)}</div></div>
+      <span class="gold-pill">${accepted ? "Accepted" : "Call SUV"}</span>
+    </button>`;
+}
 
-  const sf = state.skyfall || {};
-  const sfStatus = sf.p2Done ? "COMPLETE" : sf.p2Active ? ("LIVE: " + sf.p2Stage) : sf.p1Active ? ("P1: " + (sf.p1Stage || "ACTIVE")) : sf.p1Done ? ("P2 PREP " + (sf.p2Preps || 0) + "/3") : sf.ready ? "UNLOCKED" : ("LOCKED " + (sf.met || 0) + "/4");
-  const skyfallLiveBar = sf.p2Active ? `
-    <div class="card crimson" style="margin-bottom:8px">
-      <div class="sec-title" style="margin-top:0">OPERATION SKYFALL LIVE <span class="sec-sub">${esc(sf.p2Stage || "")}</span></div>
-      ${sf.p2Armed ? `<button class="btn crimson center" style="margin-bottom:6px" data-act="skyfall_detonate">DETONATE STICKY BOMB NOW!</button>` : ""}
+function phPrep(act, label, done, txt) {
+  return `
+    <button class="btn rowbtn prep-card ${done ? "done" : ""}" data-act="${act}">
+      <span class="ph-row-title">${label}</span>
+      <span class="btn-val ${done ? "green" : "gold"}">${esc(txt)}</span>
+    </button>`;
+}
+
+function phOwnedJetCard() {
+  const h = state.heist;
+  return `
+    <div class="card">
+      <div class="row"><span class="ph-cap">Owned Military Jet</span><span class="chip violet">P-996 LAZER OWNED</span></div>
       <div class="grid2">
-        <button class="btn sm cyan" data-act="skyfall_skip">Skip Flight Stage</button>
-        <button class="btn sm gold" data-act="skyfall_cam">Cam: ${sf.p2Cabin ? "Cabin" : "Outside"}</button>
+        <button class="btn pill dark" data-act="jet_call"><span>Call Military Jet</span><span class="btn-sub">(${esc(h.jetCallFee)})</span></button>
+        <button class="btn pill dark" data-act="jet_travel"><span>Travel to Airfield</span><span class="btn-sub">Wild Hog runway</span></button>
       </div>
-    </div>` : "";
-  const skyfallBlock = `
-    <div class="sec-title">Op 4: Operation Skyfall <span class="sec-sub">${esc(sfStatus)}</span></div>
-    <div class="card violet">
-      <div class="grid2" style="margin-bottom:6px">
-        <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${sf.scanned || 0})</button>
-        <button class="btn sm gold" data-act="export_locs">Export Locations</button>
-        <button class="btn sm violet" data-act="skyfall_rec_profile">Profile: ${esc(sf.recProf || "Skyfall Jet")}</button>
-        <button class="btn sm ${sf.recActive ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${sf.recActive ? "Stop &amp; Save Rec [Ins]" : "Flight Rec [Ins]"}</button>
+    </div>`;
+}
+
+function phOpPage(key) {
+  const h = state.heist;
+  if (key === "bank") {
+    return `
+      ${phHeader("bank")}
+      ${phDescCard("bank")}
+      ${phMeetCard(2, "Meet Managers (Bank SUV)", "Cruising Reserve Bank briefing", h.bankAccepted)}
+      ${phPrep("bank_intel", "1. Vault Blueprints &amp; Thermal Drill", h.bankIntel, h.bankIntelTxt || "$60K (12h, +16%)")}
+      ${phPrep("bank_elite", "2. Train Vault Squad (6 Bank)", h.bankElite, h.bankEliteTxt || "$75K (1d, +18%)")}
+      ${phPrep("bank_getaway", "3. Armored Getaway &amp; Blackout", h.bankGetaway, h.bankGetawayTxt || "$50K (12h, +15%)")}
+      <button class="btn launch sunset" ${phLaunchAttrs("bank_launch", "Launch Reserve Bank?", `${h.bankOdds}% odds • 8 crew • ~6h.`)}>
+        <span>LAUNCH BANK HEIST</span><span class="btn-sub">(${h.bankOdds}% • 8 CREW • ~6H)</span>
+      </button>`;
+  }
+  if (key === "yacht" && h.yachtOwned) {
+    return `
+      ${phHeader("yacht")}
+      ${phDescCard("yacht")}
+      <div class="grid2">
+        <button class="btn pill dark" data-act="yacht_travel"><span>Travel to Yacht</span><span class="btn-sub">Warp onto the deck</span></button>
+        <button class="btn pill dark" data-act="yacht_ride"><span>Ride to Yacht</span><span class="btn-sub">Boat / Sea Heli</span></button>
+        <button class="btn pill gold-o" data-act="yacht_relocate"><span>Sail Yacht to GPS</span><span class="btn-sub">Captain sails live</span></button>
+        <button class="btn pill ${h.yachtTransit ? "pink" : "dark"}" data-act="yacht_skip_transit"><span>Skip Transit</span><span class="btn-sub">${h.yachtTransit ? "Jump now!" : "Anchored"}</span></button>
       </div>
-      ${sf.recActive ? `<div class="grid2" style="margin-bottom:6px"><button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp] (${sf.recKf || 0}/${sf.recMaxKf || 6})</button><button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button></div><div class="btn-sub" style="margin-bottom:6px">Next: ${esc(sf.recNext || "initial_position")} (${sf.recPts || 0} pts)</div>` : ""}
-      ${!sf.ready ? `<div class="btn-sub" style="margin-bottom:6px">Late-Game Finale (4/4 reqs) &mdash; Missing: ${esc(sf.missing || "Lazer, Soviet, Hacker, Private Jet")}</div>` : `
-      <div class="btn-sub" style="margin-bottom:6px">Part 1: Wipe Mile Zero's jets (High-Stakes Lazer rule!). Part 2: Midair Senator Armstrong Private-Jet Kidnapping &rarr; Politician Associate!</div>
-      <div class="grid2" style="margin-bottom:6px">
-        <button class="btn sm cyan" data-act="meet_managers" data-idx="3">Skyfall Briefing</button>
-        <button class="btn sm" data-act="skyfall_route">Route: ${esc(sf.route || "Train Jet Crew")}</button>
-        <button class="btn sm" data-act="skyfall_targets">Targets: ${esc(sf.targets || "5 Jets")}</button>
-        <button class="btn sm gold" data-act="skyfall_train_jet">Train Jet Crew (${sf.pilots || 0})</button>
+      <div class="card">
+        <button class="btn plain rowbtn" data-act="yacht_spawn_toggle"><span>Spawn on Yacht</span><span class="btn-val ${h.yachtSpawnPoint ? "green" : ""}">${h.yachtSpawnPoint ? "ON" : "OFF"}</span></button>
+        <button class="btn plain rowbtn" data-act="yacht_radio"><span>Yacht Radio</span><span class="btn-val ${h.yachtRadio ? "green" : ""}">${h.yachtRadio ? "ON" : "OFF"}</span></button>
+        <button class="btn plain rowbtn" data-act="yacht_radio_station"><span>Radio Station</span><span class="btn-val gold">${esc(h.yachtRadioStation || "Next Station")}</span></button>
+        <button class="btn plain rowbtn" data-act="yacht_scuba"><span>Scuba Gear</span><span class="btn-val ${h.yachtScuba ? "cyan" : ""}">${h.yachtScuba ? "ON" : "OFF"}</span></button>
       </div>
-      <button class="btn sm ${sf.p1Done ? "green" : "crimson"} rowbtn" data-act="skyfall_launch_p1">
-        <div><div>Part 1: Destroy Mile Zero's Jets</div><div class="btn-sub">${sf.p1Done ? "Airbase neutralized! Standing Jet Crew ready." : "Lose LAZER during Part 1 = must redo Military Jet Heist!"}</div></div>
-        <span class="btn-val">${sf.p1Done ? "DONE" : sf.p1Active ? "LIVE" : "LAUNCH"}</span>
+      <div class="sec-title"><span>Deck Armory</span></div>
+      <div class="card">
+        <button class="btn plain rowbtn" data-act="yacht_armory"><span>Equip Armory</span><span class="btn-val gold">2 Big + 1 Small</span></button>
+        <button class="btn plain rowbtn" data-act="armory_big1"><span>Big Arm #1</span><span class="btn-val gold">${esc(h.armoryBig1 || "Assault Rifle")}</span></button>
+        <button class="btn plain rowbtn" data-act="armory_big2"><span>Big Arm #2</span><span class="btn-val gold">${esc(h.armoryBig2 || "Sniper Rifle")}</span></button>
+        <button class="btn plain rowbtn" data-act="armory_small"><span>Small Arm</span><span class="btn-val cyan">${esc(h.armorySmall || "Heavy Pistol")}</span></button>
+      </div>`;
+  }
+  if (key === "yacht") {
+    return `
+      ${phHeader("yacht")}
+      ${phDescCard("yacht")}
+      ${phMeetCard(0, "Meet Managers (Yacht SUV)", "Cruising briefing (always repeatable)", h.yachtAccepted)}
+      <div class="grid2">
+        <button class="btn prep-card ${h.yachtApproach === "Speedboat" ? "done" : ""}" data-act="yacht_approach" data-idx="1">
+          <span class="ph-row-title">1a. Speedboat</span><span class="btn-val ${h.yachtApproach === "Speedboat" ? "green" : "gold"}">${h.yachtApproach === "Speedboat" ? "Staged (+10%)" : "$85K (+10%)"}</span>
+        </button>
+        <button class="btn prep-card ${h.yachtApproach === "SeaHeli" ? "done" : ""}" data-act="yacht_approach" data-idx="2">
+          <span class="ph-row-title">1b. Sea Heli</span><span class="btn-val ${h.yachtApproach === "SeaHeli" ? "green" : "gold"}">${h.yachtApproach === "SeaHeli" ? "Staged (+20%)" : h.yachtApproach === "Speedboat" ? "Upgrade $135K" : "$220K (+20%)"}</span>
+        </button>
+      </div>
+      ${phPrep("yacht_elite", "2. Train Elite Squad (12 Yacht)", h.yachtElite, h.yachtEliteTxt || (h.yachtElite ? "DONE (+16%)" : "$150K (+16%)"))}
+      ${phPrep("yacht_bribe", "3. Harbor Patrol Bribe &amp; Intel", h.yachtBribe, h.yachtBribeTxt || (h.yachtBribe ? "DONE (+14%)" : "$120K (+14%)"))}
+      <button class="btn launch" ${phLaunchAttrs("yacht_launch", "Launch the Yacht Job?", `${h.yachtOdds}% odds • 12 crew • ~8h.`)}>
+        <span>LAUNCH YACHT JOB</span><span class="btn-sub">(${h.yachtOdds}% • 12 CREW • ~8H)</span>
+      </button>`;
+  }
+  if (key === "jet") {
+    if (h.jetOwned) return `${phHeader("jet")}${phOwnedJetCard()}`;
+    return `
+      ${phHeader("jet")}
+      ${phDescCard("jet")}
+      ${phMeetCard(1, "Meet Managers (Jet SUV)", "Cruising Mile Zero briefing", h.jetAccepted)}
+      ${phPrep("jet_inside", "1. Airfield Inside Man &amp; Keycards", h.jetInside, h.jetInsideTxt || (h.jetInside ? "DONE (+15%)" : "$250K (+15%)"))}
+      ${phPrep("jet_elite", "2. Train Elite Squad (12 Jet)", h.jetElite, h.jetEliteTxt || (h.jetElite ? "DONE (+18%)" : "$300K (+18%)"))}
+      ${phPrep("jet_jammer", "3. Radar Jammer &amp; Chopper", h.jetJammer, h.jetJammerTxt || (h.jetJammer ? "DONE (+17%)" : "$350K (+17%)"))}
+      <button class="btn launch" ${phLaunchAttrs("jet_launch", "Launch the Jet Heist?", `${h.jetOdds}% odds • 20 crew • ~12h.`)}>
+        <span>LAUNCH JET HEIST</span><span class="btn-sub">(${h.jetOdds}% • 20 CREW • ~12H)</span>
+      </button>`;
+  }
+  if (key === "skyfall") {
+    const sf = state.skyfall || {};
+    const tile = (idx, label, v) => `
+      <button class="btn tile ${v === "DONE" ? "done" : ""}" data-act="skyfall_prep" data-idx="${idx}">
+        <span>${label}</span><span class="btn-sub">${v === "DONE" ? "DONE ✓" : esc(v)}</span>
+      </button>`;
+    const parts = !sf.ready ? "" : `
+      <div class="row-btns">
+        <button class="btn pill dark" data-act="meet_managers" data-idx="3">Skyfall Briefing</button>
+        <button class="btn pill dark" data-act="skyfall_route">Route: ${esc(sf.route || "Train Jet Crew")}</button>
+        <button class="btn pill dark" data-act="skyfall_targets">Targets: ${esc(sf.targets || "5 Jets")}</button>
+        <button class="btn pill gold-o" data-act="skyfall_train_jet">Train Jet Crew (${sf.pilots || 0})</button>
+      </div>
+      <button class="btn rowbtn part-card ${sf.p1Done ? "done" : ""}" ${sf.p1Done || sf.p1Active ? `data-act="skyfall_launch_p1"` : phLaunchAttrs("skyfall_launch_p1", "Launch Skyfall Part 1?", "Destroy Mile Zero's jets. Lose your LAZER and you must redo the Military Jet Heist.")}>
+        <div><div class="ph-name">Part 1: Destroy Mile Zero's Jets</div><div class="btn-sub">${sf.p1Done ? "Airbase neutralized! Standing Jet Crew ready." : "Lose LAZER during Part 1 = must redo Military Jet Heist!"}</div></div>
+        <span class="${sf.p1Done ? "done-pill" : "launch-pill"}">${sf.p1Done ? "DONE" : sf.p1Active ? "LIVE" : "LAUNCH"}</span>
       </button>
-      <div class="grid3" style="margin-top:6px">
-        <button class="btn sm ${sf.prep1 === "DONE" ? "green" : ""}" data-act="skyfall_prep" data-idx="1"><span>VCIA Pass</span><span class="btn-sub">${esc(sf.prep1 || "$140K")}</span></button>
-        <button class="btn sm ${sf.prep2 === "DONE" ? "green" : ""}" data-act="skyfall_prep" data-idx="2"><span>C4 &amp; Chutes</span><span class="btn-sub">${esc(sf.prep2 || "$90K")}</span></button>
-        <button class="btn sm ${sf.prep3 === "DONE" ? "green" : ""}" data-act="skyfall_prep" data-idx="3"><span>Dirt Drive</span><span class="btn-sub">${esc(sf.prep3 || "$110K")}</span></button>
+      <div class="grid3">
+        ${tile(1, "VCIA Pass", sf.prep1 || "$140K")}
+        ${tile(2, "C4 &amp; Chutes", sf.prep2 || "$90K")}
+        ${tile(3, "Dirt Drive", sf.prep3 || "$110K")}
       </div>
-      <div class="grid2" style="margin-top:6px">
-        <button class="btn sm" data-act="skyfall_pin_vcia">Pin VCIA ${sf.pinVcia ? "(Set)" : "(Def)"}</button>
-        <button class="btn sm" data-act="skyfall_pin_drop">Pin Drop ${sf.pinDrop ? "(Set)" : "(Def)"}</button>
+      <div class="grid2">
+        <button class="btn pill dark" data-act="skyfall_pin_vcia">Pin VCIA ${sf.pinVcia ? "(Set)" : "(Default)"}</button>
+        <button class="btn pill dark" data-act="skyfall_pin_drop">Pin Drop ${sf.pinDrop ? "(Set)" : "(Default)"}</button>
       </div>
-      <button class="btn sm ${sf.p2Done ? "green" : "primary"} rowbtn" style="margin-top:6px" data-act="skyfall_launch_p2">
-        <div><div>Part 2: Midair Senator Kidnapping</div><div class="btn-sub">Board Private Jet &rarr; VCIA &rarr; 420m Bailout &amp; Midair Bomb!</div></div>
-        <span class="btn-val">${sf.p2Done ? "DONE" : sf.p2Active ? "LIVE" : "LAUNCH"}</span>
-      </button>`}
-    </div>
-  `;
+      <button class="btn rowbtn part-card ${sf.p2Done ? "done" : "hot"}" ${sf.p2Done || sf.p2Active ? `data-act="skyfall_launch_p2"` : phLaunchAttrs("skyfall_launch_p2", "Launch Skyfall Part 2?", "Board the private jet → VCIA → 420m bailout and midair bomb.")}>
+        <div><div class="ph-name">Part 2: Midair Senator Kidnapping</div><div class="btn-sub">Board Private Jet → VCIA → 420m Bailout &amp; Midair Bomb!</div></div>
+        <span class="${sf.p2Done ? "done-pill" : "teal-pill"}">${sf.p2Done ? "DONE" : sf.p2Active ? "LIVE" : "LAUNCH"}</span>
+      </button>`;
+    return `
+      ${h.jetOwned ? phOwnedJetCard() : ""}
+      ${phHeader("skyfall")}
+      ${phDescCard("skyfall")}
+      ${parts}`;
+  }
+  // Op 5: Operation Debt Ceiling
   const dc = state.debtCeiling || {};
-  const dcStatus = dc.done ? "COMPLETE — DEBT WIPED!"
-    : dc.live ? (dc.stage || "LIVE")
-    : dc.ready ? `PREPS ${dc.prepsDone || 0}/3`
-    : `LOCKED (${dc.met || 0}/5)`;
-  const debtBlock = `
-    <div class="sec-title">Op 5: Operation Debt Ceiling <span class="sec-sub">${esc(dcStatus)}</span></div>
-    <div class="card cyan">
-      ${!dc.ready ? `<div class="btn-sub" style="margin-bottom:6px">Orbital Strike Endgame (5/5 reqs) &mdash; Missing: ${esc(dc.missing || "Skyfall, Lazer, Viktor, Leek, Elena")}</div>` : `
-      <div class="btn-sub" style="margin-bottom:6px">Fly your upgraded High-Altitude P-996 LAZER into the starry stratosphere to destroy the billionaire's debt satellite!${dc.lazerUpgraded ? " [HIGH-ALT LAZER UPGRADED]" : ""}</div>
-      <div class="grid2" style="margin-bottom:6px">
-        <button class="btn sm cyan" data-act="meet_managers" data-idx="4">Debt Ceiling Briefing</button>
-        <button class="btn sm ${dc.done ? "green" : "primary"}" data-act="debt_launch">${dc.done ? "Replay Strike" : dc.live ? "LIVE" : "LAUNCH OP"}</button>
-      </div>
-      <div class="grid3" style="margin-bottom:6px">
-        <button class="btn sm ${dc.p1 === "DONE" ? "green" : ""}" data-act="debt_prep" data-idx="1"><span>Lazer Upgrade</span><span class="btn-sub">${esc(dc.p1 || "$280K")}</span></button>
-        <button class="btn sm ${dc.p2 === "DONE" ? "green" : ""}" data-act="debt_prep" data-idx="2"><span>Shell Loans</span><span class="btn-sub">${esc(dc.p2 || "$120K")}</span></button>
-        <button class="btn sm ${dc.p3 === "DONE" ? "green" : ""}" data-act="debt_prep" data-idx="3"><span>Orbital Lock</span><span class="btn-sub">${esc(dc.p3 || "$140K")}</span></button>
-      </div>
-      ${dc.armstrongNervous && !dc.armstrongReassured ? `<button class="btn sm gold rowbtn" data-act="debt_reassure"><div><div>Pay &amp; Reassure Sen. Armstrong</div><div class="btn-sub">Calm Senate inquiry after the debt wipe ($150K Clean Cash)</div></div><span class="btn-val">$150K</span></button>` : ""}
-      ${dc.futureHook ? `<div class="btn-sub" style="margin-top:4px;color:var(--gold)">C. Leek Intel: Tech Billionaire safehouse trace active (Future Op Hook Ready).</div>` : ""}`}
+  const tile = (idx, label, v) => `
+    <button class="btn tile gold-tile" data-act="debt_prep" data-idx="${idx}">
+      <span>${label}</span>${v === "DONE" ? `<span class="done-chip">DONE</span>` : `<span class="btn-sub">${esc(v)}</span>`}
+    </button>`;
+  const body = !dc.ready ? "" : `
+    <div class="grid2">
+      <button class="btn pill dark" data-act="meet_managers" data-idx="4">Debt Ceiling Briefing</button>
+      <button class="btn pill ${dc.done ? "dark" : "pink"}" ${dc.done || dc.live ? `data-act="debt_launch"` : phLaunchAttrs("debt_launch", "Launch Debt Ceiling?", "Fly the High-Altitude LAZER to the debt satellite.")}>${dc.done ? "Replay Strike" : dc.live ? "LIVE" : "Launch Op"}</button>
     </div>
-  `;
-  const bypassBar = `
-    <div class="card ${h.bypass ? "green" : ""}" style="margin-bottom:8px">
-      <button class="btn sm rowbtn ${h.bypass ? "green" : "cyan"}" data-act="toggle_heist_bypass">
-        <div><div>Playtest Bypass: Unlock &amp; Launch Any Heist</div><div class="btn-sub">Skip prerequisites &amp; preps for Prison Break, Skyfall &amp; Debt Ceiling</div></div>
-        <span class="btn-val ${h.bypass ? "green" : "cyan"}">${h.bypass ? "ON" : "OFF"}</span>
-      </button>
+    <div class="grid3">
+      ${tile(1, "Lazer Upgrade", dc.p1 || "$280K")}
+      ${tile(2, "Shell Loans", dc.p2 || "$120K")}
+      ${tile(3, "Orbital Lock", dc.p3 || "$140K")}
     </div>
-  `;
-  return `${renderBriefingCard()}${bypassBar}${activeBanner}${skyfallLiveBar}${prisonBlock}${bankBlock}${yachtBlock}${jetBlock}${skyfallBlock}${debtBlock}`;
+    ${dc.armstrongNervous && !dc.armstrongReassured ? `
+      <button class="btn rowbtn mgr-card" data-act="debt_reassure">
+        <div><div class="ph-row-title">Pay &amp; Reassure Sen. Armstrong</div><div class="btn-sub">Calm Senate inquiry after the debt wipe ($150K Clean Cash)</div></div>
+        <span class="gold-pill">$150K</span>
+      </button>` : ""}
+    ${dc.futureHook ? `<div class="btn-sub" style="color:var(--gold)">C. Leek Intel: Tech Billionaire safehouse trace active (Future Op Hook Ready).</div>` : ""}`;
+  return `
+    ${phHeader("debt")}
+    ${phDescCard("debt")}
+    ${body}`;
+}
+
+function phLivePage() {
+  const items = phLiveItems();
+  if (!items.length) return `<div class="empty">No operation is running.</div>`;
+  return items.map(it => `
+    <div><span class="live-chip filled">&#9679; LIVE</span></div>
+    <div class="live-title">${esc(it.name)}</div>
+    <div class="card live-big">
+      <div class="live-phase">${esc(it.big)}</div>
+      <div class="btn-sub">${esc(it.line)}</div>
+    </div>
+    ${it.controls}
+  `).join("");
+}
+
+let pendingConfirm = null;
+function phConfirmModal() {
+  const c = pendingConfirm;
+  if (!c) return "";
+  return `
+    <div class="modal">
+      <div class="modal-box">
+        <div class="modal-title">${esc(c.title)}</div>
+        <div class="modal-line">${esc(c.line)}<br/>Real risk of KIA and losses.</div>
+        <div class="grid2">
+          <button class="btn pill teal-o" data-act="ui_confirm_no">Not yet</button>
+          <button class="btn pill pink" data-act="ui_confirm_go">Launch</button>
+        </div>
+      </div>
+    </div>`;
 }
 
 function renderGarage() {
@@ -1671,7 +1812,9 @@ function btnItemId(el) {
 
 function viewButtons() {
   const view = document.getElementById("view");
-  return view ? Array.from(view.querySelectorAll("button.btn:not(:disabled), button.app")) : [];
+  if (!view) return [];
+  const scope = view.querySelector(".modal") || view;
+  return Array.from(scope.querySelectorAll("button.btn:not(:disabled), button.app"));
 }
 
 function ensureVisibleInView(el) {
@@ -2062,7 +2205,7 @@ function renderHomeWidget() {
 function appMarks(id) {
   const s = state;
   const h = s.heist || {};
-  if (id === "papergram" && (s.unreadMsgs || 0) > 0) return { badge: s.unreadMsgs };
+  if (id === "papergram" && (s.unreadMsgs || 0) > 0) return { dot: true };
   if (id === "pinheist" && ((h.prisonAvail && !h.prisonDone) || h.activeOp || s.activeHeistKind)) return { dot: true };
   if (id === "washapp" && ((s.missedWeeks || 0) > 0 || ((s.owedCuts || 0) > 0 && (s.owedDays || 0) >= 3))) return { dot: true };
   if (id === "testfright" && s.qa && s.qa.active) return { dot: true };
@@ -2074,7 +2217,7 @@ function renderHome() {
     const m = appMarks(a.id);
     return `
       <button class="app" data-act="ui_open_app" data-sec="${a.id}">
-        <span class="ico ic-${a.id}">${m.dot ? `<i class="dot"></i>` : ""}${m.badge ? `<i class="badge">${m.badge}</i>` : ""}${a.id === "testfright" ? `<i class="beta">BETA</i>` : ""}</span>
+        <span class="ico ic-${a.id}">${m.dot ? `<i class="dot"></i>` : ""}${a.id === "testfright" ? `<i class="beta">BETA</i>` : ""}</span>
         <span class="lbl">${esc(a.name)}</span>
       </button>
     `;
@@ -2129,8 +2272,9 @@ function render(preserveFocus) {
     view.innerHTML = renderHome();
   } else {
     const app = appById(appId);
-    document.getElementById("appTitle").textContent = navStack[1] === "inbox" ? "Messages" : app.name;
-    document.getElementById("appMini").className = "app-mini ic-" + appId;
+    const bare = appId === "pinheist" && navStack.length > 1;
+    document.getElementById("appTitle").textContent = bare ? "" : (navStack[1] === "inbox" ? "Messages" : app.name);
+    document.getElementById("appMini").className = bare ? "app-mini none" : "app-mini ic-" + appId;
     document.getElementById("appSub").textContent = appId === "turbo" ? ({ cars: "Cars", bikes: "Bikes", boats: "Boats", air: "Air" }[garageCat]) : "";
     view.innerHTML = renderApp(appId);
   }
@@ -2147,6 +2291,28 @@ function render(preserveFocus) {
       }
       if (act === "ui_open_inbox") {
         openPage("inbox");
+        return;
+      }
+      if (act === "ui_ph_page" && b.dataset.sec) {
+        openPage(b.dataset.sec);
+        return;
+      }
+      if (b.dataset.confirm) {
+        pendingConfirm = { act, title: b.dataset.ctitle, line: b.dataset.cline };
+        openPage("confirm");
+        return;
+      }
+      if (act === "ui_confirm_no") {
+        handleBackAction();
+        return;
+      }
+      if (act === "ui_confirm_go") {
+        const c = pendingConfirm;
+        pendingConfirm = null;
+        navStack.pop();
+        resetFocusMemory();
+        render(false);
+        if (c) send(c.act, {});
         return;
       }
       if (act === "ui_toggle_section" && b.dataset.sec) {
