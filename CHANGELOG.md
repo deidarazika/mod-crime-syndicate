@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.0.0-beta.32
+
+- SYNDICATE OS 2, phase 1 of the phone overhaul designed by deidarazika (his layout, wallpaper and
+  app icons): the phone is now a home screen of apps instead of one app with six tabs. Home has
+  his wallpaper, a status bar (clock, signal, 5G, battery) and the ten apps in his order:
+  Papergram, Turbo, Gigslist, Pinheist, WashApp, Zillion, Snitch, The Wire, Settings and
+  TestFright. A widget on top shows what matters now: the heat panel when you are wanted
+  (Diversion, Clear Wanted, Pull Over, Call Ride), a live heist, your ride, overdue payroll, or
+  "All quiet" with the next payroll. Papergram shows unread messages as a badge.
+- The old screens live in their apps, restyled after his heist screens: Papergram (messages,
+  specialists, managers, squads, ops log), Turbo (garage), Gigslist (squad jobs and fences),
+  Pinheist (heists), WashApp (money and laundering), Zillion (properties and investments), Snitch
+  (Quick Diversion, gang bases, coordinate export), The Wire (news), Settings, and TestFright
+  (Playtest Missions and the developer tools, in every version).
+- Navigation: A opens an app, B goes back a level, then to Home; B on Home puts the phone away.
+  There is no double-tap close. The phone always comes out on Home. LB / RB (Q / E) switch the
+  vehicle categories in Turbo and the tiers in TestFright, and do nothing elsewhere.
+- A SYNDICATE OS boot screen plays the first time you take the phone out in a game session.
+- Coming next: Papergram chats per contact with reply choices, notifications, and the new layouts
+  for each app. Missing pictures (vehicles, properties, map, news) use placeholders until then.
+
 ## v1.0.0-beta.31
 
 - Beta channel catch-up with v0.9.7: B / Circle (Backspace / Esc on keyboard) on any SYNDICATE OS

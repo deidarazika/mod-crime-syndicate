@@ -4733,10 +4733,10 @@ mod tests {
             (18.0..=26.0).contains(&pad_sep),
             "Prison Break SUV drop-off must be ~18-26m clear of WILD_HOG_HELIPAD (got {pad_sep:.1}m)"
         );
-        // Top-of-phone Home Screen renders 1-tap Skip Trip banner whenever riding in ANY called SUV!
+        // The Home widget renders a 1-tap Skip Trip whenever riding in ANY called SUV!
         let ui_html = include_str!("phone_ui.html");
         assert!(ui_html.contains("data-act=\"garage_skip\">Skip Trip"), "renderRidingBar must expose 1-tap Skip Trip!");
-        assert!(ui_html.contains("${renderRidingBar()}\n    ${heistAlert}"), "renderHomeGrid must show Skip Trip banner at top of phone!");
+        assert!(ui_html.contains("if (s.riding) {"), "the Home widget must show Skip Trip while riding!");
 
         // v1.0.0-beta.25: Notification dedupe & flood guard + closed-loop flight waypoint extraction!
         assert!(!crate::should_allow_feed_notify(0x1234, 0x1234, 10_000, 10_000, 13_000, true), "identical msg within 25s must be suppressed!");

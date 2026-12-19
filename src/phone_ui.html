@@ -5,495 +5,306 @@
 <meta name="viewport" content="width=512, initial-scale=1.0" />
 <title>SYNDICATE OS</title>
 <style>
+  /* SYNDICATE OS 2 (v1.0.0-beta.32): the app-based phone, design by deidarazika. */
   :root {
-    --bg: #08090f;
-    --bg2: #111320;
-    --card: rgba(18, 21, 34, 0.94);
-    --card-hi: rgba(28, 32, 52, 0.96);
-    --crimson: #ff2e63;
-    --accent: #ff2e63;
-    --accent-rgb: 255, 46, 99;
-    --gold: #f5b942;
-    --cyan: #00e5ff;
-    --green: #00e676;
-    --violet: #a855f7;
-    --text: #f5f7ff;
-    --muted: #b8c2df;
-    --border: rgba(255, 255, 255, 0.14);
+    --pink: #ff2e88;
+    --teal: #19c7b8;
+    --gold: #f5c542;
+    --green: #34d17a;
+    --red: #ff3b4e;
+    --blue: #4da3ff;
+    --lav: #b8b4d0;
+    --accent: #ff2e88;
+    --accent-rgb: 255, 46, 136;
+    /* Names the app screens use. */
+    --crimson: var(--red);
+    --cyan: var(--teal);
+    --violet: #a78bfa;
+    --text: #ffffff;
+    --muted: var(--lav);
+    --glass: rgba(14, 12, 30, 0.72);
+    --glass-hi: rgba(30, 26, 56, 0.86);
+    --line: rgba(255, 255, 255, 0.14);
+    --border: var(--line);
   }
-  /* v1.0.0-beta.2: Couch-readable Text Size & High-Contrast modes + Vanilla Home Grid & Chase Mode */
-  body.fs-lg { font-size: 112%; }
-  body.fs-lg .btn { font-size: 17px; padding: 11px 12px; }
-  body.fs-xl { font-size: 124%; }
-  body.fs-xl .btn { font-size: 19px; padding: 12px 14px; }
-  body.hc-mode { --bg: #000000; --card: #0b0b0b; --card-hi: #161616; --text: #ffffff; --muted: #e5e7eb; --border: rgba(255,255,255,0.45); }
-  .home-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 4px 0; }
-  .home-tile {
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
-    padding: 18px 10px; border-radius: 16px;
-    background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.22), rgba(14, 17, 30, 0.95));
-    border: 1.5px solid rgba(var(--accent-rgb), 0.55);
-    color: #fff; font-weight: 900; font-size: 17px; letter-spacing: 0.4px; cursor: pointer;
-  }
-  .home-tile .ico { font-size: 30px; line-height: 1; }
-  .home-tile .sub { font-size: 12px; font-weight: 700; color: var(--muted); }
-  .chase-banner {
-    background: linear-gradient(135deg, rgba(239, 35, 60, 0.32), rgba(15, 18, 30, 0.96));
-    border: 2px solid #ef233c; border-radius: 15px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
-  }
-  .back-bar { display: flex; gap: 8px; margin-bottom: 4px; }
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
   html, body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background:
-      radial-gradient(circle at 12% 8%, rgba(var(--accent-rgb), 0.32), transparent 46%),
-      radial-gradient(circle at 88% 18%, rgba(245, 185, 66, 0.20), transparent 42%),
-      radial-gradient(circle at 50% 92%, rgba(var(--accent-rgb), 0.16), transparent 50%),
-      linear-gradient(180deg, #0b0d17 0%, #07080e 100%);
+    background: #0b0a1a;
     color: var(--text);
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   }
-  .shell {
-    width: 100%;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    padding: 12px 12px 10px;
-    gap: 8px;
-  }
-  /* Status bar */
+  body.hc-mode { --glass: rgba(0, 0, 0, 0.92); --glass-hi: #161616; --muted: #e5e7eb; --line: rgba(255, 255, 255, 0.45); }
+
+  /* Shell: wallpaper, status bar, app bar, view, home bar */
+  .os { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+  .wall { position: absolute; inset: 0; background: #0b0a1a var(--wallpaper) center / cover no-repeat; z-index: 0; }
+  .dim { position: absolute; inset: 0; background: rgba(6, 5, 16, 0.18); transition: background 0.18s; z-index: 0; }
+  .os.in-app .dim { background: rgba(6, 5, 16, 0.62); }
+  .statusbar, .appbar, .view, .homebar { position: relative; z-index: 1; }
   .statusbar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 0 6px;
-    font-size: 15px;
-    font-weight: 800;
-    letter-spacing: 0.4px;
+    display: flex; justify-content: space-between; align-items: center;
+    height: 52px; padding: 14px 30px 0; font-size: 19px; font-weight: 700; letter-spacing: 0.3px;
   }
-  .sig { display: flex; align-items: center; gap: 7px; color: var(--gold); }
-  .enc-pill {
-    font-size: 12px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: rgba(0, 230, 118, 0.18);
-    border: 1px solid rgba(0, 230, 118, 0.5);
-    color: var(--green);
-    letter-spacing: 0.6px;
-  }
-
-  /* Header banner */
-  .hdr {
-    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.26), rgba(245, 185, 66, 0.12) 55%, rgba(16, 18, 30, 0.95));
-    border: 1.5px solid rgba(var(--accent-rgb), 0.58);
-    border-radius: 17px;
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  }
-  .hdr-top { display: flex; justify-content: space-between; align-items: center; }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .emblem {
-    width: 38px;
-    height: 38px;
-    border-radius: 11px;
-    background: linear-gradient(135deg, var(--accent), #ff7a00);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 900;
-    font-size: 22px;
-    color: #fff;
-    box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.65);
-  }
-  .brand-title { font-size: 23px; font-weight: 900; letter-spacing: 1px; line-height: 1.05; }
-  .brand-sub { font-size: 13px; font-weight: 800; color: var(--gold); letter-spacing: 0.6px; text-transform: uppercase; }
-  .rep-badge {
-    text-align: right;
-    background: rgba(0, 0, 0, 0.42);
-    border: 1px solid rgba(245, 185, 66, 0.5);
-    border-radius: 11px;
-    padding: 4px 11px;
-  }
-  .rep-num { font-size: 21px; font-weight: 900; color: var(--gold); line-height: 1.1; }
-  .rep-lbl { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.7px; }
-  .kpi-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-  .kpi {
-    background: rgba(9, 11, 20, 0.76);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 5px 7px;
-  }
-  .kpi-k { font-size: 11.5px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
-  .kpi-v { font-size: 16px; font-weight: 900; color: #fff; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .kpi-v.money { color: var(--green); }
-  .kpi-v.gold { color: var(--gold); }
-  .kpi-v.cyan { color: var(--cyan); }
-
-  /* Scrollable main viewport */
+  .sb-right { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 800; }
+  .sb-bars { display: flex; align-items: flex-end; gap: 2px; height: 14px; }
+  .sb-bars i { display: block; width: 4px; background: #fff; border-radius: 1px; }
+  .sb-batt { width: 27px; height: 13px; border: 2px solid rgba(255, 255, 255, 0.85); border-radius: 4px; padding: 1px; position: relative; }
+  .sb-batt::after { content: ""; position: absolute; right: -5px; top: 3px; width: 3px; height: 5px; background: rgba(255, 255, 255, 0.85); border-radius: 0 2px 2px 0; }
+  .sb-batt i { display: block; height: 100%; width: 80%; background: #fff; border-radius: 1px; }
+  .appbar { display: none; align-items: center; gap: 12px; padding: 14px 22px 10px; }
+  .os.in-app .appbar { display: flex; }
+  .appbar .chev { font-size: 34px; line-height: 26px; font-weight: 300; color: #fff; margin-top: -4px; }
+  .appbar .title { font-size: 30px; font-weight: 800; letter-spacing: 0.2px; }
+  .appbar .sub-title { font-size: 15px; font-weight: 700; color: var(--muted); margin-left: auto; text-align: right; }
+  .app-mini { width: 30px; height: 30px; border-radius: 9px; background-size: cover; background-position: center; }
   .view {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 2px 3px 16px 2px;
-    scrollbar-width: none;
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 4px 18px 22px; scrollbar-width: none;
   }
   .view::-webkit-scrollbar { display: none; }
+  .homebar { height: 30px; display: flex; justify-content: center; align-items: center; }
+  .homebar::after { content: ""; width: 150px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.9); }
+  .os.on-home .homebar::after { display: none; }
 
+  /* Boot screen (first open per game session) */
+  .boot {
+    position: absolute; inset: 0; z-index: 10; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 20px;
+    background:
+      radial-gradient(circle at 30% 45%, rgba(255, 46, 136, 0.20), transparent 45%),
+      radial-gradient(circle at 70% 55%, rgba(25, 199, 184, 0.16), transparent 45%),
+      #07070d;
+    transition: opacity 0.35s;
+  }
+  .boot.on { display: flex; }
+  .boot.fade { opacity: 0; }
+  .logo {
+    width: 150px; height: 150px; border-radius: 40px; display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(160deg, #ff5aa5, #ff2e88 55%, #e01470);
+    color: #fff; font-size: 104px; font-weight: 900; line-height: 1;
+    box-shadow: 0 0 60px rgba(255, 46, 136, 0.45);
+  }
+  .logo.sm { width: 52px; height: 52px; border-radius: 15px; font-size: 34px; box-shadow: none; flex: none; }
+  .boot-title { font-size: 34px; font-weight: 900; letter-spacing: 1px; margin-top: 10px; }
+  .boot-status { font-size: 19px; font-weight: 600; color: var(--muted); }
+  .boot-track { width: 300px; height: 10px; border-radius: 5px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+  .boot-fill { height: 100%; width: 0; border-radius: 5px; background: linear-gradient(90deg, var(--pink), var(--teal)); transition: width 2.1s cubic-bezier(0.3, 0.1, 0.3, 1); }
+  .boot.run .boot-fill { width: 100%; }
+  .boot-welcome { position: absolute; bottom: 60px; font-size: 19px; color: var(--muted); opacity: 0; transition: opacity 0.4s; }
+  .boot.done .boot-welcome { opacity: 1; }
+
+  /* Home screen */
+  .widget {
+    background: var(--glass); border: 1.5px solid var(--line); border-radius: 26px;
+    padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .widget.quiet { flex-direction: row; align-items: center; gap: 16px; }
+  .widget.payroll { border-color: rgba(245, 197, 66, 0.75); box-shadow: 0 0 22px rgba(245, 197, 66, 0.18); }
+  .widget.heat {
+    background: linear-gradient(160deg, rgba(230, 20, 50, 0.92), rgba(150, 10, 40, 0.92));
+    border-color: rgba(255, 120, 130, 0.85); box-shadow: 0 0 34px rgba(255, 40, 60, 0.45);
+  }
+  .widget.live { border-color: rgba(255, 59, 78, 0.7); }
+  .w-title { font-size: 22px; font-weight: 800; }
+  .w-sub { font-size: 16.5px; font-weight: 600; color: var(--muted); }
+  .heat .w-title { font-size: 34px; font-weight: 900; letter-spacing: 0.5px; }
+  .heat .w-sub { color: rgba(255, 255, 255, 0.85); }
+  .live-chip { font-size: 13px; font-weight: 900; color: var(--red); border: 1.5px solid var(--red); border-radius: 999px; padding: 2px 10px; letter-spacing: 0.6px; }
+  .prog { height: 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+  .prog > i { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, var(--pink), var(--teal)); }
+  .app-grid { display: grid; grid-template-columns: repeat(4, 1fr); row-gap: 16px; padding: 10px 4px 0; justify-items: center; }
+  .os.heat-on .app-grid { opacity: 0.55; }
+  button.app {
+    appearance: none; background: none; border: none; outline: none; color: #fff; cursor: pointer; font-family: inherit;
+    display: flex; flex-direction: column; align-items: center; gap: 8px; width: 108px; position: relative;
+  }
+  .app .ico {
+    width: 84px; height: 84px; border-radius: 30%; background-size: cover; background-position: center;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35); position: relative;
+  }
+  .app.focused .ico { box-shadow: 0 0 0 4px rgba(11, 10, 26, 0.9), 0 0 0 7px #fff; }
+  .app .lbl { font-size: 15.5px; font-weight: 600; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); white-space: nowrap; }
+  .app .dot { position: absolute; top: -3px; left: -3px; width: 16px; height: 16px; border-radius: 50%; background: var(--red); border: 2px solid rgba(11, 10, 26, 0.9); }
+  .app .badge {
+    position: absolute; top: -6px; right: -8px; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 13px;
+    background: var(--red); color: #fff; font-size: 15px; font-weight: 800; line-height: 26px; text-align: center;
+  }
+  .app .beta { position: absolute; right: -6px; bottom: -4px; font-size: 10px; font-weight: 900; background: #fff; color: #5b21b6; border-radius: 5px; padding: 1px 4px; }
+  .label-pill {
+    align-self: center; margin-top: 10px; min-width: 220px; padding: 14px 30px; border-radius: 20px; text-align: center;
+    background: var(--glass); border: 1.5px solid var(--line); font-size: 22px; font-weight: 700;
+  }
+
+  /* App screens (the Pinheist layout) */
   .sec-title {
-    font-size: 14.5px;
-    font-weight: 900;
-    letter-spacing: 0.9px;
-    text-transform: uppercase;
-    color: var(--gold);
-    padding: 4px 4px 0;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 6px;
+    font-size: 15px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; color: var(--gold);
+    padding: 6px 4px 0; display: flex; justify-content: space-between; align-items: center; gap: 6px;
   }
-  .sec-sub { color: var(--muted); font-size: 13.5px; letter-spacing: 0.2px; text-transform: none; }
-
+  .sec-sub { color: var(--teal); font-size: 14px; letter-spacing: 0.2px; text-transform: none; font-weight: 700; }
   .card {
-    background: var(--card);
-    border: 1.5px solid var(--border);
-    border-radius: 15px;
-    padding: 11px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+    background: var(--glass); border: 1.5px solid var(--line); border-radius: 24px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 9px;
   }
-  .card.accent { border-color: rgba(245, 185, 66, 0.48); }
-  .card.crimson { border-color: rgba(255, 46, 99, 0.55); }
-  .card.cyan { border-color: rgba(0, 229, 255, 0.48); background: linear-gradient(155deg, rgba(0, 229, 255, 0.14), rgba(18, 21, 34, 0.96)); }
-  .card.violet { border-color: rgba(168, 85, 247, 0.52); background: linear-gradient(155deg, rgba(168, 85, 247, 0.16), rgba(18, 21, 34, 0.96)); }
-
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .card.accent { border-color: rgba(245, 197, 66, 0.55); }
+  .card.crimson { border-color: rgba(255, 46, 136, 0.75); box-shadow: 0 0 22px rgba(255, 46, 136, 0.16); }
+  .card.cyan { border-color: rgba(25, 199, 184, 0.55); }
+  .card.violet { border-color: rgba(167, 139, 250, 0.55); }
+  .card.green { border-color: rgba(52, 209, 122, 0.55); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
   .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .row-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .row-btns > .btn { flex: 1 1 auto; }
 
-  /* Interactive buttons (gamepad, keyboard & pointer navigable) */
   button.btn {
-    appearance: none;
-    border: 1.5px solid rgba(255, 255, 255, 0.18);
-    background: rgba(26, 30, 48, 0.96);
-    color: var(--text);
-    border-radius: 13px;
-    padding: 12px 14px;
-    font-family: inherit;
-    font-size: 18.5px;
-    font-weight: 800;
-    line-height: 1.2;
-    text-align: left;
-    cursor: pointer;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    outline: none;
+    appearance: none; border: 1.5px solid var(--line); background: rgba(255, 255, 255, 0.06); color: var(--text);
+    border-radius: 18px; padding: 13px 16px; font-family: inherit; font-size: 18.5px; font-weight: 700; line-height: 1.25;
+    text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 3px; outline: none;
   }
   button.btn.rowbtn { flex-direction: row; justify-content: space-between; align-items: center; gap: 10px; }
   button.btn.center { align-items: center; text-align: center; justify-content: center; }
   button.btn.primary {
-    background: linear-gradient(135deg, #ff2e63, #d91c52);
-    border-color: rgba(255, 130, 165, 0.65);
-    color: #fff;
-    box-shadow: 0 4px 14px rgba(255, 46, 99, 0.35);
+    background: linear-gradient(135deg, var(--pink), #e8187a); border-color: rgba(255, 150, 200, 0.6);
+    color: #fff; box-shadow: 0 6px 18px rgba(255, 46, 136, 0.30);
   }
-  button.btn.gold {
-    background: linear-gradient(135deg, rgba(245, 185, 66, 0.26), rgba(245, 185, 66, 0.11));
-    border-color: rgba(245, 185, 66, 0.58);
-  }
-  button.btn.green {
-    background: linear-gradient(135deg, rgba(0, 230, 118, 0.24), rgba(0, 230, 118, 0.09));
-    border-color: rgba(0, 230, 118, 0.55);
-  }
-  button.btn.cyan {
-    background: linear-gradient(135deg, rgba(0, 229, 255, 0.24), rgba(0, 229, 255, 0.09));
-    border-color: rgba(0, 229, 255, 0.55);
-  }
-  button.btn.violet {
-    background: linear-gradient(135deg, rgba(168, 85, 247, 0.30), rgba(168, 85, 247, 0.11));
-    border-color: rgba(168, 85, 247, 0.58);
-  }
-  button.btn.sm { padding: 10px 12px; font-size: 16.5px; border-radius: 11px; }
-  /* v0.5.3: suppress CEF bridge blue ring & never show yellow selection ring on stale :hover!
-     EXACTLY ONE element carries `.focused` at a time -> zero flicker, zero phantom selections! */
+  button.btn.gold { background: rgba(245, 197, 66, 0.13); border-color: rgba(245, 197, 66, 0.6); }
+  button.btn.green, button.btn.ok { background: rgba(52, 209, 122, 0.13); border-color: rgba(52, 209, 122, 0.55); }
+  button.btn.cyan { background: rgba(25, 199, 184, 0.13); border-color: rgba(25, 199, 184, 0.55); }
+  button.btn.violet { background: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.58); }
+  button.btn.crimson { background: rgba(255, 59, 78, 0.16); border-color: rgba(255, 59, 78, 0.6); }
+  button.btn.sm { padding: 11px 14px; font-size: 16.5px; border-radius: 16px; }
   .viper-nav-focus { outline: none !important; }
-  button.btn.focused {
-    border-color: var(--gold) !important;
-    background: rgba(245, 185, 66, 0.28);
-    box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.92);
-  }
-  button.btn.primary.focused {
-    background: linear-gradient(135deg, #ff4072, #ff2e63);
-    box-shadow: 0 0 0 3px var(--gold), 0 6px 20px rgba(255, 46, 99, 0.65);
-  }
-  .btn-sub { font-size: 14.5px; font-weight: 700; color: var(--muted); line-height: 1.3; }
-  .btn-val { font-size: 16px; font-weight: 900; color: var(--cyan); white-space: nowrap; }
+  button.btn.focused { border-color: #fff !important; box-shadow: 0 0 0 2px #fff; background-color: rgba(255, 255, 255, 0.14); }
+  button.btn.primary.focused { box-shadow: 0 0 0 3px #fff, 0 6px 20px rgba(255, 46, 136, 0.55); }
+  .btn-sub { font-size: 14.5px; font-weight: 600; color: var(--muted); line-height: 1.3; }
+  .btn-val { font-size: 16px; font-weight: 800; color: var(--teal); white-space: nowrap; }
   .btn-val.gold { color: var(--gold); }
   .btn-val.green { color: var(--green); }
-  .btn-val.crimson { color: var(--crimson); }
-  .btn-val.violet { color: #d8b4fe; }
+  .btn-val.crimson { color: var(--red); }
+  .btn-val.violet { color: #c4b5fd; }
+  .btn-val.cyan { color: var(--teal); }
 
-  /* Unit / prospect cards */
-  .unit {
-    background: rgba(15, 18, 30, 0.96);
-    border: 1.5px solid var(--border);
-    border-radius: 14px;
-    padding: 11px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
+  .unit { background: rgba(255, 255, 255, 0.05); border: 1.5px solid var(--line); border-radius: 20px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
   .unit-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-  .unit-name { font-size: 18px; font-weight: 900; color: #fff; }
-  .pill {
-    font-size: 13.5px;
-    font-weight: 800;
-    padding: 3px 9px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.10);
-    color: var(--text);
-    white-space: nowrap;
-  }
-  .pill.avail { background: rgba(0, 230, 118, 0.22); color: var(--green); }
-  .pill.backup { background: rgba(0, 229, 255, 0.22); color: var(--cyan); }
-  .pill.op { background: rgba(245, 185, 66, 0.22); color: var(--gold); }
-  .pill.jail { background: rgba(255, 46, 99, 0.26); color: #ff6b91; }
-  .pill.elite { background: rgba(168, 85, 247, 0.28); color: #d8b4fe; }
-
+  .unit-name { font-size: 18px; font-weight: 800; color: #fff; }
+  .pill { font-size: 13.5px; font-weight: 800; padding: 3px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.10); color: var(--text); white-space: nowrap; }
+  .pill.avail { background: rgba(52, 209, 122, 0.2); color: var(--green); }
+  .pill.backup { background: rgba(25, 199, 184, 0.2); color: var(--teal); }
+  .pill.op { background: rgba(245, 197, 66, 0.2); color: var(--gold); }
+  .pill.jail { background: rgba(255, 59, 78, 0.24); color: #ff7a88; }
+  .pill.elite { background: rgba(167, 139, 250, 0.26); color: #d8ccff; }
   .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .stat { background: rgba(255, 255, 255, 0.05); border-radius: 9px; padding: 5px 8px; }
+  .stat { background: rgba(255, 255, 255, 0.05); border-radius: 10px; padding: 5px 8px; }
   .stat-top { display: flex; justify-content: space-between; font-size: 13px; font-weight: 800; color: var(--muted); }
   .bar { height: 5px; background: rgba(255, 255, 255, 0.12); border-radius: 999px; margin-top: 4px; overflow: hidden; }
-  .bar > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--cyan), var(--gold)); }
-
+  .bar > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--pink), var(--teal)); }
   .actions-row { display: flex; flex-wrap: wrap; gap: 6px; }
-
-  .op-card {
-    background: rgba(245, 185, 66, 0.11);
-    border: 1.5px solid rgba(245, 185, 66, 0.40);
-    border-radius: 13px;
-    padding: 10px 12px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-  }
-  .op-title { font-size: 17px; font-weight: 900; color: #fff; }
-  .op-meta { font-size: 14px; font-weight: 700; color: var(--muted); }
-  .op-eta { font-size: 16.5px; font-weight: 900; color: var(--gold); white-space: nowrap; }
-
-  .quote {
-    font-size: 16px;
-    font-weight: 700;
-    color: #eef3ff;
-    background: rgba(0, 0, 0, 0.38);
-    border-left: 4px solid var(--gold);
-    border-radius: 9px;
-    padding: 9px 11px;
-    line-height: 1.4;
-  }
-
-  /* Chat bubbles (Ops Log) */
-  .chat-msg {
-    background: rgba(20, 24, 40, 0.95);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-left: 4px solid var(--cyan);
-    border-radius: 12px;
-    padding: 9px 11px;
-    font-size: 15.5px;
-    font-weight: 700;
-    line-height: 1.38;
-    color: #eef2ff;
-  }
-  .chat-msg.fail { border-left-color: var(--crimson); }
+  .op-card { background: rgba(255, 255, 255, 0.05); border: 1.5px solid var(--line); border-radius: 18px; padding: 11px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .op-title { font-size: 17.5px; font-weight: 800; color: #fff; }
+  .op-meta { font-size: 14px; font-weight: 600; color: var(--muted); }
+  .op-eta { font-size: 16.5px; font-weight: 800; color: var(--gold); white-space: nowrap; }
+  .kpi-k { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .quote { font-size: 16px; font-weight: 600; color: #f1eefc; background: rgba(0, 0, 0, 0.3); border-left: 4px solid var(--pink); border-radius: 12px; padding: 10px 12px; line-height: 1.4; }
+  .chat-msg { background: var(--glass); border: 1px solid var(--line); border-left: 4px solid var(--teal); border-radius: 16px; padding: 10px 12px; font-size: 15.5px; font-weight: 600; line-height: 1.38; color: #f1eefc; }
+  .chat-msg.fail { border-left-color: var(--red); }
   .chat-msg.pay { border-left-color: var(--green); }
   .chat-msg.mgr { border-left-color: var(--gold); }
   .chat-msg.heist { border-left-color: var(--violet); }
-  .empty {
-    text-align: center;
-    padding: 18px 14px;
-    color: var(--muted);
-    font-size: 16px;
-    font-weight: 700;
-    background: rgba(16, 19, 32, 0.74);
-    border: 1px dashed rgba(255, 255, 255, 0.18);
-    border-radius: 13px;
-  }
-
-  /* Bottom controls hint */
-  .hint-bar {
-    display: flex;
-    justify-content: space-between;
-    font-size: 12.5px;
-    font-weight: 800;
-    color: var(--muted);
-    padding: 0 3px;
-  }
-  .hint-bar b { color: var(--gold); }
-
-  /* Bottom navigation tabs (6 tabs — tabindex=-1 keeps D-Pad Up/Down strictly inside #view scrolling!) */
-  .tabs {
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 3px;
-    background: rgba(11, 13, 24, 0.96);
-    border: 1.5px solid rgba(255, 255, 255, 0.16);
-    border-radius: 15px;
-    padding: 4px;
-  }
-  .tab {
-    appearance: none;
-    position: relative;
-    border: 1.5px solid transparent;
-    background: transparent;
-    color: var(--muted);
-    border-radius: 10px;
-    padding: 9px 1px;
-    font-family: inherit;
-    font-size: 13px;
-    font-weight: 900;
-    text-align: center;
-    cursor: pointer;
-    outline: none;
-  }
-  .tab-badge {
-    display: inline-block;
-    min-width: 16px;
-    height: 16px;
-    line-height: 16px;
-    padding: 0 4px;
-    border-radius: 999px;
-    background: var(--crimson);
-    color: #fff;
-    font-size: 11px;
-    font-weight: 900;
-    margin-left: 2px;
-    vertical-align: top;
-  }
-  .sms-card {
-    background: rgba(16, 19, 34, 0.96);
-    border: 1.5px solid var(--border);
-    border-left: 4px solid var(--green);
-    border-radius: 14px;
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
+  .empty { text-align: center; padding: 20px 14px; color: var(--muted); font-size: 16px; font-weight: 600; background: var(--glass); border: 1px dashed rgba(255, 255, 255, 0.2); border-radius: 20px; }
+  .sms-card { background: var(--glass); border: 1.5px solid var(--line); border-left: 4px solid var(--green); border-radius: 20px; padding: 12px 14px; display: flex; flex-direction: column; gap: 7px; }
   .sms-card.role-1 { border-left-color: var(--gold); }
   .sms-card.role-2 { border-left-color: var(--violet); }
-  .sms-card.unread { background: rgba(28, 30, 52, 0.98); border-color: rgba(255, 46, 99, 0.50); }
-  .sms-body { font-size: 15.5px; font-weight: 700; line-height: 1.38; color: #eef2ff; }
-  .tab.active {
-    background: linear-gradient(135deg, rgba(255, 46, 99, 0.30), rgba(245, 185, 66, 0.22));
-    border-color: rgba(255, 46, 99, 0.65);
-    color: #fff;
-  }
-  /* v1.0.0-beta.19: High-specificity Text Size scaling (overrides .btn.sm / .btn-sub / .sec-title!) */
-  body.fs-lg { font-size: 114% !important; }
-  body.fs-lg .btn, body.fs-lg .btn.sm { font-size: 18px !important; padding: 11px 12px !important; }
-  body.fs-lg .btn-sub, body.fs-lg .home-tile .sub { font-size: 14px !important; }
-  body.fs-lg .sec-title { font-size: 15px !important; }
-  body.fs-lg .home-tile { font-size: 19px !important; }
-  body.fs-lg .card, body.fs-lg .chat-msg { font-size: 15.5px !important; }
+  .sms-card.unread { background: var(--glass-hi); border-color: rgba(255, 46, 136, 0.55); }
+  .sms-body { font-size: 15.5px; font-weight: 600; line-height: 1.38; color: #f1eefc; }
+  .news { background: var(--glass); border: 1.5px solid var(--line); border-radius: 22px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+  .news-tag { font-size: 12.5px; font-weight: 900; letter-spacing: 0.8px; color: var(--pink); text-transform: uppercase; }
+  .news-head { font-size: 19px; font-weight: 800; line-height: 1.25; }
+  .news.hero .news-head { font-size: 23px; }
 
+  /* Text size & contrast settings */
+  body.fs-lg { font-size: 114% !important; }
+  body.fs-lg .btn, body.fs-lg .btn.sm { font-size: 18px !important; padding: 12px 14px !important; }
+  body.fs-lg .btn-sub { font-size: 15.5px !important; }
+  body.fs-lg .sec-title { font-size: 16px !important; }
+  body.fs-lg .card, body.fs-lg .chat-msg { font-size: 15.5px !important; }
   body.fs-xl { font-size: 128% !important; }
-  body.fs-xl .btn, body.fs-xl .btn.sm { font-size: 20px !important; padding: 13px 14px !important; }
-  body.fs-xl .btn-sub, body.fs-xl .home-tile .sub { font-size: 16px !important; }
+  body.fs-xl .btn, body.fs-xl .btn.sm { font-size: 20px !important; padding: 13px 15px !important; }
+  body.fs-xl .btn-sub { font-size: 17px !important; }
   body.fs-xl .sec-title { font-size: 17px !important; }
-  body.fs-xl .home-tile { font-size: 21px !important; }
   body.fs-xl .card, body.fs-xl .chat-msg { font-size: 17.5px !important; }
+</style>
+<style id="assets">
+:root{--wallpaper:url(data:image/webp;base64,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);}
+.ic-papergram{background-image:url(data:image/webp;base64,UklGRk4IAABXRUJQVlA4IEIIAABQLwCdASqgAKAAPjEYi0OiIaETidRAIAMEsaIKgYfqs0EhdicRjAKfkZ0nXMnbP8g/hn/QM8U9R/rn5j/4btAeYB+hn9M/lH7W/27hAfpf/x/5L2GPQA/u/9d6wD0AP079Ij9g/go/ZL9nPgE/Wz/mZrH1i+WCpXkc/4Dh12qv8l+SvEzZL7gLUaVNo5fO1+oPOP9IfsX8Bn6w/8f1K/YB+03sxfs8P0TpYcPDw21onNJYrNrFKcr1r2VOWcHTGbmEOikh/5aP/pGM3QOHfGv+5vYbp7aL5jSlhc/kQ0+6UxveDTIo7YpC6JnA0aB6b0hdOBMl681G7FdMCv1OkufSO86yVNinFMOlYeTr/gpFskGACj53WYDkIqAXAgKotjbHtE1FRqKAsutJvvraBKxcq/ihDSOjfO6BZCqw6jnNnCcqOHMSugCYF9wRxFwdwQ6+U2txzGCYklXrArULurvlel/jnvE8G7A8xrv2xwnZ16u///ngGxtwea/v/R/F9G+Ea0AA/vON3nBmgL//wpr+BO/wprhOIo1O2NkLF70CdkluCs+zA1k7Pd6pD0sIOmNeZ8zZJeNP1Os9WzwZ+3xNV4B+uf/PuruuJxkVw9iGDNz/E1OQYUbxTlKYprUxBgmDGrM3f2io/t5mOZEwcjl6IwOjKwpFYmS8NRl1d3ugaaHO7Dv/LfunlnHLLO2veGfHul53BoHBYI3+ViBEuzESvDQbuukasKX+dnTBevtbb1F+dTXSn19L+esm6Jgv3Rg3ZecGK9MhMc4EnI3RoTrdxcZnbL1onjRBvvLkvt+LPRiu882RDod9MUh9hDsTtqO2mGeD/HqQSU2dXnxsKjn9Ilx0U3GZlxsgM79ejLjpnhNv8x8JaKnWFpQFwhtkDnBLjTkbJpvni3NMRcc82BTfqidYZO8sgbRHZTaQSm3P1NEsv8GnDTuc9t6Q2Djm0rojeiGwkt+m6jw5NoWzgt8OBjueFLAKQMlp0TyM9UwnUtxr6UVeQA6cFNDSGvtlhwGrrfcu731/xqDOfn0W8bbtjytzq81d6rl6asIK/qWmAi3XVvhaagktwScLTT0bN/bQlB9M2TfpwP4c8me/qqtHh73VQgv+K/uo+Y2XDFXtdUQ+VFdk937K2ODr4M0MFDTeZUei1JHDvlqTY4ht4uQIaXcrHVU7C5nFJzfuh/11BqugIQKkiVbwcc8ebCRwjVDY13zvDO9QWr9weeSBQ7eSr50yoIk2hWzRhkNdQuwNR4atWPruB8E5tkDf1nkJb6Ys3Tsls008hafuP8cgJVKI0Mipx0FZCgdA/5oYpzngsPqxfc5uNUHV8Xnd8eEeLk3nt1v2qCqQglIj5caE8fiCmyuDM22rN+jEkoQ+7ls4M2APwC1Id+LgwiT+iGeRQW30uh+DMjAWmFEsApcLwFVIRXi8bZ+76lgSXv0tf4lgKv9nvDAxgZ0+uP07S7K1sol9Q0LY4aECgEKnj9bPqISbqc6Emyzf4jPRbIajemitO8pkc3otSfRMojozMoG9dB0Y4nyAtQtl3lnka2GuSTQXvcQCaC8vEbPssNixDY664DkTkYNSkSlPZ8fHuBzVMxu6c3BfyaAPKcCm2mCuIovTutbMFfc4cQQdGWfXU8MIexVWydJ5MexqyzTDwX+u0KZv0lDb1x7s/AUnlBdFLa0CGyC0IrKwVfp+iVCVAEtvLjBMlwV+VEFWO0P5hu0x+U/661XUIYdPne2TVnX7N9JWTqQ4XcKLVAfjXedcGeh5Rwv+sie+RGsMPWFSiUJdxVtMEdp2v6iRamxhWbmklpNPDt7Jd2PJ9IdlFAX1zmxEVoRgYkFZI+t6rXGde9qd7bKXnlVMb6hs0M+Oami/M1JIBmKEMmSEXFYZH9jYmPH7A930D+Dbnrhh7SSDW//5Vmb7rI9MRWSC5/EJF8PgGJpJ7a9caM8HtUuvoz1mAO2SznQDuYsYZQ8o4M9oBffO0oNTyEDmOaXMaeGyl+6hja8qd1ZMCXxkmPeJpYfeJ+r+xuTAE4kAUlVuKQcGqnHcS47Qh1vnMOANsu7G7S4x5uK98T/j5zrS/bFPl7m/Pegvuo7r569yRg4XmonqCB9FX/9XT/S4mP94B6ebdzn0Ii649ycRxsQ/0qAb8bpJPC24p9jfGbY2qZDm4fWBCuP6A8a1djLL33D9nX5GnWsk/24Pi8//grw2Q8CuLanncW29P4nwpCP/uR7Y5to/LLWziWRJUhTWtUMLK+0nhrXDM42vFcG32x3qP3xSqK43o8xuYBNMByQZwtnmC0GoJGTQtv9fghUA62CmiyT3VW6Ejg7TX4O0qMQay3iEnxaLTZcTXu2TuYWhFcTotvPFQFB9eePblXrMGGCNEPWOnZ/5t5nQRb/Z7fNVUJViUxADRpgG3HKy5T0ub/kDsw/bfY+7bd/Ax0D+8rISX2IZgyv4Yz6TYvB80st4UQ//nL7y1ZmaWJGr67DkzB0x3MtVH9SvAcIQTpM8EcaD9DHOC62VHny/v9oIBDKUon4mNXmpRU55+ODWycQlFFlSO9KvJrTlH3gY2UJ3bkdROXmbh5DDKwetMbVLm32JbbBY+hio+lkMRmNWaat7jGUYttCCNSkx1d4CS8MXEm9tlGoN2fnCw6HcvuR77FN17NwgbCLeVdf1IaF+dp/D/HUWMutcSzXeG5fe9NYLAgyJAQ7M2dK4MoblvLLZpH0rRFZ5i3qKzsVRPEQGduR8tYwUiVD+qv+MkwrjPAqoIHweFiWD6AvNRwBLtxBXBn6BQQ5vWdrxLAgoz33N99GIHYa/aTKXrZm82qQAAA==);}
+.ic-turbo{background-image:url(data:image/webp;base64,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);}
+.ic-gigslist{background-image:url(data:image/webp;base64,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);}
+.ic-pinheist{background-image:url(data:image/webp;base64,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);}
+.ic-washapp{background-image:url(data:image/webp;base64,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);}
+.ic-zillion{background-image:url(data:image/webp;base64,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);}
+.ic-snitch{background-image:url(data:image/webp;base64,UklGRmIJAABXRUJQVlA4IFYJAADQLwCdASqgAKAAPjEYi0OiIaEhJxi46EAGCWNu/HxiMJQ834Q7H2ga2OJyM3qyw9+089Gxv67+2frDEHJznmE/wD+fdK3zAfst6y3or/uXqIf4D/d9Yl6Dvlxft78Kn7nekBmO/cD/cOVDSH/V/9b/W+JPeG/y7/MflRwUgAPqX/teMjtu+MpoAfeB7J/8l/4P8J5vvzf/C/+n++/AJ/Kf6n/1uvt+3vsZfrf//yMRiisVUGfpZqE9ofdrvq6fWO+Gn5pP7l03PrQO9F7549dEQItnASXcdvrVySFD0haDM9atHV+fuvG31TlMdafqXNuatNGvJMqD/PjoGBsm47JFSOWlBfwDN5EOUm/dJOqKD4cYVwxkrjMr3/8RL/7e3GlpELtt+R8LDTds2lbrdlAgLSAfyIhF2Gs64N97X49k/gDApwMMlIQoWrdqvevMpsCli2MXYZ5m1ov/7a2y3vEYTP41Eb9Wjk6/y6/FqzU7j+vdSHJVndimO//60n3HoCI3//zmKWdAAP7vd3/hxsYJPb/4cp/w5T/hynhgAuRvrzKJe9zFS3BfHdaB1lLtevObyhjpyiPSZB2Hm0JIW9UwHM0165JyIMHQfSzR5SkAmFd9bqPPRJIBYa3BATWOQdl+rqVKPhG83qVtxBqGt/sVkBPfv0qcAd74uf1flNtnB+15GWgB7YTaRxWCY+7/lHLFGzpquo2h8AVuoIAzzEnwVJhJc2COjZtrsdir+eVsi1DyAQzZPkmNu/pbgeAChKT1od+Qm87TSsPm2mmzQNln2CCzGZQr+rkUwHa7KhbJvYjQ80+A0e3SfApp7KuKFTi3uZaYq/pm+Kd+A9hbdiSuq0zvHvKIlTJBXPVBXT9l1qgdoDuB+u+GXk9R2XCCIbj9UqGgZd68ENE0Yr/38BQSCrSVfvCkkDW1xR4MdoNHa5pt6fZRjTqWecAaA959Gp3zzpajKB+TnzsY3MGVVkdImC/SAn5bdpW5bu7hFbn+b8DKVE7q2/VrKgCIuPxKaWUshf9m/AG8gDiG5aiEBo46CgNqBKI2W2Y/i+5JQyqI38aliQKFYed/kSV1doxMpK/8gwkR/t1z23iUxCfhuuVql+VtQmrv9nOK8YUOo8/mHigshDeDG2p5vtNfFv4Fru4FvxdgIvzWv2m/ViyC39Ok3MNe8xJHs2S1hoNSUy88SoeMRx2GW3OncTXK+CZqqSsdqKlKU/iCQZuABC1t5LHhw496QVTRKf8uaJ7aXaOO+L9xsB9JcbcLKGOjrQhYaJe1vZcnLegpZJAfMQtg4QMkzIbuypL5SRH5/wVhWH8E/11h9NqOQdTS7Xq0+a7N0nyaTh44FdgGbZDg/aR/GIL5MOLVyjdLOIODrRuf6SoyHmpjua1dt4K1+Ath5vPHFVeo76Aye9MhGRW0/kcLmSWSm2TijGRP9dXuE29s+hKMIwKjfelLjQmWkFhNLXeEMvApOMUW/srLUBXRzGlpFudNqg/z3vOhd41a1q6Trrg/3y58QMi5lpI+IXeLVKN6TWm3PiTf3ezkvq9p/m5v5KkdTQWluXdGzLuVyCBj+7TBVeTiScQpHToHqRlUyCZJk2LhTCuMQmSOVNs5Cd3OROmnMGFMsBlf9xf8Oqop8BZsgFr3ORBjiEetXf/RhdUeGE7BhprIsD/itgv3wcXcZOrzdAvYAmK89/DIdAVRVSvkQlq9oRfvLTreBkcUXNpZkN1rX0gCftu6yUW6kMi3e/RgEtFjyfe1PW3xeUXu7Msgg6Et1D95xf71P5k7joLEd1vI+Nf/XtkubdY9civ2vzwl64bbnXCNxHs5/7Lpj5WYG/3SJ3kXeDMTqnZtANaPxQOwPq9oUzMd+/iMKAdeda/w8y44vAximIcpIbNMD6y9Y4kMXN1OXnVc6orOSZN/EihUUZ+3gL1VT/JXp+F4yZONExF/qbu9Ypnsr2JaNbcvIjSgW4BemnQ9vIV2b6z2LAW722DUyy2e0YvQauP5R8SVeY/SpKmIGChvmL7XT39qORh9WcAYHrAoH4O8HRZLSu/A5ecxHm5AN8GlYTPPbBlb4WGGiTpDNoX9ZnmGwCZtCfwPyGLnSUzxcKrDk2EHsUN0APhTFoPt+kdz24BXfIEeAIt4Ctv+YANmBnBGt43p5KX398tdL+kd/MQ51JWOX2xru7540zW9yyPZ2K/xcyVYjKxHCxtSVL+kriTax3+UOQ//cf4hqovk+CHW4vd6Taoo7RKhh2qDAhqpWVBPlzAURnNoafeee+v7zIszuIZ3c+8+sS2KQW6sGDu/8qgM1Vu7+L3SivQCtg2k2vqYete8ZmqYh8+cOdtcn47gqXivwBK08bHCM+ynw5kDN6BXJU+Bcnjr2d29YOHw+Hn+JIVLSpDqVnb1SOO6LmjTESpWX38zWfKJAgggAqD5kzcxHBuyP6BqhtN7DrhW81RxcJsQYEqHOgRrtKeC8WCgHfaekEgw8BsEur/Fy/u1x2Z/F7Co+EBSPbmc35/8HS5/Ckq7TDgnMp2stuw00inj3qfiWPy/2chjD85vTUy8+h0GngNZSSQjyU3FsJi1rPeDpSwvT+F9++zA9hQXA36rgHpgROJK1IZ6iG4mW/ORzKkKdH8qw167iecRT5enXifVbbRA4ySkVUuMZ/hgC/kLlEQBOweFd8DA3GRlHlkxxhnSEnl/ELaSJY23BKBstE5oxJ4Iyk7cmaP/PxizVnWL2jvDD284el8UiPOaVCWL9gImj841AjBMQ6SqFbfXSJMeSAVSofFMGog73R564XtafRSemVNDDdhKB0nfikdxhGb6FTF80AIsN8k8ZR2bMwNWU3Vl28lCUaT+3XROd+icaYeA3vVBBT9ZE/sxLM1/xOREkfuXUTDva0B8QrnvtITPzcvaYk78pSltpHZ6dpXuHMvtY1zC6ZQh5r2Gb7htlc0g0xpU2GRsIvlp1D08x6DMLkCzbFiqIzMTXFHf/1Skx90v8P+VLdWIk7lh8mrSbuNDConZMmyKF+cS95E2wzpcP2hzHdPGWCjRZ5w75nOTW9S3916x1wFyCAprzCcrnAbu2/qi9jqyDH7Uv/1XIcvkeGgrR4vT/a5ts8JL8VkuuJ+QwEUVlH7MCmvXU2873dqhqnBBQpRhYOU5RtnUgIeuOs0RdsRhg1r6CmNCnTQBwD1W4lWGX9zAAA==);}
+.ic-wire{background-image:url(data:image/webp;base64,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);}
+.ic-settings{background-image:url(data:image/webp;base64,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);}
+.ic-testfright{background-image:url(data:image/webp;base64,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);}
 </style>
 </head>
 <body>
-<div class="shell">
+<div class="os on-home" id="os">
+  <div class="wall"></div>
+  <div class="dim"></div>
   <div class="statusbar">
     <span id="clockText">00:00</span>
-    <span class="sig">
-      <span class="enc-pill">SYNDICATE OS v0.6</span>
+    <span class="sb-right">
+      <span class="sb-bars"><i style="height:5px"></i><i style="height:8px"></i><i style="height:11px"></i><i style="height:14px"></i></span>
       <span>5G</span>
+      <span class="sb-batt"><i></i></span>
     </span>
   </div>
-
-  <div class="hdr">
-    <div class="hdr-top">
-      <div class="brand">
-        <div class="emblem">S</div>
-        <div>
-          <div class="brand-title">SYNDICATE</div>
-          <div class="brand-sub" id="alignText">LEONIDA OPS &bull; NEUTRAL</div>
-        </div>
-      </div>
-      <div class="rep-badge">
-        <div class="rep-num" id="repNum">0</div>
-        <div class="rep-lbl">REP</div>
-      </div>
-    </div>
-    <div class="kpi-strip">
-      <div class="kpi">
-        <div class="kpi-k">Crew</div>
-        <div class="kpi-v" id="crewKpi">0/0</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-k">Safe</div>
-        <div class="kpi-v money" id="safeKpi">$0</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-k">Morale</div>
-        <div class="kpi-v gold" id="moraleKpi">60</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-k">Wins</div>
-        <div class="kpi-v cyan" id="winsKpi">0</div>
-      </div>
-    </div>
+  <div class="appbar" id="appbar">
+    <span class="chev">&lsaquo;</span>
+    <span class="title" id="appTitle"></span>
+    <span class="app-mini" id="appMini"></span>
+    <span class="sub-title" id="appSub"></span>
   </div>
-
   <div class="view" id="view"></div>
-
-  <div class="hint-bar" id="hintBar">
-    <span><b>LB/RB</b> Tabs</span>
-    <span><b>A/Enter</b> Act</span>
-    <span><b>Y/Tri/Tab</b> Stock Phone</span>
-    <span><b>B/Cir/Esc</b> Close</span>
-  </div>
-
-  <div class="tabs" id="tabs">
-    <button class="tab active" tabindex="-1" data-tab="hq">HQ</button>
-    <button class="tab" tabindex="-1" data-tab="crew" id="crewTabBtn">Crew</button>
-    <button class="tab" tabindex="-1" data-tab="ops">Ops</button>
-    <button class="tab" tabindex="-1" data-tab="heists">Heists</button>
-    <button class="tab" tabindex="-1" data-tab="garage">Garage</button>
-    <button class="tab" tabindex="-1" data-tab="comms">Comms</button>
+  <div class="homebar"></div>
+  <div class="boot" id="boot">
+    <div class="logo">S</div>
+    <div class="boot-title">SYNDICATE OS</div>
+    <div class="boot-status" id="bootStatus">Installing...</div>
+    <div class="boot-track"><div class="boot-fill"></div></div>
+    <div class="boot-welcome">Welcome, boss.</div>
   </div>
 </div>
-
 <script>
-const TABS = ["hq", "crew", "ops", "heists", "garage", "comms"];
-let activeTab = "hq";
-let homeMode = true;
-let chaseMode = false;
-let crewInboxOpen = false;
+// Home grid, in deidarazika's order. `tabs` = what LB / RB cycle inside that app.
+const APPS = [
+  { id: "papergram", name: "Papergram" },
+  { id: "turbo", name: "Turbo" },
+  { id: "gigslist", name: "Gigslist" },
+  { id: "pinheist", name: "Pinheist" },
+  { id: "washapp", name: "WashApp" },
+  { id: "zillion", name: "Zillion" },
+  { id: "snitch", name: "Snitch" },
+  { id: "wire", name: "The Wire" },
+  { id: "settings", name: "Settings" },
+  { id: "testfright", name: "TestFright" },
+];
+const GARAGE_CATS = ["cars", "bikes", "boats", "air"];
+// Router: [] = Home, ["turbo"] = an app's root, ["papergram", "inbox"] = a page inside an app.
+// B pops one level; at Home the framework puts the phone away.
+let navStack = [];
 let garageCat = "cars";
 let divDropdownOpen = false;
 let debugDrawerOpen = false;
 let lastNavMs = 0;
-let lastBackMs = 0;
 let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
-const DOUBLE_BACK_MS = 380;
 let state = {
-  version: "1.0.0-beta.31",
+  version: "1.0.0-beta.32",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -676,39 +487,8 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
-function renderHintBar() {
-  const bar = document.getElementById("hintBar");
-  if (!bar) return;
-  const dev = (state.resolvedPromptStyle || "Xbox").toLowerCase();
-  const onHome = homeMode && !chaseMode && !crewInboxOpen;
-  if (dev.includes("playstation") || dev.includes("ps")) {
-    const backTxt = onHome ? "Close" : "Back · 2× Close";
-    bar.innerHTML = `<span><b>L1/R1</b> Tabs</span><span><b>✕</b> Select</span><span><b>△</b> Stock Phone</span><span><b>○</b> ${backTxt}</span>`;
-  } else if (dev.includes("keyboard") || dev.includes("kb")) {
-    const backTxt = onHome ? "Close" : "Back · 2× Close";
-    bar.innerHTML = `<span><b>Q/E</b> Tabs</span><span><b>Enter</b> Select</span><span><b>Tab</b> Stock Phone</span><span><b>Esc</b> ${backTxt}</span>`;
-  } else {
-    const backTxt = onHome ? "Close" : "Back · 2× Close";
-    bar.innerHTML = `<span><b>LB/RB</b> Tabs</span><span><b>A</b> Select</span><span><b>Y</b> Stock Phone</span><span><b>B</b> ${backTxt}</span>`;
-  }
-}
-
-function renderHeader() {
-  renderHintBar();
+function renderStatus() {
   document.getElementById("clockText").textContent = state.clock || "00:00";
-  const sign = state.alignment > 0 ? "+" : "";
-  document.getElementById("alignText").textContent =
-    "LEONIDA OPS \u2022 " + (state.alignLabel || "NEUTRAL").toUpperCase() + " (" + sign + state.alignment + ")";
-  document.getElementById("repNum").textContent = state.rep;
-  document.getElementById("crewKpi").textContent = state.avail + "/" + state.crewCount + " (" + state.crewCap + ")";
-  document.getElementById("safeKpi").textContent = state.safeLabel || "$0";
-  document.getElementById("moraleKpi").textContent = state.morale + "/100";
-  document.getElementById("winsKpi").textContent = state.wins;
-  const cb = document.getElementById("crewTabBtn");
-  if (cb) {
-    const n = state.unreadMsgs || 0;
-    cb.innerHTML = n > 0 ? `Crew<span class="tab-badge">${n}</span>` : "Crew";
-  }
 }
 
 function renderRidingBar() {
@@ -741,51 +521,24 @@ function renderBriefingCard() {
   `;
 }
 
-function renderHQ() {
+function renderFavourCard() {
   const s = state;
-  let favHtml = "";
-  if (s.favour) {
-    favHtml = `
-      <div class="sec-title">Crew Request Open <span class="sec-sub">${esc(s.favour.asker)}</span></div>
-      <div class="card crimson">
-        <div class="quote">${esc(s.favour.summary)}</div>
-        <div class="grid2">
-          <button class="btn green center" data-act="favour_yes">Yes (${esc(s.favour.cost)})</button>
-          <button class="btn center" data-act="favour_no">No</button>
-        </div>
+  if (!s.favour) return "";
+  return `
+    <div class="sec-title">Crew Request Open <span class="sec-sub">${esc(s.favour.asker)}</span></div>
+    <div class="card crimson">
+      <div class="quote">${esc(s.favour.summary)}</div>
+      <div class="grid2">
+        <button class="btn green center" data-act="favour_yes">Yes (${esc(s.favour.cost)})</button>
+        <button class="btn center" data-act="favour_no">No</button>
       </div>
-    `;
-  }
-  let opsHtml = "";
-  const allActive = [];
-  if (s.heist && s.heist.activeOp) {
-    allActive.push({ kind: s.heist.activeOp.label, target: "HIGH-RISK OP", crew: s.heist.activeOp.crew, mgr: false, eta: s.heist.activeOp.eta });
-  }
-  (s.activeOps || []).forEach(o => allActive.push(o));
-  if (allActive.length) {
-    opsHtml = `<div class="sec-title">Active Operations <span class="sec-sub">${allActive.length} running</span></div>` +
-      allActive.map(o => `
-        <div class="op-card">
-          <div>
-            <div class="op-title">${esc(o.kind)} &bull; ${esc(o.target)}</div>
-            <div class="op-meta">${o.crew} crew${o.mgr ? " \u2022 Auto Mgr" : ""}</div>
-          </div>
-          <div class="op-eta">${esc(o.eta)}</div>
-        </div>
-      `).join("");
-  }
-  let upgHtml = "";
-  if (s.upgrades && s.upgrades.length) {
-    upgHtml = `<div class="sec-title">Investments <span class="sec-sub">Lifetime ${esc(s.totalEarned)}</span></div>
-      <div class="card">
-        ${s.upgrades.map((u, i) => `
-          <button class="btn rowbtn" data-act="buy_upgrade" data-idx="${i}">
-            <div><div>${esc(u.label)} (Lv ${u.tier}/3)</div><div class="btn-sub">${esc(u.effect)}</div></div>
-            <span class="btn-val ${u.nextPrice ? "gold" : "green"}">${esc(u.nextPrice || "MAX")}</span>
-          </button>
-        `).join("")}
-      </div>`;
-  }
+    </div>
+  `;
+}
+
+// WashApp: dirty / clean / owed, laundering, payroll.
+function renderWashApp() {
+  const s = state;
   const sp = s.specialists || {};
   const owedWarn = (s.owedCuts || 0) > 0 && (s.owedDays || 0) >= 3;
   const laundererLbl = sp.accountantHired
@@ -850,6 +603,24 @@ function renderHQ() {
       ${rehireHtml}
     </div>
   `;
+  return dirtyHtml;
+}
+
+// Zillion: properties, fronts and investments.
+function renderZillion() {
+  const s = state;
+  let upgHtml = "";
+  if (s.upgrades && s.upgrades.length) {
+    upgHtml = `<div class="sec-title">Investments <span class="sec-sub">Lifetime ${esc(s.totalEarned)}</span></div>
+      <div class="card">
+        ${s.upgrades.map((u, i) => `
+          <button class="btn rowbtn" data-act="buy_upgrade" data-idx="${i}">
+            <div><div>${esc(u.label)} (Lv ${u.tier}/3)</div><div class="btn-sub">${esc(u.effect)}</div></div>
+            <span class="btn-val ${u.nextPrice ? "gold" : "green"}">${esc(u.nextPrice || "MAX")}</span>
+          </button>
+        `).join("")}
+      </div>`;
+  }
   let nearPropHtml = "";
   const pr = s.props || {};
   if (pr.near) {
@@ -925,14 +696,6 @@ function renderHQ() {
               <span class="btn-val gold">${esc(k.price)}</span>
             </button>
           `).join("") : ""}
-          <button class="btn sm gold rowbtn" style="margin-top:6px" data-act="export_locs">
-            <div><div>Export Coords &rarr; syndicate_locations.txt</div><div class="btn-sub">${pr.pins || 0} pinned &bull; copy/paste scouted spots</div></div>
-            <span class="btn-val gold">EXPORT</span>
-          </button>
-          <button class="btn sm cyan rowbtn" style="margin-top:6px" data-act="skyfall_scan_lazers">
-            <div><div>Scan Base Lazers &rarr; skyfall_lazer_coords.txt</div><div class="btn-sub">${(state.skyfall && state.skyfall.scanned) || 0} saved &bull; fly over Mile Zero to catalog jets</div></div>
-            <span class="btn-val cyan">SCAN</span>
-          </button>
           ${(pr.cat || []).map(p => `
             <div class="unit" style="margin-top:5px;padding:8px 10px;gap:6px">
               <button class="btn sm rowbtn" data-act="${p.o ? "prop_travel" : "prop_buy_cat"}" data-idx="${p.i}">
@@ -963,33 +726,8 @@ function renderHQ() {
   }
 
   return `
-    ${renderRidingBar()}
-    ${renderBriefingCard()}
-    ${renderDiversionCard(true)}
     ${nearPropHtml}
-    ${favHtml}
-    ${dirtyHtml}
-    <div class="sec-title">Quick Actions <span class="sec-sub">${s.totalOps} total ops</span></div>
-    <div class="grid2">
-      <button class="btn primary" data-act="scan">
-        <span>Scan Nearby NPCs</span>
-        <span class="btn-sub" style="color:rgba(255,255,255,0.85)">&le; 12m &bull; ${s.prospects.length} found</span>
-      </button>
-      <button class="btn gold" data-act="collect_safe">
-        <span>Withdraw Clean</span>
-        <span class="btn-val green">${s.safe > 0 ? esc(s.safeLabel) + " ready" : "Launder first"}</span>
-      </button>
-      <button class="btn green" data-act="call_backup">
-        <span>Call Backup</span>
-        <span class="btn-val">${s.backupCount} / ${s.maxBackup} active</span>
-      </button>
-      <button class="btn" data-act="dismiss_backup">
-        <span>Send Backup Home</span>
-        <span class="btn-sub">Return followers</span>
-      </button>
-    </div>
     ${propsHtml}
-    ${opsHtml}
     ${upgHtml}
   `;
 }
@@ -1013,9 +751,10 @@ const SQUAD_NAMES = [
 const SQUAD_SIZE = 16;
 const crewSectionsOpen = { managers: false };
 
-function renderCrew() {
+// Papergram: messages, specialists, managers, squads and the ops log.
+function renderPapergram() {
   const s = state;
-  if (crewInboxOpen) {
+  if (navStack[1] === "inbox") {
     return renderInboxOverlay();
   }
   const unread = s.unreadMsgs || 0;
@@ -1025,7 +764,14 @@ function renderCrew() {
     <div><div>Inbox / Messages</div><div class="btn-sub">${unread > 0 ? `${unread} unread encrypted text${unread === 1 ? "" : "s"}` : "Encrypted syndicate texts & contacts"}</div></div>
     <span class="btn-val ${unread > 0 ? "" : "cyan"}">${inboxDetail}</span>
   </button>`;
+  out += renderBriefingCard();
+  out += renderFavourCard();
   out += renderSpecialistsSection();
+  out += `<div class="sec-title">Crew on the Street <span class="sec-sub">${s.backupCount} / ${s.maxBackup} backup</span></div>`;
+  out += `<div class="grid2">
+    <button class="btn green center" data-act="call_backup">Call Backup</button>
+    <button class="btn center" data-act="dismiss_backup">Send Backup Home</button>
+  </div>`;
   out += `<div class="sec-title">Scanned Prospects <span class="sec-sub">${s.prospects.length} nearby</span></div>`;
   out += `<div class="grid2">
     <button class="btn primary center" data-act="scan">Scan NPCs (&le; 12m)</button>
@@ -1132,7 +878,7 @@ function renderCrew() {
                   ${u.state === "avail" ? `<button class="btn sm green" data-act="soldier_call" data-id="${u.id}">Call</button>` : ""}
                   ${u.state === "backup" ? `<button class="btn sm" data-act="soldier_home" data-id="${u.id}">Home</button>` : ""}
                   ${u.state === "jail" && u.bail > 0 ? `<button class="btn sm gold" data-act="soldier_bail" data-id="${u.id}">Bail $${u.bail}</button>` : ""}
-                  ${u.state === "jail" && u.bail === 0 ? `<button class="btn sm primary" data-act="open_heists">Break Out</button>` : ""}
+                  ${u.state === "jail" && u.bail === 0 ? `<button class="btn sm primary" data-act="ui_open_app" data-sec="pinheist">Break Out</button>` : ""}
                   <button class="btn sm" data-act="soldier_cut" data-id="${u.id}">Cut</button>
                 </div>
               </div>
@@ -1142,14 +888,13 @@ function renderCrew() {
       }
     }
   }
+  out += renderOpsLog();
   return out;
 }
 
-function renderDiversionCard(onlyWhenHot) {
+function renderDiversionCard() {
   const dv = state.diversion || {};
   const w = dv.wanted || 0;
-  const hot = dv.active || (w >= 1 && w <= 5);
-  if (onlyWhenHot && !hot) return "";
   return `
     <div class="sec-title">Crew Diversion (1/day) <span class="sec-sub">${esc(dv.status || "Ready")}</span></div>
     <div class="card ${dv.active ? "green" : (w >= 6 ? "crimson" : "gold")}">
@@ -1188,7 +933,8 @@ function renderDiversionCard(onlyWhenHot) {
   `;
 }
 
-function renderOps() {
+// Gigslist: plan, dispatch and track squad jobs.
+function renderGigslist() {
   const d = state.dispatch;
   let running = "";
   if (state.activeOps.length) {
@@ -1204,7 +950,6 @@ function renderOps() {
       `).join("");
   }
   return `
-    ${renderDiversionCard(false)}
     <div class="sec-title">Plan Squad Operation</div>
     <div class="card accent">
       <button class="btn rowbtn" data-act="cycle_mission">
@@ -1257,19 +1002,30 @@ function renderOps() {
       `).join("")}
     </div>
 
-    <div class="sec-title">Known Leonida Gang Bases <span class="sec-sub">Nearest ${(state.gangBases || []).length}</span></div>
-    <button class="btn rowbtn" data-act="ui_toggle_section" data-sec="gang_bases">
-      <div><div>${crewSectionsOpen.gang_bases ? "\u25BE" : "\u25B8"} Leonida Gang Bases Catalog</div><div class="btn-sub">Tap to mark waypoint &amp; queue Gang Base Raid</div></div>
-      <span class="btn-val gold">${crewSectionsOpen.gang_bases ? "HIDE" : "BROWSE"}</span>
-    </button>
-    ${crewSectionsOpen.gang_bases ? `<div class="card">
-      ${(state.gangBases || []).map(b => `
+  `;
+}
+
+// Snitch: heat escape (Quick Diversion), gang bases and scouted coordinates.
+function renderSnitch() {
+  const bases = state.gangBases || [];
+  return `
+    ${renderDiversionCard()}
+    <div class="sec-title">Leonida Gang Bases <span class="sec-sub">Nearest ${bases.length}</span></div>
+    <div class="card">
+      ${bases.map(b => `
         <button class="btn sm rowbtn" data-act="mark_gang_base" data-idx="${b.idx}">
-          <div><div>${esc(b.name)}</div><div class="btn-sub">${esc(b.faction)}</div></div>
+          <div><div>${esc(b.name)}</div><div class="btn-sub">${esc(b.faction)} &bull; Set waypoint, queue a Gang Base Raid</div></div>
           <span class="btn-val cyan">${esc(b.km)} km</span>
         </button>
-      `).join("")}
-    </div>` : ""}
+      `).join("") || `<div class="btn-sub">No gang bases known yet.</div>`}
+    </div>
+    <div class="sec-title">Scouted Spots</div>
+    <div class="card">
+      <button class="btn sm gold rowbtn" data-act="export_locs">
+        <div><div>Export Coordinates</div><div class="btn-sub">${(state.props && state.props.pins) || 0} pinned &bull; writes syndicate_locations.txt</div></div>
+        <span class="btn-val gold">EXPORT</span>
+      </button>
+    </div>
   `;
 }
 
@@ -1611,8 +1367,7 @@ function renderGarage() {
 function renderInboxOverlay() {
   const s = state;
   const msgs = s.messages || [];
-  let out = `<button class="btn sm cyan rowbtn" data-act="ui_close_inbox"><span>&larr; Back to Crew</span><span class="btn-val cyan">CREW</span></button>`;
-  out += `<div class="sec-title">Encrypted Messages <span class="sec-sub">${s.unreadMsgs || 0} unread</span></div>`;
+  let out = `<div class="sec-title">Encrypted Messages <span class="sec-sub">${s.unreadMsgs || 0} unread</span></div>`;
   if (s.unreadMsgs > 0) {
     out += `<button class="btn sm gold rowbtn" data-act="mark_msgs_read"><span>Mark All Messages Read</span><span class="btn-val gold">CLEAR</span></button>`;
   }
@@ -1719,9 +1474,9 @@ function renderSpecialistsSection() {
     <div class="card violet">${specRows}</div>`;
 }
 
-function renderComms() {
-  const s = state;
-  const lines = s.chat || [];
+// Papergram's ops log (the old Comms chatter).
+function renderOpsLog() {
+  const lines = state.chat || [];
   const logHtml = !lines.length
     ? `<div class="empty">No encrypted chatter yet.</div>`
     : lines.map(line => {
@@ -1736,8 +1491,63 @@ function renderComms() {
           : "";
         return `<div class="chat-msg ${cls}">${esc(line)}</div>`;
       }).join("");
+  return `<div class="sec-title">Encrypted Ops Log <span class="sec-sub">${lines.length} msgs</span></div>${logHtml}`;
+}
 
+// The Wire: Leonida news, newest first, the top story as the hero.
+function renderWire() {
+  const news = state.news || [];
+  if (!news.length) return `<div class="empty">No breaking headlines yet.</div>`;
+  return news.map((n, i) => `
+    <div class="news ${i === 0 ? "hero" : ""}">
+      <div class="news-tag">${esc(n.tag)}</div>
+      <div class="news-head">${esc(n.headline)}</div>
+      <div class="btn-sub" style="white-space:normal">${esc(n.body)}</div>
+    </div>
+  `).join("");
+}
+
+function renderSettings() {
+  const s = state;
+  const textSize = s.phoneTextSize === 2 ? "XL" : (s.phoneTextSize === 1 ? "Large" : "Normal");
   return `
+    <div class="sec-title">Look and Feel</div>
+    <div class="card">
+      <button class="btn sm rowbtn" data-act="cycle_colour"><span>Gang Colour</span><span class="btn-val gold">${esc(s.colourName)}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_text_size"><span>Text Size</span><span class="btn-val">${textSize}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_high_contrast"><span>High Contrast</span><span class="btn-val ${s.phoneHighContrast ? "green" : ""}">${s.phoneHighContrast ? "On" : "Off"}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_prompts"><span>Button Prompts</span><span class="btn-val gold">${esc(s.promptStyle)}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_speech"><span>Crew Speech Bubbles</span><span class="btn-val ${s.speech ? "green" : ""}">${s.speech ? "On" : "Off"}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_heist_masks"><span>Heist Crew Masks</span><span class="btn-val ${s.heistMasks !== false ? "green" : ""}">${s.heistMasks !== false ? "On" : "Off"}</span></button>
+    </div>
+    <div class="sec-title">Crew</div>
+    <div class="card">
+      <button class="btn sm rowbtn" data-act="toggle_stance"><span>Backup Stance</span><span class="btn-val">${s.hangOut ? "Hang Out" : "Reinforcements"}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_lethality"><span>Lethality Directive</span><span class="btn-val crimson">${esc(s.lethality)}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_markers"><span>Crew Map Markers</span><span class="btn-val ${s.crewMarkers ? "green" : ""}">${s.crewMarkers ? "On" : "Off"}</span></button>
+    </div>
+    <div class="sec-title">Alerts</div>
+    <div class="card">
+      <button class="btn sm rowbtn" data-act="cycle_notify"><span>Notifications</span><span class="btn-val gold">${esc(s.notify)}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_hint_mode"><span>Hint Notifications</span><span class="btn-val gold">${esc(s.hintMode || "Occasional")}</span></button>
+    </div>
+    <div class="sec-title">Controls</div>
+    <div class="card">
+      <button class="btn sm rowbtn" data-act="toggle_phone_mode"><span>Phone Mode (Y/Tab Switches)</span><span class="btn-val gold">${s.phoneUiDefault ? "Syndicate OS" : "Stock GTA Phone"}</span></button>
+      <button class="btn sm rowbtn" data-act="cycle_pad_chord"><span>Classic Menu Chord</span><span class="btn-val">${esc(s.padChord)}</span></button>
+      <button class="btn sm rowbtn" data-act="toggle_helicam"><span>Heli Passenger Camera</span><span class="btn-val cyan">${s.heliCam ? "Outside 3rd" : "Game Default"}</span></button>
+      <div class="btn-sub" style="white-space:normal;line-height:1.5">A / Enter: open &bull; B / Esc: back, Home, then put the phone away &bull; LB / RB (Q / E): switch tabs in Turbo and TestFright &bull; Y / Triangle / Tab: Stock Phone</div>
+    </div>
+    <div class="sec-title">About</div>
+    <div class="card"><div class="btn-sub">Crime Syndicate v${esc(s.version)} &bull; SYNDICATE OS design by deidarazika</div></div>
+  `;
+}
+
+// TestFright: Playtest Missions plus the developer tools.
+function renderTestFright() {
+  const s = state;
+  return `
+    ${renderQaMissions()}
     <div class="sec-title">Flight Telemetry Recorder &amp; Scanner <span class="sec-sub">${(state.skyfall && state.skyfall.recActive) ? `REC ${(state.skyfall.recKf || 0)}/${(state.skyfall.recMaxKf || 6)} (${state.skyfall.recPts || 0} pts)` : esc((state.skyfall && state.skyfall.recProf) || "Skyfall Jet")}</span></div>
     <div class="card">
       <div class="grid3" style="margin-bottom:6px">
@@ -1765,29 +1575,6 @@ function renderComms() {
         <button class="btn sm crimson" data-act="div_sandbox_clean">Clean Up Sandbox</button>
       </div>
     </div>
-
-    <div class="sec-title">Settings &amp; Directives</div>
-    <div class="card">
-      <button class="btn sm rowbtn" data-act="toggle_phone_mode"><span>Phone Mode (Y/Tab Switches)</span><span class="btn-val gold">${s.phoneUiDefault ? "Syndicate OS" : "Stock GTA Phone"}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_helicam"><span>Heli Passenger Camera</span><span class="btn-val cyan">${s.heliCam ? "Outside 3rd" : "Game Default"}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_stance"><span>Backup Stance</span><span class="btn-val">${s.hangOut ? "Hang Out" : "Reinforcements"}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_lethality"><span>Lethality Directive</span><span class="btn-val crimson">${esc(s.lethality)}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_notify"><span>Notifications</span><span class="btn-val gold">${esc(s.notify)}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_hint_mode"><span>Hint Notifications</span><span class="btn-val gold">${esc(s.hintMode || "Occasional")}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_speech"><span>Crew Speech Bubbles</span><span class="btn-val ${s.speech ? "green" : ""}">${s.speech ? "On" : "Off"}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_prompts"><span>Button Prompts</span><span class="btn-val gold">${esc(s.promptStyle)}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_pad_chord"><span>Classic Menu Chord</span><span class="btn-val">${esc(s.padChord)}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_markers"><span>Crew Map Markers</span><span class="btn-val ${s.crewMarkers ? "green" : ""}">${s.crewMarkers ? "On" : "Off"}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_heist_masks"><span>Heist Crew Masks</span><span class="btn-val ${s.heistMasks !== false ? "green" : ""}">${s.heistMasks !== false ? "On" : "Off"}</span></button>
-    </div>
-
-    <div class="sec-title">Leonida News Wire <span class="sec-sub">Text Feed (${(s.news || []).length})</span></div>
-    <div class="card">
-      ${(s.news || []).map(n => `<div style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,.08)"><div style="font-weight:700;color:var(--gold)">[${esc(n.tag)}] ${esc(n.headline)}</div><div class="btn-sub" style="margin-top:2px;white-space:normal">${esc(n.body)}</div></div>`).join("") || `<div class="btn-sub">No breaking headlines yet.</div>`}
-    </div>
-
-    <div class="sec-title">Encrypted Ops Log <span class="sec-sub">${lines.length} msgs</span></div>
-    ${logHtml}
 
     <div class="sec-title">Advanced / Debug Tools <span class="sec-sub">Playtest Only</span></div>
     <button class="btn sm" data-act="ui_toggle_debug">${debugDrawerOpen ? "▼ Hide Playtest Runner & Debug Tools" : "▶ Show Playtest Runner & Debug Tools"}</button>
@@ -1849,13 +1636,6 @@ function renderComms() {
       <button class="btn sm cyan" data-act="skyfall_scan_lazers">Scan Base Lazers (${(state.skyfall && state.skyfall.scanned) || 0})</button>
     </div>
 
-    <div class="sec-title">Skyfall Flight Recorder <span class="sec-sub">${(state.skyfall && state.skyfall.recActive) ? `REC ${(state.skyfall.recKf || 0)}/6 (${state.skyfall.recPts || 0} pts)` : "Ins / PgUp / PgDn"}</span></div>
-    <div class="grid2">
-      <button class="btn sm ${(state.skyfall && state.skyfall.recActive) ? "crimson" : "green"}" data-act="skyfall_rec_toggle">${(state.skyfall && state.skyfall.recActive) ? "Stop &amp; Save [Ins]" : "Start Flight Rec [Ins]"}</button>
-      <button class="btn sm cyan" data-act="skyfall_rec_mark">Mark KF [PgUp]: ${esc((state.skyfall && state.skyfall.recNext) || "initial_position")}</button>
-      <button class="btn sm gold" data-act="skyfall_rec_undo">Undo Last KF [PgDn]</button>
-    </div>
-
     <div class="sec-title">Reset Progression <span class="sec-sub">Playtest / Showcase</span></div>
     <div class="grid2">
       <button class="btn sm" data-act="dbg" data-idx="3">Reset Rep (0)</button>
@@ -1871,6 +1651,7 @@ function renderComms() {
     ` : ""}
   `;
 }
+
 
 let lastBodySig = "";
 let lastFocusKey = null;
@@ -1890,7 +1671,7 @@ function btnItemId(el) {
 
 function viewButtons() {
   const view = document.getElementById("view");
-  return view ? Array.from(view.querySelectorAll("button.btn:not(:disabled), button.home-tile:not(:disabled)")) : [];
+  return view ? Array.from(view.querySelectorAll("button.btn:not(:disabled), button.app")) : [];
 }
 
 function ensureVisibleInView(el) {
@@ -1922,6 +1703,7 @@ function setFocused(el, scroll) {
   if (bi >= 0) lastFocusIdx = bi;
   try { el.focus({ preventScroll: true }); } catch (_) {}
   if (scroll !== false) ensureVisibleInView(el);
+  updateLabelPill();
 }
 
 // v1.0.0-beta.8: True 2D spatial row/column navigation inside `#view`:
@@ -2017,47 +1799,113 @@ function moveFocus(dir) {
 }
 
 let lastReportedDepth = -1;
+// depth = router stack length: 0 on Home (B puts the phone away), > 0 inside an app (B comes back
+// to the page as `back`).
 function reportNavDepth() {
-  const onHome = homeMode && !chaseMode && !crewInboxOpen;
-  const depth = onHome ? 0 : 1;
+  const depth = navStack.length;
   if (depth !== lastReportedDepth) {
     lastReportedDepth = depth;
     send("ui_nav_depth", { idx: depth });
   }
 }
 
+function resetFocusMemory() {
+  lastFocusKey = null;
+  lastFocusIdx = 0;
+  preferredNavX = null;
+}
+
+function openApp(id) {
+  navStack = [id];
+  resetFocusMemory();
+  render(false);
+}
+
+function openPage(page) {
+  navStack.push(page);
+  resetFocusMemory();
+  render(false);
+}
+
+function goHome(focusApp) {
+  navStack = [];
+  resetFocusMemory();
+  render(false);
+  if (focusApp) {
+    const icon = viewButtons().find(b => b.dataset.act === "ui_open_app" && b.dataset.sec === focusApp);
+    if (icon) setFocused(icon, true);
+  }
+}
+
+// B / Circle / Esc: a page goes up one level, an app's root goes Home. On Home the page does not
+// handle it (depth 0), so the framework puts the phone away. No double-tap shortcut.
 function handleBackAction() {
-  if (crewInboxOpen) {
-    crewInboxOpen = false;
-    lastFocusKey = null;
-    lastFocusIdx = 0;
+  if (navStack.length > 1) {
+    navStack.pop();
+    resetFocusMemory();
     render(false);
     return true;
   }
-  if (!homeMode || chaseMode) {
-    homeMode = true;
-    chaseMode = false;
-    crewInboxOpen = false;
-    lastFocusKey = null;
-    lastFocusIdx = 0;
-    render(false);
+  if (navStack.length === 1) {
+    goHome(navStack[0]);
     return true;
   }
   return false;
 }
 
+// LB / RB (Q / E) switch tabs only inside apps that have them.
+function cycleAppTab(dir) {
+  const app = navStack[0];
+  if (app === "turbo" && navStack.length === 1) {
+    const i = GARAGE_CATS.indexOf(garageCat);
+    garageCat = GARAGE_CATS[(i + dir + GARAGE_CATS.length) % GARAGE_CATS.length];
+    resetFocusMemory();
+    render(false);
+    return;
+  }
+  if (app === "testfright") {
+    const qa = state.qa || {};
+    if (qa.active) return;
+    const cur = qa.selTier || 1;
+    send("qa_tier", { idx: ((cur - 1 + dir + 6) % 6) + 1 });
+  }
+}
+
 function applyGangTheme() {
   const root = document.documentElement.style;
-  if (state.colourHex) {
-    root.setProperty("--crimson", state.colourHex);
-    root.setProperty("--accent", state.colourHex);
-  }
-  if (state.colourRgb) {
-    root.setProperty("--accent-rgb", state.colourRgb);
-  }
+  if (state.colourHex) root.setProperty("--accent", state.colourHex);
+  if (state.colourRgb) root.setProperty("--accent-rgb", state.colourRgb);
   document.body.classList.toggle("fs-lg", state.phoneTextSize === 1);
   document.body.classList.toggle("fs-xl", state.phoneTextSize === 2);
   document.body.classList.toggle("hc-mode", !!state.phoneHighContrast);
+}
+
+// Boot screen: the first time the phone opens in a game session (the mod sends `boot: true`).
+let bootActive = false;
+let bootTimers = [];
+function startBoot() {
+  const el = document.getElementById("boot");
+  bootTimers.forEach(t => clearTimeout(t));
+  bootActive = true;
+  el.className = "boot on";
+  document.getElementById("bootStatus").textContent = "Installing...";
+  void el.offsetWidth;
+  el.classList.add("run");
+  bootTimers = [
+    setTimeout(() => {
+      document.getElementById("bootStatus").textContent = "Ready";
+      el.classList.add("done");
+    }, 2200),
+    setTimeout(endBoot, 3300),
+  ];
+}
+function endBoot() {
+  if (!bootActive) return;
+  bootActive = false;
+  bootTimers.forEach(t => clearTimeout(t));
+  const el = document.getElementById("boot");
+  el.classList.add("fade");
+  bootTimers = [setTimeout(() => { el.className = "boot"; }, 360)];
 }
 
 function fmtQaTimer(sec) {
@@ -2101,7 +1949,6 @@ function renderQaMissions() {
         <div class="row-btns" style="margin-top:6px;">
           <button class="btn sm gold" data-act="qa_skip">Mark Skipped</button>
           <button class="btn sm crimson" data-act="qa_abandon">Abandon</button>
-          <button class="btn sm" data-act="ui_go_home">Home</button>
         </div>
       </div>
     `;
@@ -2140,90 +1987,153 @@ function renderQaMissions() {
     <div class="card">
       ${listHtml || `<div class="btn-sub">No missions in this tier.</div>`}
     </div>
-    <div class="card">
-      <button class="btn sm" data-act="ui_go_home">◀ Back to Home</button>
-    </div>
   `;
 }
 
-function renderHomeGrid() {
+// Home: one widget (heat > live op > ride > payroll due > all quiet), the app grid, the label pill.
+function renderHomeWidget() {
   const s = state;
-  const qa = s.qa || { points: 0, done: 0, total: 95, active: null };
-  const heistAlert = s.activeHeistKind
-    ? `<div class="chase-banner">
-        <div style="font-weight:900;color:var(--gold);font-size:15px;">ACTIVE HEIST IN PROGRESS</div>
-        <button class="btn primary" data-act="ui_open_tab" data-sec="heists">Open Active Heist Controls</button>
-      </div>`
-    : "";
-  return `
-    ${renderRidingBar()}
-    ${heistAlert}
-    <div class="home-grid">
-      <button class="home-tile" data-act="ui_open_tab" data-sec="crew"><span class="ico">👥</span><span>Crew</span><span class="sub">${s.crewCount}/${s.crewCap} soldiers</span></button>
-      <button class="home-tile" data-act="ui_open_tab" data-sec="heists"><span class="ico">🎯</span><span>Heists</span><span class="sub">${s.activeHeistKind ? "LIVE OP" : "6 Major Ops"}</span></button>
-      <button class="home-tile" data-act="ui_open_tab" data-sec="garage"><span class="ico">🚗</span><span>Garage</span><span class="sub">Call ride & paint</span></button>
-      <button class="home-tile" data-act="ui_open_tab" data-sec="hq"><span class="ico">💰</span><span>Money & HQ</span><span class="sub">${esc(s.safeLabel)} clean</span></button>
-      <button class="home-tile" data-act="ui_open_tab" data-sec="ops"><span class="ico">🗺️</span><span>Ops & Raids</span><span class="sub">${s.avail} ready</span></button>
-      <button class="home-tile" data-act="ui_open_tab" data-sec="comms"><span class="ico">⚙️</span><span>News & Settings</span><span class="sub">${esc(s.colourName)}</span></button>
-    </div>
-    <div class="card accent">
-      <button class="btn ${qa.active ? "gold" : "primary"} rowbtn" data-act="ui_open_tab" data-sec="qa">
+  const h = s.heist || {};
+  const sp = s.specialists || {};
+  const dv = s.diversion || {};
+  const wanted = s.wantedLevel || 0;
+  if (wanted > 0) {
+    return `
+      <div class="widget heat">
         <div>
-          <div>${qa.active ? `🧪 Active QA: [${esc(qa.active.id)}] ${esc(qa.active.title)}` : "🧪 Playtest Missions (QA Runner)"}</div>
-          <div class="btn-sub" style="color:rgba(255,255,255,0.88)">${qa.points} QA pts &bull; ${qa.done}/${qa.total} done</div>
+          <div class="w-title">${wanted} STAR${wanted === 1 ? "" : "S"}</div>
+          <div class="w-sub">Cops are on you</div>
         </div>
-        <span class="btn-val">${qa.active ? "OPEN" : "PLAY"}</span>
-      </button>
-    </div>
-    <div class="card">
-      <div class="row-btns">
-        <button class="btn sm gold" data-act="cycle_colour">Theme: ${esc(s.colourName)}</button>
-        <button class="btn sm" data-act="cycle_text_size">Text: ${s.phoneTextSize === 2 ? "XL" : (s.phoneTextSize === 1 ? "Large" : "Normal")}</button>
-        <button class="btn sm" data-act="toggle_high_contrast">Contrast: ${s.phoneHighContrast ? "High" : "Std"}</button>
+        <div class="grid2">
+          <button class="btn sm" data-act="launch_diversion_auto"><span>Diversion</span><span class="btn-sub" style="color:rgba(255,255,255,0.85)">${esc(dv.status || "Ready")}</span></button>
+          <button class="btn sm" data-act="clear_wanted"><span>Clear Wanted</span><span class="btn-val gold">${esc(sp.copClearCost || "Kovacs")}</span></button>
+          <button class="btn sm" data-act="pull_over"><span>Pull Over</span></button>
+          <button class="btn sm" data-act="ui_open_app" data-sec="turbo"><span>Call Ride</span></button>
+        </div>
+      </div>
+    `;
+  }
+  if (h.activeOp || s.activeHeistKind) {
+    const op = h.activeOp || {};
+    return `
+      <div class="widget live">
+        <div class="row">
+          <div class="w-title">${esc(op.label || s.activeHeistKind)}</div>
+          <span class="live-chip">&#9679; LIVE</span>
+        </div>
+        <div class="w-sub">${op.crew ? `${op.crew} crew committed &bull; ` : ""}${esc(op.eta || "In progress")}</div>
+        <button class="btn sm center" data-act="ui_open_app" data-sec="pinheist">Details</button>
+      </div>
+    `;
+  }
+  if (s.riding) {
+    return `
+      <div class="widget">
+        <div class="w-title">Riding: ${esc(s.riding.label)}</div>
+        <div class="grid2">
+          <button class="btn sm center" data-act="garage_skip">Skip Trip</button>
+          <button class="btn sm center crimson" data-act="pull_over">Pull Over</button>
+        </div>
+      </div>
+    `;
+  }
+  if ((s.missedWeeks || 0) > 0) {
+    return `
+      <div class="widget payroll quiet">
+        <div class="logo sm">S</div>
+        <div>
+          <div class="w-title" style="color:var(--gold)">Payroll overdue</div>
+          <div class="w-sub">${esc(s.nextPayrollLabel || "$0")} &bull; ${s.missedWeeks} week${s.missedWeeks === 1 ? "" : "s"} missed</div>
+        </div>
+      </div>
+    `;
+  }
+  return `
+    <div class="widget quiet">
+      <div class="logo sm">S</div>
+      <div>
+        <div class="w-title">All quiet</div>
+        <div class="w-sub">${s.nextPayrollEta && s.nextPayrollEta !== "None" ? `Next payroll ${esc(s.nextPayrollLabel)} &bull; ${esc(s.nextPayrollEta)}` : "No payroll due"}</div>
       </div>
     </div>
   `;
 }
 
-function renderChaseMode() {
+function appMarks(id) {
   const s = state;
+  const h = s.heist || {};
+  if (id === "papergram" && (s.unreadMsgs || 0) > 0) return { badge: s.unreadMsgs };
+  if (id === "pinheist" && ((h.prisonAvail && !h.prisonDone) || h.activeOp || s.activeHeistKind)) return { dot: true };
+  if (id === "washapp" && ((s.missedWeeks || 0) > 0 || ((s.owedCuts || 0) > 0 && (s.owedDays || 0) >= 3))) return { dot: true };
+  if (id === "testfright" && s.qa && s.qa.active) return { dot: true };
+  return {};
+}
+
+function renderHome() {
+  const icons = APPS.map(a => {
+    const m = appMarks(a.id);
+    return `
+      <button class="app" data-act="ui_open_app" data-sec="${a.id}">
+        <span class="ico ic-${a.id}">${m.dot ? `<i class="dot"></i>` : ""}${m.badge ? `<i class="badge">${m.badge}</i>` : ""}${a.id === "testfright" ? `<i class="beta">BETA</i>` : ""}</span>
+        <span class="lbl">${esc(a.name)}</span>
+      </button>
+    `;
+  }).join("");
   return `
-    <div class="chase-banner">
-      <div style="font-weight:900;color:#ff4d6d;font-size:18px;letter-spacing:0.6px;">CHASE MODE — ${s.wantedLevel}★ WANTED</div>
-      <div style="font-size:13px;color:var(--muted);">Quick escape controls — zero scrolling needed.</div>
-      <button class="btn primary" data-act="launch_diversion_auto">Launch Crew Diversion (Auto)</button>
-      <button class="btn gold" data-act="clear_wanted">Call Sgt. Kovacs — Clear Wanted</button>
-      <button class="btn" data-act="pull_over">Pull Over / Stop Driver</button>
-      <button class="btn" data-act="ui_open_tab" data-sec="garage">Call Escape Vehicle</button>
-      <button class="btn sm" data-act="ui_go_home">◀ Back to Full SYNDICATE OS</button>
-    </div>
+    ${renderHomeWidget()}
+    <div class="app-grid">${icons}</div>
+    <div class="label-pill" id="labelPill"></div>
   `;
+}
+
+function appById(id) {
+  return APPS.find(a => a.id === id) || null;
+}
+
+function renderApp(id) {
+  if (id === "papergram") return renderPapergram();
+  if (id === "turbo") return renderGarage();
+  if (id === "gigslist") return renderGigslist();
+  if (id === "pinheist") return renderHeists();
+  if (id === "washapp") return renderWashApp();
+  if (id === "zillion") return renderZillion();
+  if (id === "snitch") return renderSnitch();
+  if (id === "wire") return renderWire();
+  if (id === "settings") return renderSettings();
+  return renderTestFright();
+}
+
+function updateLabelPill() {
+  const pill = document.getElementById("labelPill");
+  if (!pill) return;
+  const app = focusedEl && focusedEl.dataset.act === "ui_open_app" ? appById(focusedEl.dataset.sec) : null;
+  pill.textContent = app ? app.name : "SYNDICATE OS";
 }
 
 function render(preserveFocus) {
   applyGangTheme();
+  renderStatus();
+  const os = document.getElementById("os");
   const view = document.getElementById("view");
   const savedScroll = preserveFocus ? view.scrollTop : 0;
   const prevKey = preserveFocus ? (btnKey(focusedEl) || lastFocusKey) : null;
   const prevItemId = preserveFocus ? (btnItemId(focusedEl) || lastFocusItemId) : null;
   const prevIdx = preserveFocus ? lastFocusIdx : 0;
 
-  renderHeader();
-  document.querySelectorAll(".tab").forEach(el => {
-    el.classList.toggle("active", !homeMode && !chaseMode && el.dataset.tab === activeTab);
-  });
-
-  // v1.0.0-beta.6: B/○/Esc returns to Home from any tab, closes phone on Home,
-  // and double-pressing B/○/Esc anywhere closes the phone immediately!
-  if (chaseMode) view.innerHTML = renderChaseMode();
-  else if (homeMode) view.innerHTML = renderHomeGrid();
-  else if (activeTab === "hq") view.innerHTML = renderHQ();
-  else if (activeTab === "crew") view.innerHTML = renderCrew();
-  else if (activeTab === "ops") view.innerHTML = renderOps();
-  else if (activeTab === "heists") view.innerHTML = renderHeists();
-  else if (activeTab === "garage") view.innerHTML = renderGarage();
-  else if (activeTab === "qa") view.innerHTML = renderQaMissions();
-  else view.innerHTML = renderComms();
+  const appId = navStack[0];
+  const onHome = !appId;
+  os.classList.toggle("on-home", onHome);
+  os.classList.toggle("in-app", !onHome);
+  os.classList.toggle("heat-on", onHome && (state.wantedLevel || 0) > 0);
+  if (onHome) {
+    view.innerHTML = renderHome();
+  } else {
+    const app = appById(appId);
+    document.getElementById("appTitle").textContent = navStack[1] === "inbox" ? "Messages" : app.name;
+    document.getElementById("appMini").className = "app-mini ic-" + appId;
+    document.getElementById("appSub").textContent = appId === "turbo" ? ({ cars: "Cars", bikes: "Bikes", boats: "Boats", air: "Air" }[garageCat]) : "";
+    view.innerHTML = renderApp(appId);
+  }
   reportNavDepth();
 
   const btns = viewButtons();
@@ -2231,47 +2141,12 @@ function render(preserveFocus) {
     b.addEventListener("click", () => {
       setFocused(b, false);
       const act = b.dataset.act;
-      if (act === "ui_go_home") {
-        homeMode = true;
-        chaseMode = false;
-        crewInboxOpen = false;
-        lastFocusKey = null;
-        lastFocusIdx = 0;
-        render(false);
-        return;
-      }
-      if (act === "ui_open_tab" && b.dataset.sec) {
-        homeMode = false;
-        chaseMode = false;
-        crewInboxOpen = false;
-        activeTab = b.dataset.sec;
-        lastFocusKey = null;
-        lastFocusIdx = 0;
-        render(false);
-        return;
-      }
-      if (act === "open_heists") {
-        homeMode = false;
-        chaseMode = false;
-        crewInboxOpen = false;
-        activeTab = "heists";
-        lastFocusKey = null;
-        lastFocusIdx = 0;
-        render(false);
+      if (act === "ui_open_app" && b.dataset.sec) {
+        openApp(b.dataset.sec);
         return;
       }
       if (act === "ui_open_inbox") {
-        crewInboxOpen = true;
-        lastFocusKey = null;
-        lastFocusIdx = 0;
-        render(false);
-        return;
-      }
-      if (act === "ui_close_inbox") {
-        crewInboxOpen = false;
-        lastFocusKey = null;
-        lastFocusIdx = 0;
-        render(false);
+        openPage("inbox");
         return;
       }
       if (act === "ui_toggle_section" && b.dataset.sec) {
@@ -2317,7 +2192,6 @@ function render(preserveFocus) {
       target = btns[Math.max(0, Math.min(btns.length - 1, prevIdx))];
     }
     setFocused(target, false);
-    // Re-clamp scroll after focus without jumping to top.
     view.scrollTop = Math.min(savedScroll, Math.max(0, view.scrollHeight - view.clientHeight));
     return;
   }
@@ -2326,83 +2200,48 @@ function render(preserveFocus) {
   view.scrollTop = 0;
 }
 
-document.querySelectorAll(".tab").forEach(el => {
-  el.addEventListener("click", () => {
-    homeMode = false;
-    chaseMode = false;
-    activeTab = el.dataset.tab;
-    crewInboxOpen = false;
-    lastFocusKey = null;
-    lastFocusIdx = 0;
-    render(false);
-  });
-});
-
-function cycleTab(dir) {
-  homeMode = false;
-  chaseMode = false;
-  const i = TABS.indexOf(activeTab);
-  activeTab = TABS[(i + dir + TABS.length) % TABS.length];
-  crewInboxOpen = false;
-  lastFocusKey = null;
-  lastFocusIdx = 0;
-  render(false);
-}
-
-// v0.5.3 / v1.0.0-beta.6: Intercept CEF bridge's `viper-nav`:
-// - B/○/Esc (`back`): on any subtab/Chase/Inbox returns to Home; on Home closes phone;
-//   double-press within 380ms anywhere closes the phone immediately!
-// - 110ms debounce on directional/tab nav to eliminate Down->Up / L1/R1 bounce.
+// Intercept the CEF bridge's `viper-nav`:
+// - `back`: one level up, app root -> Home (Home itself never sees it: the framework closes the phone).
+// - `next` / `prev` (LB / RB, Q / E): tabs inside Turbo and TestFright only.
+// - 110 ms debounce on directional nav against Down -> Up bounce.
 window.addEventListener("viper-nav", (e) => {
   const dir = e && e.detail && e.detail.dir;
   if (!dir) return;
-  const now = performance.now();
-  if (dir === "back") {
-    if (lastBackMs > 0 && (now - lastBackMs) <= DOUBLE_BACK_MS) {
-      // Double-press B/○/Esc anywhere -> put phone away immediately!
-      lastBackMs = 0;
-      return;
-    }
-    if (handleBackAction()) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      e.stopPropagation();
-      lastBackMs = now;
-      return;
-    }
-    // Already on Home Screen -> let native host put phone away!
-    lastBackMs = 0;
+  const stop = () => { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); };
+  if (bootActive && dir !== "back") {
+    stop();
+    endBoot();
     return;
   }
+  if (dir === "back") {
+    if (handleBackAction()) stop();
+    return;
+  }
+  const now = performance.now();
   if ((dir === "up" || dir === "down" || dir === "left" || dir === "right" || dir === "next" || dir === "prev") && now - lastNavMs < NAV_DEBOUNCE_MS) {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    e.stopPropagation();
+    stop();
     return;
   }
   lastNavMs = now;
-  if (dir === "next") { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); preferredNavX = null; cycleTab(1); return; }
-  if (dir === "prev") { e.preventDefault(); e.stopImmediatePropagation(); e.stopPropagation(); preferredNavX = null; cycleTab(-1); return; }
+  if (dir === "next" || dir === "prev") {
+    stop();
+    cycleAppTab(dir === "next" ? 1 : -1);
+    return;
+  }
   if (dir === "up" || dir === "down" || dir === "left" || dir === "right") {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    e.stopPropagation();
+    stop();
     moveFocus(dir);
     return;
   }
   if (dir === "select") {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    e.stopPropagation();
+    stop();
     const btns = viewButtons();
     const target = (focusedEl && btns.includes(focusedEl)) ? focusedEl : btns[0];
     if (target) target.click();
     return;
   }
   if (dir === "home") {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    e.stopPropagation();
+    stop();
     const btns = viewButtons();
     const view = document.getElementById("view");
     if (view) view.scrollTop = 0;
@@ -2410,8 +2249,7 @@ window.addEventListener("viper-nav", (e) => {
   }
 }, true);
 
-// v1.0.0-beta.10: Block browser default ArrowUp/ArrowDown/ArrowLeft/ArrowRight focus traversal
-// so holding or tapping Up/Down can NEVER escape `#view` onto the bottom `.tab` bar (Crew tab)!
+// Block the browser's own arrow-key focus traversal; the focus engine above owns it.
 window.addEventListener("keydown", (e) => {
   if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
     e.preventDefault();
@@ -2422,8 +2260,9 @@ window.addEventListener("keydown", (e) => {
 function onHostInput(ev) {
   if (!ev) return;
   const code = typeof ev === "string" ? ev : (ev.nav || ev.code || "");
-  if (code === "tab_prev" || code === 8) { cycleTab(-1); return; }
-  if (code === "tab_next" || code === 7) { cycleTab(1); return; }
+  if (bootActive && code !== "back" && code !== 5) { endBoot(); return; }
+  if (code === "tab_prev" || code === 8) { cycleAppTab(-1); return; }
+  if (code === "tab_next" || code === 7) { cycleAppTab(1); return; }
   if (code === "up" || code === 0) { moveFocus("up"); return; }
   if (code === "down" || code === 1) { moveFocus("down"); return; }
   if (code === "left" || code === 2) { moveFocus("left"); return; }
@@ -2436,51 +2275,40 @@ function onHostInput(ev) {
   }
 }
 
-// Compute a body signature EXCLUDING `clock` (and `gangBases` outside the Ops tab) so 1-minute
-// game clock ticks and driving down the highway NEVER rebuild `#view` or jitter scroll position!
+// Body signature without `clock` (and `gangBases` outside Snitch), so game-clock ticks and driving
+// never rebuild `#view` or move the scroll position.
 function computeBodySig(msg) {
   const clone = Object.assign({}, msg);
   delete clone.clock;
-  if (activeTab !== "ops") delete clone.gangBases;
+  if (navStack[0] !== "snitch") delete clone.gangBases;
   return JSON.stringify(clone);
 }
 
-// Listen for messages from the Crime Syndicate Rust mod.
+// Messages from the Crime Syndicate mod.
 function onHostMessage(raw) {
   try {
     const msg = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!msg) return;
     if (msg.type === "opened") {
+      // The phone always comes out on Home (depth 0, matching the framework's reset on close).
+      navStack = [];
       lastReportedDepth = -1;
-      reportNavDepth();
+      resetFocusMemory();
+      render(false);
+      if (msg.boot) startBoot();
       return;
     }
     if (msg.type === "state") {
-      const autoInbox = !!msg.autoOpenInbox;
-      const firstOpen = !lastBodySig;
       state = Object.assign(state, msg);
       applyGangTheme();
-      if (autoInbox && firstOpen) {
-        homeMode = false;
-        chaseMode = false;
-        activeTab = "crew";
-        crewInboxOpen = true;
-        lastFocusKey = null;
+      if (msg.autoOpenInbox) {
+        navStack = ["papergram", "inbox"];
+        resetFocusMemory();
         lastBodySig = computeBodySig(msg);
         render(false);
         return;
       }
-      if (firstOpen) {
-        if ((state.wantedLevel || 0) > 0) {
-          chaseMode = true;
-          homeMode = false;
-        } else if (state.activeHeistKind) {
-          chaseMode = false;
-          homeMode = false;
-          activeTab = "heists";
-        }
-      }
-      renderHeader();
+      renderStatus();
       const sig = computeBodySig(msg);
       if (sig === lastBodySig) return;
       lastBodySig = sig;

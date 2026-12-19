@@ -15571,11 +15571,11 @@ mod tests {
         // 4. Race-car driving flags strip emergency reverse (`0x400`).
         assert_eq!(natives::ROAD_DRIVING_RACE & 0x400, 0);
 
-        // 5. Phone UI contains Gang Color theme hook, Vanilla Home Grid, Chase Mode, Text Size & Contrast.
+        // 5. Phone UI contains Gang Color theme hook, the Home screen with its heat widget, Text Size & Contrast.
         let html = include_str!("phone_ui.html");
         assert!(html.contains("applyGangTheme"));
-        assert!(html.contains("renderHomeGrid"));
-        assert!(html.contains("renderChaseMode"));
+        assert!(html.contains("function renderHome()"));
+        assert!(html.contains("widget heat"));
         assert!(html.contains("NAV_DEBOUNCE_MS"));
         assert!(html.contains("cycle_text_size"));
         assert!(html.contains("toggle_high_contrast"));
@@ -15595,9 +15595,9 @@ mod tests {
             assert!(prof.speed_mps >= 34.0, "bike {idx} speed too low: {}", prof.speed_mps);
         }
 
-        // 3. Phone UI gamepad focus includes `.home-tile` and Debug is gated in collapsible drawer!
+        // 3. Phone UI gamepad focus includes the Home app icons and Debug is gated in collapsible drawer!
         let html = include_str!("phone_ui.html");
-        assert!(html.contains("button.home-tile:not(:disabled)"));
+        assert!(html.contains("button.btn:not(:disabled), button.app"));
         assert!(html.contains("debugDrawerOpen"));
         assert!(html.contains("ui_toggle_debug"));
     }
@@ -15688,12 +15688,12 @@ mod tests {
         let old_dc = debt_ceiling::DebtCeilingState::decode("");
         assert!(!old_dc.completed);
 
-        // 4. Device-matched footer prompts in Phone UI (DualSense / Xbox / KB+M).
+        // 4. Controls are listed in Settings (no footer hint bar in SYNDICATE OS 2); LB/RB only switch
+        // tabs inside apps that have them.
         let html = include_str!("phone_ui.html");
-        assert!(html.contains("renderHintBar"));
-        assert!(html.contains("L1/R1"));
-        assert!(html.contains("LB/RB"));
-        assert!(html.contains("Q/E"));
+        assert!(!html.contains("renderHintBar"));
+        assert!(html.contains("LB / RB (Q / E)"));
+        assert!(html.contains("function cycleAppTab(dir)"));
     }
 
     #[test]
@@ -15804,11 +15804,12 @@ mod tests {
         // Legacy 7-field manager save defaults cleanly to Clean. In and out.
         assert_eq!(decode_managers("7|Mgr X|12|2|3|0|0")[0].standing_order, StandingOrder::CleanInAndOut);
 
-        // 4. Phone UI has zero "◀ Home" button, double-back close (380ms), 2D spatial nav, and per-manager standing order toggle.
+        // 4. Phone UI has zero "◀ Home" button, no double-tap close (B goes back, then Home, then
+        // puts the phone away), 2D spatial nav, and per-manager standing order toggle.
         let html = include_str!("phone_ui.html");
-        assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all tabs");
-        assert!(html.contains("DOUBLE_BACK_MS"));
-        assert!(html.contains("Back · 2× Close"));
+        assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all apps");
+        assert!(!html.contains("DOUBLE_BACK_MS"));
+        assert!(!html.contains("2× Close"));
         assert!(html.contains("mgr_standing_order"));
         assert!(html.contains("buildSpatialRows"));
         assert!(html.contains("preferredNavX"));

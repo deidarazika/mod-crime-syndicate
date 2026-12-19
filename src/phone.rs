@@ -1431,6 +1431,8 @@ pub(crate) struct SyndicatePhone {
     /// Ensures the persisted `phone_ui_default = false` preference hands off to Stock GTA Phone on
     /// first open without blocking the player from switching back to SYNDICATE OS with `Y / Tab`!
     synced_default_pref: bool,
+    /// The SYNDICATE OS boot screen shows on the first open in a game session.
+    boot_shown: bool,
 }
 
 impl SyndicatePhone {
@@ -1440,6 +1442,7 @@ impl SyndicatePhone {
             last_push_ms: 0,
             last_sent_json: String::new(),
             synced_default_pref: false,
+            boot_shown: false,
         }
     }
 
@@ -1487,9 +1490,14 @@ impl PhoneApp for SyndicatePhone {
         }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
         self.state.borrow_mut().talk.phone_open = true;
-        // The framework resets back capture on close; ask the page (which may still be on a tab)
-        // to report its depth again.
-        phone.send_json(r#"{"type":"opened"}"#);
+        // The page goes back to Home (depth 0, matching the framework's back-capture reset on close)
+        // and shows the boot screen on the first open of the session.
+        if self.boot_shown {
+            phone.send_json(r#"{"type":"opened"}"#);
+        } else {
+            self.boot_shown = true;
+            phone.send_json(r#"{"type":"opened","boot":true}"#);
+        }
         self.push_state(g, phone, true);
         // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
         self.state.borrow_mut().auto_open_inbox = false;
@@ -1988,8 +1996,8 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::DivSandboxSaveToggle => crate::diversion_trainer::action_sandbox_save_toggle(g, &self.state),
             PhoneAction::DivSandboxCleanup => crate::diversion_trainer::action_cleanup_sandbox(g, &self.state),
             PhoneAction::UiNavDepth(depth) => {
-                // On a tab, B / Circle / Backspace / Esc go back to Home (nav::BACK to the page);
-                // on Home they close the phone.
+                // Inside an app, B / Circle / Backspace / Esc go back a level, then Home
+                // (nav::BACK to the page); on Home they close the phone.
                 phone.set_capture_back(depth > 0);
                 return Ok(());
             }
@@ -2342,22 +2350,34 @@ mod tests {
     }
 
     #[test]
-    fn phone_html_has_all_six_tabs_and_hints() {
-        assert!(PHONE_UI_HTML.contains("data-tab=\"hq\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"crew\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"ops\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"heists\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"garage\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"comms\""));
-        // v0.6.2: Messages & unlocked Specialists folded cleanly into Crew tab (no separate Msgs tab,
-        // zero locked-hint spoilers, Cyberleek easter egg, and urgent autoOpenInbox support!).
-        assert!(!PHONE_UI_HTML.contains("data-tab=\"msgs\""));
-        assert!(PHONE_UI_HTML.contains("ui_open_inbox"));
-        assert!(PHONE_UI_HTML.contains("ui_close_inbox"));
-        assert!(PHONE_UI_HTML.contains("autoOpenInbox"));
+    fn phone_html_is_the_app_based_os() {
+        // SYNDICATE OS 2: Home grid with the ten apps in deidarazika's order, no bottom tab bar.
+        let order = [
+            "papergram", "turbo", "gigslist", "pinheist", "washapp", "zillion", "snitch", "wire", "settings", "testfright",
+        ];
+        let mut last = 0;
+        for id in order {
+            let at = PHONE_UI_HTML.find(&format!("{{ id: \"{id}\"")).unwrap_or_else(|| panic!("app {id} missing"));
+            assert!(at > last, "app {id} out of order");
+            last = at;
+            assert!(PHONE_UI_HTML.contains(&format!(".ic-{id}{{background-image:url(data:image/webp;base64,")), "icon {id} not embedded");
+        }
+        assert!(PHONE_UI_HTML.contains("--wallpaper:url(data:image/webp;base64,"));
+        assert!(!PHONE_UI_HTML.contains("data-tab="));
+        assert!(!PHONE_UI_HTML.contains("class=\"tabs\""));
+        // Navigation: one router; B pops a page, an app's root goes Home, Home lets the framework
+        // close the phone. No double-tap shortcut.
+        assert!(PHONE_UI_HTML.contains("let navStack = [];"));
+        assert!(PHONE_UI_HTML.contains("const depth = navStack.length;"));
+        assert!(!PHONE_UI_HTML.contains("DOUBLE_BACK_MS"));
         // The page must send the depth as `send(action, extra)` so `PhoneAction::parse` sees
         // `{"action":"ui_nav_depth","idx":N}` (0.9.6 nested it, so B always closed the phone).
         assert!(PHONE_UI_HTML.contains(r#"send("ui_nav_depth", { idx: depth })"#));
+        // Boot screen on the first open of a session (the mod sends `boot: true` once).
+        assert!(PHONE_UI_HTML.contains("if (msg.boot) startBoot();"));
+        assert!(PHONE_UI_HTML.contains("SYNDICATE OS"));
+        assert!(PHONE_UI_HTML.contains("ui_open_inbox"));
+        assert!(PHONE_UI_HTML.contains("autoOpenInbox"));
         assert!(PHONE_UI_HTML.contains("C. Leek"));
         assert!(!PHONE_UI_HTML.contains("Yacht Win"));
         assert!(!PHONE_UI_HTML.contains("Jet Win"));
@@ -2366,21 +2386,16 @@ mod tests {
         assert!(PHONE_UI_HTML.contains("window.viper.oninput"));
         assert!(PHONE_UI_HTML.contains("window.viper.onmessage"));
         assert!(PHONE_UI_HTML.contains("viper-focus"));
-        // v0.5.2/v0.5.3: bottom tab buttons stay out of spatial D-Pad Up/Down, custom viper-nav
-        // handler prevents flickering/phantom outlines, and fonts are scaled up for 512x1024.
-        assert!(PHONE_UI_HTML.contains("class=\"tab\" tabindex=\"-1\" data-tab=\"garage\""));
         assert!(PHONE_UI_HTML.contains("ensureVisibleInView"));
-        assert!(PHONE_UI_HTML.contains("font-size: 18.5px"));
         assert!(PHONE_UI_HTML.contains("viper-nav"));
         assert!(PHONE_UI_HTML.contains("data-act=\"pull_over\""));
         assert!(PHONE_UI_HTML.contains("data-act=\"buy_upgrade\""));
-        // v0.5.5: tab switching goes exclusively through `viper-nav` (`prev`/`next`), never a
-        // duplicate `msg.type === "tab"` message that could skip 2 tabs at once.
+        assert!(PHONE_UI_HTML.contains("data-act=\"launch_diversion_auto\""));
+        // v0.5.5: no duplicate `msg.type === "tab"` message that could skip 2 tabs at once.
         assert!(!PHONE_UI_HTML.contains("msg.type === \"tab\""));
-        // v0.5.8: collapsible Managers & Squad dropdowns in the Crew tab.
         assert!(PHONE_UI_HTML.contains("ui_toggle_section"));
         // v0.9.3 [CRITICAL]: `renderHeists()` uses `state` (not `s`) — guard against ReferenceError
-        // that previously blocked switching to the Heists tab!
+        // that previously blocked opening the Heists screen!
         let heists_fn_start = PHONE_UI_HTML.find("function renderHeists()").expect("renderHeists missing");
         let heists_fn_end = PHONE_UI_HTML[heists_fn_start..]
             .find("function renderGarage()")
@@ -2393,6 +2408,8 @@ mod tests {
         assert!(heists_body.contains("state.debtCeiling"));
         assert!(PHONE_UI_HTML.contains("Alpha Squad"));
         assert!(PHONE_UI_HTML.contains("Foxtrot Squad"));
+        // Embedded art stays small (the page is written to disk and kept in the DLL).
+        assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }
 
     #[test]
