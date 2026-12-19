@@ -163,6 +163,8 @@ pub(crate) enum PhoneAction {
     ExportLocations,
     /// v1.0.0-beta.42: TestFright > Developer tools > Dump current vehicle.
     DumpVehicle,
+    /// TestFright > Developer tools > Dump raw memory bytes of current vehicle.
+    DumpVehicleMem,
     SkyfallScanLazers,
     SkyfallFlightRecToggle,
     SkyfallFlightRecMark,
@@ -365,6 +367,7 @@ impl PhoneAction {
             "reset_prop_pin" => Some(Self::ResetPropertyPin(idx()?)),
             "export_locs" => Some(Self::ExportLocations),
             "dump_vehicle" => Some(Self::DumpVehicle),
+            "dump_vehicle_mem" => Some(Self::DumpVehicleMem),
             "skyfall_scan_lazers" => Some(Self::SkyfallScanLazers),
             "skyfall_rec_toggle" => Some(Self::SkyfallFlightRecToggle),
             "skyfall_rec_mark" => Some(Self::SkyfallFlightRecMark),
@@ -2215,6 +2218,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::ResetPropertyPin(idx) => properties::action_reset_property_pin(g, &self.state, idx),
             PhoneAction::ExportLocations => properties::action_export_locations(g, &self.state),
             PhoneAction::DumpVehicle => crate::vehicle_dump::action_dump_vehicle(g, &self.state),
+            PhoneAction::DumpVehicleMem => crate::vehicle_dump::action_dump_vehicle_mem(g, &self.state),
             PhoneAction::SkyfallScanLazers => skyfall::action_scan_base_lazers(g, &self.state),
             PhoneAction::SkyfallFlightRecToggle => skyfall::action_flight_rec_toggle(g, &self.state),
             PhoneAction::SkyfallFlightRecMark => skyfall::action_flight_rec_mark(g, &self.state),
@@ -2615,6 +2619,7 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"reset_prop_pin","idx":2}"#), Some(PhoneAction::ResetPropertyPin(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"export_locs"}"#), Some(PhoneAction::ExportLocations));
         assert_eq!(PhoneAction::parse(r#"{"action":"dump_vehicle"}"#), Some(PhoneAction::DumpVehicle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"dump_vehicle_mem"}"#), Some(PhoneAction::DumpVehicleMem));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_scan_lazers"}"#), Some(PhoneAction::SkyfallScanLazers));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_toggle"}"#), Some(PhoneAction::SkyfallFlightRecToggle));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_mark"}"#), Some(PhoneAction::SkyfallFlightRecMark));
