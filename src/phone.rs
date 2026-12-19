@@ -2414,6 +2414,9 @@ mod tests {
         for act in ["prison_launch", "bank_launch", "yacht_launch", "jet_launch", "skyfall_launch_p1", "skyfall_launch_p2", "debt_launch"] {
             assert!(PHONE_UI_HTML.contains(&format!("phLaunchAttrs(\"{act}\"")), "{act} must go through the launch confirmation");
         }
+        // beta.34: one focus outline for every button (the launch pills had none), locked ops hidden.
+        assert!(PHONE_UI_HTML.contains("button.btn.focused { outline: 3px solid #fff !important;"));
+        assert!(PHONE_UI_HTML.contains("const visible = PH_OPS.filter(phUnlocked);"));
         // Embedded art stays small (the page is written to disk and kept in the DLL).
         assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }

@@ -181,8 +181,10 @@
   button.btn.crimson { background: rgba(255, 59, 78, 0.16); border-color: rgba(255, 59, 78, 0.6); }
   button.btn.sm { padding: 11px 14px; font-size: 16.5px; border-radius: 16px; }
   .viper-nav-focus { outline: none !important; }
-  button.btn.focused { border-color: #fff !important; box-shadow: 0 0 0 2px #fff; background-color: rgba(255, 255, 255, 0.14); }
-  button.btn.primary.focused { box-shadow: 0 0 0 3px #fff, 0 6px 20px rgba(255, 46, 136, 0.55); }
+  /* Focus: a white outline 3 px outside the button's own shape. It is an outline (not a border or
+     box-shadow), so the launch pills, part cards, tiles and gradient buttons cannot override it. */
+  button.btn.focused { outline: 3px solid #fff !important; outline-offset: 3px; background-color: rgba(255, 255, 255, 0.14); }
+  button.btn.focused:not(.launch):not(.primary):not(.pink):not(.hot) { border-color: #fff !important; }
   .btn-sub { font-size: 14.5px; font-weight: 600; color: var(--muted); line-height: 1.3; }
   .btn-val { font-size: 16px; font-weight: 800; color: var(--teal); white-space: nowrap; }
   .btn-val.gold { color: var(--gold); }
@@ -369,7 +371,7 @@ let lastNavMs = 0;
 let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.33",
+  version: "1.0.0-beta.34",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -1108,6 +1110,19 @@ function renderHeists() {
 
 const PH_OPS = ["bank", "yacht", "jet", "skyfall", "debt"];
 
+// Only ops the mod reports as unlocked (or already started / owned / done) are listed.
+function phUnlocked(key) {
+  const h = state.heist;
+  const sf = state.skyfall || {};
+  const dc = state.debtCeiling || {};
+  if (h.bypass) return true;
+  if (key === "bank") return !!(h.bankUnlocked || h.bankAccepted || h.bankDone);
+  if (key === "yacht") return !!(h.yachtUnlocked || h.yachtAccepted || h.yachtOwned);
+  if (key === "jet") return !!(h.jetUnlocked || h.jetAccepted || h.jetOwned);
+  if (key === "skyfall") return !!(sf.ready || sf.accepted || sf.p1Active || sf.p1Done || sf.p2Active || sf.p2Done);
+  return !!(dc.ready || dc.live || dc.done);
+}
+
 // The one place each op's title is written (the unit test counts these headings).
 function phTitle(key) {
   const h = state.heist;
@@ -1244,7 +1259,8 @@ function phBoard() {
       </div>`;
   }
 
-  const ops = PH_OPS.map(key => {
+  const visible = PH_OPS.filter(phUnlocked);
+  const ops = visible.map(key => {
     const [a, b] = phSummary(key);
     return `
       ${phHeader(key)}
@@ -1253,11 +1269,15 @@ function phBoard() {
       </button>`;
   }).join("");
 
+  const none = !visible.length && !emergency && !live.length
+    ? `<div class="empty">No heists unlocked yet. Grow your crew and win jobs: the Reserve Bank opens at 12 crew and 5 wins.</div>`
+    : "";
   return `
     ${liveCard}
     ${renderBriefingCard()}
     ${emergency}
     ${ops}
+    ${none}
     <button class="btn sm rowbtn ${h.bypass ? "green" : ""}" data-act="toggle_heist_bypass">
       <div><div>Playtest Bypass</div><div class="btn-sub">Unlock and launch any heist without preps</div></div>
       <span class="btn-val ${h.bypass ? "green" : "cyan"}">${h.bypass ? "ON" : "OFF"}</span>

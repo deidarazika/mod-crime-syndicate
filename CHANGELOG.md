@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.0-beta.34
+
+- SYNDICATE OS: the selected button now always shows a white outline, including the big Launch
+  buttons in Pinheist, the Strike Crew / Part 1 / Part 2 buttons and the prep tiles, which showed
+  no selection before (reported by deidarazika).
+- Pinheist lists only the heists you have unlocked (or own, or already finished); locked ones no
+  longer appear. With none unlocked it says what opens the first one.
+
 ## v1.0.0-beta.33
 
 - Home screen matched to deidarazika's reference: round app icons at his size and spacing (4 per
