@@ -1163,6 +1163,7 @@ pub(crate) fn trigger_elite_prison_capture(st: &mut ModState, captive_id: u32) -
         ),
         specialists::MsgAction::OpenHeists,
     );
+    crate::news::on_elite_arrest(st, &name);
     st.push_log(format!(
         "[PRISON BREAK] {} locked in Leonida State Penitentiary! Helicopter extraction heist unlocked.",
         format_elite_name(&name)
@@ -3254,6 +3255,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     }
                 }
 
+                crate::news::on_heist(&mut st, act.op.label(), res.succeeded);
                 if res.succeeded {
                     let cas = if kia_names.is_empty() && res.jailed_ids.is_empty() {
                         String::from("Zero losses!")

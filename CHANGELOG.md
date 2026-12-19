@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.0-beta.39
+
+- The Wire rebuilt after deidarazika's news screens: a big top story and a list of smaller ones,
+  each opening a full article page ("Leonida Daily").
+- New: the news now follows what you do. Squad jobs (a jewelry store hit, a gang hideout cleared, an
+  armored truck robbed, a kidnapping payout, or police stopping the job with arrests), every
+  high-risk heist, and an elite sent to the state pen make the paper, with how long ago it
+  happened. The last 30 stories are kept with your game. Pictures are placeholders until the news
+  art is ready.
+- Fixed: tall cards (like the Snitch map) could get squeezed instead of the page scrolling.
+
 ## v1.0.0-beta.38
 
 - Snitch rebuilt after deidarazika's map screen: Quick Diversion on top (launch, or choose Aircraft /

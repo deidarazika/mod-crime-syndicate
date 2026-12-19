@@ -71,6 +71,8 @@
   .os.on-home .view { padding: 29px 0 0; gap: 0; }
   .os.on-home .widget { margin: 0 58px; }
   .view::-webkit-scrollbar { display: none; }
+  /* Cards keep their natural height; the view scrolls instead of squeezing them. */
+  .view > * { flex-shrink: 0; }
   .homebar { height: 30px; display: flex; justify-content: center; align-items: center; }
   .os.on-home .homebar { height: 78px; }
   .homebar::after { content: ""; width: 150px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.9); }
@@ -450,6 +452,22 @@
   button.btn.pill.sm-pill { min-height: 46px; padding: 6px 16px; font-size: 16px; flex: none; }
   button.btn.pill.red-o { border: 2px solid var(--red); background: rgba(255,59,78,.1); }
 
+  /* The Wire (S90, S91) */
+  .wire-art { display: flex; align-items: center; justify-content: center; flex: none; }
+  .wire-art i { font-style: normal; opacity: .85; }
+  .wire-art.hero { width: 100%; height: 250px; border-radius: 18px 18px 0 0; } .wire-art.hero i { font-size: 90px; }
+  .wire-art.article { width: 100%; height: 250px; border-radius: 18px; border: 1.5px solid rgba(255,255,255,.15); } .wire-art.article i { font-size: 90px; }
+  .wire-art.thumb { width: 92px; height: 92px; border-radius: 12px; } .wire-art.thumb i { font-size: 40px; }
+  button.btn.wire-hero { padding: 0; overflow: hidden; gap: 0; background: rgba(16,13,32,.74); border-color: rgba(255,255,255,.13); }
+  .wire-hero-txt { display: flex; flex-direction: column; gap: 8px; padding: 18px 22px 20px; align-items: flex-start; }
+  .wire-title { font-size: 30px; font-weight: 800; line-height: 1.15; }
+  button.btn.wire-row { flex-direction: row; align-items: center; gap: 18px; padding: 16px 18px; }
+  .wire-row-txt { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .wire-row-title { font-size: 22px; font-weight: 700; line-height: 1.2; }
+  .wire-hero-txt .btn-sub, .wire-row-txt .btn-sub { font-size: 17px; }
+  .card.wire-body { font-size: 19px; line-height: 1.5; font-weight: 400; white-space: pre-wrap; }
+  .wire-mast { flex: 1; display: flex; flex-direction: column; align-items: center; margin-right: 36px; color: var(--muted); font-size: 17px; line-height: 1.3; }
+
   /* Text size & contrast settings */
   body.fs-lg { font-size: 114% !important; }
   body.fs-lg .btn, body.fs-lg .btn.sm { font-size: 18px !important; padding: 12px 14px !important; }
@@ -563,7 +581,7 @@ let lastNavMs = 0;
 let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.38",
+  version: "1.0.0-beta.39",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -2102,17 +2120,49 @@ function renderOpsLog() {
   return `<div class="sec-title">Encrypted Ops Log <span class="sec-sub">${lines.length} msgs</span></div>${logHtml}`;
 }
 
-// The Wire: Leonida news, newest first, the top story as the hero.
+// The Wire (deidarazika's S90 feed, S91 article). Pictures are placeholders by story tag until the
+// news art exists (see art-requests.txt).
+const WIRE_ART = {
+  BREAKING: ["#3a0d2e", "#a1124a", "\u{1F6A8}"], CRIME: ["#1b1440", "#4b2a8c", "\u{1F48E}"], GANGS: ["#2a1a10", "#8a3d12", "\u{1F525}"],
+  POLICE: ["#0d1b3a", "#1f4f9e", "\u{1F693}"], POLITICS: ["#22162e", "#5b3a7a", "\u{1F3DB}"], BUSINESS: ["#0f2a2a", "#1d6b62", "\u{1F4C8}"],
+  ECONOMY: ["#0f2a2a", "#1d6b62", "\u{1F4B0}"],
+};
+function wireArt(tag, cls) {
+  const a = WIRE_ART[(tag || "").toUpperCase()] || ["#1a1830", "#3c3a64", "\u{1F4F0}"];
+  return `<span class="wire-art ${cls}" style="background:linear-gradient(150deg, ${a[0]}, ${a[1]})"><i>${a[2]}</i></span>`;
+}
+function wireMeta(n) {
+  return [n.ago, (n.tag || "").toUpperCase()].filter(Boolean).join(" • ");
+}
 function renderWire() {
   const news = state.news || [];
-  if (!news.length) return `<div class="empty">No breaking headlines yet.</div>`;
-  return news.map((n, i) => `
-    <div class="news ${i === 0 ? "hero" : ""}">
-      <div class="news-tag">${esc(n.tag)}</div>
-      <div class="news-head">${esc(n.headline)}</div>
-      <div class="btn-sub" style="white-space:normal">${esc(n.body)}</div>
-    </div>
-  `).join("");
+  const page = navStack[navStack.length - 1];
+  if (page && page.startsWith("a:")) {
+    const n = news[parseInt(page.slice(2), 10)];
+    if (!n) return `<div class="empty">This story is gone.</div>`;
+    return `
+      ${wireArt(n.tag, "article")}
+      <div class="wire-title">${esc(n.headline)}</div>
+      <div class="btn-sub">Leonida Daily${n.ago ? ", " + esc(n.ago) : ""}</div>
+      <div class="divider"></div>
+      <div class="card wire-body">${esc(n.body)}</div>`;
+  }
+  if (!news.length) return `<div class="empty">No breaking headlines yet. Make some.</div>`;
+  const hero = news[0];
+  return `
+    <button class="btn wire-hero" data-act="ui_wire_open" data-idx="0">
+      ${wireArt(hero.tag, "hero")}
+      <span class="wire-hero-txt">
+        ${(hero.tag || "").toUpperCase() === "BREAKING" ? `<span class="chip red">BREAKING</span>` : ""}
+        <span class="wire-title">${esc(hero.headline)}</span>
+        <span class="btn-sub">${esc(wireMeta(hero))}</span>
+      </span>
+    </button>
+    ${news.slice(1).map((n, i) => `
+      <button class="btn card-btn wire-row" data-act="ui_wire_open" data-idx="${i + 1}">
+        ${wireArt(n.tag, "thumb")}
+        <span class="wire-row-txt"><span class="btn-sub">${esc(wireMeta(n))}</span><span class="wire-row-title">${esc(n.headline)}</span></span>
+      </button>`).join("")}`;
 }
 
 function renderSettings() {
@@ -2809,6 +2859,9 @@ function renderAppbar(appId) {
     if (navStack[1]) return `<span class="chev">&lsaquo;</span>`;
   }
   if (appId === "pinheist" && navStack.length > 1) return `<span class="chev">&lsaquo;</span>`;
+  if (appId === "wire" && navStack.length > 1) {
+    return `<span class="chev">&lsaquo;</span><span class="wire-mast"><span>NEWS</span><span>Leonida Daily</span></span>`;
+  }
   if (appId === "washapp" && navStack.length > 1) {
     return `<span class="chev">&lsaquo;</span><span class="title">${navStack[1] === "launder" ? "Launder" : "Payroll"}</span>`;
   }
@@ -2869,6 +2922,10 @@ function render(preserveFocus) {
         return;
       }
       if (act === "ui_none") return;
+      if (act === "ui_wire_open") {
+        openPage("a:" + (parseInt(b.dataset.idx, 10) || 0));
+        return;
+      }
       if (act === "ui_gl_page" && b.dataset.sec) {
         openPage(b.dataset.sec);
         return;

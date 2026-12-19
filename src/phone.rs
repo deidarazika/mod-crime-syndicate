@@ -1459,14 +1459,30 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
 
     // v0.9.0: Text-Only Leonida News Wire reacting to major heists & Operation Debt Ceiling.
     {
+        // v1.0.0-beta.39: saved stories first (with "Xh ago"), then the standing headlines.
         let headlines = crate::debt_ceiling::build_news_headlines(st);
         j.push_str(",\"news\":[");
-        for (i, item) in headlines.iter().enumerate() {
-            if i > 0 {
+        let mut first = true;
+        for n in st.news.iter().take(12) {
+            if !first {
                 j.push(',');
             }
+            first = false;
             j.push_str(&format!(
-                "{{\"tag\":\"{}\",\"headline\":\"{}\",\"body\":\"{}\"}}",
+                "{{\"tag\":\"{}\",\"headline\":\"{}\",\"body\":\"{}\",\"ago\":\"{}\"}}",
+                json_escape(&n.tag),
+                json_escape(&n.headline),
+                json_escape(&n.body),
+                crate::news::ago(now_min, n.min),
+            ));
+        }
+        for item in headlines.iter() {
+            if !first {
+                j.push(',');
+            }
+            first = false;
+            j.push_str(&format!(
+                "{{\"tag\":\"{}\",\"headline\":\"{}\",\"body\":\"{}\",\"ago\":\"\"}}",
                 json_escape(item.tag),
                 json_escape(&item.headline),
                 json_escape(&item.body),

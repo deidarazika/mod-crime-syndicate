@@ -101,6 +101,7 @@ mod phone;
 mod specialists;
 mod papergram;
 mod snitch;
+mod news;
 /// v0.6.5: Real wearable GTA VI Scuba Gear (catalog discovery + prior-outfit save/restore).
 mod scuba;
 /// v0.6.6: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses.
@@ -2971,6 +2972,8 @@ struct ModState {
     pub(crate) face_managers: Vec<(u32, u8)>,
     /// v1.0.0-beta.38: Snitch saved pins.
     pub(crate) saved_pins: Vec<snitch::SavedPin>,
+    /// v1.0.0-beta.39: The Wire's saved stories (newest first).
+    pub(crate) news: Vec<news::NewsEvent>,
     /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
     pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
     /// v0.6.7: Always-on Dirty Gang Cash in the Vault (all gang earnings land here; spendable
@@ -3178,6 +3181,7 @@ impl Default for ModState {
             face_soldiers: Vec::new(),
             face_managers: Vec::new(),
             saved_pins: Vec::new(),
+            news: Vec::new(),
             dirty_cop_encounter: None,
             dirty_cash: 0,
             owed_crew_cuts: 0,
@@ -4024,6 +4028,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(specialists::STORE_SPECIALISTS) {
         st.specialists = specialists::SpecialistsState::decode(&s);
     }
+    if let Some(s) = store.get(news::STORE_NEWS) {
+        st.news = news::decode(&s);
+    }
     if let Some(s) = store.get(snitch::STORE_PINS) {
         st.saved_pins = snitch::decode_pins(&s);
     }
@@ -4136,6 +4143,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
     let _ = store.set(papergram::STORE_FACES, papergram::encode_faces(st));
     let _ = store.set(snitch::STORE_PINS, snitch::encode_pins(&st.saved_pins));
+    let _ = store.set(news::STORE_NEWS, news::encode(&st.news));
     let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);
     let _ = store.set(
         specialists::STORE_DIRTY_LEDGER,
@@ -6809,6 +6817,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
         // v0.3.12: morale, and at low morale someone may walk off.
         let walked = favours::after_job(&mut st, &mission.soldier_ids, true, 0, 0, seed);
 
+        news::on_job(&mut st, mission.kind.label(), &mission.target_label, true, 0, 0);
         st.push_log(format!(
             "{}SUCCESS {}: score {} ({}), crew {}, you {}{} (+{} Rep)",
             mgr_tag,
@@ -6947,6 +6956,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             summary_parts.join(" | ")
         };
 
+        news::on_job(&mut st, mission.kind.label(), &mission.target_label, false, jailed_names.len(), kia_names.len());
         st.push_log(format!("{}FAILED {}: {}", mgr_tag, mission.kind.label(), detail));
         if !loud {
             let d = digest_mut(&mut st, now);
