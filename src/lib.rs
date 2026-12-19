@@ -15609,7 +15609,7 @@ mod tests {
         assert!(html.contains("function renderHome()"));
         assert!(html.contains("widget heat"));
         assert!(html.contains("NAV_DEBOUNCE_MS"));
-        assert!(html.contains("cycle_text_size"));
+        assert!(html.contains("set_text_size"));
         assert!(html.contains("toggle_high_contrast"));
     }
 

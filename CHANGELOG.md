@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.0-beta.40
+
+- Settings rebuilt after deidarazika's settings screens: a list of Look and Feel, Controls, Crew,
+  Alerts and About, each a page of real settings. Gang colour is picked from colour swatches,
+  choices like button prompts, hint notifications, text size, lethality and notifications are
+  pick-one bars (Left / Right, A), and on/off settings are switches.
+
 ## v1.0.0-beta.39
 
 - The Wire rebuilt after deidarazika's news screens: a big top story and a list of smaller ones,

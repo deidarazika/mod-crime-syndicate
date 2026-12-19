@@ -119,6 +119,13 @@ pub(crate) enum PhoneAction {
     GarageTune,
     PullOver,
     CycleColour,
+    /// v1.0.0-beta.40 Settings: pick a value directly (swatches / segmented controls).
+    SetColour(usize),
+    SetPrompts(usize),
+    SetHintMode(usize),
+    SetNotify(usize),
+    SetLethality(usize),
+    SetTextSize(usize),
     PaintCar,
     CycleTextSize,
     ToggleHighContrast,
@@ -292,6 +299,12 @@ impl PhoneAction {
             "garage_tune" => Some(Self::GarageTune),
             "pull_over" => Some(Self::PullOver),
             "cycle_colour" => Some(Self::CycleColour),
+            "set_colour" => Some(Self::SetColour(idx()?)),
+            "set_prompts" => Some(Self::SetPrompts(idx()?)),
+            "set_hint_mode" => Some(Self::SetHintMode(idx()?)),
+            "set_notify" => Some(Self::SetNotify(idx()?)),
+            "set_lethality" => Some(Self::SetLethality(idx()?)),
+            "set_text_size" => Some(Self::SetTextSize(idx()?)),
             "paint_car" => Some(Self::PaintCar),
             "cycle_text_size" => Some(Self::CycleTextSize),
             "toggle_high_contrast" => Some(Self::ToggleHighContrast),
@@ -577,6 +590,33 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"resolvedPromptStyle\":\"{}\"", json_escape(st.resolved_style.label())));
     j.push_str(&format!(",\"padChord\":\"{}\"", json_escape(&pad_chord_label)));
     j.push_str(&format!(",\"colourName\":\"{}\"", json_escape(colour_name)));
+    // v1.0.0-beta.40 Settings: every choice of each setting, in index order, and the current index.
+    {
+        let list = |labels: &[&str]| -> String {
+            let parts: Vec<String> = labels.iter().map(|l| format!("\"{}\"", json_escape(l))).collect();
+            parts.join(",")
+        };
+        let colours: Vec<String> = (0..GANG_COLOURS.len())
+            .map(|i| format!("{{\"n\":\"{}\",\"hex\":\"{}\"}}", json_escape(GANG_COLOURS[i].0), empire::gang_colour_hex(i as u8)))
+            .collect();
+        let prompts: Vec<&str> = (0..4u8).map(|i| crate::prompts::PromptStyle::from_u8(i).label()).collect();
+        let hints: Vec<&str> = (0..3u8).map(|i| HintMode::from_u8(i).label()).collect();
+        let notifies: Vec<&str> = (0..3u8).map(|i| NotifyMode::from_u8(i).label()).collect();
+        let leth: Vec<&str> = (0..3u8).map(|i| LethalityDirective::from_u8(i).label()).collect();
+        j.push_str(&format!(
+            ",\"opts\":{{\"colours\":[{}],\"colour\":{},\"prompts\":[{}],\"prompt\":{},\"hints\":[{}],\"hint\":{},\"notifies\":[{}],\"notify\":{},\"leth\":[{}],\"lethIdx\":{}}}",
+            colours.join(","),
+            st.colour,
+            list(&prompts),
+            st.prompt_style.to_u8(),
+            list(&hints),
+            st.hint_mode.to_u8(),
+            list(&notifies),
+            st.notify.to_u8(),
+            list(&leth),
+            st.lethality.to_u8(),
+        ));
+    }
     j.push_str(&format!(",\"colourHex\":\"{colour_hex}\""));
     j.push_str(&format!(",\"colourRgb\":\"{colour_rgb}\""));
     j.push_str(&format!(",\"wantedLevel\":{}", st.last_wanted_level));
@@ -1922,6 +1962,45 @@ impl PhoneApp for SyndicatePhone {
                 g.notify(&format!("Gang colour: {name} (Phone UI, vehicles & crew updated)."))
             }
             PhoneAction::PaintCar => empire::action_paint_current(g, &self.state),
+            PhoneAction::SetColour(i) if i < GANG_COLOURS.len() => {
+                let mut st = self.state.borrow_mut();
+                st.colour = i as u8;
+                empire::repaint_all_gang_assets(g, &mut st);
+                save_store(g, &st);
+                drop(st);
+                g.notify(&format!("Gang colour: {} (Phone UI, vehicles & crew updated).", GANG_COLOURS[i].0))
+            }
+            PhoneAction::SetColour(_) => Ok(()),
+            PhoneAction::SetPrompts(i) => {
+                let mut st = self.state.borrow_mut();
+                st.prompt_style = crate::prompts::PromptStyle::from_u8(i as u8);
+                PROMPT_STYLE.store(st.prompt_style.to_u8(), core::sync::atomic::Ordering::Relaxed);
+                st.resolved_style = prompt_style(g);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SetHintMode(i) => {
+                let mut st = self.state.borrow_mut();
+                st.hint_mode = HintMode::from_u8(i as u8);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SetNotify(i) => {
+                let mut st = self.state.borrow_mut();
+                st.notify = NotifyMode::from_u8(i as u8);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SetLethality(i) => {
+                let mut st = self.state.borrow_mut();
+                st.lethality = LethalityDirective::from_u8(i as u8);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SetTextSize(i) => {
+                self.state.borrow_mut().phone_text_size = (i as u8).min(2);
+                Ok(())
+            }
             PhoneAction::CycleTextSize => {
                 let mut st = self.state.borrow_mut();
                 st.phone_text_size = (st.phone_text_size + 1) % 3;
@@ -2314,6 +2393,7 @@ mod tests {
         assert!(json.contains("\"meeting\":null"));
         assert!(json.contains(r#""missions":[{"i":0,"name":"Gang Base Raid""#));
         assert!(json.contains(r#""payroll":{"crewN":0,"crew":"$0""#));
+        assert!(json.contains(r#""opts":{"colours":[{"n":"Stock paint""#));
         assert!(json.contains("\"missions\":[{\"i\":0,\"name\":\"Gang Base Raid\""));
     }
 
@@ -2587,6 +2667,10 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"pin_here"}"#), Some(PhoneAction::PinHere));
         assert_eq!(PhoneAction::parse(r#"{"action":"pin_delete","idx":2}"#), Some(PhoneAction::PinDelete(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"pin_waypoint","idx":0}"#), Some(PhoneAction::PinWaypoint(0)));
+        // beta.40 Settings: direct choices.
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_colour","idx":7}"#), Some(PhoneAction::SetColour(7)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_prompts","idx":2}"#), Some(PhoneAction::SetPrompts(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_hint_mode","idx":0}"#), Some(PhoneAction::SetHintMode(0)));
         // Embedded art stays small (the page is written to disk and kept in the DLL).
         assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }

@@ -468,6 +468,22 @@
   .card.wire-body { font-size: 19px; line-height: 1.5; font-weight: 400; white-space: pre-wrap; }
   .wire-mast { flex: 1; display: flex; flex-direction: column; align-items: center; margin-right: 36px; color: var(--muted); font-size: 17px; line-height: 1.3; }
 
+  /* Settings (S100, S101) */
+  button.btn.set-main { min-height: 96px; padding: 16px 22px; }
+  .set-ico { width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 28px; flex: none; }
+  .set-name { font-size: 23px; font-weight: 600; } .set-chev { font-size: 34px; color: var(--muted); font-weight: 300; }
+  .card.set-card { gap: 14px; padding: 18px 20px; }
+  .set-title { font-size: 21px; font-weight: 600; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .seg.small { display: flex; padding: 4px; gap: 4px; border-radius: 14px; }
+  .seg.small button.btn.seg-btn { flex: 1; min-height: 50px; font-size: 18.5px; padding: 6px 4px; border-radius: 11px; }
+  button.btn.set-toggle { min-height: 92px; padding: 18px 20px; }
+  .switch { width: 68px; height: 40px; border-radius: 20px; background: rgba(255,255,255,.18); position: relative; flex: none; transition: background .15s; }
+  .switch i { position: absolute; top: 4px; left: 4px; width: 32px; height: 32px; border-radius: 50%; background: #fff; transition: left .15s; }
+  .switch.on { background: var(--pink); } .switch.on i { left: 32px; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 12px; }
+  button.btn.swatch { width: 58px; height: 58px; border-radius: 50%; padding: 0; border: 3px solid rgba(255,255,255,.15); }
+  button.btn.swatch.on { border: 3px solid #fff; box-shadow: 0 0 0 3px rgba(11,10,26,.9) inset; }
+
   /* Text size & contrast settings */
   body.fs-lg { font-size: 114% !important; }
   body.fs-lg .btn, body.fs-lg .btn.sm { font-size: 18px !important; padding: 12px 14px !important; }
@@ -581,7 +597,7 @@ let lastNavMs = 0;
 let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.39",
+  version: "1.0.0-beta.40",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -2165,40 +2181,70 @@ function renderWire() {
       </button>`).join("")}`;
 }
 
+// Settings (deidarazika's S100 list, S101 toggle page). Every control changes a real setting.
+const SET_PAGES = [
+  { id: "look", name: "Look and Feel", glyph: "\u{1F3A8}", bg: "#ff2e88" },
+  { id: "controls", name: "Controls", glyph: "\u{1F3AE}", bg: "#19c7b8" },
+  { id: "crew", name: "Crew", glyph: "\u{1F465}", bg: "#a855f7" },
+  { id: "alerts", name: "Alerts", glyph: "\u{1F514}", bg: "#f5c542" },
+  { id: "about", name: "About", glyph: "ℹ", bg: "#2b7fd8" },
+];
+function setSeg(title, act, labels, cur) {
+  return `<div class="card set-card"><div class="set-title">${title}</div>
+    <div class="seg small">${labels.map((l, i) => `<button class="btn seg-btn ${i === cur ? "on" : ""}" data-act="${act}" data-idx="${i}">${esc(l)}</button>`).join("")}</div></div>`;
+}
+function setToggle(title, act, on, sub) {
+  return `<button class="btn card-btn rowbtn set-toggle" data-act="${act}">
+    <div><div class="set-title">${title}</div>${sub ? `<div class="btn-sub">${sub}</div>` : ""}</div>
+    <span class="switch ${on ? "on" : ""}"><i></i></span></button>`;
+}
+function setRow(title, act, val, sub) {
+  return `<button class="btn card-btn rowbtn set-toggle" data-act="${act}">
+    <div><div class="set-title">${title}</div>${sub ? `<div class="btn-sub">${sub}</div>` : ""}</div>
+    <span class="btn-val gold">${esc(val)} ›</span></button>`;
+}
 function renderSettings() {
   const s = state;
-  const textSize = s.phoneTextSize === 2 ? "XL" : (s.phoneTextSize === 1 ? "Large" : "Normal");
-  return `
-    <div class="sec-title">Look and Feel</div>
-    <div class="card">
-      <button class="btn sm rowbtn" data-act="cycle_colour"><span>Gang Colour</span><span class="btn-val gold">${esc(s.colourName)}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_text_size"><span>Text Size</span><span class="btn-val">${textSize}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_high_contrast"><span>High Contrast</span><span class="btn-val ${s.phoneHighContrast ? "green" : ""}">${s.phoneHighContrast ? "On" : "Off"}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_prompts"><span>Button Prompts</span><span class="btn-val gold">${esc(s.promptStyle)}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_speech"><span>Crew Speech Bubbles</span><span class="btn-val ${s.speech ? "green" : ""}">${s.speech ? "On" : "Off"}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_heist_masks"><span>Heist Crew Masks</span><span class="btn-val ${s.heistMasks !== false ? "green" : ""}">${s.heistMasks !== false ? "On" : "Off"}</span></button>
-    </div>
-    <div class="sec-title">Crew</div>
-    <div class="card">
-      <button class="btn sm rowbtn" data-act="toggle_stance"><span>Backup Stance</span><span class="btn-val">${s.hangOut ? "Hang Out" : "Reinforcements"}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_lethality"><span>Lethality Directive</span><span class="btn-val crimson">${esc(s.lethality)}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_markers"><span>Crew Map Markers</span><span class="btn-val ${s.crewMarkers ? "green" : ""}">${s.crewMarkers ? "On" : "Off"}</span></button>
-    </div>
-    <div class="sec-title">Alerts</div>
-    <div class="card">
-      <button class="btn sm rowbtn" data-act="cycle_notify"><span>Notifications</span><span class="btn-val gold">${esc(s.notify)}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_hint_mode"><span>Hint Notifications</span><span class="btn-val gold">${esc(s.hintMode || "Occasional")}</span></button>
-    </div>
-    <div class="sec-title">Controls</div>
-    <div class="card">
-      <button class="btn sm rowbtn" data-act="toggle_phone_mode"><span>Phone Mode (Y/Tab Switches)</span><span class="btn-val gold">${s.phoneUiDefault ? "Syndicate OS" : "Stock GTA Phone"}</span></button>
-      <button class="btn sm rowbtn" data-act="cycle_pad_chord"><span>Classic Menu Chord</span><span class="btn-val">${esc(s.padChord)}</span></button>
-      <button class="btn sm rowbtn" data-act="toggle_helicam"><span>Heli Passenger Camera</span><span class="btn-val cyan">${s.heliCam ? "Outside 3rd" : "Game Default"}</span></button>
-      <div class="btn-sub" style="white-space:normal;line-height:1.5">A / Enter: open &bull; B / Esc: back, Home, then put the phone away &bull; LB / RB (Q / E): switch tabs in Turbo and TestFright &bull; Y / Triangle / Tab: Stock Phone</div>
-    </div>
-    <div class="sec-title">About</div>
-    <div class="card"><div class="btn-sub">Crime Syndicate v${esc(s.version)} &bull; SYNDICATE OS design by deidarazika</div></div>
-  `;
+  const o = s.opts || {};
+  const page = navStack[navStack.length - 1];
+  if (page === "look") {
+    const cols = (o.colours || []).map((c, i) => `<button class="btn swatch ${i === o.colour ? "on" : ""}" data-act="set_colour" data-idx="${i}" title="${esc(c.n)}" style="background:${c.hex}"></button>`).join("");
+    return `
+      <div class="card set-card"><div class="set-title">Gang Colour <span class="btn-sub">${esc(s.colourName)}</span></div><div class="swatches">${cols}</div></div>
+      ${setSeg("Button Prompts", "set_prompts", o.prompts || [], o.prompt)}
+      ${setToggle("Crew Speech Bubbles", "toggle_speech", s.speech)}
+      ${setToggle("Heist Crew Masks", "toggle_heist_masks", s.heistMasks !== false)}
+      ${setSeg("Hint Notifications", "set_hint_mode", o.hints || [], o.hint)}
+      ${setSeg("Text Size", "set_text_size", ["Normal", "Large", "XL"], s.phoneTextSize || 0)}
+      ${setToggle("High Contrast", "toggle_high_contrast", s.phoneHighContrast)}`;
+  }
+  if (page === "controls") {
+    return `
+      ${setSeg("Phone (Y / Triangle / Tab switches)", "toggle_phone_mode", ["SYNDICATE OS", "Stock GTA Phone"], s.phoneUiDefault ? 0 : 1)}
+      ${setRow("Classic Menu Chord", "cycle_pad_chord", s.padChord, "Opens the classic Crime Syndicate menu")}
+      ${setToggle("Heli Passenger Camera", "toggle_helicam", s.heliCam, s.heliCam ? "Outside, third person" : "Game default")}
+      <div class="card set-card"><div class="set-title">On the phone</div>
+        <div class="btn-sub" style="white-space:normal;line-height:1.6">A / Enter: open and select<br/>B / Esc: back, then Home, then put the phone away<br/>Left / Right: change a value or move along a row<br/>LB / RB (Q / E): switch tabs in Turbo, Snitch, TestFright, Managers and Squads<br/>Y / Triangle / Tab: Stock Phone</div></div>`;
+  }
+  if (page === "crew") {
+    return `
+      ${setSeg("Backup Stance", "toggle_stance", ["Reinforcements", "Hang Out"], s.hangOut ? 1 : 0)}
+      ${setSeg("Lethality Directive", "set_lethality", o.leth || [], o.lethIdx)}
+      ${setToggle("Crew Map Markers", "toggle_markers", s.crewMarkers)}`;
+  }
+  if (page === "alerts") {
+    return `${setSeg("Notifications", "set_notify", o.notifies || [], o.notify)}
+      <div class="btn-sub center-txt">Hint notifications are under Look and Feel.</div>`;
+  }
+  if (page === "about") {
+    return `<div class="card set-card"><div class="set-title">Crime Syndicate</div><div class="btn-sub">Version ${esc(s.version)}</div>
+      <div class="btn-sub">SYNDICATE OS design, wallpaper, icons and avatars by deidarazika.</div></div>`;
+  }
+  return SET_PAGES.map(p => `
+    <button class="btn card-btn rowbtn set-main" data-act="ui_set_page" data-sec="${p.id}">
+      <span class="row" style="justify-content:flex-start;gap:18px"><span class="set-ico" style="background:${p.bg}">${p.glyph}</span><span class="set-name">${p.name}</span></span>
+      <span class="set-chev">›</span>
+    </button>`).join("");
 }
 
 // TestFright: Playtest Missions plus the developer tools.
@@ -2859,6 +2905,10 @@ function renderAppbar(appId) {
     if (navStack[1]) return `<span class="chev">&lsaquo;</span>`;
   }
   if (appId === "pinheist" && navStack.length > 1) return `<span class="chev">&lsaquo;</span>`;
+  if (appId === "settings" && navStack.length > 1) {
+    const sp = SET_PAGES.find(p => p.id === navStack[1]);
+    return `<span class="chev">&lsaquo;</span><span class="title">${sp ? sp.name : "Settings"}</span>`;
+  }
   if (appId === "wire" && navStack.length > 1) {
     return `<span class="chev">&lsaquo;</span><span class="wire-mast"><span>NEWS</span><span>Leonida Daily</span></span>`;
   }
@@ -2922,6 +2972,16 @@ function render(preserveFocus) {
         return;
       }
       if (act === "ui_none") return;
+      if (act === "ui_set_page" && b.dataset.sec) {
+        openPage(b.dataset.sec);
+        return;
+      }
+      if (act === "toggle_phone_mode" || act === "toggle_stance") {
+        // Two-option rows: only the option that is not already on changes anything.
+        if (b.classList.contains("on")) return;
+        send(act, {});
+        return;
+      }
       if (act === "ui_wire_open") {
         openPage("a:" + (parseInt(b.dataset.idx, 10) || 0));
         return;
