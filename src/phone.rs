@@ -206,6 +206,20 @@ pub(crate) enum PhoneAction {
     QaAbandon,
 }
 
+/// v1.0.0-beta.45: Turbo's Ride Status line for a delivery stage (`None` = no longer a ride).
+pub(crate) fn turbo_stage_line(stage: DeliveryStage) -> Option<&'static str> {
+    match stage {
+        DeliveryStage::Loading | DeliveryStage::Seating => Some("Getting ready"),
+        DeliveryStage::Driving => Some("On the way"),
+        DeliveryStage::Waiting => Some("Here, waiting for you"),
+        DeliveryStage::Taxi => Some("Riding to your waypoint"),
+        DeliveryStage::Skipping => Some("Skipping ahead"),
+        DeliveryStage::AtAirstrip => Some("Waiting at the airfield"),
+        DeliveryStage::Parked => Some("Parked nearby"),
+        DeliveryStage::Arrived | DeliveryStage::Fled => None,
+    }
+}
+
 impl PhoneAction {
     /// Parses a JSON payload emitted by `phone_ui.html` (e.g. `{"action":"garage_call","idx":5}`).
     pub(crate) fn parse(msg: &str) -> Option<Self> {
@@ -926,16 +940,32 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             String::from("Buy to unlock")
         };
         j.push_str(&format!(
-            "{{\"idx\":{},\"cat\":\"{}\",\"label\":\"{}\",\"owned\":{},\"sub\":\"{}\",\"detail\":\"{}\"}}",
+            "{{\"idx\":{},\"cat\":\"{}\",\"label\":\"{}\",\"owned\":{},\"sub\":\"{}\",\"detail\":\"{}\",\"price\":{},\"fee\":{},\"drv\":\"{}\"}}",
             i,
             it.category.key(),
             json_escape(it.label),
             owned,
             json_escape(&sub),
             json_escape(&detail),
+            it.price,
+            fee,
+            empire::specialist_for_garage_item(i).name,
         ));
     }
     j.push(']');
+    // v1.0.0-beta.45: Turbo's Ride Status card (the first delivery still under way).
+    j.push_str(",\"ride\":");
+    match st.deliveries.iter().find(|d| GARAGE.get(d.item).is_some() && turbo_stage_line(d.stage).is_some()) {
+        Some(d) => j.push_str(&format!(
+            "{{\"idx\":{},\"label\":\"{}\",\"stage\":\"{}\",\"waiting\":{},\"drv\":\"{}\"}}",
+            d.item,
+            json_escape(GARAGE[d.item].label),
+            turbo_stage_line(d.stage).unwrap_or(""),
+            d.stage == DeliveryStage::Waiting,
+            empire::specialist_for_garage_item(d.item).name,
+        )),
+        None => j.push_str("null"),
+    }
 
     if let Some(li) = st.last_called.filter(|&i| i < GARAGE.len() && garage_owned(st.garage, i)) {
         let fee = empire::effective_call_cost(li, st.debug_free_calls);
@@ -2427,6 +2457,10 @@ mod tests {
         assert!(json.contains("\"yachtOwned\":false"));
         assert!(json.contains("\"jetOwned\":false"));
         assert!(json.contains("\"garage\":["));
+        assert!(json.contains("\"ride\":null"));
+        assert!(json.contains("\"drv\":\"Rico\""), "Sports car comes with Rico");
+        assert_eq!(turbo_stage_line(DeliveryStage::Driving), Some("On the way"));
+        assert_eq!(turbo_stage_line(DeliveryStage::Fled), None);
         assert!(json.contains("\"upgrades\":["));
         assert!(json.contains("\"fences\":["));
         assert!(json.contains("\"heliCam\":true"));
@@ -2669,8 +2703,8 @@ mod tests {
         // that previously blocked opening the Heists screen!
         let heists_fn_start = PHONE_UI_HTML.find("function renderHeists()").expect("renderHeists missing");
         let heists_fn_end = PHONE_UI_HTML[heists_fn_start..]
-            .find("function renderGarage()")
-            .expect("renderGarage missing");
+            .find("// Turbo (deidarazika's S30-S34)")
+            .expect("Turbo section missing");
         let heists_body = &PHONE_UI_HTML[heists_fn_start..heists_fn_start + heists_fn_end];
         assert!(
             !heists_body.contains("s.debtCeiling"),
@@ -2697,6 +2731,14 @@ mod tests {
         // replies carry their squad, the Launder dial keeps focus on Right, Gigslist uses icons,
         // only the wallpaper is dimmed in apps.
         assert!(!PHONE_UI_HTML.contains("stack-chip low"));
+        // v1.0.0-beta.45: Turbo pages and his art (17 renders, 5 drivers, 7 news, Snitch pins).
+        for k in 1..=17 {
+            assert!(PHONE_UI_HTML.contains(&format!(".tv-{k}{{background-image:url(data:image/webp;base64,")), "render {k}");
+        }
+        for d in ["vega", "rico", "marco", "morales", "carmen"] {
+            assert!(PHONE_UI_HTML.contains(&format!(".av-drv-{d}{{")));
+        }
+        assert!(PHONE_UI_HTML.contains(r#"data-act="ui_tb_page""#) && PHONE_UI_HTML.contains("Pull Over and Stop"));
         assert!(PHONE_UI_HTML.contains("data-sq=\"${squadSel}\""));
         assert!(PHONE_UI_HTML.contains(r#"data-sec="dial""#));
         assert!(PHONE_UI_HTML.contains("${glIcon(m.name)}") && !PHONE_UI_HTML.contains(r#"<span class="tag-chip gold">${esc(m.name)}</span>"#));
@@ -2725,8 +2767,9 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"set_hint_mode","idx":0}"#), Some(PhoneAction::SetHintMode(0)));
         // beta.41 TestFright report form.
         assert_eq!(PhoneAction::parse(r#"{"action":"qa_answer","idx":1,"id":2}"#), Some(PhoneAction::QaAnswer(1, 2)));
-        // Embedded art stays small (the page is written to disk and kept in the DLL).
-        assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
+        // Embedded art stays small (the page is written to disk and kept in the DLL). v1.0.0-beta.45:
+        // raised for deidarazika's vehicle, news, property and pin art (downscaled webp).
+        assert!(PHONE_UI_HTML.len() < 1536 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }
 
     #[test]

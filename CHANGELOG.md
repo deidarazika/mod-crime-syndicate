@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.0.0-beta.45
+
+- Turbo rebuilt after deidarazika's Turbo screens, with his vehicle renders (thank you!):
+  Cars / Motorcycles / Boats / Aircraft tiles with how many you own, a list per category with each
+  vehicle's picture and its real make and model, a vehicle page with its driver (Rico, Vega,
+  Marco, Morales or Carmen, with their portraits), Call to Me or Buy, and a Ride Status page while a
+  vehicle is on its way (Pull Over and Stop, Skip ride, Take the Wheel). The renders take your gang
+  colour. Your yacht and the LAZER show up in Boats and Aircraft once you own them. The driver
+  tools (Ride to Waypoint, Take the Wheel, Skip the Trip, Shop, Colour, Paint) stay on Turbo's
+  first page.
+- The Wire uses deidarazika's news pictures (jewelry store, gang hideout, police cordon, port,
+  news helicopter, senator, office tower) for each story.
+- Snitch's map and lists use his pins: gang bases, your pins and you.
+
 ## v1.0.0-beta.44
 
 More from deidarazika's playtest (thank you!):
