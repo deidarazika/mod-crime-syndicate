@@ -2057,7 +2057,7 @@ pub(crate) fn action_export_locations(g: &Game<'_>, state: &RefCell<ModState>) -
     let (text, pinned_n, custom_n) = {
         let st = state.borrow();
         (
-            format_locations_export(&st.properties, cur_pos, cur_hdg),
+            format_locations_export(&st.properties, cur_pos, cur_hdg) + &crate::snitch::export_lines(&st.saved_pins),
             st.properties.catalog_overrides.len(),
             st.properties.custom.len(),
         )

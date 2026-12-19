@@ -100,6 +100,7 @@ mod phone;
 /// v0.6.0: SYNDICATE OS Messages Inbox & High-Profile Specialists (Hacker, Soviet, Dirty Cop).
 mod specialists;
 mod papergram;
+mod snitch;
 /// v0.6.5: Real wearable GTA VI Scuba Gear (catalog discovery + prior-outfit save/restore).
 mod scuba;
 /// v0.6.6: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses.
@@ -2968,6 +2969,8 @@ struct ModState {
     /// v1.0.0-beta.35: "Change face" choices (soldier id / manager id -> sheet tile), saved.
     pub(crate) face_soldiers: Vec<(u32, u8)>,
     pub(crate) face_managers: Vec<(u32, u8)>,
+    /// v1.0.0-beta.38: Snitch saved pins.
+    pub(crate) saved_pins: Vec<snitch::SavedPin>,
     /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
     pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
     /// v0.6.7: Always-on Dirty Gang Cash in the Vault (all gang earnings land here; spendable
@@ -3174,6 +3177,7 @@ impl Default for ModState {
             open_thread: None,
             face_soldiers: Vec::new(),
             face_managers: Vec::new(),
+            saved_pins: Vec::new(),
             dirty_cop_encounter: None,
             dirty_cash: 0,
             owed_crew_cuts: 0,
@@ -4020,6 +4024,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(specialists::STORE_SPECIALISTS) {
         st.specialists = specialists::SpecialistsState::decode(&s);
     }
+    if let Some(s) = store.get(snitch::STORE_PINS) {
+        st.saved_pins = snitch::decode_pins(&s);
+    }
     if let Some(s) = store.get(papergram::STORE_FACES) {
         papergram::decode_faces(&mut st, &s);
     }
@@ -4128,6 +4135,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(specialists::STORE_SPECIALISTS, st.specialists.encode());
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
     let _ = store.set(papergram::STORE_FACES, papergram::encode_faces(st));
+    let _ = store.set(snitch::STORE_PINS, snitch::encode_pins(&st.saved_pins));
     let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);
     let _ = store.set(
         specialists::STORE_DIRTY_LEDGER,

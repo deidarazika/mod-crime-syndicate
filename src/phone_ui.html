@@ -436,6 +436,20 @@
   .card.owed-card .btn-sub { font-size: 18px; }
   .owed-v { font-size: 26px; font-weight: 700; }
 
+  /* Snitch (S81) */
+  .card.div-card { gap: 12px; } .card.div-card.hot { border: 2px solid var(--red); box-shadow: 0 0 22px rgba(255,59,78,.3); }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px; border-radius: 18px; background: rgba(16,13,32,.74); border: 1.5px solid rgba(255,255,255,.13); }
+  button.btn.seg-btn { border: none; background: none; border-radius: 13px; justify-content: center; align-items: center; min-height: 52px; font-size: 19px; color: var(--muted); }
+  button.btn.seg-btn.on { background: var(--pink); color: #fff; }
+  .map-card { flex: none; position: relative; border-radius: 22px; overflow: hidden; border: 1.5px solid rgba(255,255,255,.18); line-height: 0; }
+  .map-note { position: absolute; left: 12px; bottom: 10px; font-size: 13px; line-height: 1; color: rgba(255,255,255,.55); }
+  .card.base-row { flex-direction: row; align-items: center; gap: 14px; padding: 16px 18px; }
+  .fdot { width: 16px; height: 16px; border-radius: 50%; flex: none; }
+  .pin-num { width: 30px; height: 30px; border-radius: 50%; background: var(--pink); display: flex; align-items: center; justify-content: center; font-weight: 800; flex: none; }
+  .base-txt { flex: 1; min-width: 0; }
+  button.btn.pill.sm-pill { min-height: 46px; padding: 6px 16px; font-size: 16px; flex: none; }
+  button.btn.pill.red-o { border: 2px solid var(--red); background: rgba(255,59,78,.1); }
+
   /* Text size & contrast settings */
   body.fs-lg { font-size: 114% !important; }
   body.fs-lg .btn, body.fs-lg .btn.sm { font-size: 18px !important; padding: 12px 14px !important; }
@@ -544,13 +558,12 @@ const GARAGE_CATS = ["cars", "bikes", "boats", "air"];
 // B pops one level; at Home the framework puts the phone away.
 let navStack = [];
 let garageCat = "cars";
-let divDropdownOpen = false;
 let debugDrawerOpen = false;
 let lastNavMs = 0;
 let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.37",
+  version: "1.0.0-beta.38",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -1447,46 +1460,6 @@ function syncOpenThread() {
   }
 }
 
-function renderDiversionCard() {
-  const dv = state.diversion || {};
-  const w = dv.wanted || 0;
-  return `
-    <div class="sec-title">Crew Diversion (1/day) <span class="sec-sub">${esc(dv.status || "Ready")}</span></div>
-    <div class="card ${dv.active ? "green" : (w >= 6 ? "crimson" : "gold")}">
-      <div class="btn-sub" style="margin-bottom:6px">${
-        dv.active
-          ? `LIVE (${esc(dv.mode)}): Crew firing rifles &amp; RPGs &mdash; wanted zone pinned! Pull away now!`
-          : w >= 6
-          ? "6-star heat is too massive for a distraction team (works on 1&ndash;5 stars)."
-          : "Send 3 idle soldiers to make a loud scene (rifles + RPG) &amp; freeze the wanted area while you escape (1&ndash;5 stars, counts as an Op)."
-      }</div>
-      <button class="btn primary rowbtn" style="margin-bottom:6px" data-act="launch_diversion_auto">
-        <div><div>Quick Diversion (Auto-Match)</div><div class="btn-sub">Auto-sends Air / Water / Land / Jet to match your vehicle!</div></div>
-        <span class="btn-val">LAUNCH</span>
-      </button>
-      <button class="btn sm rowbtn" data-act="ui_div_dropdown">
-        <div><div>Choose Specific Type (Override)</div><div class="btn-sub">Pick Aircraft, Car, Boat, or Jet Crew manually</div></div>
-        <span class="btn-val">${divDropdownOpen ? "HIDE" : "OPEN"}</span>
-      </button>
-      ${divDropdownOpen ? `
-      <div class="grid3" style="margin-top:6px">
-        <button class="btn sm cyan" data-act="launch_diversion" data-idx="0"><span>Aircraft</span><span class="btn-sub">Opp. Heli</span></button>
-        <button class="btn sm gold" data-act="launch_diversion" data-idx="1"><span>Car</span><span class="btn-sub">Same Lane</span></button>
-        <button class="btn sm primary" data-act="launch_diversion" data-idx="2"><span>Boat</span><span class="btn-sub">Open Water</span></button>
-      </div>
-      ${(dv.jetPilots || 0) > 0 ? `
-      <button class="btn sm violet rowbtn" style="margin-top:6px" data-act="launch_diversion" data-idx="3">
-        <div><div>Jet Diversion (P-996 LAZER)</div><div class="btn-sub">Standing Jet Crew (${dv.jetPilots} pilots) supersonic distraction!</div></div>
-        <span class="btn-val violet">SCRAMBLE</span>
-      </button>` : ""}
-      ${dv.ownsSemi ? `
-      <button class="btn sm gold rowbtn" style="margin-top:6px" data-act="launch_diversion" data-idx="4">
-        <div><div>Twin Semi-Truck Blockade + Switch Car</div><div class="btn-sub">2 semis seal highway behind you + Soldier #3 clean getaway car ahead!</div></div>
-        <span class="btn-val gold">BLOCKADE</span>
-      </button>` : ""}` : ""}
-    </div>
-  `;
-}
 
 // Gigslist (deidarazika's S40-S42): job board -> Plan Squad Operation -> Active Operations.
 function glJobCard(o) {
@@ -1580,28 +1553,104 @@ function renderGigslist() {
   return glBoard();
 }
 
-// Snitch: heat escape (Quick Diversion), gang bases and scouted coordinates.
+// Snitch (deidarazika's S81 + README 4.8): Quick Diversion, map, Gang Bases | My Pins.
+const FACTION_COLORS = {
+  "Kingfishers": "#19c7b8", "Cash City": "#f5c542", "Polilla Negra": "#ff3b4e", "FAP": "#4da3ff",
+  "Final Chapter MC": "#a78bfa", "Guardia": "#34d17a", "Kolt & Assoc.": "#ff8a3d", "M7 Mara": "#ff5aa5", "San4San": "#c9c6d8",
+};
+let snitchTab = "bases";
+let divOverride = false;
+
+function snDiversion() {
+  const dv = state.diversion || {};
+  const w = state.wantedLevel || 0;
+  const hot = w > 0 || dv.active;
+  return `
+    <div class="card div-card ${hot ? "hot" : ""}">
+      <div class="row"><div class="ph-name">Quick Diversion</div><span class="mini-chip ${dv.active ? "green" : "gold"}">${esc(dv.status || "Ready")}</span></div>
+      <div class="btn-sub">${dv.active ? `LIVE (${esc(dv.mode)}): your crew is pinning the wanted zone. Get away now!` : "Auto-sends Air / Water / Land / Jet crew to match your vehicle (1-5 stars)."}</div>
+      <div class="grid2">
+        <button class="btn pill pink" data-act="launch_diversion_auto">Launch</button>
+        <button class="btn pill dark" data-act="ui_div_override">${divOverride ? "Hide types" : "Choose type"}</button>
+      </div>
+      ${divOverride ? `
+        <div class="grid3">
+          <button class="btn pill teal-o" data-act="launch_diversion" data-idx="0">Aircraft</button>
+          <button class="btn pill gold-o" data-act="launch_diversion" data-idx="1">Car</button>
+          <button class="btn pill teal-o" data-act="launch_diversion" data-idx="2">Boat</button>
+        </div>
+        ${(dv.jetPilots || 0) > 0 ? `<button class="btn pill dark" data-act="launch_diversion" data-idx="3">Jet crew (${dv.jetPilots} pilots)</button>` : ""}
+        ${dv.ownsSemi ? `<button class="btn pill dark" data-act="launch_diversion" data-idx="4">Twin semi blockade + switch car</button>` : ""}` : ""}
+    </div>`;
+}
+
+// Map placeholder until deidarazika's map art: positions to scale inside the known points' bounds.
+function snMap() {
+  const bases = state.gangBases || [];
+  const pins = state.pins || [];
+  const me = state.me;
+  const pts = bases.map(b => [b.x, b.y]).concat(pins.map(p => [p.x, p.y]));
+  if (me) pts.push(me);
+  if (!pts.length) return "";
+  let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
+  pts.forEach(([x, y]) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); });
+  const pad = 400, W = 460, H = 380;
+  x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
+  const sc = Math.min(W / (x1 - x0), H / (y1 - y0));
+  const ox = (W - (x1 - x0) * sc) / 2, oy = (H - (y1 - y0) * sc) / 2;
+  const P = (x, y) => [ox + (x - x0) * sc, oy + (y1 - y) * sc];
+  const showPins = snitchTab === "pins";
+  const dots = bases.map(b => {
+    const [x, y] = P(b.x, b.y);
+    return `<g opacity="${showPins ? 0.45 : 1}"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="11" fill="${FACTION_COLORS[b.faction] || "#c9c6d8"}" stroke="#101020" stroke-width="2"/><text x="${x.toFixed(1)}" y="${(y + 4.5).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="800" fill="#101020">${esc(b.faction.charAt(0))}</text></g>`;
+  }).join("");
+  const pinDots = pins.map(p => {
+    const [x, y] = P(p.x, p.y);
+    return `<g opacity="${showPins ? 1 : 0.5}"><path d="M${x.toFixed(1)} ${y.toFixed(1)} l-9 -16 a10 10 0 1 1 18 0 z" fill="#ff2e88" stroke="#fff" stroke-width="1.5"/><text x="${x.toFixed(1)}" y="${(y - 18).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="800" fill="#fff">${p.i + 1}</text></g>`;
+  }).join("");
+  const meDot = me ? (() => { const [x, y] = P(me[0], me[1]); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="8" fill="#fff" stroke="#4da3ff" stroke-width="4"/>`; })() : "";
+  const grid = Array.from({ length: 9 }, (_, i) => `<line x1="${i * 57.5}" y1="0" x2="${i * 57.5}" y2="${H}"/><line x1="0" y1="${i * 47.5}" x2="${W}" y2="${i * 47.5}"/>`).join("");
+  return `
+    <div class="map-card">
+      <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}">
+        <defs><radialGradient id="sea" cx="40%" cy="40%" r="80%"><stop offset="0" stop-color="#1d6b78"/><stop offset="1" stop-color="#0d3240"/></radialGradient></defs>
+        <rect width="${W}" height="${H}" fill="url(#sea)"/>
+        <g stroke="rgba(255,255,255,0.07)" stroke-width="1">${grid}</g>
+        ${dots}${pinDots}${meDot}
+      </svg>
+      <span class="map-note">Map art coming • positions to scale</span>
+    </div>`;
+}
+
 function renderSnitch() {
   const bases = state.gangBases || [];
+  const pins = state.pins || [];
+  const list = snitchTab === "pins" ? `
+    <div class="grid2">
+      <button class="btn pill pink" data-act="pin_here">Pin Current Location</button>
+      <button class="btn pill teal-o" data-act="export_locs">Export Coordinates</button>
+    </div>
+    ${pins.map(p => `
+      <div class="card base-row">
+        <span class="pin-num">${p.i + 1}</span>
+        <div class="base-txt"><div class="job-title">${esc(p.label)}</div><div class="btn-sub">${Math.round(p.x)}, ${Math.round(p.y)}</div></div>
+        <button class="btn pill pink sm-pill" data-act="pin_waypoint" data-idx="${p.i}">Set Waypoint</button>
+        <button class="btn pill red-o sm-pill" data-act="pin_delete" data-idx="${p.i}">Delete</button>
+      </div>`).join("") || `<div class="empty">No pins yet. Stand somewhere worth remembering and pin it.</div>`}` : `
+    ${bases.map(b => `
+      <div class="card base-row">
+        <i class="fdot" style="background:${FACTION_COLORS[b.faction] || "#c9c6d8"}"></i>
+        <div class="base-txt"><div class="job-title">${esc(b.name)}</div><div class="btn-sub">${esc(b.km)} km • ${esc(b.faction)}</div></div>
+        <button class="btn pill pink sm-pill" data-act="mark_gang_base" data-idx="${b.idx}">Set Waypoint</button>
+      </div>`).join("") || `<div class="empty">No gang bases known yet.</div>`}`;
   return `
-    ${renderDiversionCard()}
-    <div class="sec-title">Leonida Gang Bases <span class="sec-sub">Nearest ${bases.length}</span></div>
-    <div class="card">
-      ${bases.map(b => `
-        <button class="btn sm rowbtn" data-act="mark_gang_base" data-idx="${b.idx}">
-          <div><div>${esc(b.name)}</div><div class="btn-sub">${esc(b.faction)} &bull; Set waypoint, queue a Gang Base Raid</div></div>
-          <span class="btn-val cyan">${esc(b.km)} km</span>
-        </button>
-      `).join("") || `<div class="btn-sub">No gang bases known yet.</div>`}
+    ${snDiversion()}
+    <div class="seg">
+      <button class="btn seg-btn ${snitchTab === "bases" ? "on" : ""}" data-act="ui_snitch_tab" data-sec="bases">Gang Bases</button>
+      <button class="btn seg-btn ${snitchTab === "pins" ? "on" : ""}" data-act="ui_snitch_tab" data-sec="pins">My Pins</button>
     </div>
-    <div class="sec-title">Scouted Spots</div>
-    <div class="card">
-      <button class="btn sm gold rowbtn" data-act="export_locs">
-        <div><div>Export Coordinates</div><div class="btn-sub">${(state.props && state.props.pins) || 0} pinned &bull; writes syndicate_locations.txt</div></div>
-        <span class="btn-val gold">EXPORT</span>
-      </button>
-    </div>
-  `;
+    ${snMap()}
+    ${list}`;
 }
 
 // Pinheist (deidarazika's S50-S56): heist board -> op page -> launch confirmation; live panel.
@@ -2435,6 +2484,12 @@ function handleBackAction() {
 // LB / RB (Q / E) switch tabs only inside apps that have them.
 function cycleAppTab(dir) {
   const app = navStack[0];
+  if (app === "snitch") {
+    snitchTab = snitchTab === "bases" ? "pins" : "bases";
+    resetFocusMemory();
+    render(false);
+    return;
+  }
   if (app === "papergram" && navStack[1] === "t:0") {
     const n = (state.managers || []).length;
     if (n) { mgrSel = (mgrSel + dir + n) % n; resetFocusMemory(); render(false); }
@@ -2889,8 +2944,13 @@ function render(preserveFocus) {
         render(true);
         return;
       }
-      if (act === "ui_div_dropdown") {
-        divDropdownOpen = !divDropdownOpen;
+      if (act === "ui_div_override") {
+        divOverride = !divOverride;
+        render(true);
+        return;
+      }
+      if (act === "ui_snitch_tab" && b.dataset.sec) {
+        snitchTab = b.dataset.sec;
         render(true);
         return;
       }
@@ -3018,7 +3078,10 @@ function onHostInput(ev) {
 function computeBodySig(msg) {
   const clone = Object.assign({}, msg);
   delete clone.clock;
-  if (navStack[0] !== "snitch") delete clone.gangBases;
+  if (navStack[0] !== "snitch") {
+    delete clone.gangBases;
+    delete clone.me;
+  }
   return JSON.stringify(clone);
 }
 

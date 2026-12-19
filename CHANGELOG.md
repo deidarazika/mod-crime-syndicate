@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0-beta.38
+
+- Snitch rebuilt after deidarazika's map screen: Quick Diversion on top (launch, or choose Aircraft /
+  Car / Boat / Jet crew / semi blockade), then Gang Bases | My Pins (LB / RB switch) with a map of
+  the gang bases, your pins and you (to scale; the map picture comes later), and the lists with
+  Set Waypoint.
+- New: saved pins. Pin Current Location saves where you stand (up to 20, kept with your game),
+  each pin can set your GPS or be deleted, and Export Coordinates now writes them into
+  syndicate_locations.txt with the other scouted spots.
+
 ## v1.0.0-beta.37
 
 - WashApp rebuilt after deidarazika's money screens: big Dirty / Clean / Owed balances, the next

@@ -40,6 +40,10 @@ pub(crate) enum PhoneAction {
     ToggleFund,
     ThrowParty,
     CycleMission,
+    /// v1.0.0-beta.38 Snitch saved pins.
+    PinHere,
+    PinDelete(usize),
+    PinWaypoint(usize),
     /// v1.0.0-beta.37 WashApp: wash at most this many dollars.
     LaunderAmount(usize),
     /// v1.0.0-beta.36 Gigslist: pick a mission type / squad size directly.
@@ -215,6 +219,9 @@ impl PhoneAction {
             "toggle_fund" => Some(Self::ToggleFund),
             "throw_party" => Some(Self::ThrowParty),
             "cycle_mission" => Some(Self::CycleMission),
+            "pin_here" => Some(Self::PinHere),
+            "pin_delete" => Some(Self::PinDelete(idx()?)),
+            "pin_waypoint" => Some(Self::PinWaypoint(idx()?)),
             "launder_amount" => Some(Self::LaunderAmount(idx()?)),
             "set_mission" => Some(Self::SetMission(idx()?)),
             "set_squad_size" => Some(Self::SetSquadSize(idx()?)),
@@ -1207,14 +1214,29 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         }
         let km_half = ((dist_m + 250) / 500) as f32 * 0.5;
         j.push_str(&format!(
-            "{{\"idx\":{},\"name\":\"{}\",\"faction\":\"{}\",\"km\":\"{:.1}\"}}",
+            "{{\"idx\":{},\"name\":\"{}\",\"faction\":\"{}\",\"km\":\"{:.1}\",\"x\":{:.0},\"y\":{:.0}}}",
             orig_idx,
             json_escape(base.name),
             json_escape(base.faction),
             km_half,
+            base.xy.0,
+            base.xy.1,
         ));
     }
     j.push(']');
+    // v1.0.0-beta.38 Snitch: saved pins and the player's (500 m grid) position for the map.
+    j.push_str(",\"pins\":[");
+    for (i, p) in st.saved_pins.iter().enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        j.push_str(&format!("{{\"i\":{i},\"label\":\"{}\",\"x\":{:.0},\"y\":{:.0}}}", json_escape(&p.label), p.x, p.y));
+    }
+    j.push(']');
+    match q_pos {
+        Some((x, y)) => j.push_str(&format!(",\"me\":[{x:.0},{y:.0}]")),
+        None => j.push_str(",\"me\":null"),
+    }
 
     // v0.6.6 / v0.7.0: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses (compact JSON).
     {
@@ -1832,6 +1854,9 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::HireAccountant => specialists::hire_accountant(g, &self.state),
             PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
             PhoneAction::LaunderDirtyCash => specialists::action_launder_dirty_cash(g, &self.state),
+            PhoneAction::PinHere => crate::snitch::action_pin_here(g, &self.state),
+            PhoneAction::PinDelete(idx) => crate::snitch::action_pin_delete(g, &self.state, idx),
+            PhoneAction::PinWaypoint(idx) => crate::snitch::action_pin_waypoint(g, &self.state, idx),
             PhoneAction::LaunderAmount(n) => specialists::action_launder_up_to(g, &self.state, Some(n as u64)),
             PhoneAction::EmergencyLaunder => specialists::action_emergency_launder(g, &self.state),
             PhoneAction::AssignManagerLaunder => crate::action_assign_manager_launder(g, &self.state),
@@ -2542,6 +2567,10 @@ mod tests {
         // beta.37 WashApp: wash a chosen amount.
         assert_eq!(PhoneAction::parse(r#"{"action":"launder_amount","idx":6000}"#), Some(PhoneAction::LaunderAmount(6000)));
         assert!(PHONE_UI_HTML.contains("function renderWashApp()"));
+        // beta.38 Snitch saved pins.
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_here"}"#), Some(PhoneAction::PinHere));
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_delete","idx":2}"#), Some(PhoneAction::PinDelete(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_waypoint","idx":0}"#), Some(PhoneAction::PinWaypoint(0)));
         // Embedded art stays small (the page is written to disk and kept in the DLL).
         assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }
