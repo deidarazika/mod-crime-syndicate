@@ -123,6 +123,8 @@ pub(crate) struct PlaytestRunnerState {
     pub(crate) active: Option<ActiveMissionSession>,
     pub(crate) selected_tier: u8,
     pub(crate) last_export_file: String,
+    /// v1.0.0-beta.42: result of the last "Dump current vehicle" (shown in Developer tools).
+    pub(crate) last_vehicle_dump: String,
     pub(crate) last_now_ms: u64,
 }
 
@@ -135,6 +137,7 @@ impl Default for PlaytestRunnerState {
             active: None,
             selected_tier: 1,
             last_export_file: String::new(),
+            last_vehicle_dump: String::new(),
             last_now_ms: 0,
         }
     }
@@ -616,6 +619,22 @@ pub(crate) fn action_toggle_check(
     Ok(())
 }
 
+/// v1.0.0-beta.41 TestFright report form: answer one check directly (1 = PASS, 2 = ISSUE, 3 = SKIP).
+pub(crate) fn action_set_check(state: &RefCell<ModState>, q_idx: usize, answer: u32) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if let Some(ref mut act) = st.playtest.active {
+        if let Some(ans) = act.answers.get_mut(q_idx) {
+            *ans = match answer {
+                1 => CheckAnswer::Pass,
+                2 => CheckAnswer::Issue,
+                3 => CheckAnswer::Skip,
+                _ => CheckAnswer::Unanswered,
+            };
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn action_abandon_mission(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     let id = {
         let mut st = state.borrow_mut();
@@ -745,13 +764,14 @@ pub(crate) fn append_playtest_json(j: &mut String, st: &ModState, now_ms: u64) {
 
     j.push_str(",\"qa\":{");
     j.push_str(&format!(
-        "\"points\":{},\"done\":{},\"total\":{},\"nextTier\":{},\"selTier\":{},\"lastExport\":\"{}\"",
+        "\"points\":{},\"done\":{},\"total\":{},\"nextTier\":{},\"selTier\":{},\"lastExport\":\"{}\",\"lastVehDump\":\"{}\"",
         pts,
         done_count,
         total_missions,
         next_tier,
         sel_tier,
         json_esc(&st.playtest.last_export_file),
+        json_esc(&st.playtest.last_vehicle_dump),
     ));
 
     // Active mission payload (if any)

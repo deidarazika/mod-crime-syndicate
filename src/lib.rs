@@ -99,6 +99,9 @@ mod heist;
 mod phone;
 /// v0.6.0: SYNDICATE OS Messages Inbox & High-Profile Specialists (Hacker, Soviet, Dirty Cop).
 mod specialists;
+mod papergram;
+mod snitch;
+mod news;
 /// v0.6.5: Real wearable GTA VI Scuba Gear (catalog discovery + prior-outfit save/restore).
 mod scuba;
 /// v0.6.6: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses.
@@ -113,6 +116,7 @@ mod baked_skyfall_path;
 mod flight_path;
 mod diversion_trainer;
 mod playtest_missions;
+mod vehicle_dump;
 /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Option A Starry Stratosphere + News Wire).
 mod debt_ceiling;
 /// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).
@@ -2962,6 +2966,24 @@ struct ModState {
     pub(crate) next_msg_id: u32,
     /// v0.6.2: when true, opening SYNDICATE OS jumps straight to `Crew > Messages` for urgent texts.
     pub(crate) auto_open_inbox: bool,
+    /// v1.0.0-beta.35: the Papergram thread open on the phone (its messages are sent in full).
+    pub(crate) open_thread: Option<usize>,
+    /// v1.0.0-beta.43: a phone action's contextual line for the contact to answer a Papergram reply
+    /// with (taken by `papergram::answer`).
+    pub(crate) npc_say: Option<String>,
+    /// v1.0.0-beta.44: a Papergram reply is running its action (the chat writes the boss's line).
+    pub(crate) replying: bool,
+    /// v1.0.0-beta.43: "Send the boys": strike crews break the pen captives out one at a time.
+    pub(crate) prison_auto: bool,
+    /// v1.0.0-beta.43: Elite arrest chance after a job, percent (Settings > Crew).
+    pub(crate) elite_arrest_pct: u8,
+    /// v1.0.0-beta.35: "Change face" choices (soldier id / manager id -> sheet tile), saved.
+    pub(crate) face_soldiers: Vec<(u32, u8)>,
+    pub(crate) face_managers: Vec<(u32, u8)>,
+    /// v1.0.0-beta.38: Snitch saved pins.
+    pub(crate) saved_pins: Vec<snitch::SavedPin>,
+    /// v1.0.0-beta.39: The Wire's saved stories (newest first).
+    pub(crate) news: Vec<news::NewsEvent>,
     /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
     pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
     /// v0.6.7: Always-on Dirty Gang Cash in the Vault (all gang earnings land here; spendable
@@ -3165,6 +3187,15 @@ impl Default for ModState {
             inbox: Vec::new(),
             next_msg_id: 1,
             auto_open_inbox: false,
+            open_thread: None,
+            npc_say: None,
+            replying: false,
+            prison_auto: false,
+            elite_arrest_pct: heist::ELITE_CAPTURE_CHANCE_PCT as u8,
+            face_soldiers: Vec::new(),
+            face_managers: Vec::new(),
+            saved_pins: Vec::new(),
+            news: Vec::new(),
             dirty_cop_encounter: None,
             dirty_cash: 0,
             owed_crew_cuts: 0,
@@ -4011,6 +4042,21 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(specialists::STORE_SPECIALISTS) {
         st.specialists = specialists::SpecialistsState::decode(&s);
     }
+    if let Some(s) = store.get(news::STORE_NEWS) {
+        st.news = news::decode(&s);
+    }
+    if let Some(s) = store.get(snitch::STORE_PINS) {
+        st.saved_pins = snitch::decode_pins(&s);
+    }
+    if let Some(s) = store.get(papergram::STORE_FACES) {
+        papergram::decode_faces(&mut st, &s);
+    }
+    if let Some(v) = store.get_i64(heist::STORE_PRISON_AUTO) {
+        st.prison_auto = v != 0;
+    }
+    if let Some(v) = store.get_i64(heist::STORE_ELITE_ARREST) {
+        st.elite_arrest_pct = heist::elite_arrest_choice(v as u8);
+    }
     if let Some(s) = store.get(specialists::STORE_MESSAGES) {
         st.inbox = specialists::decode_messages(&s);
         st.next_msg_id = st.inbox.iter().map(|m| m.id).max().unwrap_or(0).saturating_add(1);
@@ -4115,6 +4161,11 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(heist::STORE_HEIST, st.heist.encode());
     let _ = store.set(specialists::STORE_SPECIALISTS, st.specialists.encode());
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
+    let _ = store.set(papergram::STORE_FACES, papergram::encode_faces(st));
+    let _ = store.set(heist::STORE_PRISON_AUTO, u8::from(st.prison_auto));
+    let _ = store.set(heist::STORE_ELITE_ARREST, st.elite_arrest_pct);
+    let _ = store.set(snitch::STORE_PINS, snitch::encode_pins(&st.saved_pins));
+    let _ = store.set(news::STORE_NEWS, news::encode(&st.news));
     let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);
     let _ = store.set(
         specialists::STORE_DIRTY_LEDGER,
@@ -6172,6 +6223,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             let bucket = heist::credit_heist_payout(&mut st, heist::BANK_REWARD_CASH as u64);
             st.total_earned = st.total_earned.saturating_add(heist::BANK_REWARD_CASH as u64);
             specialists::on_bank_heist_won(&mut st);
+            papergram::on_bank_heist_won(&mut st);
             format!(
                 "[Debug] Leonida Reserve Bank Heist completed! +{} {bucket} — check SYNDICATE OS > Crew > Messages!",
                 fmt_money(heist::BANK_REWARD_CASH as u64)
@@ -6787,6 +6839,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
         // v0.3.12: morale, and at low morale someone may walk off.
         let walked = favours::after_job(&mut st, &mission.soldier_ids, true, 0, 0, seed);
 
+        news::on_job(&mut st, mission.kind.label(), &mission.target_label, true, 0, 0);
         st.push_log(format!(
             "{}SUCCESS {}: score {} ({}), crew {}, you {}{} (+{} Rep)",
             mgr_tag,
@@ -6925,6 +6978,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             summary_parts.join(" | ")
         };
 
+        news::on_job(&mut st, mission.kind.label(), &mission.target_label, false, jailed_names.len(), kia_names.len());
         st.push_log(format!("{}FAILED {}: {}", mgr_tag, mission.kind.label(), detail));
         if !loud {
             let d = digest_mut(&mut st, now);
@@ -15571,13 +15625,13 @@ mod tests {
         // 4. Race-car driving flags strip emergency reverse (`0x400`).
         assert_eq!(natives::ROAD_DRIVING_RACE & 0x400, 0);
 
-        // 5. Phone UI contains Gang Color theme hook, Vanilla Home Grid, Chase Mode, Text Size & Contrast.
+        // 5. Phone UI contains Gang Color theme hook, the Home screen with its heat widget, Text Size & Contrast.
         let html = include_str!("phone_ui.html");
         assert!(html.contains("applyGangTheme"));
-        assert!(html.contains("renderHomeGrid"));
-        assert!(html.contains("renderChaseMode"));
+        assert!(html.contains("function renderHome()"));
+        assert!(html.contains("widget heat"));
         assert!(html.contains("NAV_DEBOUNCE_MS"));
-        assert!(html.contains("cycle_text_size"));
+        assert!(html.contains("set_text_size"));
         assert!(html.contains("toggle_high_contrast"));
     }
 
@@ -15595,9 +15649,9 @@ mod tests {
             assert!(prof.speed_mps >= 34.0, "bike {idx} speed too low: {}", prof.speed_mps);
         }
 
-        // 3. Phone UI gamepad focus includes `.home-tile` and Debug is gated in collapsible drawer!
+        // 3. Phone UI gamepad focus includes the Home app icons and Debug is gated in collapsible drawer!
         let html = include_str!("phone_ui.html");
-        assert!(html.contains("button.home-tile:not(:disabled)"));
+        assert!(html.contains("button.btn:not(:disabled), button.app"));
         assert!(html.contains("debugDrawerOpen"));
         assert!(html.contains("ui_toggle_debug"));
     }
@@ -15688,12 +15742,12 @@ mod tests {
         let old_dc = debt_ceiling::DebtCeilingState::decode("");
         assert!(!old_dc.completed);
 
-        // 4. Device-matched footer prompts in Phone UI (DualSense / Xbox / KB+M).
+        // 4. Controls are listed in Settings (no footer hint bar in SYNDICATE OS 2); LB/RB only switch
+        // tabs inside apps that have them.
         let html = include_str!("phone_ui.html");
-        assert!(html.contains("renderHintBar"));
-        assert!(html.contains("L1/R1"));
-        assert!(html.contains("LB/RB"));
-        assert!(html.contains("Q/E"));
+        assert!(!html.contains("renderHintBar"));
+        assert!(html.contains("LB / RB (Q / E)"));
+        assert!(html.contains("function cycleAppTab(dir)"));
     }
 
     #[test]
@@ -15804,11 +15858,12 @@ mod tests {
         // Legacy 7-field manager save defaults cleanly to Clean. In and out.
         assert_eq!(decode_managers("7|Mgr X|12|2|3|0|0")[0].standing_order, StandingOrder::CleanInAndOut);
 
-        // 4. Phone UI has zero "◀ Home" button, double-back close (380ms), 2D spatial nav, and per-manager standing order toggle.
+        // 4. Phone UI has zero "◀ Home" button, no double-tap close (B goes back, then Home, then
+        // puts the phone away), 2D spatial nav, and per-manager standing order toggle.
         let html = include_str!("phone_ui.html");
-        assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all tabs");
-        assert!(html.contains("DOUBLE_BACK_MS"));
-        assert!(html.contains("Back · 2× Close"));
+        assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all apps");
+        assert!(!html.contains("DOUBLE_BACK_MS"));
+        assert!(!html.contains("2× Close"));
         assert!(html.contains("mgr_standing_order"));
         assert!(html.contains("buildSpatialRows"));
         assert!(html.contains("preferredNavX"));
