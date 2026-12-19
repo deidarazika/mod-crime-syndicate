@@ -616,6 +616,22 @@ pub(crate) fn action_toggle_check(
     Ok(())
 }
 
+/// v1.0.0-beta.41 TestFright report form: answer one check directly (1 = PASS, 2 = ISSUE, 3 = SKIP).
+pub(crate) fn action_set_check(state: &RefCell<ModState>, q_idx: usize, answer: u32) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if let Some(ref mut act) = st.playtest.active {
+        if let Some(ans) = act.answers.get_mut(q_idx) {
+            *ans = match answer {
+                1 => CheckAnswer::Pass,
+                2 => CheckAnswer::Issue,
+                3 => CheckAnswer::Skip,
+                _ => CheckAnswer::Unanswered,
+            };
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn action_abandon_mission(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
     let id = {
         let mut st = state.borrow_mut();

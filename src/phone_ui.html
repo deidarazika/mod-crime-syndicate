@@ -484,6 +484,24 @@
   button.btn.swatch { width: 58px; height: 58px; border-radius: 50%; padding: 0; border: 3px solid rgba(255,255,255,.15); }
   button.btn.swatch.on { border: 3px solid #fff; box-shadow: 0 0 0 3px rgba(11,10,26,.9) inset; }
 
+  /* TestFright (S110-S112) */
+  .card.tf-total { gap: 16px; padding: 22px; } .tf-bar { height: 22px; border-radius: 11px; background: rgba(255,255,255,.1); overflow: hidden; }
+  .tf-bar i { display: block; height: 100%; border-radius: 11px; background: linear-gradient(90deg, var(--pink), #ff7a63 55%, var(--gold)); }
+  button.btn.tf-row { min-height: 90px; padding: 18px 22px; } .tf-title { font-size: 22px; font-weight: 600; } .tf-pts { font-size: 21px; font-weight: 700; }
+  button.btn.tf-live { border: 2px solid var(--gold); }
+  .beta-chip { background: #7c3aed; color: #fff; font-size: 14px; font-weight: 800; border-radius: 999px; padding: 3px 10px; }
+  .tf-hdr { font-size: 26px !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .timer-chip { flex: none; border: 1.5px solid rgba(255,255,255,.25); border-radius: 12px; padding: 6px 12px; font-size: 17px; font-weight: 700; }
+  button.btn.tf-step { min-height: 82px; padding: 16px 20px; } button.btn.tf-step.cur { border: 2px solid var(--pink); background: rgba(255,46,136,.10); }
+  button.btn.tf-step.done { border-color: rgba(52,209,122,.5); } button.btn.tf-step.done .tf-text { color: var(--muted); }
+  .tick { width: 30px; height: 30px; border-radius: 50%; border: 2px solid rgba(255,255,255,.4); flex: none; display: flex; align-items: center; justify-content: center; font-size: 17px; }
+  .tf-step.done .tick { background: var(--green); border-color: var(--green); } .tf-step.cur .tick { border-color: var(--pink); box-shadow: inset 0 0 0 6px rgba(11,10,26,.9); background: var(--pink); }
+  .tf-num { font-size: 21px; font-weight: 700; color: var(--muted); flex: none; } .tf-text { font-size: 19px; font-weight: 500; line-height: 1.35; }
+  .card.tf-check { gap: 14px; } .tf-ans button.btn.pill { min-height: 52px; }
+  button.btn.pill.green-f { background: var(--green); border-color: transparent; color: #fff; }
+  button.btn.pill.green-o { border: 2px solid var(--green); background: rgba(52,209,122,.12); }
+  button.btn.tf-step .tf-text { font-size: 21px; } .card.tf-check .set-title { font-size: 22px; }
+
   /* Text size & contrast settings */
   body.fs-lg { font-size: 114% !important; }
   body.fs-lg .btn, body.fs-lg .btn.sm { font-size: 18px !important; padding: 12px 14px !important; }
@@ -597,7 +615,7 @@ let lastNavMs = 0;
 let preferredNavX = null;
 const NAV_DEBOUNCE_MS = 110;
 let state = {
-  version: "1.0.0-beta.40",
+  version: "1.0.0-beta.41",
   resolvedPromptStyle: "Xbox",
   playtestAudit: { activeOp: "None (Idle)", vehs: 0, npcs: 0, blips: 0, followers: 0, cleanup: "Clean (0 leaks)" },
   colourHex: "#ff2e63",
@@ -2247,11 +2265,80 @@ function renderSettings() {
     </button>`).join("");
 }
 
-// TestFright: Playtest Missions plus the developer tools.
+// TestFright (deidarazika's S110 list, S111 mission, S112 report). Playtest Missions are the mod's
+// QA runner; the developer tools live on their own page.
+const tfDone = {}; // mission id -> step numbers the tester ticked (this session only)
+
+function tfSteps(text) {
+  const parts = String(text || "").split(/\s*\d+\)\s+/).map(x => x.trim()).filter(Boolean);
+  return parts.length ? parts : [String(text || "")];
+}
+
+function tfList() {
+  const qa = state.qa || { points: 0, done: 0, total: 95, selTier: 1, tierMissions: [] };
+  const pct = Math.round(100 * (qa.done || 0) / Math.max(1, qa.total || 95));
+  const tiers = [[1, "T1"], [2, "T2"], [3, "T3"], [4, "T4"], [5, "T5"], [6, "Bonus"]];
+  const act = qa.active;
+  return `
+    <div class="card tf-total"><div class="row"><div class="ph-name">Total ${qa.points} pts</div><div class="btn-sub">${qa.done}/${qa.total} done</div></div>
+      <div class="tf-bar"><i style="width:${Math.max(3, pct)}%"></i></div></div>
+    ${act ? `<button class="btn card-btn rowbtn tf-live" data-act="ui_tf_page" data-sec="m"><div><div class="job-title">In progress: ${esc(act.title)}</div><div class="btn-sub">${esc(act.id)} • ${fmtQaTimer(act.sec)}</div></div><span class="gold-pill">OPEN</span></button>` : ""}
+    <button class="btn pill pink" data-act="qa_random">Random next mission (${(qa.nextTier || 1) <= 5 ? "Tier " + qa.nextTier : "Bonus"})</button>
+    <div class="seg small">${tiers.map(([t, l]) => `<button class="btn seg-btn ${qa.selTier === t ? "on" : ""}" data-act="qa_tier" data-idx="${t}">${l}</button>`).join("")}</div>
+    ${(qa.tierMissions || []).map(m => `
+      <button class="btn card-btn rowbtn tf-row" data-act="ui_tf_start" data-idx="${m.idx}">
+        <span class="tf-title">${esc(m.title)}${m.st !== "OPEN" ? ` <span class="mini-chip ${m.st === "PASS" ? "green" : m.st === "ISSUE" ? "red" : "gold"}">${esc(m.st)}</span>` : ""}</span>
+        <span class="gold-txt tf-pts">${m.pts} pts</span>
+      </button>`).join("") || `<div class="empty">No missions in this tier.</div>`}
+    ${qa.lastExport ? `<div class="btn-sub center-txt">Last report: ${esc(qa.lastExport)}</div>` : ""}
+    <button class="btn card-btn rowbtn" data-act="ui_tf_page" data-sec="dev"><div><div class="job-title">Developer tools</div><div class="btn-sub">Flight recorder, diversion sandbox, playtest runner, debug, resets</div></div><span class="set-chev">›</span></button>`;
+}
+
+function tfMission() {
+  const act = (state.qa || {}).active;
+  if (!act) return `<div class="empty">No mission running. Pick one from the list.</div>`;
+  const done = tfDone[act.id] || [];
+  const steps = tfSteps(act.steps);
+  const cur = steps.findIndex((_, i) => !done.includes(i));
+  return `
+    ${act.setup ? `<div class="card"><div class="btn-sub">SETUP</div><div class="tf-text">${esc(act.setup)}</div></div>` : ""}
+    ${steps.map((t, i) => `
+      <button class="btn card-btn rowbtn tf-step ${done.includes(i) ? "done" : i === cur ? "cur" : ""}" data-act="ui_tf_step" data-idx="${i}">
+        <span class="row" style="justify-content:flex-start;gap:14px"><span class="tick">${done.includes(i) ? "✓" : ""}</span><span class="tf-num">${i + 1}</span><span class="tf-text">${esc(t)}</span></span>
+      </button>`).join("")}
+    ${act.note ? `<div class="btn-sub" style="color:var(--gold)">Note: ${esc(act.note)}</div>` : ""}
+    <button class="btn launch" data-act="ui_tf_page" data-sec="r"><span>Report</span><span class="btn-sub">${act.pts} pts</span></button>
+    <div class="grid2"><button class="btn pill dark" data-act="qa_skip">Skip mission</button><button class="btn pill red-o" data-act="qa_abandon">Abandon</button></div>`;
+}
+
+function tfReport() {
+  const act = (state.qa || {}).active;
+  if (!act) return `<div class="empty">No mission running.</div>`;
+  return `
+    ${(act.checks || []).map((c, i) => `
+      <div class="card tf-check">
+        <div class="set-title">${esc(c.q)}</div>
+        <div class="grid3 tf-ans">
+          <button class="btn pill ${c.a === "PASS" ? "green-f" : "green-o"}" data-act="qa_answer" data-idx="${i}" data-id="1">Pass</button>
+          <button class="btn pill ${c.a === "ISSUE" ? "red" : "red-o"}" data-act="qa_answer" data-idx="${i}" data-id="2">Issue</button>
+          <button class="btn pill ${c.a === "SKIP" ? "gold-o" : "dark"}" data-act="qa_answer" data-idx="${i}" data-id="3">Skip</button>
+        </div>
+      </div>`).join("")}
+    <button class="btn launch" data-act="qa_finish"><span>Send Report</span><span class="btn-sub">saves crime_syndicate_qa_${esc(act.id)}.txt • +${act.pts} pts</span></button>`;
+}
+
 function renderTestFright() {
+  const page = navStack[navStack.length - 1];
+  if (page === "dev") return tfDevTools();
+  if (page === "m") return tfMission();
+  if (page === "r") return tfReport();
+  return tfList();
+}
+
+// Developer tools (flight recorder, diversion sandbox, playtest runner, debug, resets).
+function tfDevTools() {
   const s = state;
   return `
-    ${renderQaMissions()}
     <div class="sec-title">Flight Telemetry Recorder &amp; Scanner <span class="sec-sub">${(state.skyfall && state.skyfall.recActive) ? `REC ${(state.skyfall.recKf || 0)}/${(state.skyfall.recMaxKf || 6)} (${state.skyfall.recPts || 0} pts)` : esc((state.skyfall && state.skyfall.recProf) || "Skyfall Jet")}</span></div>
     <div class="card">
       <div class="grid3" style="margin-bottom:6px">
@@ -2655,84 +2742,6 @@ function fmtQaTimer(sec) {
   return `${mm}:${ss}`;
 }
 
-function renderQaMissions() {
-  const qa = state.qa || { points: 0, done: 0, total: 95, nextTier: 1, selTier: 1, active: null, tierMissions: [] };
-  const act = qa.active;
-  if (act) {
-    const checksHtml = (act.checks || []).map((c, i) => {
-      const cls = c.a === "PASS" ? "ok" : (c.a === "ISSUE" ? "crimson" : (c.a === "SKIP" ? "gold" : ""));
-      return `
-        <button class="btn ${cls} rowbtn" data-act="qa_check" data-idx="${i}">
-          <div style="text-align:left;padding-right:8px;">Q${i + 1}: ${esc(c.q)}</div>
-          <span class="btn-val">[${esc(c.a)}]</span>
-        </button>
-      `;
-    }).join("");
-    return `
-      <div class="sec-title">Playtest Mission <span class="sec-sub">${esc(act.id)} &bull; ${act.pts} pts &bull; ${fmtQaTimer(act.sec)}</span></div>
-      <div class="card accent">
-        <div style="font-weight:900;font-size:15px;color:var(--gold);">[${esc(act.id)}] ${esc(act.title)}</div>
-        <div class="btn-sub" style="margin-top:3px;">${esc(act.tierLabel)} &bull; ${esc(act.diff)} &bull; Total QA: ${qa.points} pts</div>
-      </div>
-      ${act.setup ? `<div class="card"><div style="font-size:11px;font-weight:800;color:var(--gold);margin-bottom:3px;">SETUP</div><div style="font-size:12px;line-height:1.35;">${esc(act.setup)}</div></div>` : ""}
-      <div class="card">
-        <div style="font-size:11px;font-weight:800;color:var(--gold);margin-bottom:3px;">STEPS</div>
-        <div style="font-size:12px;line-height:1.35;">${esc(act.steps)}</div>
-        ${act.note ? `<div class="btn-sub" style="margin-top:6px;color:var(--gold);">NOTE: ${esc(act.note)}</div>` : ""}
-      </div>
-      <div class="sec-title">Checks <span class="sec-sub">Tap to cycle PASS / ISSUE / SKIP</span></div>
-      <div class="card">
-        ${checksHtml}
-      </div>
-      <div class="card">
-        <button class="btn primary" data-act="qa_finish">Finish &amp; Export Report (+${act.pts} pts)</button>
-        <div class="row-btns" style="margin-top:6px;">
-          <button class="btn sm gold" data-act="qa_skip">Mark Skipped</button>
-          <button class="btn sm crimson" data-act="qa_abandon">Abandon</button>
-        </div>
-      </div>
-    `;
-  }
-
-  const tiers = [
-    [1, "T1"], [2, "T2"], [3, "T3"], [4, "T4"], [5, "T5"], [6, "Bonus"]
-  ];
-  const tierBtns = tiers.map(([t, lbl]) =>
-    `<button class="btn sm ${qa.selTier === t ? "primary" : ""}" data-act="qa_tier" data-idx="${t}">${lbl}</button>`
-  ).join("");
-  const listHtml = (qa.tierMissions || []).map(m => {
-    const stCls = m.st === "PASS" ? "ok" : (m.st === "ISSUE" ? "crimson" : (m.st === "SKIP" ? "gold" : ""));
-    return `
-      <button class="btn ${stCls} rowbtn" data-act="qa_start" data-idx="${m.idx}">
-        <div style="text-align:left;">
-          <div>[${esc(m.id)}] ${esc(m.title)}</div>
-          <div class="btn-sub">${m.pts} pts</div>
-        </div>
-        <span class="btn-val">[${esc(m.st)}]</span>
-      </button>
-    `;
-  }).join("");
-
-  return `
-    <div class="sec-title">Playtest Missions <span class="sec-sub">${qa.points} pts &bull; ${qa.done}/${qa.total}</span></div>
-    <div class="card accent">
-      <button class="btn primary" data-act="qa_random">🎲 Random Next Mission (Tier ${qa.nextTier <= 5 ? qa.nextTier : "Bonus"})</button>
-      <div class="btn-sub" style="margin-top:5px;">Picks an unfinished mission from the lowest incomplete tier. Reports save to mods\\viper-crime-syndicate\\ &amp; log.</div>
-      ${qa.lastExport ? `<div class="btn-sub" style="margin-top:4px;color:var(--gold);">Last export: ${esc(qa.lastExport)}</div>` : ""}
-    </div>
-    <div class="card">
-      <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:5px;">BROWSE BY TIER</div>
-      <div class="row-btns">${tierBtns}</div>
-    </div>
-    <div class="card">
-      ${listHtml || `<div class="btn-sub">No missions in this tier.</div>`}
-    </div>
-  `;
-}
-
-// Home notifications (S04 / S05, plan phase 2): heat dominates; otherwise the highest-priority
-// notification is the widget, and 2+ notifications add a "1 of N" stack and the Notifications pill.
-// Priority: P1 arrest/urgent, P2 live op, P3 unread chats, P4 overdue payroll, P5 unknown number, P6 ride.
 function homeNotes() {
   const s = state;
   const h = s.heist || {};
@@ -2905,6 +2914,15 @@ function renderAppbar(appId) {
     if (navStack[1]) return `<span class="chev">&lsaquo;</span>`;
   }
   if (appId === "pinheist" && navStack.length > 1) return `<span class="chev">&lsaquo;</span>`;
+  if (appId === "testfright" && navStack.length > 1) {
+    const act = (state.qa || {}).active;
+    const pg = navStack[navStack.length - 1];
+    const title = pg === "dev" ? "Developer tools" : pg === "r" ? "Report Form" : (act ? act.title : "Mission");
+    return `<span class="chev">&lsaquo;</span><span class="title tf-hdr">${esc(title)}</span>${pg === "m" && act ? `<span class="timer-chip">&#9201; ${fmtQaTimer(act.sec)}</span>` : ""}`;
+  }
+  if (appId === "testfright") {
+    return `<span class="chev">&lsaquo;</span><span class="title">TestFright</span><span class="app-mini ic-testfright"></span><span class="beta-chip">BETA</span>`;
+  }
   if (appId === "settings" && navStack.length > 1) {
     const sp = SET_PAGES.find(p => p.id === navStack[1]);
     return `<span class="chev">&lsaquo;</span><span class="title">${sp ? sp.name : "Settings"}</span>`;
@@ -2972,6 +2990,26 @@ function render(preserveFocus) {
         return;
       }
       if (act === "ui_none") return;
+      if (act === "ui_tf_page" && b.dataset.sec) {
+        openPage(b.dataset.sec);
+        return;
+      }
+      if (act === "ui_tf_start") {
+        send("qa_start", { idx: parseInt(b.dataset.idx, 10) || 0 });
+        openPage("m");
+        return;
+      }
+      if (act === "ui_tf_step") {
+        const act0 = (state.qa || {}).active;
+        if (act0) {
+          const list = tfDone[act0.id] || (tfDone[act0.id] = []);
+          const i = parseInt(b.dataset.idx, 10);
+          const at = list.indexOf(i);
+          if (at >= 0) list.splice(at, 1); else list.push(i);
+          render(true);
+        }
+        return;
+      }
       if (act === "ui_set_page" && b.dataset.sec) {
         openPage(b.dataset.sec);
         return;

@@ -194,6 +194,8 @@ pub(crate) enum PhoneAction {
     QaStart(usize),
     QaSelectTier(u8),
     QaToggleCheck(usize),
+    /// v1.0.0-beta.41: answer check `idx` with `id` (1 PASS, 2 ISSUE, 3 SKIP).
+    QaAnswer(usize, u32),
     QaFinish,
     QaSkip,
     QaAbandon,
@@ -373,6 +375,7 @@ impl PhoneAction {
             "qa_start" => Some(Self::QaStart(idx()?)),
             "qa_tier" => Some(Self::QaSelectTier(idx()? as u8)),
             "qa_check" => Some(Self::QaToggleCheck(idx()?)),
+            "qa_answer" => Some(Self::QaAnswer(idx()?, id()?)),
             "qa_finish" => Some(Self::QaFinish),
             "qa_skip" => Some(Self::QaSkip),
             "qa_abandon" => Some(Self::QaAbandon),
@@ -2297,6 +2300,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::QaStart(idx) => crate::playtest_missions::action_start_mission(g, &self.state, idx),
             PhoneAction::QaSelectTier(tier) => crate::playtest_missions::action_select_tier(g, &self.state, tier),
             PhoneAction::QaToggleCheck(qi) => crate::playtest_missions::action_toggle_check(g, &self.state, qi),
+            PhoneAction::QaAnswer(qi, a) => crate::playtest_missions::action_set_check(&self.state, qi, a),
             PhoneAction::QaFinish => crate::playtest_missions::action_finish_and_export(g, &self.state),
             PhoneAction::QaSkip => crate::playtest_missions::action_skip_mission(g, &self.state),
             PhoneAction::QaAbandon => crate::playtest_missions::action_abandon_mission(g, &self.state),
@@ -2671,6 +2675,8 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"set_colour","idx":7}"#), Some(PhoneAction::SetColour(7)));
         assert_eq!(PhoneAction::parse(r#"{"action":"set_prompts","idx":2}"#), Some(PhoneAction::SetPrompts(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"set_hint_mode","idx":0}"#), Some(PhoneAction::SetHintMode(0)));
+        // beta.41 TestFright report form.
+        assert_eq!(PhoneAction::parse(r#"{"action":"qa_answer","idx":1,"id":2}"#), Some(PhoneAction::QaAnswer(1, 2)));
         // Embedded art stays small (the page is written to disk and kept in the DLL).
         assert!(PHONE_UI_HTML.len() < 512 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }

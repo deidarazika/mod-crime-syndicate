@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.0-beta.41
+
+- TestFright rebuilt after deidarazika's playtest screens: your total points with a progress bar,
+  the tier bar and each mission with its points and result. A mission page shows its steps as a
+  checklist you tick off with a timer, and the Report Form has Pass / Issue / Skip buttons for
+  every question and Send Report. The developer tools moved to their own page.
+
 ## v1.0.0-beta.40
 
 - Settings rebuilt after deidarazika's settings screens: a list of Look and Feel, Controls, Crew,
