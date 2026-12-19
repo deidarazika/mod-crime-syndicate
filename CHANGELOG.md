@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.0-beta.46
+
+- Zillion rebuilt after deidarazika's Zillion screens, with his property pictures (thank you!):
+  Properties / Fronts / Investments tabs (LB / RB), each property with its picture, district and
+  an OWNED or FOR SALE price tag (owned first), fronts with what they launder a day and their perk.
+  A property page shows the picture, guards and pin status, its features, Set Waypoint, Fast Travel
+  or Buy, Pin My Position and Reset Pin; the HQ shows the Vice Tower helipad. Buy where you stand
+  has its own page. The on-site card (perk, Sleep & Save, Clear NPCs, Wardrobe, Guards, HQ
+  chopper) shows on top when you are at one of your properties.
+
 ## v1.0.0-beta.45
 
 - Turbo rebuilt after deidarazika's Turbo screens, with his vehicle renders (thank you!):

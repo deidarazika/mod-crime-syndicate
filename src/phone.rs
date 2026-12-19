@@ -1401,13 +1401,16 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
                 j.push(',');
             }
             j.push_str(&format!(
-                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"p\":\"{}\",\"o\":{},\"pin\":{}}}",
+                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"p\":\"{}\",\"o\":{},\"pin\":{},\"k\":{},\"d\":\"{}\"}}",
                 i,
                 json_escape(p.name),
                 json_escape(p.kind.short_tag()),
                 json_escape(&fmt_money(p.price as u64)),
                 pr.is_catalog_owned(i),
-                pr.is_catalog_pinned(i)
+                pr.is_catalog_pinned(i),
+                p.kind.to_u8(),
+                // v1.0.0-beta.46: Zillion shows the district without the "(Verified Enterable)" notes.
+                json_escape(p.district.split(" (").next().unwrap_or(p.district)),
             ));
         }
         j.push_str("],\"cust\":[");
@@ -1416,10 +1419,11 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
                 j.push(',');
             }
             j.push_str(&format!(
-                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\"}}",
+                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"k\":{}}}",
                 100 + i,
                 json_escape(&c.name),
-                json_escape(c.kind.short_tag())
+                json_escape(c.kind.short_tag()),
+                c.kind.to_u8()
             ));
         }
         j.push_str("]}");
@@ -2739,6 +2743,11 @@ mod tests {
             assert!(PHONE_UI_HTML.contains(&format!(".av-drv-{d}{{")));
         }
         assert!(PHONE_UI_HTML.contains(r#"data-act="ui_tb_page""#) && PHONE_UI_HTML.contains("Pull Over and Stop"));
+        // v1.0.0-beta.46: Zillion pages and his 17 property pictures.
+        for k in 1..=17 {
+            assert!(PHONE_UI_HTML.contains(&format!(".zp-{k}{{background-image:url(data:image/webp;base64,")), "property {k}");
+        }
+        assert!(PHONE_UI_HTML.contains(r#"data-act="ui_zl_page""#) && PHONE_UI_HTML.contains(r#"data-act="prop_wp""#));
         assert!(PHONE_UI_HTML.contains("data-sq=\"${squadSel}\""));
         assert!(PHONE_UI_HTML.contains(r#"data-sec="dial""#));
         assert!(PHONE_UI_HTML.contains("${glIcon(m.name)}") && !PHONE_UI_HTML.contains(r#"<span class="tag-chip gold">${esc(m.name)}</span>"#));
