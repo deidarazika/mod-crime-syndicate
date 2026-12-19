@@ -11,6 +11,8 @@ use core::cell::RefCell;
 use core::fmt::Write as _;
 
 use viper::{Door, Game, Result, Vehicle, Wheel};
+use viper_rt::engine::rd;
+use viper_rt::sys;
 
 use crate::{empire, ModState};
 
@@ -258,6 +260,74 @@ pub(crate) fn action_dump_vehicle(g: &Game<'_>, state: &RefCell<ModState>) -> Re
     crate::cs_notify(g, &msg)
 }
 
+const MEM_DUMP_LEN: usize = 0x2000;
+
+/// Safely reads up to `max_len` bytes starting at `base`, checking each memory page with
+/// `viper_rt::sys::query` and stopping cleanly before any unreadable/unmapped boundary.
+fn read_readable_prefix(base: usize, max_len: usize) -> Vec<u8> {
+    if !(0x1_0000..0x7FFF_FFFE_0000).contains(&base) {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(max_len);
+    let mut cur = base;
+    let end = base.saturating_add(max_len);
+    while cur < end {
+        let Some(r) = sys::query(cur) else { break };
+        if !r.readable() {
+            break;
+        }
+        let region_end = r.base.saturating_add(r.size);
+        if region_end <= cur {
+            break;
+        }
+        let chunk_end = region_end.min(end);
+        while cur < chunk_end {
+            out.push(unsafe { rd::<u8>(cur) });
+            cur += 1;
+        }
+    }
+    out
+}
+
+/// TestFright > Developer tools > Dump vehicle memory (raw bytes before/after a single shop paint).
+pub(crate) fn action_dump_vehicle_mem(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let me = g.player().ok();
+    let Some(v) = me.as_ref().and_then(|me| me.vehicle().ok().flatten()) else {
+        state.borrow_mut().playtest.last_vehicle_dump = String::from("Get in a vehicle first.");
+        return crate::cs_notify(g, "Vehicle memory dump: get in a vehicle first.");
+    };
+    let base = v.address();
+    let model_label = v
+        .model()
+        .ok()
+        .and_then(|m| g.vehicle_models().into_iter().find(|vm| vm.model.hash() == m.hash()).map(|vm| vm.label()))
+        .unwrap_or_else(|| String::from("unknown"));
+    let bytes = read_readable_prefix(base, MEM_DUMP_LEN);
+    if bytes.is_empty() {
+        let msg = format!("Vehicle memory dump: {base:#x} unreadable");
+        viper::log!("crime-syndicate: {msg} (model: {model_label})");
+        state.borrow_mut().playtest.last_vehicle_dump = msg.clone();
+        return crate::cs_notify(g, &msg);
+    }
+    let now = utc_now(g);
+    let file = match now {
+        Some((y, mo, d, h, mi, sec)) => format!("vehicle_mem_{y:04}{mo:02}{d:02}_{h:02}{mi:02}{sec:02}.bin"),
+        None => format!("vehicle_mem_{}.bin", g.now_ms()),
+    };
+    let saved = g.write_mod_file(&file, &bytes).is_ok();
+    viper::log!(
+        "crime-syndicate: vehicle mem dump {file} saved={saved} model=\"{model_label}\" base={base:#x} bytes={} (requested {MEM_DUMP_LEN:#x})",
+        bytes.len()
+    );
+    let msg = if saved {
+        format!("Saved {file} ({} bytes @ {base:#x})", bytes.len())
+    } else {
+        format!("Could not save {file} ({} bytes @ {base:#x})", bytes.len())
+    };
+    state.borrow_mut().playtest.last_vehicle_dump = msg.clone();
+    crate::cs_notify(g, &msg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +353,7 @@ mod tests {
     fn developer_tools_page_has_the_dump_button() {
         let html = include_str!("phone_ui.html");
         assert!(html.contains("data-act=\"dump_vehicle\">Dump current vehicle</button>"));
+        assert!(html.contains("data-act=\"dump_vehicle_mem\">Dump raw memory</button>"));
         assert!(html.contains("s.qa.lastVehDump"));
     }
 }

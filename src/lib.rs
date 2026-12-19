@@ -4757,7 +4757,7 @@ pub(crate) fn crew_blip_style(colour: u8) -> BlipType {
     match gang_colour_name(colour) {
         "Red" => BlipType::RED,
         "Blue" | "Teal" => BlipType::BLUE,
-        "Yellow" | "Orange" => BlipType::YELLOW,
+        "Yellow" | "Orange" | "Brown" => BlipType::YELLOW,
         "Pink" | "Purple" => BlipType::PINK,
         _ => BlipType::GREEN,
     }
@@ -15603,11 +15603,15 @@ mod tests {
 
     #[test]
     fn v100_beta2_milestone2_gang_color_speech_guards_phone_and_jet_turn() {
-        // 1. Gang Color hex & RGB CSS mapping covers all 11 palette slots with valid high-contrast values.
+        // 1. Gang Color hex & RGB CSS mapping covers all 12 palette slots.
+        assert_eq!(empire::GANG_COLOURS.len(), 12);
         for idx in 0..empire::GANG_COLOURS.len() as u8 {
             assert!(empire::gang_colour_hex(idx).starts_with('#'));
             assert!(empire::gang_colour_rgb_css(idx).contains(','));
         }
+        assert_eq!(empire::gang_colour_hex(9), "#101014");
+        assert_eq!(empire::gang_colour(11), Some((92, 51, 23)));
+        assert_eq!(empire::gang_colour_hex(11), "#5c3317");
         assert_ne!(empire::gang_colour_hex(1), empire::gang_colour_hex(2));
         assert_ne!(empire::gang_colour_hex(3), empire::gang_colour_hex(5));
 

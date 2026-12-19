@@ -394,7 +394,7 @@ pub(crate) fn mission_minutes_with(
 // Gang colour (pure)
 // -------------------------------------------------------------------------------------------------
 
-pub(crate) const GANG_COLOURS: [(&str, (u8, u8, u8)); 11] = [
+pub(crate) const GANG_COLOURS: [(&str, (u8, u8, u8)); 12] = [
     ("Stock paint", (0, 0, 0)),
     ("Red", (200, 16, 30)),
     ("Blue", (20, 60, 210)),
@@ -406,6 +406,7 @@ pub(crate) const GANG_COLOURS: [(&str, (u8, u8, u8)); 11] = [
     ("Teal", (0, 170, 170)),
     ("Black", (14, 14, 16)),
     ("White", (235, 235, 235)),
+    ("Brown", (92, 51, 23)),
 ];
 
 pub(crate) fn gang_colour(idx: u8) -> Option<(u8, u8, u8)> {
@@ -430,8 +431,9 @@ pub(crate) fn gang_colour_hex(idx: u8) -> &'static str {
         6 => "#f97316", // Orange
         7 => "#ec4899", // Pink
         8 => "#14b8a6", // Teal
-        9 => "#94a3b8", // Black -> crisp slate-steel UI accent so dark phone remains legible
+        9 => "#101014", // Black -> true dark swatch (outlined in CSS)
         10 => "#f8fafc", // White
+        11 => "#5c3317", // Brown
         _ => "#ff2e63", // Stock paint -> default Syndicate crimson
     }
 }
@@ -447,8 +449,9 @@ pub(crate) fn gang_colour_rgb_css(idx: u8) -> &'static str {
         6 => "249, 115, 22",
         7 => "236, 72, 153",
         8 => "20, 184, 166",
-        9 => "148, 163, 184",
+        9 => "16, 16, 20",
         10 => "248, 250, 252",
+        11 => "92, 51, 23",
         _ => "255, 46, 99",
     }
 }
