@@ -1,4 +1,4 @@
-//! v0.9.0: **Operation Debt Ceiling** — Late-Game High-Altitude P-996 LAZER Orbital Strike,
+//! v0.9.0: **Operation Clear Sky** — Late-Game High-Altitude P-996 LAZER Orbital Strike,
 //! Permanent High-Altitude Lazer Upgrade, Option A Starry Stratosphere FX, Leonida News Wire,
 //! Friendlier City, Shop Cashback Rebates & Billionaire Hit-Squad Aftermath.
 //!
@@ -136,7 +136,7 @@ const FRIENDLY_CITY_GREETINGS: &[&str] = &[
 ];
 
 // -------------------------------------------------------------------------------------------------
-// Persisted Operation Debt Ceiling State
+// Persisted Operation Clear Sky State
 // -------------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -347,11 +347,15 @@ pub(crate) fn evaluate_jet_watchdog(
     if !alive {
         return JetWatchdogAction::AutoDowned;
     }
-    if dist_m > 4_000.0 || (speed_mps < 12.0 && stuck_ms >= 15_000) {
+    if dist_m > 4_000.0 {
         return JetWatchdogAction::AutoDowned;
     }
+    // Check UrgentMarker BEFORE AutoDowned so the final 1–2 jets get flagged cleanly before despawning.
     if remaining_jets <= 2 && (dist_m > 1_400.0 || stuck_ms >= 20_000) {
         return JetWatchdogAction::UrgentMarker;
+    }
+    if speed_mps < 12.0 && stuck_ms >= 45_000 {
+        return JetWatchdogAction::AutoDowned;
     }
     JetWatchdogAction::Active
 }
@@ -505,7 +509,7 @@ pub(crate) fn build_news_headlines(st: &ModState) -> Vec<NewsItem> {
             headline: String::from("Vice City Markets Steady; Rumors of a Rising Syndicate"),
             body: String::from(
                 "Complete major High-Risk Ops (Yacht Job, Reserve Bank, Military Jet, Operation Skyfall & \
-                 Operation Debt Ceiling) to watch Leonida's headlines react to your empire.",
+                 Operation Clear Sky) to watch Leonida's headlines react to your empire.",
             ),
         });
     }
@@ -736,9 +740,9 @@ pub(crate) fn action_toggle_debug_unlock(g: &Game<'_>, state: &RefCell<ModState>
         st.specialists.accountant_hired = true;
         st.debt_ceiling.prep_lazer_upgrade = 2;
         st.debt_ceiling.lazer_upgraded = true;
-        "[Debug] Operation Debt Ceiling force-unlocked (+Skyfall, Lazer, Viktor, Leek, Elena & High-Altitude Lazer Upgrade)!"
+        "[Debug] Operation Clear Sky force-unlocked (+Skyfall, Lazer, Viktor, Leek, Elena & High-Altitude Lazer Upgrade)!"
     } else {
-        "[Debug] Operation Debt Ceiling returned to normal prerequisites."
+        "[Debug] Operation Clear Sky returned to normal prerequisites."
     };
     st.push_log(String::from(msg));
     save_store(g, &st);
@@ -753,7 +757,7 @@ pub(crate) fn action_debug_finish_preps(g: &Game<'_>, state: &RefCell<ModState>)
     st.debt_ceiling.prep_shell_loans = 2;
     st.debt_ceiling.prep_orbital_telemetry = 2;
     st.debt_ceiling.lazer_upgraded = true;
-    let msg = "[Debug] All 3 Operation Debt Ceiling preps completed! High-Altitude Lazer Upgrade is active — ready to launch!";
+    let msg = "[Debug] All 3 Operation Clear Sky preps completed! High-Altitude Lazer Upgrade is active — ready to launch!";
     st.push_log(String::from(msg));
     save_store(g, &st);
     drop(st);
@@ -766,7 +770,7 @@ pub(crate) fn action_start_prep(g: &Game<'_>, state: &RefCell<ModState>, step: u
     if !pr.all_met() {
         let miss = pr.missing_summary();
         drop(st);
-        return g.notify(&format!("Operation Debt Ceiling locked. Missing: {miss}."));
+        return g.notify(&format!("Operation Clear Sky locked. Missing: {miss}."));
     }
     let (label, cost, base_dur, cur) = match step {
         1 => ("High-Altitude P-996 LAZER Upgrade", COST_PREP_LAZER_UPGRADE, DUR_PREP_LAZER_UPGRADE_MIN, st.debt_ceiling.prep_lazer_upgrade),
@@ -804,11 +808,11 @@ pub(crate) fn action_start_prep(g: &Game<'_>, state: &RefCell<ModState>, step: u
     }
     st.debt_ceiling.briefed = true;
     let msg = format!(
-        "Started Debt Ceiling prep: {label} ({}) — ready in {}.",
+        "Started Clear Sky prep: {label} ({}) — ready in {}.",
         fmt_money(cost as u64),
         fmt_game_span(dur)
     );
-    st.push_log(format!("[DEBT CEILING] {msg}"));
+    st.push_log(format!("[CLEAR SKY] {msg}"));
     save_store(g, &st);
     drop(st);
     g.notify(&msg)
@@ -818,13 +822,13 @@ pub(crate) fn action_launch_op(g: &Game<'_>, state: &RefCell<ModState>) -> Resul
     let mut st = state.borrow_mut();
     if st.debt_ceiling_scene.is_some() {
         drop(st);
-        return g.notify("Operation Debt Ceiling is already live! Follow your radar markers.");
+        return g.notify("Operation Clear Sky is already live! Follow your radar markers.");
     }
     let pr = evaluate_prereqs(&st);
     if !pr.all_met() {
         let miss = pr.missing_summary();
         drop(st);
-        return g.notify(&format!("Operation Debt Ceiling locked. Missing: {miss}."));
+        return g.notify(&format!("Operation Clear Sky locked. Missing: {miss}."));
     }
     if st.debt_ceiling.force_unlocked {
         st.debt_ceiling.lazer_upgraded = true;
@@ -836,11 +840,11 @@ pub(crate) fn action_launch_op(g: &Game<'_>, state: &RefCell<ModState>) -> Resul
     if !st.debt_ceiling.preps_ready() {
         let done = st.debt_ceiling.preps_done();
         drop(st);
-        return g.notify(&format!("Finish all 3 Debt Ceiling preps first ({done}/3 complete)."));
+        return g.notify(&format!("Finish all 3 Clear Sky preps first ({done}/3 complete)."));
     }
     if !st.heist.jet_owned {
         drop(st);
-        return g.notify("You need your P-996 LAZER to fly Operation Debt Ceiling!");
+        return g.notify("You need your P-996 LAZER to fly Operation Clear Sky!");
     }
 
     let now = g.now_ms();
@@ -849,7 +853,7 @@ pub(crate) fn action_launch_op(g: &Game<'_>, state: &RefCell<ModState>) -> Resul
     let stage = if in_lazer.is_some() {
         if let Ok(b) = g.add_blip(BlipType::LOCATION, PART1_DOWNTOWN_CENTER) {
             let _ = g.set_blip_style(b, BlipType::RED, true);
-            let _ = g.set_blip_name(b, "Debt Ceiling: Downtown Dogfight");
+            let _ = g.set_blip_name(b, "Clear Sky: Downtown Dogfight");
             stage_blip = Some(b);
         }
         let _ = g.set_waypoint(PART1_DOWNTOWN_CENTER);
@@ -888,10 +892,10 @@ pub(crate) fn action_launch_op(g: &Game<'_>, state: &RefCell<ModState>) -> Resul
         telemetry: FlightTelemetry::default(),
         last_tactics_ms: 0,
     });
-    st.push_log(String::from("[DEBT CEILING] Operation Debt Ceiling launched! Fly your upgraded P-996 LAZER low over Vice City."));
+    st.push_log(String::from("[CLEAR SKY] Operation Clear Sky launched! Fly your upgraded P-996 LAZER low over Vice City."));
     save_store(g, &st);
     drop(st);
-    g.notify("Operation Debt Ceiling LIVE! Board your upgraded P-996 LAZER and fly to Downtown Vice City (stay below 320m!).")
+    g.notify("Operation Clear Sky LIVE! Board your upgraded P-996 LAZER and fly to Downtown Vice City (stay below 320m!).")
 }
 
 pub(crate) fn action_reassure_armstrong(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
@@ -914,7 +918,7 @@ pub(crate) fn action_reassure_armstrong(g: &Game<'_>, state: &RefCell<ModState>)
         "Wired {} clean cash to Senator Armstrong's campaign fund. He's calm, federal subpoenas are killed — and Leek says the billionaire's next move is coming.",
         fmt_money(ARMSTRONG_REASSURE_COST as u64)
     );
-    st.push_log(format!("[DEBT CEILING] {msg}"));
+    st.push_log(format!("[CLEAR SKY] {msg}"));
     save_store(g, &st);
     drop(st);
     g.notify(&msg)
@@ -935,7 +939,7 @@ pub(crate) fn action_debug_trigger_ambush(g: &Game<'_>, state: &RefCell<ModState
         blips: Vec::new(),
         expires_ms: now + 240_000,
     });
-    st.push_log(String::from("[DEBT CEILING] C. Leek: Heads up — billionaire's private contractors just pinged your plate! Hit squad inbound in ~45s."));
+    st.push_log(String::from("[CLEAR SKY] C. Leek: Heads up — billionaire's private contractors just pinged your plate! Hit squad inbound in ~45s."));
     drop(st);
     g.notify("C. Leek: Heads up! The billionaire's hit squad just pinged your plate — armored SUV inbound in ~45s!")
 }
@@ -1188,35 +1192,35 @@ pub(crate) fn tick_debt_ceiling(g: &Game<'_>, st: &mut ModState, now: u64) {
         st.debt_ceiling.lazer_upgraded = true;
         changed = true;
         let msg = "Viktor finished your High-Altitude P-996 LAZER Upgrade! Lifted ceiling (~2,350m) & long-range missiles are now permanent!";
-        st.push_log(format!("[DEBT CEILING] {msg}"));
+        st.push_log(format!("[CLEAR SKY] {msg}"));
         crate::cs_notify_or_defer(g, st, msg);
     }
     if st.debt_ceiling.prep_shell_loans == 1 && cur_min >= st.debt_ceiling.prep_loans_done_min {
         st.debt_ceiling.prep_shell_loans = 2;
         changed = true;
         let msg = "Elena closed the Shell Company Loans! The funds unlock the second the orbital debt satellite is wiped.";
-        st.push_log(format!("[DEBT CEILING] {msg}"));
+        st.push_log(format!("[CLEAR SKY] {msg}"));
         crate::cs_notify_or_defer(g, st, msg);
     }
     if st.debt_ceiling.prep_orbital_telemetry == 1 && cur_min >= st.debt_ceiling.prep_telemetry_done_min {
         st.debt_ceiling.prep_orbital_telemetry = 2;
         changed = true;
-        let msg = "C. Leek locked the billionaire's orbital satellite window! All telemetry ready for Operation Debt Ceiling.";
-        st.push_log(format!("[DEBT CEILING] {msg}"));
+        let msg = "C. Leek locked the billionaire's orbital satellite window! All telemetry ready for Operation Clear Sky.";
+        st.push_log(format!("[CLEAR SKY] {msg}"));
         crate::cs_notify_or_defer(g, st, msg);
     }
     if !st.debt_ceiling.unlock_notified && evaluate_prereqs(st).all_met() {
         st.debt_ceiling.unlock_notified = true;
         changed = true;
-        let msg = "NEW ENDGAME OP UNLOCKED: Operation Debt Ceiling! Summon your Managers' SUV or open SYNDICATE OS -> Heists.";
-        st.push_log(format!("[DEBT CEILING] {msg}"));
+        let msg = "NEW ENDGAME OP UNLOCKED: Operation Clear Sky! Summon your Managers' SUV or open SYNDICATE OS -> Heists.";
+        st.push_log(format!("[CLEAR SKY] {msg}"));
         crate::cs_notify_or_defer(g, st, msg);
     }
     if changed {
         save_store(g, st);
     }
 
-    // 2. Advance live 3-part Operation Debt Ceiling mission if active.
+    // 2. Advance live 3-part Operation Clear Sky mission if active.
     if st.debt_ceiling_scene.is_some() {
         tick_debt_ceiling_scene(g, st, now);
     }
@@ -1314,9 +1318,9 @@ fn tick_debt_ceiling_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             cleanup_scene(g, &mut dead_sc);
         }
         cleanup_stratosphere_fx(g, &mut st.strato_fx);
-        st.push_log(String::from("[DEBT CEILING] Operation FAILED — player went down (WASTED). No payout."));
+        st.push_log(String::from("[CLEAR SKY] Operation FAILED — player went down (WASTED). No payout."));
         save_store(g, st);
-        let _ = g.notify("Operation Debt Ceiling FAILED — you went down! No payout.");
+        let _ = g.notify("Operation Clear Sky FAILED — you went down! No payout.");
         return;
     }
     let lazer_h_opt = player_in_lazer_handle(g);
@@ -1337,7 +1341,7 @@ fn tick_debt_ceiling_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 cleanup_stratosphere_fx(g, &mut st.strato_fx);
                 st.heist.jet_owned = false;
                 let msg = "OPERATION FAILED: Your P-996 LAZER was destroyed! Jet ownership revoked (redo Military Jet Heist). No loan penalty incurred.";
-                st.push_log(format!("[DEBT CEILING] {msg}"));
+                st.push_log(format!("[CLEAR SKY] {msg}"));
                 save_store(g, st);
                 let _ = g.notify(msg);
                 return;
@@ -1490,6 +1494,18 @@ fn tick_debt_ceiling_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         sc.stage_blip = Some(b);
                     }
                     let _ = g.set_waypoint(pad);
+                    // Clear any leftover Part 1 enemy jets & blips before spawning the 5 Part 3 Ace interceptors.
+                    for old_jet in sc.enemy_jets.drain(..) {
+                        if let Some(b) = old_jet.blip {
+                            let _ = g.remove_blip(b);
+                        }
+                        if let Some(v) = g.vehicle_from_handle(old_jet.veh) {
+                            let _ = v.delete();
+                        }
+                        if let Some(p) = g.ped_from_handle(old_jet.pilot) {
+                            let _ = p.delete();
+                        }
+                    }
                     // Spawn 5 coordinated Ace Squadron interceptor jets (Lead / Flanker / HighCover) + Tank Battalion!
                     for i in 0..5 {
                         let angle = (i as f32) * 1.25;
@@ -1618,7 +1634,7 @@ fn tick_debt_ceiling_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
     if failed_timer {
         cleanup_stratosphere_fx(g, &mut st.strato_fx);
         let msg = "OPERATION FAILED: The tank battalion overran Wild Hog Airstrip before time ran out. No loan penalty — retry anytime!";
-        st.push_log(format!("[DEBT CEILING] {msg}"));
+        st.push_log(format!("[CLEAR SKY] {msg}"));
         let _ = g.notify(msg);
     } else if finished_win {
         cleanup_stratosphere_fx(g, &mut st.strato_fx);
@@ -1728,7 +1744,7 @@ fn on_debt_ceiling_completed(g: &Game<'_>, st: &mut ModState) {
         fmt_money(DEBT_CEILING_REWARD_CLEAN),
         DEBT_CEILING_REWARD_REP
     );
-    st.push_log(format!("[DEBT CEILING] {msg}"));
+    st.push_log(format!("[CLEAR SKY] {msg}"));
     save_store(g, st);
     let _ = g.notify(&msg);
 }
@@ -1900,7 +1916,7 @@ fn tick_billionaire_ambush(g: &Game<'_>, st: &mut ModState, now: u64) {
             "Billionaire's Hit Squad neutralized! +75 Rep ({} ambushes survived).",
             st.debt_ceiling.ambushes_survived
         );
-        st.push_log(format!("[DEBT CEILING] {msg}"));
+        st.push_log(format!("[CLEAR SKY] {msg}"));
         save_store(g, st);
         let _ = g.notify(&msg);
     }
@@ -1936,7 +1952,7 @@ pub(crate) fn cleanup_ambush(g: &Game<'_>, amb: &mut BillionaireAmbushRuntime) {
     }
 }
 
-/// Whether Sgt. Kovacs (Dirty Cop) is locked out due to active Operation Debt Ceiling.
+/// Whether Sgt. Kovacs (Dirty Cop) is locked out due to active Operation Clear Sky.
 pub(crate) fn blocks_kovacs(st: &ModState) -> bool {
     st.debt_ceiling_scene.is_some()
 }
@@ -2004,7 +2020,8 @@ mod tests {
     fn anti_softlock_jet_watchdog_and_wild_hog_landing_rule_work() {
         assert_eq!(evaluate_jet_watchdog(false, 200.0, 80.0, 0, 3), JetWatchdogAction::AutoDowned);
         assert_eq!(evaluate_jet_watchdog(true, 4_200.0, 90.0, 0, 1), JetWatchdogAction::AutoDowned);
-        assert_eq!(evaluate_jet_watchdog(true, 500.0, 5.0, 16_000, 1), JetWatchdogAction::AutoDowned);
+        assert_eq!(evaluate_jet_watchdog(true, 500.0, 5.0, 22_000, 1), JetWatchdogAction::UrgentMarker);
+        assert_eq!(evaluate_jet_watchdog(true, 500.0, 5.0, 46_000, 3), JetWatchdogAction::AutoDowned);
         assert_eq!(evaluate_jet_watchdog(true, 1_800.0, 85.0, 0, 1), JetWatchdogAction::UrgentMarker);
         assert_eq!(evaluate_jet_watchdog(true, 600.0, 85.0, 0, 3), JetWatchdogAction::Active);
 

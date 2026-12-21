@@ -18,7 +18,7 @@ const MAX_PHONE_ACTIVE_OPS: usize = 6;
 const MAX_PHONE_CHAT: usize = 14;
 
 /// Parsed action dispatched from `src/phone_ui.html` via `window.viper.send(...)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PhoneAction {
     Hello,
     Scan,
@@ -42,6 +42,8 @@ pub(crate) enum PhoneAction {
     CycleMission,
     /// v1.0.0-beta.38 Snitch saved pins.
     PinHere,
+    PinAt(i64, i64),
+    WaypointAt(i64, i64),
     PinDelete(usize),
     PinWaypoint(usize),
     /// v1.0.0-beta.37 WashApp: wash at most this many dollars.
@@ -143,6 +145,10 @@ pub(crate) enum PhoneAction {
     CyclePadChord,
     ToggleMarkers,
     ToggleHeistMasks,
+    RicoPendriveLike,
+    RicoPendriveOff,
+    RicoPendriveToggle,
+    SaveAppOrder(String),
     PropBuyCatalog(usize),
     PropBuyHere(usize),
     PropWaypoint(usize),
@@ -163,6 +169,7 @@ pub(crate) enum PhoneAction {
     ExportLocations,
     /// v1.0.0-beta.42: TestFright > Developer tools > Dump current vehicle.
     DumpVehicle,
+    DumpVehicleMem,
     SkyfallScanLazers,
     SkyfallFlightRecToggle,
     SkyfallFlightRecMark,
@@ -248,6 +255,8 @@ impl PhoneAction {
             "throw_party" => Some(Self::ThrowParty),
             "cycle_mission" => Some(Self::CycleMission),
             "pin_here" => Some(Self::PinHere),
+            "pin_at" => Some(Self::PinAt(json_get_i64(msg, "x")?, json_get_i64(msg, "y")?)),
+            "waypoint_at" => Some(Self::WaypointAt(json_get_i64(msg, "x")?, json_get_i64(msg, "y")?)),
             "pin_delete" => Some(Self::PinDelete(idx()?)),
             "pin_waypoint" => Some(Self::PinWaypoint(idx()?)),
             "launder_amount" => Some(Self::LaunderAmount(idx()?)),
@@ -346,6 +355,10 @@ impl PhoneAction {
             "cycle_pad_chord" => Some(Self::CyclePadChord),
             "toggle_markers" => Some(Self::ToggleMarkers),
             "toggle_heist_masks" => Some(Self::ToggleHeistMasks),
+            "rico_pendrive_like" => Some(Self::RicoPendriveLike),
+            "rico_pendrive_off" => Some(Self::RicoPendriveOff),
+            "rico_pendrive_toggle" => Some(Self::RicoPendriveToggle),
+            "save_app_order" => Some(Self::SaveAppOrder(json_get_str(msg, "order").unwrap_or_default())),
             "prop_buy_cat" => Some(Self::PropBuyCatalog(idx()?)),
             "prop_buy_here" => Some(Self::PropBuyHere(idx()?)),
             "prop_wp" => Some(Self::PropWaypoint(idx()?)),
@@ -365,6 +378,7 @@ impl PhoneAction {
             "reset_prop_pin" => Some(Self::ResetPropertyPin(idx()?)),
             "export_locs" => Some(Self::ExportLocations),
             "dump_vehicle" => Some(Self::DumpVehicle),
+            "dump_vehicle_mem" => Some(Self::DumpVehicleMem),
             "skyfall_scan_lazers" => Some(Self::SkyfallScanLazers),
             "skyfall_rec_toggle" => Some(Self::SkyfallFlightRecToggle),
             "skyfall_rec_mark" => Some(Self::SkyfallFlightRecMark),
@@ -615,6 +629,16 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"phoneUiDefault\":{}", st.phone_ui_default));
     j.push_str(&format!(",\"crewMarkers\":{}", st.crew_markers));
     j.push_str(&format!(",\"heistMasks\":{}", st.heist_masks));
+    j.push_str(",\"appOrder\":[");
+    for (i, id) in st.app_order.split(',').filter(|s| !s.is_empty()).enumerate() {
+        if i > 0 { j.push(','); }
+        j.push('"'); j.push_str(id); j.push('"');
+    }
+    j.push(']');
+    j.push_str(&format!(
+        ",\"ricoPendrive\":{{\"liked\":{},\"badBoss\":{},\"enabled\":{}}}",
+        st.rico_pendrive_liked, st.rico_pendrive_bad_boss, st.rico_pendrive_enabled
+    ));
     j.push_str(&format!(",\"promptStyle\":\"{}\"", json_escape(st.prompt_style.label())));
     j.push_str(&format!(",\"resolvedPromptStyle\":\"{}\"", json_escape(st.resolved_style.label())));
     j.push_str(&format!(",\"padChord\":\"{}\"", json_escape(&pad_chord_label)));
@@ -1328,6 +1352,60 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         Some((x, y)) => j.push_str(&format!(",\"me\":[{x:.0},{y:.0}]")),
         None => j.push_str(",\"me\":null"),
     }
+    if let Some((lx, ly)) = st.road_map.live_pos {
+        if lx.is_finite() && ly.is_finite() {
+            j.push_str(&format!(",\"liveMe\":[{lx:.1},{ly:.1}]"));
+        }
+    }
+    j.push_str(&format!(",\"snDiag\":{{\"z\":{:.1},\"ticks\":{},\"pSegs\":{},\"nSegs\":{},\"total\":{},\"status\":\"{}\"}}", st.road_map.live_z, st.road_map.sample_ticks, st.road_map.player_segs, st.road_map.npc_segs, st.road_map.segments.len(), json_escape(&st.road_map.last_save_status)));
+    if let Some(hdg) = st.road_map.live_heading {
+        if hdg.is_finite() {
+            j.push_str(&format!(",\"liveHeading\":{hdg:.1}"));
+        }
+    }
+    // Budget `"roads"` strictly under `MAX_MESSAGE` so a large `snitch_roads.csv` can NEVER
+    // overflow the VIper phone bridge and drop `push_state` JSON!
+    {
+        const MAX_JSON_ROADS: usize = 240;
+        let max_bytes = viper_rt::surface::proto::MAX_MESSAGE.saturating_sub(16_384);
+        // Rolling no_std cursor feeds unseen 240-segment chunks every push so JS fills all discovered roads.
+        static ROADS_CURSOR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+        let total_segs = st.road_map.segments.len();
+        let mut order: Vec<(f32, [i32; 4])> = Vec::with_capacity(MAX_JSON_ROADS.min(total_segs));
+        if total_segs > 0 {
+            let start = ROADS_CURSOR.fetch_add(MAX_JSON_ROADS, core::sync::atomic::Ordering::Relaxed) % total_segs;
+            let take_n = MAX_JSON_ROADS.min(total_segs);
+            for offset in 0..take_n {
+                let idx = (start + offset) % total_segs;
+                order.push((0.0, st.road_map.segments[idx]));
+            }
+        }
+        j.push_str(",\"snitchVisited\":[");
+        for (vi, idx) in st.snitch_visited.iter().enumerate() {
+            if vi > 0 { j.push(','); }
+            j.push_str(&format!("{idx}"));
+        }
+        j.push(']');
+        j.push_str(&format!(",\"roadsTotal\":{}", st.road_map.segments.len()));
+        j.push_str(",\"roads\":[");
+        let mut emitted = 0usize;
+        for (_, [x0, y0, x1, y1]) in order {
+            if emitted >= MAX_JSON_ROADS {
+                break;
+            }
+            let item = if emitted > 0 {
+                format!(",[{x0},{y0},{x1},{y1}]")
+            } else {
+                format!("[{x0},{y0},{x1},{y1}]")
+            };
+            if j.len() + item.len() + 64 >= max_bytes {
+                break;
+            }
+            j.push_str(&item);
+            emitted += 1;
+        }
+        j.push(']');
+    }
 
     // v0.6.6 / v0.7.0: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses (compact JSON).
     {
@@ -1634,6 +1712,7 @@ impl SyndicatePhone {
             st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
             st.playtest.last_now_ms = self.last_push_ms;
             crate::playtest_missions::load_progress_if_needed(g, &mut st);
+            crate::snitch::sample_roads(g, &mut st, self.last_push_ms);
         }
         let json = build_phone_state_json(&self.state.borrow());
         // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
@@ -1668,7 +1747,12 @@ impl PhoneApp for SyndicatePhone {
             }
         }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
-        self.state.borrow_mut().talk.phone_open = true;
+        viper::log!("[CS-DIAG] build=diag1");
+        {
+            let mut st = self.state.borrow_mut();
+            st.talk.phone_open = true;
+            crate::snitch::sample_roads(g, &mut st, g.now_ms());
+        }
         // The page goes back to Home (depth 0, matching the framework's back-capture reset on close)
         // and shows the boot screen on the first open of the session.
         if self.boot_shown {
@@ -1684,6 +1768,12 @@ impl PhoneApp for SyndicatePhone {
     }
 
     fn on_message(&mut self, g: &Game<'_>, phone: &mut PhoneSession, msg: &str) -> Result<()> {
+        if msg.contains("\"action\":\"diag_log\"") {
+            if let Some(txt) = json_get_str(msg, "msg") {
+                viper::log!("[CS-DIAG] ui {}", txt);
+            }
+            return Ok(());
+        }
         let Some(action) = PhoneAction::parse(msg) else {
             return Ok(());
         };
@@ -1966,6 +2056,8 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
             PhoneAction::LaunderDirtyCash => specialists::action_launder_dirty_cash(g, &self.state),
             PhoneAction::PinHere => crate::snitch::action_pin_here(g, &self.state),
+            PhoneAction::PinAt(x, y) => crate::snitch::action_pin_at(g, &self.state, x as f32, y as f32),
+            PhoneAction::WaypointAt(x, y) => crate::snitch::action_waypoint_at(g, &self.state, x as f32, y as f32),
             PhoneAction::PinDelete(idx) => crate::snitch::action_pin_delete(g, &self.state, idx),
             PhoneAction::PinWaypoint(idx) => crate::snitch::action_pin_waypoint(g, &self.state, idx),
             PhoneAction::LaunderAmount(n) => specialists::action_launder_up_to(g, &self.state, Some(n as u64)),
@@ -2184,6 +2276,47 @@ impl PhoneApp for SyndicatePhone {
                 drop(st);
                 g.notify(if on { "Heist Crew Masks: ON." } else { "Heist Crew Masks: OFF." })
             }
+            PhoneAction::RicoPendriveLike => {
+                let mut st = self.state.borrow_mut();
+                let was_bad = st.rico_pendrive_bad_boss;
+                st.rico_pendrive_liked = true;
+                st.rico_pendrive_bad_boss = false;
+                st.rico_pendrive_enabled = true;
+                let line = empire::rico_pendrive_line(true, was_bad);
+                st.push_log(alloc::format!("[RICO] {line}"));
+                save_store(g, &st);
+                drop(st);
+                g.notify(&alloc::format!("Rico: \"{line}\""))
+            }
+            PhoneAction::RicoPendriveOff => {
+                let mut st = self.state.borrow_mut();
+                st.rico_pendrive_bad_boss = true;
+                st.rico_pendrive_enabled = false;
+                let line = empire::rico_pendrive_line(false, false);
+                st.push_log(alloc::format!("[RICO] {line}"));
+                save_store(g, &st);
+                drop(st);
+                g.notify(&alloc::format!("Rico: \"{line}\""))
+            }
+            PhoneAction::SaveAppOrder(order) => {
+                let mut st = self.state.borrow_mut();
+                st.app_order = order;
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::RicoPendriveToggle => {
+                let mut st = self.state.borrow_mut();
+                if !st.rico_pendrive_liked {
+                    drop(st);
+                    return g.notify("Unlock Rico's Pen Drive first (praise his mix during a ride).");
+                }
+                st.rico_pendrive_enabled = !st.rico_pendrive_enabled;
+                let on = st.rico_pendrive_enabled;
+                save_store(g, &st);
+                drop(st);
+                let msg = empire::pendrive_status_toast(on, 0);
+                g.notify(&msg)
+            }
             PhoneAction::PropBuyCatalog(idx) => properties::action_buy_catalog_property(g, &self.state, idx),
             PhoneAction::PropBuyHere(kind_idx) => {
                 if let Some(&kind) = properties::PropertyKind::BUY_HERE_KINDS.get(kind_idx) {
@@ -2215,6 +2348,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::ResetPropertyPin(idx) => properties::action_reset_property_pin(g, &self.state, idx),
             PhoneAction::ExportLocations => properties::action_export_locations(g, &self.state),
             PhoneAction::DumpVehicle => crate::vehicle_dump::action_dump_vehicle(g, &self.state),
+            PhoneAction::DumpVehicleMem => crate::vehicle_dump::action_dump_vehicle_mem(g, &self.state),
             PhoneAction::SkyfallScanLazers => skyfall::action_scan_base_lazers(g, &self.state),
             PhoneAction::SkyfallFlightRecToggle => skyfall::action_flight_rec_toggle(g, &self.state),
             PhoneAction::SkyfallFlightRecMark => skyfall::action_flight_rec_mark(g, &self.state),
@@ -2249,19 +2383,30 @@ impl PhoneApp for SyndicatePhone {
                         return Ok(());
                     }
                     let ctx = crate::papergram::ReplyCtx::capture(&st);
+                    viper::log!("[CS-DIAG] chat_reply start thread={} choice={} sq={}", thread, choice, sq);
                     let Some(act) = crate::papergram::apply_reply(&mut st, thread, choice as usize, sq) else {
+                        viper::log!("[CS-DIAG] chat_reply skipped_none thread={} choice={} sq={}", thread, choice, sq);
                         return Ok(());
                     };
+                    viper::log!("[CS-DIAG] chat_reply act={} thread={} sq={}", act, thread, sq);
                     save_store(g, &st);
                     (act, ctx)
                 };
                 if !act.is_empty() {
                     self.state.borrow_mut().replying = true;
-                    let _ = self.on_message(g, phone, &format!("{{\"action\":\"{act}\"}}"));
+                    if act == crate::papergram::ACT_DRIVER_SUMMON {
+                        let summon = crate::papergram::driver_owned_summon_idx(self.state.borrow().garage, sq);
+                        if let Some(gidx) = summon {
+                            let _ = self.on_message(g, phone, &format!("{{\"action\":\"garage_call\",\"idx\":{gidx}}}"));
+                        }
+                    } else {
+                        let _ = self.on_message(g, phone, &format!("{{\"action\":\"{act}\"}}"));
+                    }
                 }
                 let mut st = self.state.borrow_mut();
                 st.replying = false;
                 crate::papergram::answer(&mut st, thread, choice as usize, sq, &ctx);
+                viper::log!("[CS-DIAG] chat_reply answered thread={} choice={} sq={}", thread, choice, sq);
                 crate::papergram::mark_thread_read(&mut st, thread);
                 save_store(g, &st);
                 Ok(())
@@ -2301,10 +2446,10 @@ impl PhoneApp for SyndicatePhone {
                 return Ok(());
             }
             PhoneAction::SkyfallRoute => {
-                let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
-                    skyfall::AirbaseRoute::FlyYourself
-                } else {
-                    skyfall::AirbaseRoute::TrainJetCrew
+                let next = match self.state.borrow().skyfall.part1_route {
+                    skyfall::AirbaseRoute::TrainJetCrew => skyfall::AirbaseRoute::FlyYourself,
+                    skyfall::AirbaseRoute::FlyYourself => skyfall::AirbaseRoute::WingmanCoop,
+                    _ => skyfall::AirbaseRoute::TrainJetCrew,
                 };
                 skyfall::action_select_airbase_route(g, &self.state, next)
             }
@@ -2352,7 +2497,7 @@ impl PhoneApp for SyndicatePhone {
                 crate::cs_notify(
                     g,
                     if enabled {
-                        "Playtest Bypass ON — All 5 Ops + Prison Break & Debt Ceiling unlocked and ready to launch!"
+                        "Playtest Bypass ON — All 5 Ops + Prison Break & Clear Sky unlocked and ready to launch!"
                     } else {
                         "Playtest Bypass OFF — Standard heist progression restored."
                     },
@@ -2387,8 +2532,12 @@ impl PhoneApp for SyndicatePhone {
         Ok(())
     }
 
-    fn on_close(&mut self, _g: &Game<'_>) -> Result<()> {
-        self.state.borrow_mut().talk.phone_open = false;
+    fn on_close(&mut self, g: &Game<'_>) -> Result<()> {
+        {
+            let mut st = self.state.borrow_mut();
+            st.talk.phone_open = false;
+            crate::snitch::flush_roads(g, &mut st, g.now_ms(), true);
+        }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone closed");
         Ok(())
     }
@@ -2547,6 +2696,9 @@ mod tests {
         for i in 0..MAX_OPS_LOG {
             st.ops_log.push(format!("[HIGH-RISK] Line #{i} with \"quotes\" & \\slash\\"));
         }
+        for i in 0..crate::snitch::MAX_ROAD_SEGMENTS {
+            st.road_map.segments.push([i as i32 * 20, 0, i as i32 * 20 + 18, 10]);
+        }
 
         let json = build_phone_state_json(&st);
         assert_valid_json_structure(&json);
@@ -2615,6 +2767,7 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"reset_prop_pin","idx":2}"#), Some(PhoneAction::ResetPropertyPin(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"export_locs"}"#), Some(PhoneAction::ExportLocations));
         assert_eq!(PhoneAction::parse(r#"{"action":"dump_vehicle"}"#), Some(PhoneAction::DumpVehicle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"dump_vehicle_mem"}"#), Some(PhoneAction::DumpVehicleMem));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_scan_lazers"}"#), Some(PhoneAction::SkyfallScanLazers));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_toggle"}"#), Some(PhoneAction::SkyfallFlightRecToggle));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_mark"}"#), Some(PhoneAction::SkyfallFlightRecMark));
@@ -2652,7 +2805,7 @@ mod tests {
         assert_eq!(PHONE_UI_HTML.matches(">Op 5:").count(), 1);
         assert!(PHONE_UI_HTML.contains("Op 3: Military Jet Heist"));
         assert!(PHONE_UI_HTML.contains("Op 4: Operation Skyfall"));
-        assert!(PHONE_UI_HTML.contains("Op 5: Operation Debt Ceiling"));
+        assert!(PHONE_UI_HTML.contains("Op 5: Operation Clear Sky"));
         assert!(PHONE_UI_HTML.contains("toggle_heist_bypass"));
         assert_eq!(PhoneAction::parse(r#"{"action":"unknown_xyz"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"garage_call"}"#), None);
@@ -2736,7 +2889,10 @@ mod tests {
         // only the wallpaper is dimmed in apps.
         assert!(!PHONE_UI_HTML.contains("stack-chip low"));
         // v1.0.0-beta.45: Turbo pages and his art (17 renders, 5 drivers, 7 news, Snitch pins).
-        for k in 1..=17 {
+        for k in 1..=10 {
+            assert!(PHONE_UI_HTML.contains(&format!("  {k}: [\"data:image/webp;base64,")), "TB_COLOR_ART {k}");
+        }
+        for k in 11..=17 {
             assert!(PHONE_UI_HTML.contains(&format!(".tv-{k}{{background-image:url(data:image/webp;base64,")), "render {k}");
         }
         for d in ["vega", "rico", "marco", "morales", "carmen"] {
@@ -2776,9 +2932,12 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"set_hint_mode","idx":0}"#), Some(PhoneAction::SetHintMode(0)));
         // beta.41 TestFright report form.
         assert_eq!(PhoneAction::parse(r#"{"action":"qa_answer","idx":1,"id":2}"#), Some(PhoneAction::QaAnswer(1, 2)));
-        // Embedded art stays small (the page is written to disk and kept in the DLL). v1.0.0-beta.45:
-        // raised for deidarazika's vehicle, news, property and pin art (downscaled webp).
-        assert!(PHONE_UI_HTML.len() < 1536 * 1024, "phone page grew to {} bytes", PHONE_UI_HTML.len());
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_at","x":-1158,"y":-141}"#), Some(PhoneAction::PinAt(-1158, -141)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"waypoint_at","x":-725,"y":-169}"#), Some(PhoneAction::WaypointAt(-725, -169)));
+        // Embedded art stays small (the page is written to disk and kept in the DLL).
+        // Raised to 3 MiB for deidarazika's 127/127 pre-rendered WebP vehicle icons (10x12 colors + 7 stock air/sea)
+        // and the Snitch <canvas> LiDAR map with 81 world POI coordinates.
+        assert!(PHONE_UI_HTML.len() <= 7_500_000, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }
 
     #[test]

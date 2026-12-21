@@ -550,6 +550,27 @@ pub(crate) fn push_inbox(
     body: impl Into<String>,
     action: MsgAction,
 ) {
+    let body_s = body.into();
+    let probe = InboxMessage {
+        id: 0,
+        sender: String::from(sender),
+        role,
+        time_str: String::new(),
+        body: body_s.clone(),
+        unread: true,
+        action,
+        answer: false,
+    };
+    let probe_thread = crate::papergram::thread_of(&probe);
+    let dup = st
+        .inbox
+        .iter()
+        .filter(|m| crate::papergram::thread_of(m) == probe_thread)
+        .take(3)
+        .any(|m| m.sender == sender && m.body == body_s);
+    if dup {
+        return;
+    }
     let (hh, mm) = st.clock.last_hm.unwrap_or((12, 0));
     let id = st.next_msg_id.max(1);
     st.next_msg_id = id.saturating_add(1);
@@ -560,7 +581,7 @@ pub(crate) fn push_inbox(
             sender: String::from(sender),
             role,
             time_str: format!("{hh:02}:{mm:02}"),
-            body: body.into(),
+            body: body_s,
             unread: true,
             action,
             answer: false,
@@ -2233,7 +2254,6 @@ pub(crate) fn has_police_los(g: &Game<'_>, me: &Ped<'_>, me_pos: Vec3) -> bool {
 /// raids (so he never shaves Skyfall's 4-star airbase defense heat or clears Debt Ceiling heat!).
 pub(crate) fn blocks_kovacs_for_op(st: &ModState) -> bool {
     crate::debt_ceiling::blocks_kovacs(st)
-        || st.skyfall_airbase.is_some()
         || st.skyfall_kidnap.is_some()
 }
 

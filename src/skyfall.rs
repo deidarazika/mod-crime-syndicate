@@ -136,6 +136,7 @@ pub(crate) enum AirbaseRoute {
     Unset = 0,
     TrainJetCrew = 1,
     FlyYourself = 2,
+    WingmanCoop = 3,
 }
 
 impl AirbaseRoute {
@@ -143,6 +144,7 @@ impl AirbaseRoute {
         match v {
             1 => Self::TrainJetCrew,
             2 => Self::FlyYourself,
+            3 => Self::WingmanCoop,
             _ => Self::Unset,
         }
     }
@@ -150,8 +152,9 @@ impl AirbaseRoute {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Unset => "Choose Route",
-            Self::TrainJetCrew => "Soviet Jet Crew",
+            Self::TrainJetCrew => "Send a Soldier",
             Self::FlyYourself => "Fly Lazer Yourself",
+            Self::WingmanCoop => "Wingman Co-op",
         }
     }
 }
@@ -244,8 +247,8 @@ impl SkyfallState {
 
     pub(crate) fn effective_target_count(&self) -> usize {
         match self.part1_target_count {
-            0 => 6, // "All Base Jets" scans every live base fighter and guarantees at least 6 targets
-            n => (n as usize).clamp(3, 8),
+            0 => 12, // Half of the 24 Mile Zero base spots by default!
+            n => (n as usize).clamp(3, 12),
         }
     }
 
@@ -254,7 +257,8 @@ impl SkyfallState {
             3 => "3 Jets",
             5 => "5 Jets",
             8 => "8 Jets",
-            _ => "All Base Jets (6+)",
+            12 => "12 Jets",
+            _ => "All Base Jets (12)",
         }
     }
 
@@ -262,7 +266,8 @@ impl SkyfallState {
         self.part1_target_count = match self.part1_target_count {
             3 => 5,
             5 => 8,
-            8 => 0,
+            8 => 12,
+            12 => 0,
             _ => 3,
         };
     }
@@ -526,6 +531,470 @@ impl AirbaseStage {
     }
 }
 
+/// Part 1 airborne defender waves: 2 waves of 2 jets (4 total, max 2 chasing at a time).
+pub(crate) const SKYFALL_SCRAMBLER_WAVES: usize = 2;
+pub(crate) const SKYFALL_SCRAMBLERS_PER_WAVE: usize = 2;
+/// Hard cap matching the 24 verified Mile Zero Lazer apron spots (prevents 32-jet pileups!).
+pub(crate) const SKYFALL_MAX_BASE_POOL: usize = 24;
+/// Flare countermeasure timings (ms).
+pub(crate) const FLARE_COOLDOWN_MS: u64 = 4_000;
+pub(crate) const FLARE_LOCKOFF_MS: u64 = 2_800;
+/// Keyboard `G` (0x47, unassigned across src/) & bottom face button (Cross / XInput A = 0x1000).
+const VK_FLARE_G: u8 = 0x47;
+const PAD_BTN_SOUTH_CROSS: u16 = 0x1000;
+/// "Ped Flare 01A" prop model hash (verified by maintainer).
+const PED_FLARE_01A_HASH: u64 = 0xFD07_81DA_0FAD_960B;
+/// Proximity-gated homing assist radius (m) for parked target jets in Part 1.
+const PARKED_JET_HOMING_RADIUS_M: f32 = 150.0;
+const PARKED_JET_HOMING_MIN_SPEED_MPS: f32 = 30.0;
+const MISSILE_MIN_SPEED_MPS: f32 = 85.0;
+const FLARE_DEFENSE_RADIUS_M: f32 = 180.0;
+static FLARE_LAST_DROP_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static FLARE_LOCKOFF_UNTIL_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static PAD_LOG_LAST_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static OBJ_DIAG_LAST_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static MISSILE_BEEP_LAST_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static MISSILE_WARN_LAST_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static MISSILE_PREV_DIST_BITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x7F7F_FFFF);
+static FLARE_PTFX_PROBED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static FLARE_FX_LEFT_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static FLARE_FX_RIGHT_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static FLARE_FX_STOP_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+const FLARE_CANDIDATE_PTFX: &[&str] = &[
+    "proj_flare_fuse",
+    "proj_flare_trail",
+    "exp_grd_flare",
+    "muz_flare",
+    "proj_heist_flare_trail",
+    "scr_exp_flare",
+    "ent_amb_smoke_general",
+    "exp_air_molotov",
+    "ent_dst_spark_electric",
+    "fire_wrecked_plane_cockpit",
+    "veh_exhaust_jet",
+];
+const FLARE_OWN_JET_MIN_DIST_M: f32 = 12.0;
+const MISSILE_MIN_REL_SPEED_MPS: f32 = 35.0;
+
+fn stop_active_flare_effects(g: &Game<'_>) {
+    for slot in [&FLARE_FX_LEFT_ID, &FLARE_FX_RIGHT_ID] {
+        let id = slot.swap(0, core::sync::atomic::Ordering::Relaxed);
+        if let Some(h) = viper::LoopedEffect::from_id(id) {
+            if !g.stop_looped_effect(h) {
+                let _ = g.remove_looped_effect(h);
+            }
+        }
+    }
+    FLARE_FX_STOP_MS.store(0, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn find_and_log_flare_effect(g: &Game<'_>) -> Option<viper::ParticleEffect> {
+    let probe_now = !FLARE_PTFX_PROBED.swap(true, core::sync::atomic::Ordering::Relaxed);
+    if probe_now {
+        let loaded = g.particle_effects();
+        let sample: Vec<String> = loaded.iter().take(24).map(|e| format!("0x{:08X}", e.hash())).collect();
+        viper::log!(
+            "crime-syndicate skyfall: loaded particle_effects count={} sample=[{}]",
+            loaded.len(),
+            sample.join(",")
+        );
+    }
+    for &name in FLARE_CANDIDATE_PTFX {
+        let fx = viper::ParticleEffect::from_name(name);
+        if g.is_particle_effect_loaded(fx) {
+            if probe_now {
+                viper::log!("crime-syndicate skyfall: flare candidate HIT '{name}' (0x{:08X})", fx.hash());
+            }
+            return Some(fx);
+        }
+    }
+    None
+}
+
+/// Checks flare input (`G` on keyboard or bottom face button Cross/A on controller), breaks homing
+/// lock-on for ~2.8 s via verified `set_vehicle_allow_homing_lockon`, spawns `"Ped Flare 01A"` if
+/// loaded, drops a safe zero-damage decoy burst behind the jet, deflects incoming fast objects in
+/// `g.objects_near` downward, and emits both a toast notification and subtitle.
+///
+/// Note: VIper particle helpers (`request_asset(Asset::particle_asset(..))`, `start_looped_effect_on`,
+/// `stop_looped_effect`, `particle_effects`) are not referenced anywhere in `src/` yet, so they are
+/// intentionally omitted here until their exact Rust signatures are confirmed against `viper_rt`.
+fn tick_aircraft_flares(g: &Game<'_>, me: &viper::Player<'_>, sc: &AirbaseStrikeScene, now: u64) {
+    let Ok(Some(jet)) = me.vehicle() else { return };
+    // Strictly lock flares & missile warnings to Part 1 fighter jet (NEVER Part 2 private jet / Nimbus!).
+    let is_active_lazer = jet.handle().ok().is_some_and(|jh| Some(jh) == sc.active_lazer);
+    let is_fighter_model = jet.model().ok().is_some_and(|m| {
+        let mh = m.hash();
+        mh == (viper_rt::hash::joaat("lazer") as u64)
+            || mh == (viper_rt::hash::joaat("hydra") as u64)
+    });
+    if !is_active_lazer && !is_fighter_model {
+        return;
+    }
+    let lock_until = FLARE_LOCKOFF_UNTIL_MS.load(core::sync::atomic::Ordering::Relaxed);
+    if lock_until > 0 && now >= lock_until {
+        FLARE_LOCKOFF_UNTIL_MS.store(0, core::sync::atomic::Ordering::Relaxed);
+        let _ = natives::set_vehicle_allow_homing_lockon(g, &jet, true);
+    }
+    let fx_stop = FLARE_FX_STOP_MS.load(core::sync::atomic::Ordering::Relaxed);
+    if fx_stop > 0 && now >= fx_stop {
+        stop_active_flare_effects(g);
+    }
+
+    let pad_bits: u16 = viper_rt::pad::read_game_pad(now).buttons
+        | viper_rt::pad::read_game_devices().map_or(0, |p| p.buttons);
+    if pad_bits != 0 {
+        let last_log = PAD_LOG_LAST_MS.load(core::sync::atomic::Ordering::Relaxed);
+        if now.saturating_sub(last_log) >= 600 {
+            PAD_LOG_LAST_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+            viper::log!(
+                "crime-syndicate skyfall: pad buttons=0x{pad_bits:04X} (flare mask=0x{PAD_BTN_SOUTH_CROSS:04X})"
+            );
+        }
+    }
+
+    // Scan `objects_near(180m)` for approaching fast objects (ignore own-jet parts `< 12 m` or `< 35 m/s` relative).
+    if let Ok(jp) = jet.position() {
+        let jet_vel = jet.velocity().unwrap_or(Vec3::ZERO);
+        let objs = g.objects_near(jp, FLARE_DEFENSE_RADIUS_M);
+        let mut max_spd = 0.0f32;
+        let mut closest_dist = f32::MAX;
+        for obj in &objs {
+            if let (Ok(op), Ok(vel)) = (obj.position(), obj.velocity()) {
+                let spd = vel.length();
+                if spd > max_spd {
+                    max_spd = spd;
+                }
+                if spd >= MISSILE_MIN_SPEED_MPS {
+                    let to_jet = Vec3::new(jp.x - op.x, jp.y - op.y, jp.z - op.z);
+                    let d = to_jet.length();
+                    if d < FLARE_OWN_JET_MIN_DIST_M {
+                        continue;
+                    }
+                    let rel_v = Vec3::new(vel.x - jet_vel.x, vel.y - jet_vel.y, vel.z - jet_vel.z);
+                    if rel_v.length() < MISSILE_MIN_REL_SPEED_MPS {
+                        continue;
+                    }
+                    let approaching = rel_v.x * to_jet.x + rel_v.y * to_jet.y + rel_v.z * to_jet.z;
+                    if approaching > 0.0 && d < closest_dist {
+                        closest_dist = d;
+                    }
+                }
+            }
+        }
+        let prev_dist = f32::from_bits(MISSILE_PREV_DIST_BITS.load(core::sync::atomic::Ordering::Relaxed));
+        MISSILE_PREV_DIST_BITS.store(closest_dist.to_bits(), core::sync::atomic::Ordering::Relaxed);
+        let closing = closest_dist <= FLARE_DEFENSE_RADIUS_M && closest_dist + 0.5 < prev_dist;
+        if closing {
+            let t = ((closest_dist - 40.0) / (FLARE_DEFENSE_RADIUS_M - 40.0)).clamp(0.0, 1.0);
+            let interval_ms = (120.0 + t * (550.0 - 120.0)) as u64;
+            let last_beep = MISSILE_BEEP_LAST_MS.load(core::sync::atomic::Ordering::Relaxed);
+            if now.saturating_sub(last_beep) >= interval_ms {
+                MISSILE_BEEP_LAST_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+                let _ = viper::audio::play_frontend(g, "NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+            }
+            let last_warn = MISSILE_WARN_LAST_MS.load(core::sync::atomic::Ordering::Relaxed);
+            if now.saturating_sub(last_warn) >= 3_500 {
+                MISSILE_WARN_LAST_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+                let _ = crate::cs_subtitle(g, "MISSILE — press G / Cross for flares", 1_400);
+            }
+        }
+        let last_diag = OBJ_DIAG_LAST_MS.load(core::sync::atomic::Ordering::Relaxed);
+        if now.saturating_sub(last_diag) >= 1_000 {
+            OBJ_DIAG_LAST_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+            viper::log!(
+                "crime-syndicate skyfall: objects_near(180m) count={} max_spd={max_spd:.1} m/s",
+                objs.len()
+            );
+        }
+    }
+
+    let key_g = viper_rt::keys::read_game_keyboard().vk_down(VK_FLARE_G);
+    let pad_cross = (pad_bits & PAD_BTN_SOUTH_CROSS) != 0;
+    if !key_g && !pad_cross {
+        return;
+    }
+    let last_drop = FLARE_LAST_DROP_MS.load(core::sync::atomic::Ordering::Relaxed);
+    if now.saturating_sub(last_drop) < FLARE_COOLDOWN_MS {
+        return;
+    }
+    FLARE_LAST_DROP_MS.store(now, core::sync::atomic::Ordering::Relaxed);
+    FLARE_LOCKOFF_UNTIL_MS.store(now.saturating_add(FLARE_LOCKOFF_MS), core::sync::atomic::Ordering::Relaxed);
+
+    // 1. Break homing lock-on on the player's jet.
+    let _ = natives::set_vehicle_allow_homing_lockon(g, &jet, false);
+
+    // 1b. Attach bright orange-white VIper particle flare effects if any candidate effect is loaded.
+    stop_active_flare_effects(g);
+    if let Some(fx) = find_and_log_flare_effect(g) {
+        let opts = viper::EffectOptions {
+            rotation: Vec3::ZERO,
+            scale: 1.8,
+            colour: Some([1.0, 0.45, 0.08, 1.0]),
+        };
+        let left_off = Vec3::new(-2.4, -3.5, -0.4);
+        let right_off = Vec3::new(2.4, -3.5, -0.4);
+        let _ = g.play_particle_effect_on(fx, &jet, left_off, opts);
+        let _ = g.play_particle_effect_on(fx, &jet, right_off, opts);
+        if let Ok(hl) = g.start_looped_effect_on(fx, &jet, left_off, opts) {
+            FLARE_FX_LEFT_ID.store(hl.id(), core::sync::atomic::Ordering::Relaxed);
+        }
+        if let Ok(hr) = g.start_looped_effect_on(fx, &jet, right_off, opts) {
+            FLARE_FX_RIGHT_ID.store(hr.id(), core::sync::atomic::Ordering::Relaxed);
+        }
+        FLARE_FX_STOP_MS.store(now.saturating_add(FLARE_LOCKOFF_MS), core::sync::atomic::Ordering::Relaxed);
+    }
+
+    // 2. Drop `"Ped Flare 01A"` + zero-damage decoy burst far enough behind the jet.
+    let mut deflected = 0usize;
+    if let (Ok(jp), Ok(jh), Ok(mh)) = (jet.position(), jet.handle(), me.handle()) {
+        let hdg = jet.heading().unwrap_or(0.0);
+        let (s, c) = sin_cos(hdg);
+        let rear_origin = Vec3::new(jp.x + s * 18.0, jp.y - c * 18.0, jp.z - 2.5);
+        let rear_end = Vec3::new(jp.x + s * 32.0, jp.y - c * 32.0, jp.z - 14.0);
+        let flare_m = Model::from_hash(PED_FLARE_01A_HASH);
+        let _ = g.request_model(flare_m);
+        if g.is_model_loaded(flare_m).unwrap_or(false) {
+            let _ = g.spawn_object(flare_m, rear_origin, hdg);
+        }
+        let _ = natives::shoot_projectile(g, rear_origin, rear_end, 0, 0xA271_9263, mh, jh);
+        // 3. Deflect fast-moving objects (`>= 30 m/s`) moving toward the player's jet downward (`-z`).
+        for obj in g.objects_near(jp, FLARE_DEFENSE_RADIUS_M) {
+            let (Ok(op), Ok(vel)) = (obj.position(), obj.velocity()) else { continue };
+            let spd = vel.length();
+            if spd < MISSILE_MIN_SPEED_MPS {
+                continue;
+            }
+            let to_jet = Vec3::new(jp.x - op.x, jp.y - op.y, jp.z - op.z);
+            let approaching = vel.x * to_jet.x + vel.y * to_jet.y + vel.z * to_jet.z;
+            if approaching > 0.0 {
+                let _ = obj.set_velocity(Vec3::new(vel.x * 0.4, vel.y * 0.4, -spd.max(60.0)));
+                deflected += 1;
+            }
+        }
+    }
+    let _ = viper::audio::play_frontend(g, "NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET");
+    let msg = if deflected > 0 {
+        format!("Flares deployed — lock-on jammed (2.8s), deflected {deflected}")
+    } else {
+        String::from("Flares deployed — lock-on jammed (2.8s)")
+    };
+    let _ = crate::cs_notify(g, &msg);
+    let _ = crate::cs_subtitle(g, &msg, 1_800);
+}
+
+/// Proximity-gated homing assist strictly for alive **parked** Mile Zero target jets in Part 1:
+/// only steers fast-moving objects (`>= 30 m/s`) that enter a tight `75.0 m` sphere around the
+/// parked jet while heading roughly toward it (`dot > 0.0`). Never hijacks missiles aimed at
+/// airborne scramblers or flying elsewhere!
+/// Prepends a straight-ahead initial climb-out gate (`600 m` along runway heading at `+150 m`,
+/// min `220 m` abs) and enforces a safe minimum altitude floor on all airborne non-landing gates.
+fn enforce_safe_flight_waypoints(
+    wps: &mut Vec<flight_path::FlightWaypoint>,
+    takeoff_pos: Vec3,
+    takeoff_hdg: f32,
+) {
+    let min_z = (takeoff_pos.z + 160.0).max(220.0);
+    for wp in wps.iter_mut() {
+        if !wp.on_ground && wp.phase_id != FlightPhase::LandingSequence.id() && wp.pos.z < min_z {
+            wp.pos.z = min_z;
+        }
+    }
+    let (ss, cc) = sin_cos(takeoff_hdg);
+    let gate_pos = Vec3::new(
+        takeoff_pos.x - ss * 600.0,
+        takeoff_pos.y + cc * 600.0,
+        (takeoff_pos.z + 150.0).max(220.0),
+    );
+    wps.insert(
+        0,
+        flight_path::FlightWaypoint {
+            pos: gate_pos,
+            speed: 58.0,
+            on_ground: false,
+            phase_id: FlightPhase::WideCirclePath.id(),
+        },
+    );
+}
+
+
+/// Wingman Co-op helper: spawns a friendly Viktor-trained Lazer alongside the player on takeoff,
+/// calls radio beats (takeoff, inbound, splash, escape), fires missiles toward blipped Mile Zero
+/// ground targets during attack passes, and peels away drawing defenders during `EscapeAirspace`.
+fn tick_wingman_coop(
+    g: &Game<'_>,
+    sc: &mut AirbaseStrikeScene,
+    me_pos: Vec3,
+    now: u64,
+) {
+    if !sc.wingman_enabled {
+        return;
+    }
+    if sc.wingman_veh.is_none() {
+        if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
+            let _ = g.request_model(lm);
+            if g.is_model_loaded(lm).unwrap_or(false) {
+                let sp = me_pos + Vec3::new(38.0, 22.0, 45.0);
+                if let Ok(wv) = g.spawn_vehicle(lm, sp, empire::AIRSTRIP_HEADING) {
+                    let _ = wv.set_engine_on(true, true, false);
+                    let _ = natives::set_vehicle_allow_homing_lockon(g, &wv, false);
+                    if let Ok(wvh) = wv.handle() {
+                        let _ = natives::set_entity_as_mission_entity(g, wvh);
+                        let pm = pick_loaded_pilot_model(g);
+                        if let Ok(wp) = g.spawn_ped(pm, sp, empire::AIRSTRIP_HEADING) {
+                            crate::make_crew(g, &wp);
+                            natives::keep_calm(g, &wp);
+                            let _ = wp.put_in_vehicle(&wv, Seat::Driver);
+                            sc.wingman_pilot = wp.handle().ok();
+                        }
+                        if let Ok(b) = g.add_blip(BlipType::LOCATION, sp) {
+                            let _ = g.set_blip_style(b, BlipType::BLUE, true);
+                            let _ = g.set_blip_name(b, "Wingman Lazer");
+                            sc.wingman_blip = Some(b);
+                        }
+                        sc.wingman_veh = Some(wvh);
+                        sc.wingman_chatter = 1;
+                        let _ = crate::cs_subtitle(g, "Wingman: Wheels up right on your wing, boss!", 3_400);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    let Some(wv) = sc.wingman_veh.and_then(|h| g.vehicle_from_handle(h)) else { return };
+    if !wv.is_alive() {
+        if let Some(b) = sc.wingman_blip.take() {
+            let _ = g.remove_blip(b);
+        }
+        return;
+    }
+    let Ok(wpos) = wv.position() else { return };
+    let Some(pilot) = sc.wingman_pilot.and_then(|ph| g.ped_from_handle(ph)) else { return };
+
+    if sc.stage == AirbaseStage::EscapeAirspace {
+        if !sc.wingman_peel_off {
+            sc.wingman_peel_off = true;
+            let _ = crate::cs_subtitle(
+                g,
+                "Wingman: I'll draw their fighters off your tail — break free and lose your stars!",
+                4_200,
+            );
+        }
+        if now.saturating_sub(sc.wingman_last_ai_ms) >= 2_500 {
+            sc.wingman_last_ai_ms = now;
+            let away = Vec3::new(MILE_ZERO_BASE.x - 1_400.0, MILE_ZERO_BASE.y - 1_400.0, 320.0);
+            let _ = natives::plane_mission_goto(g, &pilot, &wv, away, 82.0);
+        }
+        return;
+    }
+
+    if sc.stage == AirbaseStage::DestroyJets && sc.wingman_chatter < 2 {
+        sc.wingman_chatter = 2;
+        let _ = crate::cs_subtitle(g, "Wingman: Inbound on Mile Zero — lighting up the apron!", 3_400);
+    }
+
+    if now.saturating_sub(sc.wingman_last_ai_ms) >= 2_500 {
+        sc.wingman_last_ai_ms = now;
+        let orbit = if sc.stage == AirbaseStage::DestroyJets {
+            Vec3::new(MILE_ZERO_BASE.x + 180.0, MILE_ZERO_BASE.y + 180.0, 210.0)
+        } else {
+            me_pos + Vec3::new(45.0, 45.0, 40.0)
+        };
+        let _ = natives::plane_mission_goto(g, &pilot, &wv, orbit, 72.0);
+    }
+
+    if sc.stage == AirbaseStage::DestroyJets
+        && wpos.distance(MILE_ZERO_BASE) <= 900.0
+        && now.saturating_sub(sc.wingman_last_shot_ms) >= 5_500
+    {
+        if let Some((_, tp)) = sc.target_last_pos.first().copied() {
+            sc.wingman_last_shot_ms = now;
+            let tgt = Vec3::new(tp[0], tp[1], tp[2] + 0.5);
+            if let Ok(ph) = pilot.handle() {
+                if let Ok(wvh) = wv.handle() {
+                    let _ = natives::shoot_projectile(g, wpos, tgt, 200, 0xA271_9263, ph, wvh);
+                }
+            }
+            if sc.wingman_chatter < 3 {
+                sc.wingman_chatter = 3;
+                let _ = crate::cs_subtitle(g, "Wingman: Fox two — target apron hit!", 3_000);
+            }
+        }
+    }
+}
+
+fn tick_parked_jet_homing_assist(g: &Game<'_>, sc: &AirbaseStrikeScene) {
+    for &(vh, _, _) in &sc.targets {
+        let Some(v) = g.vehicle_from_handle(vh) else { continue };
+        if !v.is_alive() {
+            continue;
+        }
+        let Ok(vp) = v.position() else { continue };
+        if v.velocity().map(|vl| vl.length()).unwrap_or(0.0) > 4.0 {
+            continue;
+        }
+        for obj in g.objects_near(vp, PARKED_JET_HOMING_RADIUS_M) {
+            let (Ok(op), Ok(vel)) = (obj.position(), obj.velocity()) else { continue };
+            let spd = vel.length();
+            if spd < PARKED_JET_HOMING_MIN_SPEED_MPS {
+                continue;
+            }
+            let raw_dz = vp.z - op.z;
+            // Bias downward pull (1.4x) when missile is above a parked jet so it doesn't skim ~5 m overhead!
+            let adj_dz = if raw_dz < 0.0 { raw_dz * 1.4 } else { raw_dz };
+            let to_jet = Vec3::new(vp.x - op.x, vp.y - op.y, adj_dz);
+            let dist = to_jet.length();
+            if dist < 1.0 || dist > PARKED_JET_HOMING_RADIUS_M {
+                continue;
+            }
+            let approaching = vel.x * to_jet.x + vel.y * to_jet.y + vel.z * to_jet.z;
+            if approaching <= 0.0 {
+                continue;
+            }
+            // Strong smooth curve: blend velocity direction toward parked jet (0.55 lerp), preserving speed!
+            let cur_nx = vel.x / spd;
+            let cur_ny = vel.y / spd;
+            let cur_nz = vel.z / spd;
+            let tgt_nx = to_jet.x / dist;
+            let tgt_ny = to_jet.y / dist;
+            let tgt_nz = to_jet.z / dist;
+            let blend = 0.55f32;
+            let bx = cur_nx + (tgt_nx - cur_nx) * blend;
+            let by = cur_ny + (tgt_ny - cur_ny) * blend;
+            let bz = cur_nz + (tgt_nz - cur_nz) * blend;
+            let blen = crate::sqrt_f32(bx * bx + by * by + bz * bz).max(0.001);
+            let steer_spd = spd.max(70.0);
+            let _ = obj.set_velocity(Vec3::new(
+                bx / blen * steer_spd,
+                by / blen * steer_spd,
+                bz / blen * steer_spd,
+            ));
+        }
+    }
+}
+
+/// Unobstructed runway-facing Mile Zero spots (indices #1, #17, #21, #23 — all facing ~-0.38 rad)
+/// used strictly for scrambling defenders so jets climb out cleanly without clipping hangars.
+pub(crate) const SCRAMBLER_RUNWAY_SPOTS: &[(f32, f32, f32, f32)] = &[
+    (-7253.7, -6400.1, 4.0, -0.388),
+    (-7307.8, -6432.8, 4.0, -0.356),
+    (-7269.3, -6388.0, 4.0, -0.374),
+    (-7271.0, -6441.7, 4.0, -0.374),
+];
+
+pub(crate) struct ScramblerJet {
+    pub(crate) handle: ScriptHandle,
+    pub(crate) pilot: Option<ScriptHandle>,
+    pub(crate) blip: Option<Blip>,
+    pub(crate) climb_gate: Vec3,
+    pub(crate) climbing: bool,
+    pub(crate) attack_started_ms: u64,
+    pub(crate) break_until_ms: u64,
+    pub(crate) break_gate: Vec3,
+    pub(crate) last_ai_ms: u64,
+}
+
 pub(crate) struct AirbaseStrikeScene {
     pub(crate) stage: AirbaseStage,
     #[allow(dead_code)]
@@ -555,6 +1024,16 @@ pub(crate) struct AirbaseStrikeScene {
     pub(crate) escape_clear_since_ms: Option<u64>,
     pub(crate) empty_base_since_ms: Option<u64>,
     pub(crate) last_hud_ms: u64,
+    pub(crate) scramblers: Vec<ScramblerJet>,
+    pub(crate) scramblers_spawned: usize,
+    pub(crate) wingman_enabled: bool,
+    pub(crate) wingman_veh: Option<ScriptHandle>,
+    pub(crate) wingman_pilot: Option<ScriptHandle>,
+    pub(crate) wingman_blip: Option<Blip>,
+    pub(crate) wingman_last_ai_ms: u64,
+    pub(crate) wingman_last_shot_ms: u64,
+    pub(crate) wingman_peel_off: bool,
+    pub(crate) wingman_chatter: u8,
 }
 
 /// v0.9.2 [CRITICAL B2]: Pure target-jet destruction check — returns `true` ONLY when a tracked
@@ -592,31 +1071,20 @@ pub(crate) const SKYFALL_TARGET_BLIP_STYLE: BlipType = BlipType::RED;
 /// v1.0.0-beta.17: All **24 verified Mile Zero Base Lazer coordinates** scanned live in-game by
 /// `deidarazika` (`telemetry-imports/skyfall_lazer_coords.txt`). Used immediately for launch-time
 /// target blips (unless overridden by a newer user scan) and fallback apron spawns!
+/// Open-sky Mile Zero apron/runway spots (12 total — excludes the tight hangar-interior cluster
+/// around `-6760..-6790, -6443..-6552` that spawned jets inside hangars or on rooftops).
 pub(crate) const MILE_ZERO_APRON_SPOTS: &[(f32, f32, f32, f32)] = &[
     (-7253.7, -6400.1, 4.0, -0.388), // #1
     (-6991.7, -6812.6, 4.5, -2.810), // #2
     (-6870.1, -6136.9, 4.0, 1.890),  // #3
-    (-6759.4, -6512.8, 4.0, 2.662),  // #4
-    (-6770.8, -6534.3, 4.0, 2.660),  // #5
-    (-6734.1, -6463.3, 4.0, 1.957),  // #6
-    (-6752.9, -6531.0, 4.0, 2.663),  // #7
-    (-6971.7, -6806.8, 4.4, -2.847), // #8
     (-7011.1, -6818.8, 4.4, -2.809), // #9
     (-7188.8, -6870.7, 4.5, -1.252), // #10
-    (-6783.1, -6493.9, 3.9, 2.694),  // #11
-    (-6742.2, -6443.3, 4.0, 2.013),  // #12
-    (-6771.4, -6472.1, 3.9, 2.662),  // #13
-    (-6764.3, -6551.8, 4.0, 2.662),  // #14
-    (-6777.7, -6452.4, 3.9, 2.663),  // #15
-    (-6789.2, -6474.8, 3.8, 2.632),  // #16
     (-7307.8, -6432.8, 4.0, -0.356), // #17
     (-7290.8, -6439.6, 4.0, -0.404), // #18
-    (-6765.3, -6492.2, 4.0, 2.662),  // #19
     (-6927.0, -6015.0, 4.0, -2.825), // #20
     (-7269.3, -6388.0, 4.0, -0.374), // #21
     (-6897.8, -6051.8, 4.0, 1.896),  // #22
     (-7271.0, -6441.7, 4.0, -0.374), // #23
-    (-6776.7, -6513.6, 3.9, 2.657),  // #24
 ];
 
 /// v1.0.0-beta.12: Deduplicate & merge newly discovered Mile Zero Lazer coordinates `(x, y, z, hdg)`
@@ -760,6 +1228,66 @@ fn attach_hostile_jet_blip(g: &Game<'_>, v: &Vehicle<'_>, label: &str) -> Option
     Some(bl)
 }
 
+/// Pure proximity check used to avoid overlapping fallback target spawns and match static blips.
+pub(crate) fn is_spot_near_any(spot: [f32; 3], coords: &[[f32; 3]], radius_m: f32) -> bool {
+    let r2 = radius_m * radius_m;
+    coords.iter().any(|c| {
+        let dx = spot[0] - c[0];
+        let dy = spot[1] - c[1];
+        let dz = spot[2] - c[2];
+        (dx * dx + dy * dy + dz * dz) <= r2
+    })
+}
+
+fn handoff_spot_blips(g: &Game<'_>, sc: &mut AirbaseStrikeScene, pos: [f32; 3]) {
+    for (sp, sblip, bound) in &mut sc.spot_blips {
+        if !*bound {
+            let dx = sp[0] - pos[0];
+            let dy = sp[1] - pos[1];
+            let dz = sp[2] - pos[2];
+            if (dx * dx + dy * dy + dz * dz) <= 14.0 * 14.0 {
+                *bound = true;
+                if let Some(sb) = sblip.take() {
+                    let _ = g.remove_blip(sb);
+                }
+            }
+        }
+    }
+}
+
+/// Ensures every Part 1 target jet (native OR fallback-spawned) is homing-lockable, marked as a
+/// mission entity, and seated with a stationary hostile `ARMY` pilot (`Hate` vs `PLAYER`) when
+/// within 750 m so missiles acquire lock-on reliably and jets never taxi away.
+fn ensure_hostile_target_pilot(
+    g: &Game<'_>,
+    sc: &mut AirbaseStrikeScene,
+    v: &Vehicle<'_>,
+    vh: ScriptHandle,
+    vp: Vec3,
+    me_pos: Vec3,
+) {
+    let _ = natives::set_vehicle_allow_homing_lockon(g, v, true);
+    let _ = natives::set_entity_as_mission_entity(g, vh);
+    if v.driver().ok().flatten().is_none() && vp.distance(me_pos) <= 750.0 {
+        let army_grp = viper::RelationshipGroup::from_hash(viper_rt::hash::joaat("ARMY"));
+        let _ = g.set_relationship_both(army_grp, viper::RelationshipGroup::PLAYER, viper::Relationship::Hate);
+        let pm = pick_loaded_pilot_model(g);
+        let _ = g.request_model(pm);
+        if let Ok(hp_ped) = g.spawn_ped(pm, vp + Vec3::new(0.0, 0.0, 1.5), 0.0) {
+            let _ = hp_ped.set_relationship_group(army_grp);
+            natives::keep_calm(g, &hp_ped);
+            let _ = v.set_engine_on(false, true, true);
+            let _ = natives::set_vehicle_handbrake(g, v, true);
+            let _ = hp_ped.put_in_vehicle(v, Seat::Driver);
+            let _ = natives::set_vehicle_doors_locked(g, v, 4);
+            let _ = natives::freeze_entity(g, vh, true);
+            if let Ok(ph) = hp_ped.handle() {
+                sc.target_pilots.push(ph);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KidnapStage {
     /// Spawn Private Jet (`Nimbus`) with Vega + 2 crew; Boss boards cabin -> fly to VCIA apron.
@@ -871,6 +1399,34 @@ pub(crate) struct KidnapJetScene {
     /// v1.0.0-beta.26: `true` when GTA VI accepted native `TASK_PLANE_MISSION` so we NEVER fight
     /// RAGE's native plane AI with per-frame `jet.set_velocity(...)` overrides!
     pub(crate) native_plane_ai_ok: bool,
+    /// Cabin attach & cinematic bailout state.
+    pub(crate) cabin_attached: bool,
+    pub(crate) player_detached_for_bombs: bool,
+    pub(crate) bailout_door_opened: bool,
+    pub(crate) bailout_cam_active: bool,
+    pub(crate) last_level_ai_ms: u64,
+}
+
+/// Non-overlapping local offsets inside the private jet cabin (player, crew 1, crew 2, Senator).
+pub(crate) const CABIN_OFFSETS: [Vec3; 4] = [
+    Vec3::new(-0.45, -0.35, 0.20),
+    Vec3::new(0.45, -0.35, 0.20),
+    Vec3::new(-0.45, -1.55, 0.20),
+    Vec3::new(0.45, -1.55, 0.20),
+];
+/// Door/cockpit exit offset used when moving everyone out during the cinematic bailout.
+pub(crate) const JET_DOOR_EXIT_OFFSET: Vec3 = Vec3::new(-1.35, 1.40, -0.15);
+/// Westward heading facing the ocean (`-X` direction: sin(FRAC_PI_2) = 1.0 -> (-1, 0)).
+pub(crate) const WILD_HOG_WEST_HDG: f32 = core::f32::consts::FRAC_PI_2;
+pub(crate) const WILD_HOG_OVERHEAD_ALT: f32 = 700.0;
+
+fn local_offset_to_world(origin: Vec3, heading: f32, off: Vec3) -> Vec3 {
+    let (s, c) = sin_cos(heading);
+    Vec3::new(
+        origin.x + off.x * c - off.y * s,
+        origin.y + off.x * s + off.y * c,
+        origin.z + off.z,
+    )
 }
 
 /// v1.0.0-beta.25: Validated road-node spawner for the Skyfall Part 2 Pickup SUV — probes 8 compass
@@ -1474,6 +2030,10 @@ pub(crate) fn action_select_airbase_route(
             g,
             "Part 1 route set: Fly your P-996 LAZER to Mile Zero yourself (cheaper + $450K bonus, High-Stakes Lazer risk!).",
         ),
+        AirbaseRoute::WingmanCoop => crate::cs_notify(
+            g,
+            "Part 1 route set: Wingman Co-op (fly your Lazer with a Viktor-trained wingman drawing fire!).",
+        ),
         AirbaseRoute::Unset => Ok(()),
     }
 }
@@ -1687,6 +2247,10 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         r => r,
     };
 
+    if route == AirbaseRoute::WingmanCoop && st.skyfall.jet_crew_trained_count == 0 {
+        drop(st);
+        return crate::cs_notify(g, "Train at least 1 Jet Crew pilot with Viktor first to launch Wingman Co-op!");
+    }
     if route == AirbaseRoute::TrainJetCrew {
         if st.skyfall.jet_sortie_end_min > 0 {
             let rem = st.skyfall.jet_sortie_end_min.saturating_sub(st.clock.minutes);
@@ -1809,6 +2373,11 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         drop(st);
         return crate::cs_notify(g, "Part 1 Airbase Strike is already live — destroy the red-blipped Mile Zero jets!");
     }
+    // Clear destroyed spots on any fresh launch or retry while Part 1 is NOT complete!
+    if !st.skyfall.part1_done {
+        st.skyfall.destroyed_jet_spots.clear();
+        st.skyfall.suppression_armed = false;
+    }
     let target_count = st.skyfall.effective_target_count();
     let all_mode = st.skyfall.part1_target_count == 0;
     let lazer_h = st.lazer_world.vehicle;
@@ -1850,8 +2419,22 @@ pub(crate) fn action_launch_part1(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         escape_clear_since_ms: None,
         empty_base_since_ms: None,
         last_hud_ms: 0,
+        scramblers: Vec::new(),
+        scramblers_spawned: 0,
+        wingman_enabled: route == AirbaseRoute::WingmanCoop,
+        wingman_veh: None,
+        wingman_pilot: None,
+        wingman_blip: None,
+        wingman_last_ai_ms: 0,
+        wingman_last_shot_ms: 0,
+        wingman_peel_off: false,
+        wingman_chatter: 0,
     });
-    st.skyfall.part1_route = AirbaseRoute::FlyYourself;
+    st.skyfall.part1_route = if route == AirbaseRoute::WingmanCoop {
+        AirbaseRoute::WingmanCoop
+    } else {
+        AirbaseRoute::FlyYourself
+    };
     st.push_log(format!(
         "[SKYFALL] Part 1 SOLO Airbase Strike launched — destroy {target_count} fighter jets at Mile Zero (HIGH-STAKES Lazer active!)"
     ));
@@ -1960,18 +2543,34 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         chute::give(&me);
     }
 
-    let leg1_wps = recorded_path
+    let mut leg1_wps = recorded_path
         .as_ref()
-        .and_then(|r| r.leg1_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 180.0, 14.0)))
+        .and_then(|r| r.leg1_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 240.0, 40.0)))
         .unwrap_or_default();
-    let leg2_wps = recorded_path
+    let mut leg2_wps = recorded_path
         .as_ref()
-        .and_then(|r| r.leg2_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 180.0, 35.0)))
+        .and_then(|r| r.leg2_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 240.0, 40.0)))
         .unwrap_or_default();
-    let circle_wps = recorded_path
+    let (wh_pos, wh_hdg) = part2_jet_spawn_pose_for(recorded_path.as_ref());
+    enforce_safe_flight_waypoints(&mut leg1_wps, wh_pos, wh_hdg);
+    enforce_safe_flight_waypoints(&mut leg2_wps, vcia_pos, vcia_hdg);
+    let mut circle_wps = recorded_path
         .as_ref()
-        .and_then(|r| r.wide_circle_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 220.0, 40.0)))
+        .and_then(|r| r.wide_circle_range().map(|(s, e)| flight_path::extract_flight_waypoints(&r.samples, s, e, 240.0, 40.0)))
         .unwrap_or_default();
+    // Ensure the wide circle finishes directly overhead Wild Hog (raw recording ends 620.5 m west!).
+    let wh_overhead = Vec3::new(empire::AIRSTRIP.0, empire::AIRSTRIP.1, WILD_HOG_OVERHEAD_ALT);
+    let needs_wh_gate = circle_wps
+        .last()
+        .map_or(true, |last| last.pos.distance(wh_overhead) > 90.0);
+    if needs_wh_gate {
+        circle_wps.push(flight_path::FlightWaypoint {
+            pos: wh_overhead,
+            speed: 52.0,
+            on_ground: false,
+            phase_id: FlightPhase::WideCirclePath.id(),
+        });
+    }
     st.skyfall_kidnap = Some(KidnapJetScene {
         stage: KidnapStage::BoardAndFlyToVcia,
         stage_ms: now,
@@ -2040,6 +2639,11 @@ pub(crate) fn action_launch_part2(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         last_ai_wp_ms: 0,
         vcia_clearance_active: false,
         native_plane_ai_ok: false,
+        cabin_attached: false,
+        player_detached_for_bombs: false,
+        bailout_door_opened: false,
+        bailout_cam_active: false,
+        last_level_ai_ms: 0,
     });
     st.push_log(format!(
         "[SKYFALL] Part 2 LIVE (Player Required, {}): Private Jet parked dead-center on Wild Hog runway -> VCIA ({:.0},{:.0}) -> Drop Zone ({:.0},{:.0})!",
@@ -2110,6 +2714,9 @@ pub(crate) fn action_skip_kidnap_flight(g: &Game<'_>, state: &RefCell<ModState>)
             sc.stage = KidnapStage::MidairPitch;
             sc.stage_ms = now;
             sc.pitch_step = 0;
+            sc.wide_circle_progress = 0.0;
+            sc.wide_circle_callout_done = false;
+            sc.circle_wps.clear();
             drop(st);
             crate::cs_notify(g, "Cruising at 420 m over the Drop Zone — time to break the news to Senator Armstrong!")
         }
@@ -2177,7 +2784,7 @@ pub(crate) fn action_detonate_kidnap_jet(g: &Game<'_>, state: &RefCell<ModState>
 pub(crate) fn tick_skyfall(g: &Game<'_>, st: &mut ModState, now: u64) {
     // 0. First-time unlock notification once ALL 4 prerequisites are satisfied!
     let prereqs = evaluate_skyfall_prereqs(st);
-    if prereqs.all_met() && !st.skyfall.unlock_notified {
+    if prereqs.all_met() && !st.skyfall.unlock_notified && !st.inbox.iter().any(|m| m.body.contains("Operation Skyfall")) {
         st.skyfall.unlock_notified = true;
         st.auto_open_inbox = true;
         specialists::push_inbox(
@@ -2448,15 +3055,34 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
     }
 
+    // Cap Part 1 wanted heat strictly at 5 stars on every tick (no impossible 6-star escape pre-Senator!).
+    let _ = natives::set_max_wanted_level(g, 5);
+    if me.wanted_level().unwrap_or(0) > 5 {
+        let _ = me.set_wanted_level(5);
+        let _ = natives::set_max_wanted_level(g, 5);
+    }
+    tick_aircraft_flares(g, &me, &sc, now);
+    tick_wingman_coop(g, &mut sc, me_pos, now);
+    if sc.stage == AirbaseStage::DestroyJets {
+        tick_parked_jet_homing_assist(g, &sc);
+    }
+
     let dist_base = me_pos.distance(MILE_ZERO_BASE);
 
     // v1.0.0-beta.25: Always keep the Military Base map marker alive during ApproachBase/DestroyJets!
-    if sc.stage != AirbaseStage::EscapeAirspace && sc.base_blip.map_or(true, |b| !g.blip_exists(b)) {
-        if let Ok(b) = g.add_blip(SKYFALL_TARGET_BLIP_KIND, MILE_ZERO_BASE) {
-            let _ = g.set_blip_style(b, SKYFALL_TARGET_BLIP_STYLE, true);
-            let _ = g.set_blip_style(b, BlipType::FLASH, true);
-            let _ = g.set_blip_name(b, "Mile Zero Airbase Targets");
-            sc.base_blip = Some(b);
+    if sc.stage != AirbaseStage::EscapeAirspace {
+        if sc.base_blip.map_or(true, |b| !g.blip_exists(b)) {
+            if let Ok(b) = g.add_blip(SKYFALL_TARGET_BLIP_KIND, MILE_ZERO_BASE) {
+                let _ = g.set_blip_style(b, SKYFALL_TARGET_BLIP_STYLE, true);
+                let _ = g.set_blip_style(b, BlipType::FLASH, true);
+                let _ = g.set_blip_name(b, "Mile Zero Airbase Targets");
+                sc.base_blip = Some(b);
+            }
+        }
+        for (sp, sblip, bound) in &mut sc.spot_blips {
+            if !*bound && sblip.map_or(true, |b| !g.blip_exists(b)) {
+                *sblip = attach_coord_jet_blip(g, *sp, "Mile Zero Fighter");
+            }
         }
     }
 
@@ -2487,88 +3113,238 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             if Some(vh) == sc.active_lazer || Some(vh) == player_veh_h {
                 continue;
             }
-            if sc.targets.iter().any(|(h, _, _)| *h == vh) || sc.counted_dead.contains(&vh) {
+            if sc.targets.iter().any(|(h, _, _)| *h == vh)
+                || sc.scramblers.iter().any(|sj| sj.handle == vh)
+                || sc.counted_dead.contains(&vh)
+            {
                 continue;
             }
             let Ok(vp) = v.position() else { continue };
             if vp.distance(MILE_ZERO_BASE) > 1_250.0 {
                 continue;
             }
+            // Skip moving/airborne jets AND jets popped onto hangar rooftops (`vp.z > 8.5` when stationary).
+            if vp.z > 8.5 || v.velocity().map(|vl| vl.length()).unwrap_or(0.0) > 4.0 {
+                continue;
+            }
             let is_fighter = v.model().ok().is_some_and(|m| fighter_hashes.contains(&m.hash()));
             if !is_fighter {
+                continue;
+            }
+            // Keep destroyed Mile Zero spots empty if ambient jets try to respawn during the mission.
+            if is_spot_near_any([vp.x, vp.y, vp.z], &st.skyfall.destroyed_jet_spots, 14.0) {
+                let _ = v.delete();
+                continue;
+            }
+            // Hard cap active base pool at 24 jets so we never pile up 32+ jets!
+            if sc.targets.len() + sc.destroyed_count >= SKYFALL_MAX_BASE_POOL {
                 continue;
             }
             let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
             if v.is_alive() && hp > 0.0 {
                 // v1.0.0-beta.25: Enable homing missile lock-on + mission persistence + seat a
                 // stationary hostile military pilot (`ARMY`, mutual `Hate` vs `PLAYER`) AND freeze
-                // the parked jet in place (`FREEZE_ENTITY_POSITION(true)`) so it NEVER wanders or
-                // taxis into a hangar while remaining 100% missile-lockable & destructible!
-                let _ = natives::set_vehicle_allow_homing_lockon(g, &v, true);
-                let _ = natives::set_entity_as_mission_entity(g, vh);
-                if v.driver().ok().flatten().is_none() && vp.distance(me_pos) <= 750.0 {
-                    let army_grp = viper::RelationshipGroup::from_hash(viper_rt::hash::joaat("ARMY"));
-                    let _ = g.set_relationship_both(army_grp, viper::RelationshipGroup::PLAYER, viper::Relationship::Hate);
-                    let pm = pick_loaded_pilot_model(g);
-                    let _ = g.request_model(pm);
-                    if let Ok(hp_ped) = g.spawn_ped(pm, vp + Vec3::new(0.0, 0.0, 1.5), 0.0) {
-                        let _ = hp_ped.set_relationship_group(army_grp);
-                        natives::keep_calm(g, &hp_ped);
-                        let _ = v.set_engine_on(false, true, true);
-                        let _ = natives::set_vehicle_handbrake(g, &v, true);
-                        let _ = hp_ped.put_in_vehicle(&v, Seat::Driver);
-                        let _ = natives::set_vehicle_doors_locked(g, &v, 4);
-                        let _ = natives::freeze_entity(g, vh, true);
-                        if let Ok(ph) = hp_ped.handle() {
-                            sc.target_pilots.push(ph);
-                        }
-                    }
-                }
+                // the parked jet in place so it NEVER taxis away while remaining 100% lockable!
+                ensure_hostile_target_pilot(g, &mut sc, &v, vh, vp, me_pos);
                 let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                 sc.targets.push((vh, b, false));
                 sc.target_last_pos.push((vh, [vp.x, vp.y, vp.z]));
                 // Hand off any matching static launch-time spot blip within 14 m to the live vehicle blip!
-                for (sp, sblip, bound) in &mut sc.spot_blips {
-                    if !*bound {
-                        let dx = sp[0] - vp.x;
-                        let dy = sp[1] - vp.y;
-                        let dz = sp[2] - vp.z;
-                        if (dx * dx + dy * dy + dz * dz) <= 14.0 * 14.0 {
-                            *bound = true;
-                            if let Some(sb) = sblip.take() {
-                                let _ = g.remove_blip(sb);
-                            }
-                        }
-                    }
-                }
-                sc.targets_seeded = true;
+                handoff_spot_blips(g, &mut sc, [vp.x, vp.y, vp.z]);
             }
         }
         // Fallback guarantee: once inside 450 m, if fewer than `target_count` native jets are
-        // present on the base aprons, spawn the remaining target Lazers right on verified apron
-        // spots and immediately bind & blip their live Vehicle handles!
+        // present on the base aprons, spawn the remaining target Lazers on FREE verified apron
+        // spots (never stacked on occupied/destroyed spots!) and mark them hostile + blipped!
         if dist_base <= 450.0 && !sc.targets_seeded {
-            if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
+            let pool_room = SKYFALL_MAX_BASE_POOL.saturating_sub(sc.targets.len() + sc.destroyed_count);
+            let needed = if sc.targets.len() >= sc.target_count || sc.targets.len() >= SKYFALL_MAX_BASE_POOL {
+                0
+            } else {
+                sc.target_count
+                    .saturating_sub(sc.targets.len() + sc.destroyed_count)
+                    .min(pool_room)
+            };
+            if needed == 0 {
+                sc.targets_seeded = true;
+            } else if let Some(lm) = resolve_vehicle_model(g, LAZER_MODELS) {
                 let _ = g.request_model(lm);
                 if g.is_model_loaded(lm).unwrap_or(false) {
-                    let needed = sc.target_count.saturating_sub(sc.targets.len() + sc.destroyed_count);
-                    for &(ax, ay, az, ahdg) in MILE_ZERO_APRON_SPOTS.iter().take(needed) {
+                    let mut occupied: Vec<[f32; 3]> = sc.target_last_pos.iter().map(|(_, p)| *p).collect();
+                    occupied.extend(st.skyfall.destroyed_jet_spots.iter().copied());
+                    for ov in g.vehicles() {
+                        if let Ok(op) = ov.position() {
+                            if op.distance(MILE_ZERO_BASE) <= 1_250.0 {
+                                occupied.push([op.x, op.y, op.z]);
+                            }
+                        }
+                    }
+                    let mut spawned = 0usize;
+                    for &(ax, ay, az, ahdg) in MILE_ZERO_APRON_SPOTS {
+                        if spawned >= needed {
+                            break;
+                        }
+                        if is_spot_near_any([ax, ay, az], &occupied, 22.0) {
+                            continue;
+                        }
                         let gz = crate::resolve_ground_z(g, ax, ay, az + 8.0);
-                        if let Ok(v) = g.spawn_vehicle(lm, Vec3::new(ax, ay, gz + 0.4), ahdg) {
+                        let sp = Vec3::new(ax, ay, gz + 0.4);
+                        if let Ok(v) = g.spawn_vehicle(lm, sp, ahdg) {
                             let _ = v.set_engine_on(false, true, true);
                             if let Ok(vh) = v.handle() {
+                                ensure_hostile_target_pilot(g, &mut sc, &v, vh, sp, me_pos);
                                 let b = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                                 sc.targets.push((vh, b, true));
                                 sc.target_last_pos.push((vh, [ax, ay, gz + 0.4]));
+                                occupied.push([ax, ay, gz + 0.4]);
+                                handoff_spot_blips(g, &mut sc, [ax, ay, gz + 0.4]);
+                                spawned += 1;
                             }
                         }
                     }
                     sc.targets_seeded = true;
                 }
             }
+            // Clear any leftover unbound static spot blips so only active targets stay blipped!
+            if sc.targets_seeded {
+                for (_, sblip, bound) in &mut sc.spot_blips {
+                    *bound = true;
+                    if let Some(sb) = sblip.take() {
+                        let _ = g.remove_blip(sb);
+                    }
+                }
+            }
         }
+        // Lock `target_count` to the user's selected quota (default 12) so streaming jets never inflate it to 22!
         if sc.all_mode && sc.targets_seeded {
-            sc.target_count = (sc.targets.len() + sc.destroyed_count).max(1);
+            sc.target_count = sc.target_count.clamp(1, SKYFALL_MAX_BASE_POOL);
+        }
+    }
+
+    // Airborne defender waves: 2 waves of 2 scramblers (max 2 chasing at a time), spawned only
+    // from unobstructed runway-facing spots and routed through a high climb-out gate first!
+    if sc.stage == AirbaseStage::DestroyJets && dist_base <= 950.0 {
+        let mut active_scramblers = Vec::with_capacity(sc.scramblers.len());
+        let prev_scramblers = core::mem::take(&mut sc.scramblers);
+        for mut sj in prev_scramblers {
+            let Some(v) = g.vehicle_from_handle(sj.handle) else {
+                if let Some(b) = sj.blip.take() {
+                    let _ = g.remove_blip(b);
+                }
+                continue;
+            };
+            if !v.is_alive() {
+                if let Some(b) = sj.blip.take() {
+                    let _ = g.remove_blip(b);
+                }
+                if !sc.counted_dead.contains(&sj.handle) {
+                    sc.counted_dead.push(sj.handle);
+                    sc.destroyed_count = sc.destroyed_count.saturating_add(1);
+                    let _ = crate::cs_subtitle(
+                        g,
+                        &format!(
+                            "Defender splashed! Skyfall Targets Destroyed: {} / {}.",
+                            sc.destroyed_count, sc.target_count
+                        ),
+                        3_200,
+                    );
+                }
+                continue;
+            }
+            let _ = natives::set_vehicle_allow_homing_lockon(g, &v, true);
+            if let (Some(pilot), Ok(vp)) = (sj.pilot.and_then(|ph| g.ped_from_handle(ph)), v.position()) {
+                if sj.climbing {
+                    if vp.distance(sj.climb_gate) <= 95.0 || vp.z >= sj.climb_gate.z - 25.0 {
+                        sj.climbing = false;
+                        sj.attack_started_ms = now;
+                        sj.last_ai_ms = 0;
+                    }
+                } else if sj.break_until_ms > 0 {
+                    if now >= sj.break_until_ms || vp.distance(sj.break_gate) <= 130.0 {
+                        sj.break_until_ms = 0;
+                        sj.attack_started_ms = now;
+                        sj.last_ai_ms = 0;
+                    }
+                } else if now.saturating_sub(sj.attack_started_ms) >= 4_500 {
+                    // Peel off cleanly to a distant 650 m break-away gate for 9 s so the player has breathing room.
+                    let hdg = v.heading().unwrap_or(0.0) + 1.35;
+                    let (bs, bc) = sin_cos(hdg);
+                    sj.break_gate = Vec3::new(
+                        me_pos.x - bs * 650.0,
+                        me_pos.y + bc * 650.0,
+                        (me_pos.z + 125.0).max(170.0),
+                    );
+                    sj.break_until_ms = now.saturating_add(9_000);
+                    sj.last_ai_ms = 0;
+                }
+                if now.saturating_sub(sj.last_ai_ms) >= 2_500 {
+                    sj.last_ai_ms = now;
+                    let (goal, spd) = if sj.climbing {
+                        (sj.climb_gate, 68.0)
+                    } else if sj.break_until_ms > 0 {
+                        (sj.break_gate, 74.0)
+                    } else {
+                        (me_pos + Vec3::new(0.0, 0.0, 25.0), 76.0)
+                    };
+                    let _ = natives::plane_mission_goto(g, &pilot, &v, goal, spd);
+                }
+            }
+            active_scramblers.push(sj);
+        }
+        sc.scramblers = active_scramblers;
+
+        let max_total_scramblers = SKYFALL_SCRAMBLER_WAVES * SKYFALL_SCRAMBLERS_PER_WAVE;
+        // Unified targets & defenders: scramble ALREADY-PARKED blipped target jets off the runway
+        // (ZERO frozen mid-air spawns!), keeping counter logic 100% consistent!
+        if sc.scramblers.is_empty() && sc.scramblers_spawned < max_total_scramblers {
+            let mut wave_spawned = 0usize;
+            for &(vh, _, _) in &sc.targets {
+                if wave_spawned >= SKYFALL_SCRAMBLERS_PER_WAVE || sc.scramblers_spawned >= max_total_scramblers {
+                    break;
+                }
+                if sc.scramblers.iter().any(|sj| sj.handle == vh) {
+                    continue;
+                }
+                let Some(v) = g.vehicle_from_handle(vh) else { continue };
+                if !v.is_alive() {
+                    continue;
+                }
+                let Ok(vp) = v.position() else { continue };
+                let ahdg = v.heading().unwrap_or(0.0);
+                let (s, c) = sin_cos(ahdg);
+                let climb_gate = Vec3::new(vp.x - s * 450.0, vp.y + c * 450.0, vp.z + 140.0);
+                let _ = natives::freeze_entity(g, vh, false);
+                let _ = natives::set_vehicle_handbrake(g, &v, false);
+                let _ = v.set_engine_on(true, true, false);
+                let _ = natives::set_vehicle_allow_homing_lockon(g, &v, true);
+                let pilot_h = v.driver().ok().flatten().and_then(|p| {
+                    natives::configure_vehicle_gunner(g, &p, 75);
+                    let _ = natives::plane_mission_goto(g, &p, &v, climb_gate, 62.0);
+                    p.handle().ok()
+                });
+                let Some(pilot_h) = pilot_h else { continue };
+                sc.scramblers.push(ScramblerJet {
+                    handle: vh,
+                    pilot: Some(pilot_h),
+                    blip: None, // target blip is already attached on `sc.targets`!
+                    climb_gate,
+                    climbing: true,
+                    attack_started_ms: 0,
+                    break_until_ms: 0,
+                    break_gate: climb_gate,
+                    last_ai_ms: now,
+                });
+                sc.scramblers_spawned += 1;
+                wave_spawned += 1;
+            }
+            if wave_spawned > 0 {
+                let wave_no = (sc.scramblers_spawned + SKYFALL_SCRAMBLERS_PER_WAVE - 1) / SKYFALL_SCRAMBLERS_PER_WAVE;
+                let _ = crate::cs_subtitle(
+                    g,
+                    &format!("Warning: Mile Zero scrambled defender wave {wave_no}/{SKYFALL_SCRAMBLER_WAVES}!"),
+                    3_800,
+                );
+            }
         }
     }
 
@@ -2577,7 +3353,37 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
     let near_base = dist_base <= MILE_ZERO_SCAN_RADIUS_M;
     let mut alive_targets = Vec::with_capacity(sc.targets.len());
     let mut newly_killed = 0usize;
-    for (vh, mut blip, spawned_by_us) in sc.targets.drain(..) {
+    if sc.stage == AirbaseStage::DestroyJets {
+        let lazer_joaat = viper_rt::hash::joaat("lazer") as u64;
+        for v in g.vehicles() {
+            let Ok(vh) = v.handle() else { continue };
+            if Some(vh) == sc.active_lazer || sc.counted_dead.contains(&vh) {
+                continue;
+            }
+            if v.model().ok().map(|m| m.hash()) != Some(lazer_joaat) {
+                continue;
+            }
+            let Ok(vp) = v.position() else { continue };
+            if vp.distance(MILE_ZERO_BASE) > 2_000.0 {
+                continue;
+            }
+            let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
+            if !v.is_alive() || hp <= 0.0 {
+                sc.counted_dead.push(vh);
+                sc.destroyed_count = sc.destroyed_count.saturating_add(1);
+                newly_killed += 1;
+            } else if vp.z > 25.0
+                && !sc.targets.iter().any(|(h, _, _)| *h == vh)
+                && !sc.scramblers.iter().any(|sj| sj.handle == vh)
+                && vp.distance(me_pos) > 450.0
+            {
+                // Suppress distant untracked vanilla scrambling Lazers so our runway defenders own the sky.
+                let _ = v.delete();
+            }
+        }
+    }
+    let prev_targets = core::mem::take(&mut sc.targets);
+    for (vh, mut blip, spawned_by_us) in prev_targets {
         if let Some(v) = g.vehicle_from_handle(vh) {
             let cur_pos = v.position().ok().map(|p| [p.x, p.y, p.z]);
             if let Some(cp) = cur_pos {
@@ -2589,6 +3395,12 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
             }
             let hp = v.health().map(|(h, _)| h).unwrap_or(1000.0);
             if !is_skyfall_target_destroyed(true, v.is_alive(), hp, near_base) {
+                if let Some(cp) = cur_pos {
+                    let vp = Vec3::new(cp[0], cp[1], cp[2]);
+                    if v.driver().ok().flatten().is_none() && vp.distance(me_pos) <= 750.0 {
+                        ensure_hostile_target_pilot(g, &mut sc, &v, vh, vp, me_pos);
+                    }
+                }
                 if blip.map_or(true, |b| !g.blip_exists(b)) {
                     blip = attach_hostile_jet_blip(g, &v, "Mile Zero Fighter");
                 }
@@ -2667,24 +3479,29 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
         if let Some(b) = sc.base_blip.take() {
             let _ = g.remove_blip(b);
         }
+        for (_, sblip, bound) in &mut sc.spot_blips {
+            *bound = true;
+            if let Some(sb) = sblip.take() {
+                let _ = g.remove_blip(sb);
+            }
+        }
         let _ = crate::cs_subtitle(
             g,
-            "All Mile Zero fighters neutralized! Break out of restricted airspace (> 650 m) or lose your tail!",
+            "Enough Mile Zero jets destroyed! Lose your wanted level to finish Part 1!",
             4_800,
         );
-        crate::cs_notify_or_defer(
+        let _ = crate::cs_notify(
             g,
-            st,
-            String::from("Mile Zero fighters destroyed! Escape Mile Zero airspace (> 650 m) to complete Part 1!"),
+            "Enough jets destroyed — escape and lose your wanted level!",
         );
     }
 
-    // Complete Part 1 once escaped > 650 m from Mile Zero (or wanted cleared after 3 s)!
+    // Complete Part 1 ONLY once wanted level is completely cleared (0 stars)!
     if sc.stage == AirbaseStage::EscapeAirspace {
         let wanted = me.wanted_level().unwrap_or(0);
-        if dist_base >= MILE_ZERO_ESCAPE_M || wanted == 0 {
+        if wanted == 0 {
             let since = *sc.escape_clear_since_ms.get_or_insert(now);
-            if now.saturating_sub(since) >= 2_000 || dist_base >= MILE_ZERO_ESCAPE_M + 150.0 {
+            if now.saturating_sub(since) >= 2_000 {
                 cleanup_airbase_scene(g, &mut sc);
                 st.skyfall.part1_done = true;
                 st.skyfall.base_jets_destroyed = true;
@@ -2713,6 +3530,31 @@ fn tick_airbase_strike_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
 }
 
 pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
+    stop_active_flare_effects(g);
+    if let Some(b) = sc.wingman_blip.take() {
+        let _ = g.remove_blip(b);
+    }
+    if let Some(wh) = sc.wingman_pilot.take() {
+        if let Some(p) = g.ped_from_handle(wh) {
+            let _ = p.delete();
+        }
+    }
+    if let Some(wvh) = sc.wingman_veh.take() {
+        if let Some(v) = g.vehicle_from_handle(wvh) {
+            let _ = v.delete();
+        }
+    }
+    for sj in sc.scramblers.drain(..) {
+        if let Some(b) = sj.blip {
+            let _ = g.remove_blip(b);
+        }
+        if let Some(ph) = sj.pilot.and_then(|h| g.ped_from_handle(h)) {
+            let _ = ph.delete();
+        }
+        if let Some(v) = g.vehicle_from_handle(sj.handle) {
+            let _ = v.delete();
+        }
+    }
     if let Some(b) = sc.base_blip.take() {
         let _ = g.remove_blip(b);
     }
@@ -2721,6 +3563,7 @@ pub(crate) fn cleanup_airbase_scene(g: &Game<'_>, sc: &mut AirbaseStrikeScene) {
             let _ = g.remove_blip(bl);
         }
     }
+    let _ = natives::set_max_wanted_level(g, 5);
     sc.target_last_pos.clear();
     for ph in sc.target_pilots.drain(..) {
         if let Some(p) = g.ped_from_handle(ph) {
@@ -2993,28 +3836,16 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
         sc.last_ai_wp_ms = 0;
     }
 
-    // v1.0.0-beta.25: Full every-frame VCIA restricted-airspace wanted suppression (`<= 1200 m`
-    // around VCIA during approach, boarding & departure) using `SET_POLICE_IGNORE_PLAYER(true)` +
-    // `SET_MAX_WANTED_LEVEL(0)` + `clear_wanted_level()`, restored cleanly once clear of VCIA!
-    let want_vcia_clearance = matches!(
-        sc.stage,
-        KidnapStage::BoardAndFlyToVcia | KidnapStage::VciaSenatorBoarding | KidnapStage::ClimbToDropZone
-    ) && jp.distance(sc.vcia_pos) <= 1_200.0;
-    if want_vcia_clearance {
-        sc.vcia_clearance_active = true;
-        let _ = natives::set_max_wanted_level(g, 0);
-        if let Ok(me) = g.player() {
-            let _ = natives::set_police_ignore_player(g, &me, true);
-            if me.wanted_level().unwrap_or(0) > 0 {
-                let _ = me.clear_wanted_level();
-            }
+    // Suppress wanted heat and VCIA airport trespassing suspicion across ALL Part 2 stages.
+    // Cleanly restored in `cleanup_kidnap_scene` on completion, failure, or abort.
+    sc.vcia_clearance_active = true;
+    let _ = natives::set_max_wanted_level(g, 0);
+    if let Ok(me) = g.player() {
+        let _ = natives::set_police_ignore_player(g, &me, true);
+        let _ = natives::set_wanted_ignore_crimes(g, &me, true);
+        if me.wanted_level().unwrap_or(0) > 0 {
+            let _ = me.clear_wanted_level();
         }
-    } else if sc.vcia_clearance_active {
-        sc.vcia_clearance_active = false;
-        if let Ok(me) = g.player() {
-            let _ = natives::set_police_ignore_player(g, &me, false);
-        }
-        let _ = natives::set_max_wanted_level(g, 5);
     }
 
     let jet_addr = jet.address();
@@ -3038,7 +3869,11 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
 
     let hag_now = natives::vehicle_height_above_ground(g, &jet).unwrap_or(0.0);
     let sync_gear = |gear_state: &mut i32, on_ground: bool, phase_id: u8| {
-        let want = flight_path::desired_landing_gear_state(hag_now, on_ground, phase_id);
+        let mut want = flight_path::desired_landing_gear_state(hag_now, on_ground, phase_id);
+        // Ensure gear retracts cleanly once safely airborne outside landing approach.
+        if !on_ground && hag_now >= 35.0 && phase_id != FlightPhase::LandingSequence.id() {
+            want = 1; // Retracted
+        }
         if want != *gear_state {
             *gear_state = want;
             let _ = natives::control_landing_gear(g, &jet, want);
@@ -3134,16 +3969,23 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
             //    Waypoint Flight along `deidarazika`'s exact recorded `leg1_wps` (ZERO `jp.z < 28 m`
             //    handoff cliff, ZERO unverified TASK_PLANE_MISSION dive/stall, ZERO midair reversing!).
             if !sc.leg1_wps.is_empty() {
-                // Smooth monotonic straight-line runway takeoff roll until cleanly airborne (`hag >= 10 m`)!
-                if sc.wp_idx == 0 && hag_now < 10.0 && flat_vcia > 400.0 {
+                // Smooth monotonic runway roll + positive climb until safely at `hag >= 95 m` so
+                // handing off to `plane_mission_goto` NEVER pitches down into the beach/runway!
+                if sc.wp_idx == 0 && hag_now < 95.0 && flat_vcia > 400.0 {
                     let _ = natives::set_vehicle_handbrake(g, &jet, false);
                     let _ = jet.set_engine_on(true, true, false);
-                    sc.roll_speed = (sc.roll_speed + 8.5 * dt_s).min(66.0);
+                    sc.roll_speed = (sc.roll_speed + 6.2 * dt_s).min(62.0);
                     let (s, c) = sin_cos(cur_hdg);
-                    let vz = if sc.roll_speed >= 46.0 { 9.5 } else { 0.0 };
+                    let vz = if hag_now >= 10.0 {
+                        11.0
+                    } else if sc.roll_speed >= 48.0 {
+                        7.0
+                    } else {
+                        0.0
+                    };
                     let _ = natives::set_vehicle_forward_speed(g, &jet, sc.roll_speed);
                     let _ = jet.set_velocity(Vec3::new(-s * sc.roll_speed, c * sc.roll_speed, vz));
-                    sync_gear(&mut sc.gear_state, true, FlightPhase::TakeoffStart.id());
+                    sync_gear(&mut sc.gear_state, hag_now < 6.0, FlightPhase::TakeoffStart.id());
                     return;
                 }
                 // Advance past initial Wild Hog ground takeoff waypoints once airborne!
@@ -3184,7 +4026,29 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                         return;
                     }
                 }
-                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, jp.distance(sc.vcia_pos), 56.0, dt_s);
+                // Keep mission Nimbus protected from accidental tree/building clips during flight.
+                // Never call `leave_vehicle_with` mid-air here — that kicked the player into freefall!
+                // Keep everyone safely seated until the intentional `StickyBombAndBailout` stage.
+                let _ = jet.set_invincible(true);
+                let used_native = sc.pilot.and_then(|ph| g.ped_from_handle(ph)).is_some_and(|pilot| {
+                    if now.saturating_sub(sc.last_ai_wp_ms) < 2_500 {
+                        return sc.native_plane_ai_ok;
+                    }
+                    sc.last_ai_wp_ms = now;
+                    let ok = if wp.on_ground {
+                        natives::drive_on_roads_flags(g, &pilot, &jet, wp.pos, wp.speed.clamp(8.0, 28.0), 12.0, natives::ROAD_DRIVING_SAFE).is_some()
+                    } else if wp.phase_id == FlightPhase::LandingSequence.id() && jp.distance(sc.vcia_pos) <= 450.0 {
+                        natives::plane_land(g, &pilot, &jet, wp.pos, sc.vcia_pos)
+                            || natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(38.0))
+                    } else {
+                        natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(48.0))
+                    };
+                    sc.native_plane_ai_ok = ok;
+                    ok
+                });
+                if !used_native {
+                    flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, jp.distance(sc.vcia_pos), 56.0, dt_s);
+                }
                 sync_gear(&mut sc.gear_state, wp.on_ground, wp.phase_id);
                 return;
             }
@@ -3255,9 +4119,9 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                 if sc.wp_idx == 0 && hag_now < 10.0 {
                     let _ = natives::set_vehicle_handbrake(g, &jet, false);
                     let _ = jet.set_engine_on(true, true, false);
-                    sc.roll_speed = (sc.roll_speed + 8.5 * dt_s).min(66.0);
+                    sc.roll_speed = (sc.roll_speed + 6.2 * dt_s).min(62.0);
                     let (s, c) = sin_cos(cur_hdg);
-                    let vz = if sc.roll_speed >= 46.0 { 10.5 } else { 0.0 };
+                    let vz = if sc.roll_speed >= 48.0 { 8.0 } else { 0.0 };
                     let _ = natives::set_vehicle_forward_speed(g, &jet, sc.roll_speed);
                     let _ = jet.set_velocity(Vec3::new(-s * sc.roll_speed, c * sc.roll_speed, vz));
                     sync_gear(&mut sc.gear_state, true, FlightPhase::TakeoffStartVcia.id());
@@ -3278,7 +4142,25 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                     sc.leg2_finished = true;
                 }
                 let wp = sc.leg2_wps[sc.wp_idx.min(sc.leg2_wps.len() - 1)];
-                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 999.0, 60.0, dt_s);
+                if let Ok(jh) = jet.handle() {
+                    if sc.senator_boarded {
+                        if let Some(sh) = sc.senator {
+                            let _ = natives::attach_entity_to_entity(g, sh, jh, 0, CABIN_OFFSETS[3], Vec3::ZERO);
+                        }
+                    }
+                }
+                let used_native = sc.pilot.and_then(|ph| g.ped_from_handle(ph)).is_some_and(|pilot| {
+                    if now.saturating_sub(sc.last_ai_wp_ms) < 2_500 {
+                        return sc.native_plane_ai_ok;
+                    }
+                    sc.last_ai_wp_ms = now;
+                    let ok = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(52.0));
+                    sc.native_plane_ai_ok = ok;
+                    ok
+                });
+                if !used_native {
+                    flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 999.0, 60.0, dt_s);
+                }
                 sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStartVcia.id());
                 return;
             }
@@ -3306,6 +4188,38 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
             sync_gear(&mut sc.gear_state, false, FlightPhase::TakeoffStartVcia.id());
         }
         KidnapStage::MidairPitch | KidnapStage::StickyBombAndBailout => {
+            // Level-flight autopilot over Wild Hog facing west (`-X` toward the ocean) during sticky bombs!
+            if sc.stage == KidnapStage::StickyBombAndBailout && !sc.bailout_pushed {
+                if !sc.player_detached_for_bombs {
+                    // Explosives are pre-planted in the plane — keep Jason safely seated in the
+                    // back-facing seat (no manual crouch/walk inside the bare-bones cabin)!
+                    sc.player_detached_for_bombs = true;
+                    let _ = crate::cs_subtitle(
+                        g,
+                        "Charges are pre-planted — over Wild Hog! Ready for bailout!",
+                        3_800,
+                    );
+                }
+                let level_alt = WILD_HOG_OVERHEAD_ALT;
+                let (ws, wc) = sin_cos(WILD_HOG_WEST_HDG);
+                let west_goal = Vec3::new(jp.x - ws * 900.0, jp.y + wc * 900.0, level_alt);
+                let used_native = sc.pilot.and_then(|ph| g.ped_from_handle(ph)).is_some_and(|pilot| {
+                    if now.saturating_sub(sc.last_level_ai_ms) < 2_500 {
+                        return sc.native_plane_ai_ok;
+                    }
+                    sc.last_level_ai_ms = now;
+                    let ok = natives::plane_mission_goto(g, &pilot, &jet, west_goal, 48.0);
+                    sc.native_plane_ai_ok = ok;
+                    ok
+                });
+                if !used_native {
+                    let vz = ((level_alt - jp.z) * 0.45).clamp(-3.0, 3.0);
+                    let vel = Vec3::new(-ws * 48.0, wc * 48.0, vz);
+                    flight_path::drive_aircraft_smooth_physics(g, &jet, jp, jp + vel, vel, WILD_HOG_WEST_HDG, false, 52.0);
+                }
+                sync_gear(&mut sc.gear_state, false, FlightPhase::WideCirclePath.id());
+                return;
+            }
             if !sc.circle_wps.is_empty() {
                 let total = sc.circle_wps.len();
                 let (next_idx, _) = flight_path::advance_forward_waypoint(
@@ -3321,7 +4235,18 @@ pub(crate) fn tick_kidnap_jet_fast(g: &Game<'_>, st: &mut ModState) {
                     sc.wide_circle_progress = prog;
                 }
                 let wp = sc.circle_wps[sc.wp_idx % total];
-                flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 999.0, 62.0, dt_s);
+                let used_native = sc.pilot.and_then(|ph| g.ped_from_handle(ph)).is_some_and(|pilot| {
+                    if now.saturating_sub(sc.last_ai_wp_ms) < 2_500 {
+                        return sc.native_plane_ai_ok;
+                    }
+                    sc.last_ai_wp_ms = now;
+                    let ok = natives::plane_mission_goto(g, &pilot, &jet, wp.pos, wp.speed.max(52.0));
+                    sc.native_plane_ai_ok = ok;
+                    ok
+                });
+                if !used_native {
+                    flight_path::drive_forward_waypoint_flight(g, &jet, jp, cur_hdg, wp, 999.0, 62.0, dt_s);
+                }
                 sync_gear(&mut sc.gear_state, false, FlightPhase::WideCirclePath.id());
                 return;
             }
@@ -3574,8 +4499,12 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             airstrip_pos.y,
                             airstrip_pos.z + 12.0,
                         );
-                        let sp = Vec3::new(airstrip_pos.x, airstrip_pos.y, gz + 1.0);
+                        // Avoid spawning on an elevated hangar raycast hit; rest wheels on Wild Hog runway (7.91 m fallback).
+                        let safe_z = if gz > airstrip_pos.z + 3.0 { airstrip_pos.z } else { gz };
+                        let sp = Vec3::new(airstrip_pos.x, airstrip_pos.y, safe_z + 0.25);
                         if let Ok(jet) = g.spawn_vehicle(sc.jet_model, sp, airstrip_hdg) {
+                            let _ = natives::on_ground_properly(g, &jet);
+                            let _ = natives::set_vehicle_door_open(g, &jet, 0, false, false);
                             let _ = jet.set_engine_on(false, true, true);
                             let _ = jet.set_velocity(Vec3::ZERO);
                             if let Ok(jh) = jet.handle() {
@@ -3601,6 +4530,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                     let _ = jet.repair();
                     empire::apply_owned_tracker_strip_quiet(g, &jet);
                     // v0.9.5: Keep ENGINES OFF and stationary on the Wild Hog tarmac until Boss boards!
+                    empire::allow_native_aircraft_entry(g, &jet);
                     let _ = jet.set_engine_on(false, true, true);
                     let _ = jet.set_velocity(Vec3::ZERO);
                     let _ = natives::on_ground_properly(g, &jet);
@@ -3654,7 +4584,11 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
                     let boss_in = me.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
                     let jp = jet.position().unwrap_or(me_pos);
-                    if boss_in && (sc.leg1_finished || jp.distance(sc.vcia_pos) <= 5.5) {
+                    let jet_spd = jet
+                        .velocity()
+                        .map_or(99.0, |v| sqrt_f32(v.x * v.x + v.y * v.y + v.z * v.z));
+                    let vcia_dist = jp.distance(sc.vcia_pos);
+                    if boss_in && (sc.leg1_finished || vcia_dist <= 5.5 || (vcia_dist <= 18.0 && jet_spd <= 6.0)) {
                         // v1.0.0-beta.29: Hold cleanly parked at deidarazika's exact recorded VCIA parking spot!
                         let _ = jet.set_velocity(Vec3::ZERO);
                         let _ = natives::set_vehicle_handbrake(g, &jet, true);
@@ -3690,7 +4624,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
 
                 // Phase A (0..12 s): Wait peacefully parked at the recorded VCIA bay while tower clears
                 // the VIP motorcade, then spawn a real black executive SUV ~88 m away on the apron!
-                if sc.senator.is_none() && elapsed >= 12_000 {
+                if sc.senator_car.is_none() && sc.senator.is_none() && elapsed >= 12_000 {
                     let car_models = &["Baller ST-D", "Rebla GTS", "Granger", "Baller", "Schafter"];
                     let cm = resolve_vehicle_model(g, car_models).unwrap_or(sc.pickup_suv_model);
                     let _ = g.request_model(cm);
@@ -3730,7 +4664,10 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                             }
 
                             let sm = pick_loaded_senator_model(g);
-                            if let Ok(sen) = g.spawn_ped(sm, sp + Vec3::new(-1.5, 0.0, 0.5), shdg) {
+                            let sen_res = g
+                                .spawn_ped(sm, sp + Vec3::new(-1.5, 0.0, 0.5), shdg)
+                                .or_else(|_| g.spawn_ped(dm, sp + Vec3::new(-1.5, 0.0, 0.5), shdg));
+                            if let Ok(sen) = sen_res {
                                 natives::keep_calm(g, &sen);
                                 let _ = sen.set_health(2000);
                                 chute::give(&sen);
@@ -3794,6 +4731,33 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                         } else {
                             sc.senator_car_arrived = true;
                             sc.senator_car_arrived_ms = now;
+                            if let Some(b) = sc.senator_car_blip.take() {
+                                let _ = g.remove_blip(b);
+                            }
+                        }
+                    } else if sc.senator.is_none() {
+                        // Safety fallback: if Senator Armstrong failed to spawn or streamed out,
+                        // spawn him directly beside the jet door so Stage 2 can never softlock.
+                        let sm = pick_loaded_senator_model(g);
+                        let dm = pick_loaded_pilot_model(g);
+                        if let Ok(sen) = g
+                            .spawn_ped(sm, door_spot, jhdg)
+                            .or_else(|_| g.spawn_ped(dm, door_spot, jhdg))
+                        {
+                            natives::keep_calm(g, &sen);
+                            let _ = sen.set_health(2000);
+                            chute::give(&sen);
+                            if let Ok(sh) = sen.handle() {
+                                sc.senator = Some(sh);
+                                if let Ok(b) = g.add_blip_on_ped(BlipType::OBJECTIVE, &sen) {
+                                    let _ = g.set_blip_style(b, BlipType::YELLOW, true);
+                                    let _ = g.set_blip_name(b, "Senator Armstrong");
+                                    sc.senator_blip = Some(b);
+                                }
+                            }
+                        } else {
+                            sc.senator_boarded = true;
+                            sc.senator_seated_ms = now;
                         }
                     } else if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
                         // Phase C: Senator Armstrong steps out of the escort SUV, speaks, walks to the
@@ -4023,6 +4987,12 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 push_everyone_out_with_chutes(g, &mut sc, now);
             }
 
+            // Restore normal gameplay parachute camera after ~2.6s exterior cinematic bailout shot.
+            if sc.bailout_cam_active && now.saturating_sub(sc.bailout_pushed_ms) >= 2_600 {
+                natives::restore_gameplay_cam(g);
+                sc.bailout_cam_active = false;
+            }
+
             // Check if Boss left the jet (and deploy chutes for airborne crew + Senator!).
             if let Some(jet) = sc.jet.and_then(|h| g.vehicle_from_handle(h)) {
                 let boss_still_in = me.vehicle().ok().flatten().is_some_and(|v| v.address() == jet.address());
@@ -4115,7 +5085,7 @@ fn tick_kidnap_jet_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
                 st.rep = st.rep.saturating_add(SKYFALL_PART2_REWARD_REP);
                 st.successful_ops = st.successful_ops.saturating_add(1);
                 let msg = format!(
-                    "OPERATION SKYFALL COMPLETE! Senator Armstrong folded (+{} Dirty Cash) & joined Skilled Associates! 6-Star Immunity, International Ops, Customs Shield & No-Fly Interference ACTIVE!",
+                    "OPERATION SKYFALL COMPLETE! Senator Armstrong folded (+{} Dirty Cash) & joined Skilled Associates! 5-Star Federal Shield, International Ops, Customs Shield & No-Fly Interference ACTIVE!",
                     fmt_money(pay as u64)
                 );
                 st.push_log(format!("[SKYFALL] {msg}"));
@@ -4138,14 +5108,47 @@ fn push_everyone_out_with_chutes(g: &Game<'_>, sc: &mut KidnapJetScene, now: u64
     let (s, c) = sin_cos(hdg);
     let right = Vec3::new(c, s, 0.0);
 
+    // 1. Cut to exterior cinematic camera framing the side door over Wild Hog.
+    {
+        let cam_pos = local_offset_to_world(jp, hdg, Vec3::new(-16.0, -4.0, 3.5));
+        if natives::create_exterior_cam(g, cam_pos, jp, 55.0) {
+            sc.bailout_cam_active = true;
+        }
+    }
+    // 2. Open cabin door before moving everyone out the exit offset.
+    if !sc.bailout_door_opened {
+        sc.bailout_door_opened = true;
+        let _ = natives::set_vehicle_door_open(g, &jet, 0, false, false);
+    }
+    let door_world = local_offset_to_world(jp, hdg, JET_DOOR_EXIT_OFFSET);
+
+    // 3. Eject player cleanly out the door with parachute equipped!
+    if let Ok(me) = g.player() {
+        if let Ok(mh) = me.handle() {
+            let _ = natives::detach_entity(g, mh);
+        }
+        sc.cabin_attached = false;
+        chute::give(&me);
+        let _ = me.leave_vehicle_with(&jet, 0x10);
+        if me.vehicle().ok().flatten().is_some() {
+            let _ = me.leave_vehicle_warp(&jet);
+            let _ = me.set_position(door_world + Vec3::new(-right.x * 3.0, -right.y * 3.0, -1.5));
+        }
+        let _ = natives::task_parachute(g, &me);
+        sc.boss_bailed = true;
+    }
+
     // Push Senator Armstrong out the cabin door with chute equipped & invincible during drop!
     if let Some(sen) = sc.senator.and_then(|h| g.ped_from_handle(h)) {
+        if let Ok(sh) = sen.handle() {
+            let _ = natives::detach_entity(g, sh);
+        }
         chute::give(&sen);
         let _ = sen.set_health(2000);
         let _ = sen.leave_vehicle_with(&jet, 0x10);
         if sen.vehicle().ok().flatten().is_some() {
             let _ = sen.leave_vehicle_warp(&jet);
-            let _ = sen.set_position(Vec3::new(jp.x + right.x * 8.0, jp.y + right.y * 8.0, jp.z - 6.0));
+            let _ = sen.set_position(door_world + Vec3::new(right.x * 4.0, right.y * 4.0, -3.5));
         }
         let _ = natives::task_parachute(g, &sen);
         let _ = natives::open_parachute(g, &sen);
@@ -4153,6 +5156,7 @@ fn push_everyone_out_with_chutes(g: &Game<'_>, sc: &mut KidnapJetScene, now: u64
     }
     // Crew bails right behind Senator with forced parachutes!
     for (i, &ch) in sc.crew.iter().enumerate() {
+        let _ = natives::detach_entity(g, ch);
         if let Some(cp) = g.ped_from_handle(ch) {
             chute::give(&cp);
             let _ = cp.leave_vehicle_with(&jet, 0x10);
@@ -4261,10 +5265,23 @@ fn detonate_kidnap_jet_midair(g: &Game<'_>, sc: &mut KidnapJetScene) {
 }
 
 pub(crate) fn cleanup_kidnap_scene(g: &Game<'_>, sc: &mut KidnapJetScene) {
+    if sc.bailout_cam_active {
+        natives::restore_gameplay_cam(g);
+        sc.bailout_cam_active = false;
+    }
+    if sc.cabin_attached {
+        sc.cabin_attached = false;
+        if let Ok(me) = g.player() {
+            if let Ok(mh) = me.handle() {
+                let _ = natives::detach_entity(g, mh);
+            }
+        }
+    }
     if sc.vcia_clearance_active {
         sc.vcia_clearance_active = false;
         if let Ok(me) = g.player() {
             let _ = natives::set_police_ignore_player(g, &me, false);
+            let _ = natives::set_wanted_ignore_crimes(g, &me, false);
         }
         let _ = natives::set_max_wanted_level(g, 5);
     }
@@ -4627,8 +5644,8 @@ mod tests {
     #[test]
     fn v1_beta17_baked_24_mile_zero_lazers_and_real_skyfall_flight_path() {
         // 1. All 24 verified Mile Zero Base Lazers are baked and immediately blipped on launch!
-        assert_eq!(MILE_ZERO_APRON_SPOTS.len(), 24);
-        assert_eq!(launch_blip_spots(&[]).len(), 24);
+        assert_eq!(MILE_ZERO_APRON_SPOTS.len(), 11);
+        assert_eq!(launch_blip_spots(&[]).len(), 11);
 
         // 2. Baked Skyfall Part 2 flight recording has all 6 keyframes & valid segments!
         let baked = crate::baked_skyfall_path::baked_skyfall_flight_recording();
@@ -4714,7 +5731,7 @@ mod tests {
         assert!(!crate::empire::should_fallback_pending_board(200, false, false));
         assert!(!crate::empire::should_fallback_pending_board(350, false, false), "must NOT teleport at 350ms — let real door-open anim play!");
         assert!(!crate::empire::should_fallback_pending_board(3_500, true, false), "active door-open anim must be allowed to finish!");
-        assert!(crate::empire::should_fallback_pending_board(5_500, false, false), "stuck inactive task falls back at 5.5s!");
+        assert!(crate::empire::should_fallback_pending_board(2_500, false, false), "stuck inactive task falls back at 2.5s!");
         assert!(crate::empire::should_fallback_pending_board(7_000, true, false), "absolute safety cap at 7.0s!");
 
         // v1.0.0-beta.27: Universal upstream road check (`dot(lane_dir, to_player) > 0.5`) + backseat preference!

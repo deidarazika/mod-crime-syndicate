@@ -17,15 +17,16 @@ use crate::specialists::{self, InboxMessage, MsgAction};
 use crate::{mix64, ModState};
 
 /// Contact threads, in a fixed order (the page addresses them by index).
-pub(crate) const THREADS: [&str; 11] =
-    ["managers", "squads", "urgent", "kovacs", "elena", "leek", "viktor", "mercer", "armstrong", "unknown", "other"];
+pub(crate) const THREADS: [&str; 12] =
+    ["managers", "squads", "urgent", "kovacs", "elena", "leek", "viktor", "mercer", "armstrong", "unknown", "other", "drivers"];
 pub(crate) const T_MANAGERS: usize = 0;
 pub(crate) const T_SQUADS: usize = 1;
 pub(crate) const T_URGENT: usize = 2;
 pub(crate) const T_UNKNOWN: usize = 9;
 pub(crate) const T_OTHER: usize = 10;
+pub(crate) const T_DRIVERS: usize = 11;
 /// Shown names per thread.
-pub(crate) const THREAD_NAMES: [&str; 11] = [
+pub(crate) const THREAD_NAMES: [&str; 12] = [
     "Managers",
     "Squads",
     "Operations Desk",
@@ -37,7 +38,51 @@ pub(crate) const THREAD_NAMES: [&str; 11] = [
     "Sen. Armstrong",
     "Unknown number",
     "Syndicate",
+    "Drivers",
 ];
+/// Named Turbo drivers (matches `empire::specialist_for_garage_item` / `GARAGE` order).
+pub(crate) const DRIVER_NAMES: [&str; 5] = ["Carmen", "Marco", "Rico", "Morales", "Vega"];
+/// Each driver's favorite vehicle index in `empire::GARAGE`:
+/// Carmen -> 0 (Caracara 4x4), Marco -> 2 (Baller ST-D), Rico -> 3 ('96 Infernus),
+/// Morales -> 4 (Speeder 700 GT), Vega -> 5 (SuperVolito).
+pub(crate) const DRIVER_FAV_GARAGE: [usize; 5] = [0, 2, 3, 4, 5];
+pub(crate) const ROLE_DRIVER_BASE: u8 = 20;
+pub(crate) const ACT_DRIVER_SUMMON: &str = "driver_summon";
+
+pub(crate) fn driver_fav_garage_idx(drv: usize) -> usize {
+    DRIVER_FAV_GARAGE[drv.min(DRIVER_FAV_GARAGE.len() - 1)]
+}
+
+/// All `empire::GARAGE` indices assigned to each driver (favorite first).
+pub(crate) fn driver_garage_items(drv: usize) -> &'static [usize] {
+    match drv {
+        0 => &[0, 1, 11, 13, 14], // Carmen (fav: Caracara 4x4)
+        1 => &[2],                // Marco (fav: Baller ST-D)
+        2 => &[3, 7, 10, 12],     // Rico (fav: '96 Infernus)
+        3 => &[4],                // Morales (fav: Speeder 700 GT)
+        4 => &[5, 6, 8, 9],       // Vega (fav: SuperVolito)
+        _ => &[],
+    }
+}
+
+/// True when the player owns at least one vehicle assigned to `drv`.
+pub(crate) fn driver_owned(garage_mask: u32, drv: usize) -> bool {
+    driver_garage_items(drv).iter().any(|&i| crate::empire::garage_owned(garage_mask, i))
+}
+
+/// Returns the driver's favorite vehicle if owned, else their first owned assigned vehicle,
+/// else `None` — prevents texting a driver from unexpectedly buying an unowned vehicle.
+pub(crate) fn driver_owned_summon_idx(garage_mask: u32, drv: usize) -> Option<usize> {
+    let fav = driver_fav_garage_idx(drv);
+    if crate::empire::garage_owned(garage_mask, fav) {
+        return Some(fav);
+    }
+    driver_garage_items(drv).iter().copied().find(|&i| crate::empire::garage_owned(garage_mask, i))
+}
+
+fn is_driver_role(role: u8) -> bool {
+    (ROLE_DRIVER_BASE..ROLE_DRIVER_BASE + DRIVER_NAMES.len() as u8).contains(&role)
+}
 /// Messages kept per thread.
 pub(crate) const THREAD_CAP: usize = 30;
 /// Outgoing message (the boss's reply); `sender` holds the thread key.
@@ -58,10 +103,16 @@ pub(crate) fn thread_of(m: &InboxMessage) -> usize {
         if m.sender.starts_with("squads:") {
             return T_SQUADS;
         }
+        if m.sender.starts_with("drivers:") {
+            return T_DRIVERS;
+        }
         return THREADS.iter().position(|k| *k == m.sender).unwrap_or(T_OTHER);
     }
     if is_squad_role(m.role) {
         return T_SQUADS;
+    }
+    if is_driver_role(m.role) {
+        return T_DRIVERS;
     }
     let s = m.sender.as_str();
     if s == "Operations Desk" {
@@ -98,10 +149,19 @@ pub(crate) fn thread_of(m: &InboxMessage) -> usize {
 /// The squad (0 = Alpha) a Squads-thread message belongs to; 0 for every other thread.
 pub(crate) fn squad_of(m: &InboxMessage) -> usize {
     if m.role == ROLE_ME {
-        return m.sender.strip_prefix("squads:").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+        if let Some(n) = m.sender.strip_prefix("squads:").and_then(|n| n.parse::<usize>().ok()) {
+            return n;
+        }
+        if let Some(n) = m.sender.strip_prefix("drivers:").and_then(|n| n.parse::<usize>().ok()) {
+            return n;
+        }
+        return 0;
     }
     if is_squad_role(m.role) {
         return (m.role - ROLE_SQUAD_BASE) as usize;
+    }
+    if is_driver_role(m.role) {
+        return (m.role - ROLE_DRIVER_BASE) as usize;
     }
     0
 }
@@ -122,7 +182,7 @@ pub(crate) fn squad_role_for_soldier(st: &ModState, name: &str) -> u8 {
 
 /// One conversation: a thread, and for Squads one squad's history.
 fn in_conv(m: &InboxMessage, thread: usize, sq: usize) -> bool {
-    thread_of(m) == thread && (thread != T_SQUADS || squad_of(m) == sq)
+    thread_of(m) == thread && ((thread != T_SQUADS && thread != T_DRIVERS) || squad_of(m) == sq)
 }
 
 /// Keeps at most `THREAD_CAP` messages in `thread` (the inbox is newest first).
@@ -164,8 +224,10 @@ pub(crate) fn push_reply(st: &mut ModState, thread: usize, sq: usize, text: &str
             id,
             sender: if thread == T_SQUADS && sq > 0 {
                 format!("squads:{sq}")
+            } else if thread == T_DRIVERS {
+                format!("drivers:{}", sq.min(DRIVER_NAMES.len() - 1))
             } else {
-                String::from(THREADS[thread.min(T_OTHER)])
+                String::from(THREADS[thread.min(THREADS.len() - 1)])
             },
             role: ROLE_ME,
             time_str: format!("{hh:02}:{mm:02}"),
@@ -279,7 +341,24 @@ pub(crate) fn action_still_valid(st: &ModState, act: MsgAction) -> bool {
 pub(crate) fn replies(st: &ModState, thread: usize) -> Vec<Reply> {
     let sp = &st.specialists;
     match thread {
-        T_MANAGERS => alloc::vec![once("Keep it clean.", ""), once("Send me the numbers.", "")],
+        T_MANAGERS => {
+            let latest = st.inbox.iter().find(|m| thread_of(m) == T_MANAGERS).map(|m| m.body.as_str()).unwrap_or("");
+            if latest.contains("Operation Skyfall") {
+                alloc::vec![
+                    once("We're hitting Mile Zero.", ""),
+                    once("Brief me in person.", ""),
+                    once("Hold off for now.", ""),
+                ]
+            } else if latest.contains("Operation Clear Sky") || latest.contains("Debt Ceiling") {
+                alloc::vec![
+                    once("Let's burn that satellite.", ""),
+                    once("Send the SUV.", ""),
+                    once("Not yet.", ""),
+                ]
+            } else {
+                alloc::vec![once("Keep it clean.", ""), once("Send me the numbers.", "")]
+            }
+        }
         T_SQUADS => alloc::vec![always("Get over here.", "call_backup"), always("Status report.", ACT_SQUAD_STATUS)],
         T_URGENT => {
             let n = pen_count(st);
@@ -311,6 +390,13 @@ pub(crate) fn replies(st: &ModState, thread: usize) -> Vec<Reply> {
             once("Keep the heat off me.", ""),
         ],
         T_UNKNOWN => alloc::vec![once("Who is this?", ""), once("What's in the garage?", "")],
+        T_DRIVERS => alloc::vec![
+            always("Bring your ride here.", ACT_DRIVER_SUMMON),
+            always("Status?", ""),
+            always("You busy?", ""),
+            always("Good work out there.", ""),
+            always("Keep the engine warm.", ""),
+        ],
         _ => alloc::vec![once("Got it.", ""), once("Later.", "")],
     }
 }
@@ -385,6 +471,10 @@ fn contact(st: &ModState, thread: usize, sq: usize) -> (String, u8) {
         7 => (String::from("Saul 'Slick' Mercer (Lawyer)"), 2),
         8 => (String::from("Senator Armstrong"), 2),
         T_UNKNOWN => (String::from(UNKNOWN_SENDER), 2),
+        T_DRIVERS => {
+            let d = sq.min(DRIVER_NAMES.len() - 1);
+            (String::from(DRIVER_NAMES[d]), ROLE_DRIVER_BASE + d as u8)
+        }
         _ => (String::from("Syndicate"), 2),
     }
 }
@@ -393,15 +483,13 @@ fn contact(st: &ModState, thread: usize, sq: usize) -> (String, u8) {
 /// (`npc_say`), else nothing when the action already wrote in the thread, else a line from the
 /// game state. Answers are read (the boss is looking at the chat).
 pub(crate) fn answer(st: &mut ModState, thread: usize, choice: usize, sq: usize, ctx: &ReplyCtx) {
-    let Some(r) = replies(st, thread).get(choice).copied().or_else(|| {
-        // The action can change the list (hired, paid): answer by the line the boss said.
+    // CS-ALWAYS-REPLY: never silently drop a reply even if the choice list shifted.
+    let resolved_r = replies(st, thread).get(choice).copied().or_else(|| {
         st.inbox.iter().find(|m| in_conv(m, thread, sq) && m.role == ROLE_ME).and_then(|m| {
             let body = m.body.clone();
             replies(st, thread).into_iter().find(|r| r.text == body)
         })
-    }) else {
-        return;
-    };
+    });
     // What the action wrote in this conversation is its answer (it does not reopen spent replies).
     let mut wrote = false;
     for m in st.inbox.iter_mut().take_while(|m| m.id > ctx.last_id) {
@@ -411,18 +499,49 @@ pub(crate) fn answer(st: &mut ModState, thread: usize, choice: usize, sq: usize,
             wrote = true;
         }
     }
-    let lines: Vec<String> = if let Some(say) = st.npc_say.take() {
+    let mut lines: Vec<String> = if let Some(say) = st.npc_say.take() {
         alloc::vec![say]
     } else if wrote {
         Vec::new()
+    } else if let Some(ref r) = resolved_r {
+        default_answer(st, thread, sq, r, ctx)
+    } else if thread == T_SQUADS {
+        alloc::vec![squad_status(st, sq)]
     } else {
-        default_answer(st, thread, sq, &r, ctx)
+        alloc::vec![String::from("Copy, boss. On it.")]
     };
+    if !wrote && lines.is_empty() {
+        lines.push(if thread == T_SQUADS {
+            squad_status(st, sq)
+        } else {
+            String::from("Copy, boss. On it.")
+        });
+    }
     let (who, role) = contact(st, thread, sq);
+    let (hh, mm) = st.clock.last_hm.unwrap_or((12, 0));
     for line in lines {
-        specialists::push_inbox(st, &who, role, line, MsgAction::None);
-        st.inbox[0].unread = false;
-        st.inbox[0].answer = true;
+        // Direct replies to the boss bypass specialists::push_inbox's 3-msg dedupe
+        // so repeated questions (e.g. back-to-back "Status report.") are never left on read.
+        let id = st.next_msg_id.max(1);
+        st.next_msg_id = id.saturating_add(1);
+        st.inbox.insert(
+            0,
+            InboxMessage {
+                id,
+                sender: who.clone(),
+                role,
+                time_str: format!("{hh:02}:{mm:02}"),
+                body: line,
+                unread: false,
+                action: MsgAction::None,
+                answer: true,
+            },
+        );
+        let th = thread_of(&st.inbox[0]);
+        cap_thread(&mut st.inbox, th);
+        if st.inbox.len() > specialists::MAX_INBOX {
+            st.inbox.truncate(specialists::MAX_INBOX);
+        }
     }
 }
 
@@ -450,6 +569,12 @@ pub(crate) fn default_answer(st: &ModState, thread: usize, sq: usize, r: &Reply,
     use crate::SoldierStatus as S;
     let one = |s: &str| alloc::vec![String::from(s)];
     match (thread, r.text) {
+        (T_MANAGERS, "We're hitting Mile Zero.") => one("Say less, boss. Lazer's fueled and Wild Hog is clear. Don't lose that bird."),
+        (T_MANAGERS, "Brief me in person.") => one("SUV's rolling your way. Get in and we'll walk the flight plan."),
+        (T_MANAGERS, "Hold off for now.") => one("Copy. We'll keep the runway quiet until you give the green light."),
+        (T_MANAGERS, "Let's burn that satellite.") => one("Board's live. Viktor's standing by on the altitude upgrade and Leek has the lock."),
+        (T_MANAGERS, "Send the SUV.") => one("On the way. Pick up the crew and we'll brief you on the orbital window."),
+        (T_MANAGERS, "Not yet.") => one("Got it. Window holds — hit us when you're ready to fly."),
         (T_MANAGERS, "Keep it clean.") => match st.managers.iter().find(|m| m.standing_order == crate::StandingOrder::NoWitnesses) {
             Some(m) => alloc::vec![format!(
                 "Clean, boss. Heads up: Mgr {} still has the No witnesses order on {}. Flip it in the manager card if you mean it.",
@@ -488,7 +613,7 @@ pub(crate) fn default_answer(st: &ModState, thread: usize, sq: usize, r: &Reply,
                 one("Can't get the SUV out to you right now. Get on solid ground and call it again.")
             }
         }
-        (T_URGENT, _) => Vec::new(),
+        (T_URGENT, _) => one("Copy, boss. Ops desk is on it."),
         (3, "Relax, Kovacs. You'll get paid.") => {
             let due = specialists::kovacs_bribe_due_label(st);
             if due.starts_with("OVERDUE") {
@@ -527,6 +652,51 @@ pub(crate) fn default_answer(st: &ModState, thread: usize, sq: usize, r: &Reply,
         (8, _) => one("Then send it. I don't take promises from men in your line of work."),
         (T_UNKNOWN, "Who is this?") => one("Someone who pays attention. You'll find out when it matters."),
         (T_UNKNOWN, _) => one("Go look. Bring a full tank."),
+        (T_DRIVERS, "Bring your ride here.") => {
+            let d = sq.min(DRIVER_NAMES.len() - 1);
+            match driver_owned_summon_idx(st.garage, d) {
+                None => one("No ride on the books for me yet, boss. Grab one in Turbo first."),
+                Some(idx) if idx == driver_fav_garage_idx(d) => match d {
+                    0 => one("Firing up the Caracara off the mudflats lift. Hold tight."),
+                    1 => one("Baller ST-D is spotless. Taking the back route, boss."),
+                    2 => one("'96 Infernus rolling now. Clean drop, no heat."),
+                    3 => one("Speeder 700 GT's off the slipway. Stay dry."),
+                    _ => one("Spooling the SuperVolito. No flight plan, just clearing the trees."),
+                },
+                Some(idx) => {
+                    let lbl = crate::empire::GARAGE.get(idx).map_or("your ride", |it| it.label);
+                    alloc::vec![format!("Bringing your {lbl} over now, boss. Sit tight.")]
+                }
+            }
+        }
+        (T_DRIVERS, "Status?") => match sq.min(DRIVER_NAMES.len() - 1) {
+            0 => one("Wrenching at the mudflats shop. Torque's dialed, cash only."),
+            1 => one("Watching the freight yard and black sedans. Route's clean."),
+            2 => one("Checked the manifests, topped the tank. Ready to move."),
+            3 => one("Patrolling the quiet coves. Harbor patrol's asleep."),
+            _ => one("Storm window's open for forty minutes. Tank's topped."),
+        },
+        (T_DRIVERS, "You busy?") => match sq.min(DRIVER_NAMES.len() - 1) {
+            0 => one("Just torquing down a rebuilt axle. Say the word and I roll."),
+            1 => one("Nothing I can't hand off. Glass is clean, I'm on standby."),
+            2 => one("Never too busy for a clean run. Drop the pin."),
+            3 => one("Only dodging impound gossip. Ready when you are."),
+            _ => one("Charter paperwork's in the bin. Keys are in the ignition."),
+        },
+        (T_DRIVERS, "Good work out there.") => match sq.min(DRIVER_NAMES.len() - 1) {
+            0 => one("Respect the torque and she'll never leave you stranded."),
+            1 => one("Clean work keeps us breathing, boss. Liberty taught me that."),
+            2 => one("Appreciate it. Smooth lines, zero scratches."),
+            3 => one("Been running these waters longer than the badge boys. Thanks."),
+            _ => one("All in a day's unlicensed flying. Epaulettes stay sharp."),
+        },
+        (T_DRIVERS, "Keep the engine warm.") => match sq.min(DRIVER_NAMES.len() - 1) {
+            0 => one("Lift's clear and the block's idling. Holler when."),
+            1 => one("Three backup routes mapped. Staying idle."),
+            2 => one("Always warm, boss. Just give me a clear lane."),
+            3 => one("Bilge is dry and lines are loose. Standing by."),
+            _ => one("Rotors tucked, checklist done. Ready to lift."),
+        },
         (_, "Not now.") => one("Your call. My number doesn't change."),
         (_, "You're hired.") => one("When the money's real, so am I. Wire the retainer."),
         _ => one("Copy."),
@@ -734,6 +904,63 @@ pub(crate) fn push_json(j: &mut String, st: &ModState) {
         j.push_str(&format!("{{\"i\":{i},\"t\":\"{}\",\"a\":\"{}\"}}", json_escape(r.text), r.act));
     }
     j.push_str("]}");
+}
+
+#[cfg(test)]
+mod drivers_chat_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_driver_replies_always_get_answer() {
+        let mut st = ModState::default();
+        for d in 0..DRIVER_NAMES.len() {
+            let fav = driver_fav_garage_idx(d);
+            assert_eq!(
+                crate::empire::specialist_for_garage_item(fav).name,
+                DRIVER_NAMES[d],
+                "fav garage index mismatch for {}",
+                DRIVER_NAMES[d]
+            );
+            for round in 1..=2 {
+                let ctx = ReplyCtx::capture(&st);
+                let act = apply_reply(&mut st, T_DRIVERS, 1, d).expect("Status? visible");
+                assert_eq!(act, "");
+                answer(&mut st, T_DRIVERS, 1, d, &ctx);
+                let newest = st.inbox.first().expect("reply present");
+                assert_ne!(newest.role, ROLE_ME, "driver {} round {} left on read", DRIVER_NAMES[d], round);
+                assert_eq!(thread_of(newest), T_DRIVERS);
+                assert_eq!(squad_of(newest), d);
+                assert_eq!(newest.sender, DRIVER_NAMES[d]);
+            }
+            let summon_act = apply_reply(&mut st, T_DRIVERS, 0, d).expect("Bring your ride here. visible");
+            assert_eq!(summon_act, ACT_DRIVER_SUMMON);
+        }
+    }
+}
+
+#[cfg(test)]
+mod v3_driver_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn ownership_gating_prevents_accidental_buy() {
+        assert_eq!(driver_owned_summon_idx(0, 0), None);
+        assert!(!driver_owned(0, 0));
+        let mask_alt = 1u32 << 1;
+        assert!(driver_owned(mask_alt, 0));
+        assert_eq!(driver_owned_summon_idx(mask_alt, 0), Some(1));
+        assert!(!driver_owned(mask_alt, 2));
+        let mask_both = (1u32 << 0) | (1u32 << 1);
+        assert_eq!(driver_owned_summon_idx(mask_both, 0), Some(0));
+        for d in 0..DRIVER_NAMES.len() {
+            for &gidx in driver_garage_items(d) {
+                assert_eq!(
+                    crate::empire::specialist_for_garage_item(gidx).name,
+                    DRIVER_NAMES[d]
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1063,5 +1290,48 @@ mod tests {
         on_bank_heist_won(&mut st);
         on_bank_heist_won(&mut st);
         assert_eq!(st.inbox.iter().filter(|m| thread_of(m) == T_UNKNOWN).count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod always_reply_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_status_report_always_gets_reply() {
+        let mut st = ModState::default();
+        let status_idx = replies(&st, T_SQUADS)
+            .iter()
+            .position(|r| r.text == "Status report.")
+            .expect("Status report reply missing");
+
+        for round in 1..=2 {
+            let ctx = ReplyCtx::capture(&st);
+            let act = apply_reply(&mut st, T_SQUADS, status_idx, 0);
+            assert!(act.is_some(), "round {round}: apply_reply dropped Status report");
+            answer(&mut st, T_SQUADS, status_idx, 0, &ctx);
+            let newest = st.inbox.first().expect("inbox empty after reply");
+            assert_ne!(newest.role, ROLE_ME, "round {round}: left on read (newest is boss msg)");
+            assert!(!newest.body.trim().is_empty(), "round {round}: empty reply body");
+        }
+    }
+
+    #[test]
+    fn out_of_range_choice_still_gets_reply() {
+        let mut st = ModState::default();
+        let ctx = ReplyCtx::capture(&st);
+        answer(&mut st, T_SQUADS, 999, 0, &ctx);
+        let newest = st.inbox.first().expect("inbox empty after fallback answer");
+        assert_ne!(newest.role, ROLE_ME);
+        assert!(!newest.body.trim().is_empty());
+    }
+
+    #[test]
+    fn urgent_default_answer_is_non_empty() {
+        let st = ModState::default();
+        let ctx = ReplyCtx::capture(&st);
+        let r = always("Send the boys to get them.", "prison_send");
+        let lines = default_answer(&st, T_URGENT, 0, &r, &ctx);
+        assert!(!lines.is_empty(), "T_URGENT fallback returned empty Vec");
     }
 }
