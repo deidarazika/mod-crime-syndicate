@@ -7,6 +7,21 @@
 - Turbo and Driver Spotlight: transparent hero with 127 2x RGBA vehicle WebPs, 12 paint swatches, 5 Memoji busts, 5 upright driver cutouts, P-996 LAZER (tv-17), horizontal 44 px Driver pills, couch-readable Driver Spotlight, named delivery subtitles, and removed Rico Pen Drive UI from Turbo.
 - Home and UI fixes: isolated Pinheist / Live Activity Details and Wanted Call Ride focus keys, linear 10,000 = 360 deg WashApp dial, removed Rearrange Apps button, plus ongoing Skyfall / Debt Ceiling / Favours / Speech UI updates.
 
+## v1.0.0
+
+Crime Syndicate 1.0: SYNDICATE OS 2, the phone rebuilt from deidarazika's design (his layouts, wallpaper, pictures and faces; thank you!). The code is beta.46's; betas 1 to 30 already shipped in 0.9.3 to 0.9.7.
+
+- **New phone: apps on a Home screen**. A opens an app, B goes back a level and then to Home, B on Home puts the phone away. A boot screen plays the first time you take the phone out in a session, and Home's top card shows your most important notification.
+- **Papergram (messages)**: one chat per contact, every chat ends with two reply choices that can act (pay Kovacs or the Senator, clear wanted, break out an arrested Elite), each contact answers from what is actually happening, and each squad keeps its own chat history (Status report replaces Hold position). Soldiers and managers have faces.
+- **Pinheist (heists)**: a LIVE card while an operation runs, only the heists you unlocked, and every launch asks first with its odds, crew and time.
+- **Gigslist (jobs)**: every job type you can send a squad on, with icons, and Active Operations with crew, Auto Manager, time left and progress.
+- **WashApp (money)**: Dirty / Clean / Owed balances, launder the amount you choose with a dial, and this week's payroll split into crew, managers and specialists.
+- **Snitch (map)**: Quick Diversion on top, gang bases and up to 20 saved pins kept with your game.
+- **The Wire (news)** follows what you do (jewelry store hits, cleared gang hideouts, police cordons), with pictures.
+- **Turbo (vehicles)** and **Zillion (properties)** rebuilt with vehicle renders and property pictures.
+- **Settings** rebuilt (Look and Feel, Controls, Crew, ...), with a new setting for how often Elites get arrested (now 8% per job, was 16%); arrested Elites queue up (up to 3) and are broken out one at a time.
+- **TestFright (playtest missions)**: your total points with a progress bar, plus the developer tools (flight recorder, Lazer scan, Dump current vehicle).
+
 ## v1.0.0-beta.46
 
 - Zillion rebuilt after deidarazika's Zillion screens, with his property pictures (thank you!):
