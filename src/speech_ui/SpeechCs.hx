@@ -300,14 +300,276 @@ class CsSpeechView extends Sprite {
 	}
 }
 
+
+// Vice-City pure-vector D-Pad + [N]/[Y] Keycap Choice HUD (Haxe 4.3.7, D3D12-safe).
+// Drawn once in constructor — ZERO graphics.clear() per frame!
+class CsChoiceHud extends Sprite {
+	static inline var BG = 0x0B0E14;
+	static inline var CYAN = 0x19C7B8;
+	static inline var MAGENTA = 0xFF2E88;
+	static inline var WHITE = 0xF4F6FA;
+	static inline var MUTED = 0x6F7A8C;
+
+	var padGroup:Sprite;
+	var keyGroup:Sprite;
+	var padLeftGlow:Shape;
+	var padRightGlow:Shape;
+	var keyLeftGlow:Shape;
+	var keyRightGlow:Shape;
+
+	var leftShadow:TextField;
+	var leftText:TextField;
+	var rightShadow:TextField;
+	var rightText:TextField;
+	var cdShadow:TextField;
+	var cdText:TextField;
+
+	var shown = false;
+	var lastMode = "";
+	var lastLeft = "";
+	var lastRight = "";
+	var lastCd = "";
+	var localPicked = 0;
+
+	public function new(regular:String, bold:String) {
+		super();
+		visible = false;
+
+		padGroup = new Sprite();
+		addChild(padGroup);
+
+		// D-pad base cross (subtle translucent dark fill + rim outline)
+		var base = new Shape();
+		base.graphics.beginFill(BG, 0.86);
+		base.graphics.lineStyle(1.8, 0x3A4256, 0.85);
+		base.graphics.drawRoundRect(-14, -40, 28, 80, 10, 10);
+		base.graphics.drawRoundRect(-40, -14, 80, 28, 10, 10);
+		base.graphics.endFill();
+		// Inner fill patch to unify cross center seamlessly
+		base.graphics.beginFill(BG, 0.92);
+		base.graphics.drawRect(-13, -13, 26, 26);
+		base.graphics.endFill();
+		// Center Vice-City dimple
+		base.graphics.beginFill(0x161B28, 0.95);
+		base.graphics.drawCircle(0, 0, 5.5);
+		base.graphics.endFill();
+		// Left arm cyan accent rim
+		base.graphics.lineStyle(2.2, CYAN, 0.92);
+		base.graphics.moveTo(-36, -13);
+		base.graphics.lineTo(-14, -13);
+		base.graphics.moveTo(-36, 13);
+		base.graphics.lineTo(-14, 13);
+		// Right arm magenta accent rim
+		base.graphics.lineStyle(2.2, MAGENTA, 0.92);
+		base.graphics.moveTo(14, -13);
+		base.graphics.lineTo(36, -13);
+		base.graphics.moveTo(14, 13);
+		base.graphics.lineTo(36, 13);
+		// Directional chevrons (up/down muted, left/right crisp white)
+		drawChevron(base, 0, -29, 0, MUTED, 0.55);
+		drawChevron(base, 0, 29, 2, MUTED, 0.55);
+		drawChevron(base, -27, 0, 3, WHITE, 0.98);
+		drawChevron(base, 27, 0, 1, WHITE, 0.98);
+		padGroup.addChild(base);
+
+		padLeftGlow = makeArmGlow(-40, -14, 28, 28, 8, CYAN);
+		padRightGlow = makeArmGlow(12, -14, 28, 28, 8, MAGENTA);
+		padGroup.addChild(padLeftGlow);
+		padGroup.addChild(padRightGlow);
+
+		// Keyboard rounded keycaps [N] (left) and [Y] (right)
+		keyGroup = new Sprite();
+		keyGroup.visible = false;
+		addChild(keyGroup);
+
+		var caps = new Shape();
+		caps.graphics.beginFill(BG, 0.90);
+		caps.graphics.lineStyle(2.2, CYAN, 0.95);
+		caps.graphics.drawRoundRect(-62, -18, 36, 36, 9, 9);
+		caps.graphics.endFill();
+
+		caps.graphics.beginFill(BG, 0.90);
+		caps.graphics.lineStyle(2.2, MAGENTA, 0.95);
+		caps.graphics.drawRoundRect(26, -18, 36, 36, 9, 9);
+		caps.graphics.endFill();
+		keyGroup.addChild(caps);
+
+		var nCap = makeField(bold, 18, WHITE, TextFormatAlign.CENTER, -62, -12, 36, 26);
+		nCap.text = "N";
+		keyGroup.addChild(nCap);
+
+		var yCap = makeField(bold, 18, WHITE, TextFormatAlign.CENTER, 26, -12, 36, 26);
+		yCap.text = "Y";
+		keyGroup.addChild(yCap);
+
+		keyLeftGlow = makeArmGlow(-64, -20, 40, 40, 10, CYAN);
+		keyRightGlow = makeArmGlow(24, -20, 40, 40, 10, MAGENTA);
+		keyGroup.addChild(keyLeftGlow);
+		keyGroup.addChild(keyRightGlow);
+
+		// Crisp white sans-serif labels with dark offset drop shadows (zero bitmap filters)
+		leftShadow = makeField(bold, 20, 0x000000, TextFormatAlign.RIGHT, -430, -13, 354, 32);
+		leftShadow.alpha = 0.78;
+		leftText = makeField(bold, 20, WHITE, TextFormatAlign.RIGHT, -432, -15, 354, 32);
+		addChild(leftShadow);
+		addChild(leftText);
+
+		rightShadow = makeField(bold, 20, 0x000000, TextFormatAlign.LEFT, 78, -13, 354, 32);
+		rightShadow.alpha = 0.78;
+		rightText = makeField(bold, 20, WHITE, TextFormatAlign.LEFT, 76, -15, 354, 32);
+		addChild(rightShadow);
+		addChild(rightText);
+
+		cdShadow = makeField(regular, 14, 0x000000, TextFormatAlign.CENTER, -40, 45, 80, 22);
+		cdShadow.alpha = 0.75;
+		cdText = makeField(regular, 14, 0xD0D8E8, TextFormatAlign.CENTER, -41, 44, 80, 22);
+		addChild(cdShadow);
+		addChild(cdText);
+	}
+
+	static function makeArmGlow(x:Float, y:Float, w:Float, h:Float, rad:Float, col:Int):Shape {
+		var s = new Shape();
+		s.graphics.lineStyle(4.5, col, 0.95);
+		s.graphics.beginFill(col, 0.34);
+		s.graphics.drawRoundRect(x, y, w, h, rad, rad);
+		s.graphics.endFill();
+		s.alpha = 0;
+		s.visible = false;
+		return s;
+	}
+
+	static function drawChevron(s:Shape, cx:Float, cy:Float, dir:Int, col:Int, a:Float) {
+		s.graphics.lineStyle(0, 0, 0);
+		s.graphics.beginFill(col, a);
+		if (dir == 0) {
+			s.graphics.moveTo(cx, cy - 5);
+			s.graphics.lineTo(cx + 5, cy + 4);
+			s.graphics.lineTo(cx - 5, cy + 4);
+		} else if (dir == 1) {
+			s.graphics.moveTo(cx + 5, cy);
+			s.graphics.lineTo(cx - 4, cy - 5);
+			s.graphics.lineTo(cx - 4, cy + 5);
+		} else if (dir == 2) {
+			s.graphics.moveTo(cx, cy + 5);
+			s.graphics.lineTo(cx + 5, cy - 4);
+			s.graphics.lineTo(cx - 5, cy - 4);
+		} else {
+			s.graphics.moveTo(cx - 5, cy);
+			s.graphics.lineTo(cx + 4, cy - 5);
+			s.graphics.lineTo(cx + 4, cy + 5);
+		}
+		s.graphics.endFill();
+	}
+
+	static function makeField(font:String, size:Int, col:Int, align:TextFormatAlign, fx:Float, fy:Float, fw:Float, fh:Float):TextField {
+		var t = new TextField();
+		t.embedFonts = true;
+		t.selectable = false;
+		t.wordWrap = false;
+		t.defaultTextFormat = new TextFormat(font, size, col, null, null, null, null, null, align);
+		t.x = fx;
+		t.y = fy;
+		t.width = fw;
+		t.height = fh;
+		return t;
+	}
+
+	static function num(s:String, lo:Float, hi:Float):Float {
+		var v = Std.parseFloat(s);
+		if (!Math.isFinite(v)) return lo;
+		return v < lo ? lo : (v > hi ? hi : v);
+	}
+
+	@:keep public function choice_frame(spec:String):Int {
+		if (spec == null || spec == "") {
+			visible = false;
+			shown = false;
+			localPicked = 0;
+			return 0;
+		}
+		var f = spec.split("\t");
+		if (f.length < 9) return -1;
+		var mode = f[0];
+		if (mode != lastMode) {
+			lastMode = mode;
+			var isPad = mode == "pad";
+			padGroup.visible = isPad;
+			keyGroup.visible = !isPad;
+		}
+		x = num(f[1], -10000, 10000);
+		y = num(f[2], -10000, 10000);
+		var sc = num(f[3], 25, 400) / 100.0;
+		var picked = Std.parseInt(f[5]);
+		if (picked == null) picked = 0;
+		if (localPicked != 0 && picked == 0) picked = localPicked;
+		var shine = num(f[6], 0, 100) / 100.0;
+		var pop = picked != 0 ? (1.0 + 0.08 * shine) : 1.0;
+		scaleX = sc * pop;
+		scaleY = sc * pop;
+		alpha = num(f[4], 0, 100) / 100.0;
+
+		var showL = picked == 1 && shine > 0.01;
+		var showR = picked == 2 && shine > 0.01;
+		padLeftGlow.visible = showL;
+		padLeftGlow.alpha = showL ? shine : 0;
+		keyLeftGlow.visible = showL;
+		keyLeftGlow.alpha = showL ? shine : 0;
+
+		padRightGlow.visible = showR;
+		padRightGlow.alpha = showR ? shine : 0;
+		keyRightGlow.visible = showR;
+		keyRightGlow.alpha = showR ? shine : 0;
+
+		leftText.textColor = (picked == 1 && shine > 0.05) ? CYAN : WHITE;
+		rightText.textColor = (picked == 2 && shine > 0.05) ? MAGENTA : WHITE;
+
+		var lStr = f[7];
+		if (lStr != lastLeft) {
+			lastLeft = lStr;
+			leftText.text = lStr;
+			leftShadow.text = lStr;
+		}
+		var rStr = f[8];
+		if (rStr != lastRight) {
+			lastRight = rStr;
+			rightText.text = rStr;
+			rightShadow.text = rStr;
+		}
+		var cdStr = f.length > 9 ? f[9] : "";
+		if (cdStr != lastCd) {
+			lastCd = cdStr;
+			cdText.text = cdStr;
+			cdShadow.text = cdStr;
+		}
+		visible = true;
+		shown = true;
+		return 1;
+	}
+
+	@:keep public function choice_pick(side:Int):Bool {
+		localPicked = side;
+		return true;
+	}
+
+	@:keep public function choice_hide():Bool {
+		choice_frame("");
+		return true;
+	}
+}
+
 class SpeechCs {
 	static function main() {
 		var root:Dynamic = flash.Lib.current;
 		root.speech_stage = 1;
 		var v = new CsSpeechView();
 		root.addChild(v);
+		var c = new CsChoiceHud(new CsSpeechFont().fontName, new CsSpeechFontBold().fontName);
+		root.addChild(c);
 		root.speech_frame = v.speech_frame;
 		root.speech_hide = v.speech_hide;
+		root.choice_frame = c.choice_frame;
+		root.choice_pick = c.choice_pick;
+		root.choice_hide = c.choice_hide;
 		root.speech_stage = 2;
 	}
 }

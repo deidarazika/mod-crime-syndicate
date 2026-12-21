@@ -11,6 +11,7 @@ use core::cell::RefCell;
 use core::fmt::Write as _;
 
 use viper::{Door, Game, Result, Vehicle, Wheel};
+use viper_rt::sys;
 
 use crate::{empire, ModState};
 
@@ -253,6 +254,182 @@ pub(crate) fn action_dump_vehicle(g: &Game<'_>, state: &RefCell<ModState>) -> Re
         format!("Saved {file}")
     } else {
         format!("Could not save {file} (written to the mod log instead)")
+    };
+    state.borrow_mut().playtest.last_vehicle_dump = msg.clone();
+    crate::cs_notify(g, &msg)
+}
+
+
+const MEM_DUMP_LEN: usize = 0x2000;
+const SUB_PTR_OFFSETS: [usize; 6] = [0x10, 0x20, 0x28, 0x38, 0x80, 0xf0];
+const SUB_PTR_DUMP_LEN: usize = 0x1000;
+
+fn is_canonical_user_addr(addr: usize) -> bool {
+    (0x1_0000..0x7FFF_FFFE_0000).contains(&addr)
+}
+
+/// Dev-tool helper: safely reads an 8-byte little-endian `u64` pointer from `addr` after
+/// verifying the full 8-byte range lies within a single readable region via `viper_rt::sys::query`.
+fn read_ptr_u64(addr: usize) -> Option<u64> {
+    if !is_canonical_user_addr(addr) {
+        return None;
+    }
+    let end = addr.checked_add(8)?;
+    let r = sys::query(addr)?;
+    if !r.readable() || end > r.base.saturating_add(r.size) {
+        return None;
+    }
+    // SAFETY: `sys::query(addr)` confirmed `[addr, addr + 8)` lies within a single mapped,
+    // readable region of the current process address space, and `addr` is a non-null canonical
+    // user-space address. Reading `u8` has alignment 1 and no invalid bit patterns; we copy out
+    // immediately via `from_le_bytes` without retaining any borrow.
+    let bytes = unsafe { core::slice::from_raw_parts(addr as *const u8, 8) };
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(bytes);
+    Some(u64::from_le_bytes(raw))
+}
+
+/// Dev-tool helper: reads up to `max_len` bytes starting at `base`, checking each memory region
+/// with `viper_rt::sys::query` and stopping cleanly before any unreadable/unmapped boundary.
+/// Generated `vehicle_mem_*.bin` dumps are raw game memory artifacts and must never be committed.
+fn read_readable_prefix(base: usize, max_len: usize) -> Vec<u8> {
+    if !is_canonical_user_addr(base) {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(max_len);
+    let mut cursor = base;
+    while out.len() < max_len {
+        let Some(r) = sys::query(cursor) else { break };
+        if !r.readable() {
+            break;
+        }
+        let region_end = r.base.saturating_add(r.size);
+        if cursor >= region_end {
+            break;
+        }
+        let avail = region_end - cursor;
+        let take = avail.min(max_len - out.len());
+        // SAFETY: `sys::query(cursor)` confirmed `[cursor, cursor + take)` lies within a single
+        // mapped readable region. We copy immediately into our owned `Vec<u8>`.
+        let slice = unsafe { core::slice::from_raw_parts(cursor as *const u8, take) };
+        out.extend_from_slice(slice);
+        cursor = match cursor.checked_add(take) {
+            Some(c) => c,
+            None => break,
+        };
+    }
+    out
+}
+
+/// TestFright > Developer tools > Dump vehicle memory (dev tool for diffing Slot 0 and its 6
+/// sub-object pointers `[+0x10, +0x20, +0x28, +0x38, +0x80, +0xf0]` before/after a single shop
+/// paint). Saves `vehicle_mem_<stamp>.bin`, `vehicle_mem_<stamp>_ptr_<off>.bin`, and
+/// `vehicle_mem_<stamp>_manifest.json`. Local `.bin` dumps are raw game memory and must never be
+/// committed to Git.
+pub(crate) fn action_dump_vehicle_mem(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let me = g.player().ok();
+    let Some(v) = me.as_ref().and_then(|me| me.vehicle().ok().flatten()) else {
+        let msg = String::from("Get in a vehicle first.");
+        state.borrow_mut().playtest.last_vehicle_dump = msg.clone();
+        return crate::cs_notify(g, &msg);
+    };
+    let model_label = v
+        .model()
+        .ok()
+        .map(|m| m.hash())
+        .map_or_else(|| String::from("unknown"), |h| {
+            g.vehicle_models()
+                .into_iter()
+                .find(|vm| vm.model.hash() == h)
+                .map_or_else(|| format!("{h:#018x}"), |vm| vm.label())
+        });
+    let base = v.address();
+    let bytes = read_readable_prefix(base, MEM_DUMP_LEN);
+    if bytes.is_empty() {
+        let msg = format!("Could not read vehicle memory @ {base:#x}");
+        state.borrow_mut().playtest.last_vehicle_dump = msg.clone();
+        return crate::cs_notify(g, &msg);
+    }
+    let stamp = match utc_now(g) {
+        Some((y, mo, d, h, mi, sec)) => format!("{y:04}{mo:02}{d:02}_{h:02}{mi:02}{sec:02}"),
+        None => format!("{}", g.now_ms()),
+    };
+    let slot0_file = format!("vehicle_mem_{stamp}.bin");
+    let slot0_saved = g.write_mod_file(&slot0_file, &bytes).is_ok();
+
+    let mut sub_entries = String::new();
+    let mut sub_saved = 0usize;
+    for (i, &off) in SUB_PTR_OFFSETS.iter().enumerate() {
+        if i > 0 {
+            sub_entries.push(',');
+        }
+        let slot_addr = base.checked_add(off);
+        let Some(ptr) = slot_addr.and_then(read_ptr_u64) else {
+            let _ = write!(
+                sub_entries,
+                "{{\"offset\":\"0x{off:x}\",\"ptr\":null,\"status\":\"slot_unreadable\",\"file\":null,\"bytes\":0}}"
+            );
+            continue;
+        };
+        if ptr == 0 {
+            let _ = write!(
+                sub_entries,
+                "{{\"offset\":\"0x{off:x}\",\"ptr\":\"0x0\",\"status\":\"null\",\"file\":null,\"bytes\":0}}"
+            );
+            continue;
+        }
+        let target = ptr as usize;
+        if !is_canonical_user_addr(target) {
+            let _ = write!(
+                sub_entries,
+                "{{\"offset\":\"0x{off:x}\",\"ptr\":\"0x{ptr:x}\",\"status\":\"non_canonical\",\"file\":null,\"bytes\":0}}"
+            );
+            continue;
+        }
+        let sub_bytes = read_readable_prefix(target, SUB_PTR_DUMP_LEN);
+        if sub_bytes.is_empty() {
+            let _ = write!(
+                sub_entries,
+                "{{\"offset\":\"0x{off:x}\",\"ptr\":\"0x{ptr:x}\",\"status\":\"unreadable\",\"file\":null,\"bytes\":0}}"
+            );
+            continue;
+        }
+        let sub_file = format!("vehicle_mem_{stamp}_ptr_{off:02x}.bin");
+        let ok = g.write_mod_file(&sub_file, &sub_bytes).is_ok();
+        if ok {
+            sub_saved += 1;
+        }
+        let status = if ok { "saved" } else { "save_failed" };
+        let _ = write!(
+            sub_entries,
+            "{{\"offset\":\"0x{off:x}\",\"ptr\":\"0x{ptr:x}\",\"status\":\"{status}\",\"file\":{},\"bytes\":{}}}",
+            esc(&sub_file),
+            sub_bytes.len()
+        );
+    }
+
+    let manifest_file = format!("vehicle_mem_{stamp}_manifest.json");
+    let manifest = format!(
+        "{{\"model\":{},\"base\":\"0x{base:x}\",\"slot0_file\":{},\"slot0_bytes\":{},\"slot0_saved\":{slot0_saved},\"sub_ptr_dump_len\":{SUB_PTR_DUMP_LEN},\"sub_pointers\":[{sub_entries}]}}\n",
+        esc(&model_label),
+        esc(&slot0_file),
+        bytes.len()
+    );
+    let manifest_saved = g.write_mod_file(&manifest_file, manifest.as_bytes()).is_ok();
+
+    viper::log!(
+        "crime-syndicate: vehicle mem dump {slot0_file} saved={slot0_saved} model=\"{model_label}\" base={base:#x} bytes={} sub_saved={sub_saved}/{} manifest_saved={manifest_saved}",
+        bytes.len(),
+        SUB_PTR_OFFSETS.len()
+    );
+    let msg = if slot0_saved {
+        format!(
+            "Saved {slot0_file} ({} B) + {sub_saved}/{} sub-ptrs + {manifest_file}",
+            bytes.len(),
+            SUB_PTR_OFFSETS.len()
+        )
+    } else {
+        format!("Could not save {slot0_file} ({} bytes @ {base:#x})", bytes.len())
     };
     state.borrow_mut().playtest.last_vehicle_dump = msg.clone();
     crate::cs_notify(g, &msg)

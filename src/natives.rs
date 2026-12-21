@@ -1146,14 +1146,17 @@ pub(crate) fn set_landing_gear_retracted(v: &Vehicle<'_>, retract: bool) -> bool
 }
 
 pub(crate) fn control_landing_gear(g: &Game<'_>, v: &Vehicle<'_>, state: i32) -> bool {
-    let retract = state == 1 || state == 3;
-    if set_landing_gear_retracted(v, retract) {
-        return true;
-    }
-    let Ok(vh) = v.handle() else { return false };
-    let mut a = Args::new();
-    a.handle(vh).i32(state);
-    call(g, CONTROL_LANDING_GEAR, &a, 0).is_some()
+    // Call native `CONTROL_LANDING_GEAR` ONLY (no instant `LandingGear_SetState(3)` snap fallback!)
+    // and log the result so we can verify animated retraction on 1.0.2.1.
+    let ok = if let Ok(vh) = v.handle() {
+        let mut a = Args::new();
+        a.handle(vh).i32(state);
+        call(g, CONTROL_LANDING_GEAR, &a, 0).is_some()
+    } else {
+        false
+    };
+    viper::log!("crime-syndicate skyfall: CONTROL_LANDING_GEAR(state={state}) -> {ok}");
+    ok
 }
 
 pub(crate) fn set_heli_blades_full_speed(g: &Game<'_>, v: &Vehicle<'_>) -> bool {
@@ -1291,4 +1294,87 @@ pub(crate) fn set_can_attack_friendly(g: &Game<'_>, p: &Ped<'_>, can: bool) -> b
     let mut a = Args::new();
     a.handle(h).bool(can).bool(false);
     call(g, SET_CAN_ATTACK_FRIENDLY, &a, 0).is_some()
+}
+
+/// Verified GTA VI 1.0.2.1 Part 2 native hashes (supplied by maintainer).
+const ATTACH_ENTITY_TO_ENTITY: u64 = 0x54F8_6920_9464_42C7;
+const DETACH_ENTITY: u64 = 0x4071_352C_9B32_1629;
+const SET_VEHICLE_DOOR_OPEN: u64 = 0x5B98_DBED_AAF3_1C6D;
+
+/// Verified projectile hashes kept stubbed at `0` until argument signatures are confirmed.
+#[allow(dead_code)]
+const REMOVE_ALL_PROJECTILES_OF_TYPE: u64 = 0; // 0x2E5EA8FE0EB8929E
+#[allow(dead_code)]
+const EXPLODE_PROJECTILES: u64 = 0; // 0x2A22DD533106013E
+
+/// Attaches `entity` to `target` at local offset `offset` and rotation `rot` (**in radians**).
+pub(crate) fn attach_entity_to_entity(
+    g: &Game<'_>,
+    entity: ScriptHandle,
+    target: ScriptHandle,
+    bone_index: i32,
+    offset: Vec3,
+    rot: Vec3,
+) -> bool {
+    let mut a = Args::new();
+    a.handle(entity)
+        .handle(target)
+        .i32(bone_index)
+        .vec3(offset)
+        .vec3(rot)
+        .bool(false) // p9
+        .bool(false) // useSoftPinning
+        .bool(false) // collision
+        .bool(true)  // isPed
+        .i32(2)      // rotationOrder
+        .bool(true); // syncRot
+    call(g, ATTACH_ENTITY_TO_ENTITY, &a, 0).is_some()
+}
+
+/// Detaches a previously attached entity cleanly (`dynamic = false, collision = false`).
+pub(crate) fn detach_entity(g: &Game<'_>, entity: ScriptHandle) -> bool {
+    let mut a = Args::new();
+    a.handle(entity).bool(false).bool(false);
+    call(g, DETACH_ENTITY, &a, 0).is_some()
+}
+
+/// Opens a vehicle door (`door_idx = 0` front-left / cabin door).
+pub(crate) fn set_vehicle_door_open(
+    g: &Game<'_>,
+    v: &Vehicle<'_>,
+    door_idx: i32,
+    loose: bool,
+    open_instantly: bool,
+) -> bool {
+    let Ok(vh) = v.handle() else { return false };
+    let mut a = Args::new();
+    a.handle(vh).i32(door_idx).bool(loose).bool(open_instantly);
+    call(g, SET_VEHICLE_DOOR_OPEN, &a, 0).is_some()
+}
+
+/// Activates a scripted exterior cinematic camera using VIper's verified `create_camera` +
+/// `render_cameras` API, aiming from `pos` toward `target_pos`.
+pub(crate) fn create_exterior_cam(
+    g: &Game<'_>,
+    pos: Vec3,
+    target_pos: Vec3,
+    fov: f32,
+) -> bool {
+    let d = Vec3::new(target_pos.x - pos.x, target_pos.y - pos.y, target_pos.z - pos.z);
+    let horiz = crate::sqrt_f32(d.x * d.x + d.y * d.y).max(0.001);
+    let rot = viper_rt::math::Rotation {
+        pitch: crate::empire::approx_atan2(d.z, horiz),
+        roll: 0.0,
+        yaw: crate::empire::approx_atan2(-d.x, d.y),
+    };
+    if let Ok(cam) = g.create_camera(pos, rot, fov) {
+        let _ = g.render_cameras(&cam, 450);
+        return true;
+    }
+    false
+}
+
+/// Restores normal gameplay camera smoothly via VIper's verified `stop_rendering_cameras` API.
+pub(crate) fn restore_gameplay_cam(g: &Game<'_>) {
+    let _ = g.stop_rendering_cameras(400);
 }

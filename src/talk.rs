@@ -1218,24 +1218,24 @@ const RIDE_CHAT: &[(Fit, &[&str])] = &[
         "I keep spare chutes packed behind your seat, boss.",
         "Checked the ripcords myself this morning. Smooth as silk.",
     ]),
-    // StreetWheelman (Rico)
+    // StreetWheelman (Rico — southern Brazil canon, rich from crime, wanted by feds back home)
     (Fit::Role(SpecialistRole::StreetWheelman), &[
-        "Rico behind the wheel, boss. Fresh slicks on all four.",
-        "Say the word and I'll shave five minutes off the GPS.",
+        "Doors open. Don't slam it, partiu. Show me real pace.",
+        "Clean lanes, steady RPM. Good night to drive for free, chefe.",
     ]),
     (Fit::Role(SpecialistRole::StreetWheelman), &[
-        "Used to run midnight pink-slips back in Liberty City.",
-        "Cops boxed me on the Algonquin Bridge with four cruisers.",
-        "Dropped two gears, split a box truck and a taxi at 140.",
-        "Moved down to Vice City the next morning. Never looked back.",
+        "Ran freight on wet southern BR roads. Fog, zero margin.",
+        "Sealed a town center once. Burning truck at the police gate.",
+        "Vault dust on the avenue. Ten clean sedans by sunrise.",
+        "Left rich, ahead of a fed file. Bigger ceiling in Leonida.",
     ]),
     (Fit::Role(SpecialistRole::StreetWheelman), &[
-        "Tuned the suspension for Vice Beach speed bumps myself.",
-        "Thing corners like it's glued to rails now, boss.",
+        "Same scuffed race suit from back home. Habit, not rent, chefe.",
+        "Low cap, dark shades. Keeps me off traffic cams past midnight.",
     ]),
     (Fit::Role(SpecialistRole::StreetWheelman), &[
-        "Saw a tourist stall a rented supercar in the Drive-Thru.",
-        "Offered to park it for him. Almost kept the keys too.",
+        "Plates off, dash wiped, no toll tag. Leave it facing out.",
+        "Passports, manifests, news choppers. That's what wakes me up.",
     ]),
     // Chauffeur (Marco)
     (Fit::Role(SpecialistRole::Chauffeur), &[
@@ -1312,8 +1312,8 @@ const CHASE_CHAT: &[(Fit, &[&str])] = &[
     (Fit::Car, &["Shots hitting the bodywork — hold tight, boss!"]),
     (Fit::Car, &["Call a Crew Diversion on your phone if we need to lose 'em!"]),
     (Fit::Car, &["Squeezing through the gap — don't worry about the paint!"]),
-    (Fit::Role(SpecialistRole::StreetWheelman), &["Rico's got this — watch me drop these cruisers in the corners!"]),
-    (Fit::Role(SpecialistRole::StreetWheelman), &["Redlining every gear, boss! No patrol car catches this setup!"]),
+    (Fit::Role(SpecialistRole::StreetWheelman), &["Local patrol. Tranquilo. Watch the mirror fade in two blocks."]),
+    (Fit::Role(SpecialistRole::StreetWheelman), &["Hold the grab handle. Keep your face off the glass — choppers love news clips."]),
     (Fit::Role(SpecialistRole::Chauffeur), &["Forgive the rough ride, boss — evasive maneuvers engaged!"]),
     (Fit::Role(SpecialistRole::HeavyDriver), &["Let 'em put up a barricade — this bullbar's hungry!"]),
     (Fit::Heli, &["Police chopper on radar — climbing out of their cone, boss!"]),
