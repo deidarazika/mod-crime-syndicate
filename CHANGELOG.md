@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.1
+
+- Snitch map rebuilt from scratch with a persistent canvas shell, 512 m x 512 m spatial road-breadcrumb tiles (LRU cap 128), single unified rAF loop with follow lerp, heading unwrap and damped zoom (75 m to 6000 m), guaranteed LB / RB zoom, local-only snitch_map.png hook, and 81 POIs with GTAVIMap / jeanropke credit.
+- Papergram fixes and Drivers group chat: fixed repeated replies being dropped by the 3-message dedupe, preserved group tab scroll positions, disabled sent reply pills until the contact replies again, and added a pinned Drivers chat (Carmen, Marco, Rico, Morales, Vega) with ownership gating and safe favorite-or-owned vehicle summoning.
+- Turbo and Driver Spotlight: transparent hero with 127 2x RGBA vehicle WebPs, 12 paint swatches, 5 Memoji busts, 5 upright driver cutouts, P-996 LAZER (tv-17), horizontal 44 px Driver pills, couch-readable Driver Spotlight, named delivery subtitles, and removed Rico Pen Drive UI from Turbo.
+- Home and UI fixes: isolated Pinheist / Live Activity Details and Wanted Call Ride focus keys, linear 10,000 = 360 deg WashApp dial, removed Rearrange Apps button, plus ongoing Skyfall / Debt Ceiling / Favours / Speech UI updates.
+
 ## v1.0.0-beta.46
 
 - Zillion rebuilt after deidarazika's Zillion screens, with his property pictures (thank you!):
