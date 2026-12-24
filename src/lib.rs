@@ -6550,7 +6550,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         diversion::tick_diversion(g, &mut st, now);
         skyfall::tick_skyfall(g, &mut st, now);
         debt_ceiling::tick_debt_ceiling(g, &mut st, now);
-        snitch::sample_roads(g, &mut st, now);
+        snitch::sample_position_and_pois(g, &mut st, now);
         tick_wealth_rep_milestones(g, &mut st);
     }
 
@@ -6587,7 +6587,6 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         prune_backup(g, &mut st);
         release_lead_escort(g, &mut st, None);
         drive_followers(g, &mut st, now);
-        keep_crew_loyal(g, &mut st);
         keep_crew_looks(g, &mut st, now);
         befriend_partner(g, &mut st);
     }
@@ -7113,15 +7112,19 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
 
         for idx in 0..st.managers.len() {
-            let mgr = st.managers[idx].clone();
-            if mgr.order == ManagerOrder::Laundering {
-                if mgr.ready_at_min == 0 {
+            if st.managers[idx].order == ManagerOrder::Laundering {
+                if st.managers[idx].ready_at_min == 0 {
                     st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
                     continue;
                 }
-                if now_min < mgr.ready_at_min {
+                if now_min < st.managers[idx].ready_at_min {
                     continue;
                 }
+            } else if st.managers[idx].ready_at_min != 0 && now_min < st.managers[idx].ready_at_min {
+                continue;
+            }
+            let mgr = st.managers[idx].clone();
+            if mgr.order == ManagerOrder::Laundering {
                 st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
                 let rem_cap = specialists::vault_daily_remaining(&mut st);
                 if st.dirty_cash > 0 && (rem_cap > 0 || st.owed_crew_cuts > 0) {
@@ -14275,7 +14278,7 @@ fn register(m: &mut Mod) {
                     let mut talk = core::mem::take(&mut st_mut.talk);
                     talk::tick_speech_queue(g, &mut talk, on, now);
                     st_mut.talk = talk;
-                    snitch::sample_roads(g, &mut st_mut, now);
+                    snitch::sample_position_and_pois(g, &mut st_mut, now);
                 }
                 Ok(viper::Flow::Continue)
             });
@@ -14370,7 +14373,7 @@ fn register(m: &mut Mod) {
                         let _ = g.remove_blip(b);
                     }
                 }
-                snitch::flush_roads(g, &mut s, g.now_ms(), true);
+                // Clod v1: Snitch road-CSV flushing removed.
             }
             save_store(g, &st.borrow());
             viper::log!("crime-syndicate v{MOD_VERSION} unloaded cleanly");

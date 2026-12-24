@@ -201,6 +201,7 @@ pub(crate) struct SkyfallState {
     /// v1.0.0-beta.12: Exact `(x, y, z)` coordinates of ONLY the specific Mile Zero jets destroyed
     /// during Skyfall Part 1 (on future revisits after leaving > 800 m, ONLY these spots are suppressed!).
     pub(crate) destroyed_jet_spots: Vec<[f32; 3]>,
+    pub(crate) cached_fighter_hashes: Vec<u64>,
 }
 
 impl Default for SkyfallState {
@@ -230,6 +231,7 @@ impl Default for SkyfallState {
             suppression_armed: false,
             scanned_base_lazers: Vec::new(),
             destroyed_jet_spots: Vec::new(),
+            cached_fighter_hashes: Vec::new(),
         }
     }
 }
@@ -2955,16 +2957,20 @@ fn tick_post_skyfall_base_persistence(g: &Game<'_>, st: &mut ModState, now: u64)
 
     let player_veh_addr = me.vehicle().ok().flatten().map(|v| v.address());
     let owned_lazer_addr = st.lazer_world.vehicle.and_then(|h| g.vehicle_from_handle(h)).map(|v| v.address());
-    let mut fighter_hashes: Vec<u64> = g
-        .vehicle_models()
-        .iter()
-        .filter(|vm| is_base_fighter_name(&vm.label()) || is_base_fighter_name(&vm.name))
-        .map(|vm| vm.model.hash())
-        .collect();
-    let lazer_joaat = viper_rt::hash::joaat("lazer") as u64;
-    if !fighter_hashes.contains(&lazer_joaat) {
-        fighter_hashes.push(lazer_joaat);
+    if st.skyfall.cached_fighter_hashes.is_empty() {
+        let mut hashes: Vec<u64> = g
+            .vehicle_models()
+            .iter()
+            .filter(|vm| is_base_fighter_name(&vm.label()) || is_base_fighter_name(&vm.name))
+            .map(|vm| vm.model.hash())
+            .collect();
+        let lazer_joaat = viper_rt::hash::joaat("lazer") as u64;
+        if !hashes.contains(&lazer_joaat) {
+            hashes.push(lazer_joaat);
+        }
+        st.skyfall.cached_fighter_hashes = hashes;
     }
+    let fighter_hashes = &st.skyfall.cached_fighter_hashes;
 
     for v in g.vehicles() {
         let addr = v.address();

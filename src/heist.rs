@@ -2398,9 +2398,15 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
     if st.is_high_profile_heist_active() {
         return;
     }
-    let Ok(me) = g.player() else { return };
-    let Ok(me_pos) = me.position() else { return };
     let Some(mut m) = st.meeting.take() else { return };
+    let Ok(me) = g.player() else {
+        st.meeting = Some(m);
+        return;
+    };
+    let Ok(me_pos) = me.position() else {
+        st.meeting = Some(m);
+        return;
+    };
     let mut keep = true;
 
     match m.stage {
@@ -6030,9 +6036,15 @@ pub(crate) fn prison_break_fail_reason(
 
 /// 1 Hz tick driving the full 5-phase cinematic Prison Break extraction sequence.
 pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
-    let Ok(me) = g.player() else { return };
-    let Ok(me_pos) = me.position() else { return };
     let Some(mut sc) = st.prison_break_scene.take() else { return };
+    let Ok(me) = g.player() else {
+        st.prison_break_scene = Some(sc);
+        return;
+    };
+    let Ok(me_pos) = me.position() else {
+        st.prison_break_scene = Some(sc);
+        return;
+    };
 
     // v0.9.2 [CRITICAL B1]: Immediately fail & abort Prison Break if the player dies (`WASTED`),
     // the extraction chopper is destroyed mid-flight, or the captive is killed!
