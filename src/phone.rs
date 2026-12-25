@@ -211,6 +211,8 @@ pub(crate) enum PhoneAction {
     QaFinish,
     QaSkip,
     QaAbandon,
+    Xmas102Claim,
+    Xmas102Dismiss,
 }
 
 /// v1.0.0-beta.45: Turbo's Ride Status line for a delivery stage (`None` = no longer a ride).
@@ -419,6 +421,8 @@ impl PhoneAction {
             "qa_finish" => Some(Self::QaFinish),
             "qa_skip" => Some(Self::QaSkip),
             "qa_abandon" => Some(Self::QaAbandon),
+            "xmas_102_claim" => Some(Self::Xmas102Claim),
+            "xmas_102_dismiss" => Some(Self::Xmas102Dismiss),
             _ => None,
         }
     }
@@ -491,6 +495,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     let mut j = String::with_capacity(6144);
     j.push_str("{\"type\":\"state\"");
     j.push_str(&format!(",\"version\":\"{}\"", json_escape(MOD_VERSION)));
+    j.push_str(&format!(",\"xmas102Done\":{}", st.xmas_102_done));
     j.push_str(&format!(",\"clock\":\"{}\"", json_escape(&clock)));
     j.push_str(&format!(",\"rep\":{}", st.rep));
     let (align_num, align_lbl) = st.live_profile.unwrap_or((st.alignment, alignment_label(st.alignment)));
@@ -2472,6 +2477,8 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::QaFinish => crate::playtest_missions::action_finish_and_export(g, &self.state),
             PhoneAction::QaSkip => crate::playtest_missions::action_skip_mission(g, &self.state),
             PhoneAction::QaAbandon => crate::playtest_missions::action_abandon_mission(g, &self.state),
+            PhoneAction::Xmas102Claim => crate::action_xmas_102_claim(g, &self.state),
+            PhoneAction::Xmas102Dismiss => crate::action_xmas_102_dismiss(g, &self.state),
         };
         self.push_state(g, phone, true);
         res
