@@ -2846,18 +2846,35 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
     // 1. Passive Police Misinformation (v0.7.1 balanced): when Dirty Cop is on payroll & player has
     //    1-3 stars out of LOS, feed dispatch ONE bogus sighting per wanted pursuit (resets ONLY after
     //    wanted level returns to 0 so he never drains a pursuit all the way down for free!).
+    //    PERF FIX: Only call expensive `has_police_los` (peds_near 240m + raycasts + nearby_vehicles)
+    //    when Kovacs is eligible AND player is actively wanted (1..=3 stars) AND cooldown is ready!
     {
         let wanted = me.wanted_level().unwrap_or(0);
         let cur_day = st.clock.minutes / GAME_DAY_MIN;
         let used_today = misinfo_uses_today(st);
+        let kovacs_active = st.specialists.dirty_cop_hired
+            && !st.specialists.dirty_cop_flipped
+            && !blocks_kovacs_for_op(st);
+        let passive_on = !st.specialists.dirty_cop_passive_disabled;
+        let cooldown_ready = now.saturating_sub(st.specialists.last_misinfo_ms) >= MISINFO_INTERVAL_MS;
+        let need_los = kovacs_active
+            && passive_on
+            && (1..=3).contains(&wanted)
+            && !st.specialists.misinfo_used_this_pursuit
+            && cooldown_ready;
+        let los = if need_los {
+            has_police_los(g, &me, me_pos)
+        } else {
+            true
+        };
         let (should_fire, reset_flag) = eval_dirty_cop_misinfo(
-            st.specialists.dirty_cop_hired && !st.specialists.dirty_cop_flipped && !blocks_kovacs_for_op(st),
-            !st.specialists.dirty_cop_passive_disabled,
+            kovacs_active,
+            passive_on,
             wanted,
             st.specialists.misinfo_used_this_pursuit,
             used_today,
-            now.saturating_sub(st.specialists.last_misinfo_ms) >= MISINFO_INTERVAL_MS,
-            has_police_los(g, &me, me_pos),
+            cooldown_ready,
+            los,
         );
         if reset_flag {
             st.specialists.misinfo_used_this_pursuit = false;

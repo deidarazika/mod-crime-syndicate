@@ -928,6 +928,10 @@ pub(crate) struct PropertiesWorld {
     pub(crate) tower_heli: Option<ScriptHandle>,
     /// Whether the boss requested a chopper on The Vice Tower HQ pad (spawns cleanly once within 300 m & model loaded).
     pub(crate) tower_heli_requested: bool,
+    /// Last ms `sync_property_blips` ran (0 = force initial sync).
+    pub(crate) last_blips_sync_ms: u64,
+    /// Last game minute `step_properties_economy` ran (avoids running every 1.0 s).
+    pub(crate) last_econ_min: u64,
     /// When the Vice Tower HQ chopper spawned (waits 1.8 s before settling natives/repair/tracker-strip!).
     pub(crate) tower_heli_spawned_ms: u64,
     pub(crate) tower_heli_settled: bool,
@@ -1785,9 +1789,16 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
         }
     }
 
-    // 1. Sync blips whenever owned count != live blips (cheap check).
-    if st.properties.owned_count() > 0 {
-        sync_property_blips(g, &st.properties, &mut st.properties_world);
+    // 1. Sync blips ONLY when owned count mismatches live blips, on first load, or every 30 s.
+    let owned_n = st.properties.owned_count();
+    if owned_n > 0 {
+        let blips_need_sync = st.properties_world.last_blips_sync_ms == 0
+            || st.properties_world.blips.len() != owned_n
+            || now.saturating_sub(st.properties_world.last_blips_sync_ms) >= 30_000;
+        if blips_need_sync {
+            st.properties_world.last_blips_sync_ms = now;
+            sync_property_blips(g, &st.properties, &mut st.properties_world);
+        }
     }
 
     // 2. Gym Infinite Stamina buff expiry.
@@ -1801,7 +1812,18 @@ pub(crate) fn tick_properties(g: &Game<'_>, st: &mut ModState, now: u64) {
     // 3. Automated Dirty Cash Laundering (every 3h, net-cut settling crew cuts -> Clean Vault) + Clean Front Revenue (every 12h).
     // v0.6.8: Routine laundering & revenue log silently to the digest/Ops Log (no per-tick toast spam unless NotifyMode::Everything!).
     let now_min = st.clock.minutes;
-    let (out, cut_pct, passive_rev) = step_properties_economy(st, now_min);
+    let run_econ = st.properties_world.last_econ_min == 0 || now_min != st.properties_world.last_econ_min;
+    if !run_econ {
+        if st.properties.owned_count() == 0 {
+            return;
+        }
+    }
+    let (out, cut_pct, passive_rev) = if run_econ {
+        st.properties_world.last_econ_min = now_min;
+        step_properties_economy(st, now_min)
+    } else {
+        (crate::specialists::LaunderOutcome::default(), 0, 0)
+    };
     if out.gross_dirty > 0 || passive_rev > 0 {
         let crew_note = if out.paid_crew > 0 {
             format!(", settled {} crew cuts", fmt_money(out.paid_crew))

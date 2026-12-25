@@ -183,6 +183,7 @@ const STORE_HEIST_MASKS: &str = "syndicate.heist_masks";
 const STORE_RICO_PENDRIVE: &str = "syndicate.rico_pendrive";
 /// Persisted home screen app icon order (CSV of app IDs; empty = default).
 const STORE_APP_ORDER: &str = "syndicate.app_order";
+const STORE_XMAS_102_DONE: &str = "syndicate.xmas_102_done";
 pub(crate) const DEFAULT_MANAGER_RESERVE: u8 = 3;
 pub(crate) const MAX_MANAGER_RESERVE: u8 = 6;
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
@@ -3069,6 +3070,7 @@ struct ModState {
     pub(crate) rico_pendrive_enabled: bool,
     /// Persisted custom home screen app order (CSV of app IDs).
     pub(crate) app_order: String,
+    pub(crate) xmas_102_done: bool,
     /// v0.8.1: Tracks live GTA VI native friendly-fire aim-block (`SET_PED_FIRING_BLOCKED` bit 4).
     pub(crate) friendly_aim_blocked: bool,
     /// v0.8.1: In-vehicle passenger Hold Triangle/Y takeover & direct Square/X full-stop edge states.
@@ -3261,6 +3263,7 @@ impl Default for ModState {
             rico_pendrive_bad_boss: false,
             rico_pendrive_enabled: false,
             app_order: String::new(),
+            xmas_102_done: false,
             friendly_aim_blocked: false,
             pass_hold_down: false,
             pass_hold_ms: 0,
@@ -4136,6 +4139,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(STORE_APP_ORDER) {
         st.app_order = s;
     }
+    if let Some(v) = store.get(STORE_XMAS_102_DONE) {
+        st.xmas_102_done = v == "1";
+    }
     if let Some(s) = store.get(STORE_RICO_PENDRIVE) {
         let mut it = s.split(',');
         st.rico_pendrive_liked = it.next().map(|v| v == "1").unwrap_or(false);
@@ -4157,6 +4163,32 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         m.soldier_ids.retain(|id| ids.contains(id));
     }
     st.active_missions.retain(|m| !m.soldier_ids.is_empty());
+}
+
+/// One-time optional v1.0.2 Christmas apology bonus (+$150,000 -> Clean Safe, bypasses $20K wallet cap).
+/// Strictly guarded: if `st.xmas_102_done` is already `true`, returns immediately with zero payout.
+pub(crate) fn action_xmas_102_claim(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if st.xmas_102_done {
+        return Ok(());
+    }
+    st.xmas_102_done = true;
+    st.safe = st.safe.saturating_add(150_000);
+    st.push_log(String::from("[v1.0.2] Claimed optional $150,000 Christmas apology bonus -> Clean Safe"));
+    save_store(g, &st);
+    drop(st);
+    cs_notify(g, "Merry Christmas! +$150,000 added to your Clean Safe.")
+}
+
+/// Dismisses the one-time v1.0.2 Christmas apology card permanently without claiming cash.
+pub(crate) fn action_xmas_102_dismiss(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if st.xmas_102_done {
+        return Ok(());
+    }
+    st.xmas_102_done = true;
+    save_store(g, &st);
+    Ok(())
 }
 
 fn save_store(g: &Game<'_>, st: &ModState) {
@@ -4232,6 +4264,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(debt_ceiling::STORE_DEBT_CEILING, st.debt_ceiling.encode());
     let _ = store.set(STORE_HEIST_MASKS, st.heist_masks as u8);
     let _ = store.set(STORE_APP_ORDER, st.app_order.clone());
+    let _ = store.set(STORE_XMAS_102_DONE, st.xmas_102_done as u8);
     let _ = store.set(
         STORE_RICO_PENDRIVE,
         format!(
@@ -6550,7 +6583,7 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         diversion::tick_diversion(g, &mut st, now);
         skyfall::tick_skyfall(g, &mut st, now);
         debt_ceiling::tick_debt_ceiling(g, &mut st, now);
-        snitch::sample_roads(g, &mut st, now);
+        snitch::sample_position_and_pois(g, &mut st, now);
         tick_wealth_rep_milestones(g, &mut st);
     }
 
@@ -6587,7 +6620,6 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         prune_backup(g, &mut st);
         release_lead_escort(g, &mut st, None);
         drive_followers(g, &mut st, now);
-        keep_crew_loyal(g, &mut st);
         keep_crew_looks(g, &mut st, now);
         befriend_partner(g, &mut st);
     }
@@ -7113,15 +7145,19 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
 
         for idx in 0..st.managers.len() {
-            let mgr = st.managers[idx].clone();
-            if mgr.order == ManagerOrder::Laundering {
-                if mgr.ready_at_min == 0 {
+            if st.managers[idx].order == ManagerOrder::Laundering {
+                if st.managers[idx].ready_at_min == 0 {
                     st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
                     continue;
                 }
-                if now_min < mgr.ready_at_min {
+                if now_min < st.managers[idx].ready_at_min {
                     continue;
                 }
+            } else if st.managers[idx].ready_at_min != 0 && now_min < st.managers[idx].ready_at_min {
+                continue;
+            }
+            let mgr = st.managers[idx].clone();
+            if mgr.order == ManagerOrder::Laundering {
                 st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
                 let rem_cap = specialists::vault_daily_remaining(&mut st);
                 if st.dirty_cash > 0 && (rem_cap > 0 || st.owed_crew_cuts > 0) {
@@ -14275,7 +14311,7 @@ fn register(m: &mut Mod) {
                     let mut talk = core::mem::take(&mut st_mut.talk);
                     talk::tick_speech_queue(g, &mut talk, on, now);
                     st_mut.talk = talk;
-                    snitch::sample_roads(g, &mut st_mut, now);
+                    snitch::sample_position_and_pois(g, &mut st_mut, now);
                 }
                 Ok(viper::Flow::Continue)
             });
@@ -14370,7 +14406,7 @@ fn register(m: &mut Mod) {
                         let _ = g.remove_blip(b);
                     }
                 }
-                snitch::flush_roads(g, &mut s, g.now_ms(), true);
+                // Clod v1: Snitch road-CSV flushing removed.
             }
             save_store(g, &st.borrow());
             viper::log!("crime-syndicate v{MOD_VERSION} unloaded cleanly");

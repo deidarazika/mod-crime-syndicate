@@ -4483,7 +4483,6 @@ fn seat_at_wheel(g: &Game<'_>, vh: ScriptHandle, attempt: u32) -> Result<()> {
 /// Moves every delivery on, once a second.
 pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
-    let Ok(me_pos) = me.position() else { return };
     let boss_car = me.vehicle().ok().flatten().map(|v| v.address());
     if boss_car.is_some() {
         st.boss_in_car_ms = now;
@@ -4491,6 +4490,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     if st.deliveries.is_empty() {
         return;
     }
+    let Ok(me_pos) = me.position() else { return };
     let mut deliveries = core::mem::take(&mut st.deliveries);
     let mut notes: Vec<String> = Vec::new();
     let mut talk = core::mem::take(&mut st.talk);
@@ -7901,6 +7901,13 @@ fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_
 
 /// Led jobs: waits for the boss to arrive, runs the fight, and resolves it.
 pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
+    let has_lead_work = {
+        let st_ro = state.borrow();
+        st_ro.lead_scene.is_some() || st_ro.active_missions.iter().any(|m| m.led && m.target_xy.is_some())
+    };
+    if !has_lead_work {
+        return;
+    }
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
     let boss_dead = !is_ped_living(&me);

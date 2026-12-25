@@ -211,6 +211,8 @@ pub(crate) enum PhoneAction {
     QaFinish,
     QaSkip,
     QaAbandon,
+    Xmas102Claim,
+    Xmas102Dismiss,
 }
 
 /// v1.0.0-beta.45: Turbo's Ride Status line for a delivery stage (`None` = no longer a ride).
@@ -419,6 +421,8 @@ impl PhoneAction {
             "qa_finish" => Some(Self::QaFinish),
             "qa_skip" => Some(Self::QaSkip),
             "qa_abandon" => Some(Self::QaAbandon),
+            "xmas_102_claim" => Some(Self::Xmas102Claim),
+            "xmas_102_dismiss" => Some(Self::Xmas102Dismiss),
             _ => None,
         }
     }
@@ -491,6 +495,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     let mut j = String::with_capacity(6144);
     j.push_str("{\"type\":\"state\"");
     j.push_str(&format!(",\"version\":\"{}\"", json_escape(MOD_VERSION)));
+    j.push_str(&format!(",\"xmas102Done\":{}", st.xmas_102_done));
     j.push_str(&format!(",\"clock\":\"{}\"", json_escape(&clock)));
     j.push_str(&format!(",\"rep\":{}", st.rep));
     let (align_num, align_lbl) = st.live_profile.unwrap_or((st.alignment, alignment_label(st.alignment)));
@@ -1352,60 +1357,13 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         Some((x, y)) => j.push_str(&format!(",\"me\":[{x:.0},{y:.0}]")),
         None => j.push_str(",\"me\":null"),
     }
-    if let Some((lx, ly)) = st.road_map.live_pos {
-        if lx.is_finite() && ly.is_finite() {
-            j.push_str(&format!(",\"liveMe\":[{lx:.1},{ly:.1}]"));
-        }
+    // Clod v1: keep only discovered POI indices for Fog of War (ROADS_CURSOR/snDiag/liveMe/liveHeading removed).
+    j.push_str(",\"snitchVisited\":[");
+    for (vi, idx) in st.snitch_visited.iter().enumerate() {
+        if vi > 0 { j.push(','); }
+        j.push_str(&format!("{idx}"));
     }
-    j.push_str(&format!(",\"snDiag\":{{\"z\":{:.1},\"ticks\":{},\"pSegs\":{},\"nSegs\":{},\"total\":{},\"status\":\"{}\"}}", st.road_map.live_z, st.road_map.sample_ticks, st.road_map.player_segs, st.road_map.npc_segs, st.road_map.segments.len(), json_escape(&st.road_map.last_save_status)));
-    if let Some(hdg) = st.road_map.live_heading {
-        if hdg.is_finite() {
-            j.push_str(&format!(",\"liveHeading\":{hdg:.1}"));
-        }
-    }
-    // Budget `"roads"` strictly under `MAX_MESSAGE` so a large `snitch_roads.csv` can NEVER
-    // overflow the VIper phone bridge and drop `push_state` JSON!
-    {
-        const MAX_JSON_ROADS: usize = 240;
-        let max_bytes = viper_rt::surface::proto::MAX_MESSAGE.saturating_sub(16_384);
-        // Rolling no_std cursor feeds unseen 240-segment chunks every push so JS fills all discovered roads.
-        static ROADS_CURSOR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-        let total_segs = st.road_map.segments.len();
-        let mut order: Vec<(f32, [i32; 4])> = Vec::with_capacity(MAX_JSON_ROADS.min(total_segs));
-        if total_segs > 0 {
-            let start = ROADS_CURSOR.fetch_add(MAX_JSON_ROADS, core::sync::atomic::Ordering::Relaxed) % total_segs;
-            let take_n = MAX_JSON_ROADS.min(total_segs);
-            for offset in 0..take_n {
-                let idx = (start + offset) % total_segs;
-                order.push((0.0, st.road_map.segments[idx]));
-            }
-        }
-        j.push_str(",\"snitchVisited\":[");
-        for (vi, idx) in st.snitch_visited.iter().enumerate() {
-            if vi > 0 { j.push(','); }
-            j.push_str(&format!("{idx}"));
-        }
-        j.push(']');
-        j.push_str(&format!(",\"roadsTotal\":{}", st.road_map.segments.len()));
-        j.push_str(",\"roads\":[");
-        let mut emitted = 0usize;
-        for (_, [x0, y0, x1, y1]) in order {
-            if emitted >= MAX_JSON_ROADS {
-                break;
-            }
-            let item = if emitted > 0 {
-                format!(",[{x0},{y0},{x1},{y1}]")
-            } else {
-                format!("[{x0},{y0},{x1},{y1}]")
-            };
-            if j.len() + item.len() + 64 >= max_bytes {
-                break;
-            }
-            j.push_str(&item);
-            emitted += 1;
-        }
-        j.push(']');
-    }
+    j.push(']');
 
     // v0.6.6 / v0.7.0: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses (compact JSON).
     {
@@ -1712,7 +1670,7 @@ impl SyndicatePhone {
             st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
             st.playtest.last_now_ms = self.last_push_ms;
             crate::playtest_missions::load_progress_if_needed(g, &mut st);
-            crate::snitch::sample_roads(g, &mut st, self.last_push_ms);
+            crate::snitch::sample_position_and_pois(g, &mut st, self.last_push_ms);
         }
         let json = build_phone_state_json(&self.state.borrow());
         // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
@@ -1751,7 +1709,7 @@ impl PhoneApp for SyndicatePhone {
         {
             let mut st = self.state.borrow_mut();
             st.talk.phone_open = true;
-            crate::snitch::sample_roads(g, &mut st, g.now_ms());
+            crate::snitch::sample_position_and_pois(g, &mut st, g.now_ms());
         }
         // The page goes back to Home (depth 0, matching the framework's back-capture reset on close)
         // and shows the boot screen on the first open of the session.
@@ -2519,6 +2477,8 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::QaFinish => crate::playtest_missions::action_finish_and_export(g, &self.state),
             PhoneAction::QaSkip => crate::playtest_missions::action_skip_mission(g, &self.state),
             PhoneAction::QaAbandon => crate::playtest_missions::action_abandon_mission(g, &self.state),
+            PhoneAction::Xmas102Claim => crate::action_xmas_102_claim(g, &self.state),
+            PhoneAction::Xmas102Dismiss => crate::action_xmas_102_dismiss(g, &self.state),
         };
         self.push_state(g, phone, true);
         res
@@ -2536,7 +2496,7 @@ impl PhoneApp for SyndicatePhone {
         {
             let mut st = self.state.borrow_mut();
             st.talk.phone_open = false;
-            crate::snitch::flush_roads(g, &mut st, g.now_ms(), true);
+            // Clod v1: Snitch road-CSV flushing removed.
         }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone closed");
         Ok(())
@@ -2696,9 +2656,7 @@ mod tests {
         for i in 0..MAX_OPS_LOG {
             st.ops_log.push(format!("[HIGH-RISK] Line #{i} with \"quotes\" & \\slash\\"));
         }
-        for i in 0..crate::snitch::MAX_ROAD_SEGMENTS {
-            st.road_map.segments.push([i as i32 * 20, 0, i as i32 * 20 + 18, 10]);
-        }
+        // Clod v1: RoadMap.segments removed.
 
         let json = build_phone_state_json(&st);
         assert_valid_json_structure(&json);
@@ -2815,7 +2773,7 @@ mod tests {
     fn phone_html_is_the_app_based_os() {
         // SYNDICATE OS 2: Home grid with the ten apps in deidarazika's order, no bottom tab bar.
         let order = [
-            "papergram", "turbo", "gigslist", "pinheist", "washapp", "zillion", "snitch", "wire", "settings", "testfright",
+            "papergram", "turbo", "gigslist", "pinheist", "washapp", "zillion", "clod", "wire", "settings", "testfright",
         ];
         let mut last = 0;
         for id in order {
