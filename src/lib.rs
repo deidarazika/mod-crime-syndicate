@@ -4139,8 +4139,8 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(STORE_APP_ORDER) {
         st.app_order = s;
     }
-    if let Some(v) = store.get_u8(STORE_XMAS_102_DONE) {
-        st.xmas_102_done = v != 0;
+    if let Some(v) = store.get(STORE_XMAS_102_DONE) {
+        st.xmas_102_done = v == "1";
     }
     if let Some(s) = store.get(STORE_RICO_PENDRIVE) {
         let mut it = s.split(',');
