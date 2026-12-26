@@ -1,1 +1,7 @@
 /target
+
+# Local-only optional Snitch map underlays (never commit copyrighted map tiles)
+snitch_map.png
+vice_map.jpg
+snitch_roads.csv
+snitch_roads_shared.csv

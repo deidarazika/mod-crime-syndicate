@@ -5,7 +5,7 @@
 
 WHAT THIS IS
 ------------
-A list of short, guided playtest missions. Each one takes 2-15 minutes,
+A list of short, guided playtest missions. Each one takes 2-9 minutes (single-session, zero restarts),
 tells you exactly what to do, and lists the questions to answer afterwards.
 You do NOT need to know the whole mod. Pick a mission, follow the steps,
 answer the questions, send the log.
@@ -38,7 +38,7 @@ POINTS (for badges / perks later)
 
 USEFUL DEBUG SHORTCUTS (use them for SETUP, never to skip the thing being tested)
 ---------------------------------------------------------------------------------
-   Debug -> Unlock High-Risk Ops / Unlock Debt Ceiling / Finish Debt Preps
+   Debug -> Unlock High-Risk Ops / Unlock Clear Sky / Finish Clear Sky Preps
    Debug -> Finish Running Jobs Now      Debug -> Free Vehicle Calls
    Debug -> Reset Diversion Cooldown     Debug -> Reset Daily Caps
    Debug -> Own Every Garage Vehicle     Debug -> Log My Position
@@ -159,19 +159,8 @@ THE ABSOLUTE BASICS (always note these in your report)
           I'm in" on any car. 4) Look at your crew's map blips and name tags.
   CHECK:  - Did the called vehicle take the new colour?
           - Did crew blips / name tags / speech bubbles use the new colour?
-          - Does the colour persist after saving and reloading?
+          - Did the colour apply live across the phone and HUD?
           - Does the phone's look change to match (if it should)?
-
-[T1-09] SETTINGS THAT MUST STICK                           STANDARD, 20 pts
-  SETUP:  Open Settings in the phone AND in the classic mod menu.
-  STEPS:  Change each: Heist Crew Masks, Crew speech, Hint Notifications,
-          Heli passenger camera, Controller menu hotkey, 3D Phone UI
-          (Syndicate OS / Stock), Kovacs passive toggle (if hired).
-          Save, fully quit the game, relaunch, check them all.
-  CHECK:  - Did EVERY setting keep its value after restart?
-          - Do the phone and the classic menu show the same value?
-          - Does turning Crew speech off silence bubbles but keep subtitles
-            working as expected?
 
 [T1-10] CLASSIC MENU AND HOTKEYS                           QUICK, 10 pts
   STEPS:  1) Open the mod menu with the controller chord (View + D-Pad Down,
@@ -232,35 +221,6 @@ THE ABSOLUTE BASICS (always note these in your report)
           - Were important messages delivered AFTER the cutscene ended?
 
 --- 1C. SAVE / LOAD ----------------------------------------------------------
-
-[T1-15] SAVE / LOAD ROUND TRIP                             STANDARD, 20 pts
-  SETUP:  Write down: Dirty cash, Clean cash, Rep, crew count, owned Garage
-          vehicles, owned properties, number of managers, morale.
-  STEPS:  1) Save (sleep in a safehouse or the game's normal save).
-          2) Quit to desktop, relaunch, load.
-          3) Compare every number with your notes.
-  CHECK:  - Did every value and owned item match?
-          - Did soldiers keep names, looks and ranks?
-          - Did Managers/Specialists/Messages inbox come back intact?
-          - Did the Gang Colour and your custom property pins survive?
-
-[T1-16] OLD SAVE UPGRADE                                   STANDARD, 20 pts
-  SETUP:  Only if you have a save from an OLDER mod version (say which).
-  STEPS:  Load it in the new build. Open every phone tab. Call a vehicle.
-          Run one cheap job.
-  CHECK:  - Did it load with no errors?
-          - Was anything lost or duplicated (crew, vehicles, cash)?
-          - Did unlocks stay unlocked and hidden specialists stay hidden?
-
-[T1-17] RELOAD DURING ACTIVITY                             BIG, 40 pts
-  SETUP:  Get something active: a called vehicle waiting, a squad job running,
-          a safehouse guard standing watch.
-  STEPS:  Reload a save while each is active. Then do the same during a
-          heist prep.
-  CHECK:  - After reload, did vehicles, crew or blips get stuck, duplicated,
-            or left floating around?
-          - Did active jobs and preps resume with correct timers?
-          - Did the game ever crash on load?
 
 --- 1D. INPUT CONFLICTS ------------------------------------------------------
 
@@ -593,32 +553,13 @@ THE ABSOLUTE BASICS (always note these in your report)
 
 [T3-03] MANAGER AND ACCOUNTANT LAUNDERING                  STANDARD, 20 pts
   SETUP:  Have at least 1 manager.
-  STEPS:  Assign a manager to launder, wait 3+ in-game hours, then unlock and
+  STEPS:  Assign a manager to launder, check the first live laundering tick, then unlock and
           hire The Accountant (Debug if needed).
   CHECK:  - Did the manager launder on schedule and log it to the Digest
             instead of spamming toasts?
           - When the Accountant was hired, did the manager's assignment
             clear to Idle?
           - Do the amounts match what the screen promised?
-
-[T3-04] WEEKLY PAYROLL                                     BIG, 40 pts
-  STEPS:  Hire crew, 1 manager and 1 specialist. Let a week pass (sleep).
-          Then deliberately leave the Clean Vault empty and let 2-3 weeks pass.
-  CHECK:  - Was payroll one combined bill (single digest line, no spam)?
-          - Did sleeping through time stack missed weeks incorrectly?
-          - Did missed pay escalate: warning -> morale drop -> person leaves?
-          - Did someone who left show up in Skilled Associates to rehire?
-          - Did rehiring restore their stats and cost?
-
-[T3-05] MONEY BALANCE RUN                                  SESSION, 80 pts
-  STEPS:  Play 45-60 minutes as normal. Every 15 minutes write down: Dirty,
-          Clean, Rep, crew size. Note what you bought and how long each
-          purchase took to afford.
-  CHECK:  - How long to first Garage vehicle? First front? First safehouse?
-          - Was there a stage where you had nothing to do with your money?
-          - Was there a stage where you were stuck with no way to earn?
-          - Did any single thing feel far too cheap or far too expensive?
-          - Did payroll ever feel unfair or surprise you?
 
 [T3-06] SAFEHOUSE                                          BIG, 40 pts
   STEPS:  1) Buy a Safehouse (note it needs Clean money). 2) Enter and
@@ -645,8 +586,8 @@ THE ABSOLUTE BASICS (always note these in your report)
 
 [T3-08] FRONT BUSINESSES                                   BIG, 40 pts
   STEPS:  Buy at least two different fronts (and use Buy Current Location for
-          one). Visit each. Use their free perk. Wait for a 3-hour and a
-          12-hour tick.
+          one). Visit each. Use their free perk. Test 1 free perk and check live status (no multi-hour wait
+          needed).
   CHECK:  - Did each free perk work (repair, meal, workout, ammo/armor,
             VIP lounge)?
           - Did laundering batches and clean revenue arrive on schedule?
@@ -684,7 +625,7 @@ THE ABSOLUTE BASICS (always note these in your report)
 
 [T3-13] DIRTY COP ENCOUNTER (KOVACS)                       BIG, 40 pts
   STEPS:  Use Debug -> Trigger Dirty Cop Incident. Meet him at the rural spot.
-          Pay him. Use Clear Wanted. Let the weekly payment go overdue.
+          Pay him. Use Clear Wanted. Verify clear-wanted deducts the fee cleanly.
           (Optional: shoot at him on a second run.)
   CHECK:  - Did the meeting happen on an isolated road, with cops hidden?
           - Did his dialogue make sense for a first meeting / second deal?
@@ -846,20 +787,11 @@ THE ABSOLUTE BASICS (always note these in your report)
           - Did you land at the Drop Zone and did the senator surrender and
             join your Skilled Associates?
 
-[T4-08] SENATOR PAYROLL AND BETRAYAL                       BIG, 40 pts
-  STEPS:  Keep him on payroll for a week, check each perk, then miss payroll
-          and watch what happens. Use "Pay & Re-Threaten".
-  CHECK:  - Are the four perks listed, and does each one actually apply
-            (wanted cap, extra ops, laundering fee cut, op odds/casualties)?
-          - When payroll is missed, does he flip and drop heat?
-          - Does Pay & Re-Threaten restore perks without redoing the op?
-          - Do the star numbers in messages match what the game really does?
-
 --- HIGH-ALTITUDE ORBITAL STRIKE --------------------------------------------
 
 [T4-09] ORBITAL STRIKE: PREPS AND LOW DOGFIGHT             BIG, 40 pts
-  SETUP:  Meet the prerequisites (or Debug -> Unlock Debt Ceiling), do the 3
-          preps (or Finish Debt Preps).
+  SETUP:  Meet the prerequisites (or Debug -> Unlock Clear Sky), do the 3
+          preps (or Finish Clear Sky Preps).
   STEPS:  Launch. Fight the enemy jets over the city while staying under
           the altitude limit.
   CHECK:  - Did the briefing explain the plan and the altitude rule?
@@ -880,7 +812,7 @@ THE ABSOLUTE BASICS (always note these in your report)
 
 [T4-11] ORBITAL STRIKE: THE DESCENT AND AFTERMATH          BIG, 40 pts
   STEPS:  Defend the airstrip against jets and tanks on the timer. Land.
-          Then look at the aftermath for the next few in-game days.
+          Then look at the aftermath for the live news tab immediately after completion.
   CHECK:  - Were you stopped from landing until every jet was down?
           - Was the last jet clearly marked, and was there a stuck-watchdog?
           - Did the 6-minute timer feel fair?
@@ -934,46 +866,37 @@ THE ABSOLUTE BASICS (always note these in your report)
  TIER 5 - FINAL 1.0 SOAK
 ##############################################################################
 
-[T5-01] FOUR-STAR SOAK                                     SESSION, 80 pts
-  STEPS:  Hold 4 stars for as long as you reasonably can for 30 minutes
-          (use cars, helicopters, safehouses, diversions, Kovacs).
-  CHECK:  - Any crash, freeze or hitch?
-          - Did diversions, vehicles and crew keep working normally?
-          - Did stars drop only for real reasons?
-          - Any leftover vehicles, NPCs or blips after it ended?
-
-[T5-02] FIVE-STAR SOAK                                     SESSION, 80 pts
-  STEPS:  Same as above at 5 stars, with the senator's perks active if you
-          have them.
-  CHECK:  - Was 6-star behavior blocked while on payroll?
-          - Did anything behave differently at the maximum star level?
-
-[T5-03] MIXED 90-MINUTE SESSION                            SESSION, 80 pts
-  STEPS:  Play 90 minutes without restarting: rides, jobs, properties,
-          one major op, sleep and save.
-  CHECK:  - Did anything get slower, glitchier or less stable over time?
-          - Did the log show repeated errors?
-          - Did memory/performance feel worse at the end? (describe feel only)
-
-[T5-04] FRESH-SAVE SIGN-OFF RUN                            SESSION, 80 pts
-  STEPS:  FULL MOD RESET. Play from your first recruit to your first
-          high-risk op without using Debug (except unlock if you're stuck).
-  CHECK:  - Did you always know what to do next?
-          - Were there dead ends or points where nothing was available?
-          - Was the pace fun, boring or frustrating? Where?
-
-
 ##############################################################################
  ADDED MISSIONS (areas the tiers don't cover yet)
 ##############################################################################
 
-[X-01] FIRST 30 MINUTES (ONBOARDING)                       SESSION, 80 pts
-  SETUP:  Brand-new player, or FULL MOD RESET. Do NOT read any docs first.
-  STEPS:  Play 30 minutes. Write down every time you got lost or confused.
-  CHECK:  - Did the mod guide your first steps (recruit, first job, first
-            vehicle) clearly?
-          - What did you try that didn't work?
-          - What would you have wanted to be told, and when?
+[T5-01] SKYFALL FLARE & COUNTER CHECK                       STANDARD, 25 pts
+  SETUP:  Launch Test: Skyfall P1 in your P-996 LAZER.
+  STEPS:  1) Fly toward Mile Zero and verify the counter locks at 12 jets.
+          2) Press G or Cross to deploy flares; verify toast & 4 s cooldown.
+  CHECK:  - Did the target counter stay locked at 12?
+          - Did flares display toast feedback and break lock-on?
+
+[T5-02] SKYFALL OPEN-CANOPY & KOVACS CHECK                  STANDARD, 25 pts
+  SETUP:  Wild Hog Lazer spawned; Sgt. Kovacs unlocked.
+  STEPS:  1) Walk to the Wild Hog Lazer and press Triangle (no warp).
+          2) During Skyfall Part 1 wanted heat, call Sgt. Kovacs.
+  CHECK:  - Did the canopy open and play the native entry animation?
+          - Did Sgt. Kovacs accept the call to clear wanted heat?
+
+[T5-03] CLEAR SKY QUICK LAUNCH & CLEANUP                    STANDARD, 25 pts
+  SETUP:  Open TestFright > Developer tools > Test: Clear Sky.
+  STEPS:  1) Verify the op launches with Clear Sky naming (no Debt Ceiling).
+          2) Abort cleanly and check Audit blips/vehicles return to 0.
+  CHECK:  - Did all UI labels say Clear Sky?
+          - Were all mission blips and entities cleaned up?
+
+[T5-04] TESTFRIGHT VEHICLE DUMP & PERK LOG                  QUICK, 15 pts
+  SETUP:  Sit inside any customized vehicle.
+  STEPS:  1) Run TestFright > Developer tools > Dump current vehicle.
+          2) Finish any mission and confirm the exported report shows perk tiers.
+  CHECK:  - Did Dump current vehicle write a log entry cleanly?
+          - Did the report include the perk tiers & TBD submission line?
 
 [X-02] OTHER MODS                                          STANDARD, 20 pts
   SETUP:  Install other VIper mods (safehouses, tracker remover, flight
@@ -1007,7 +930,7 @@ THE ABSOLUTE BASICS (always note these in your report)
           - Did the reset clean up live ops, vehicles and blips?
 
 [X-06] DO-NOTHING TEST                                     STANDARD, 20 pts
-  STEPS:  Play passively for 20 minutes: wander, stand, sleep, don't open
+  STEPS:  Play passively for 3 minutes: wander, stand, sleep, don't open
           the phone.
   CHECK:  - Did any ambient events trigger (managers, vehicles, texts) that
             were annoying, confusing or too frequent?

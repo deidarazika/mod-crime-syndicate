@@ -215,6 +215,20 @@ pub(crate) const GARAGE: [GarageItem; 15] = [
 /// v0.8.1: Garage index for the Heavy Semi Truck (`st.garage` bit 14).
 pub(crate) const SEMI_TRUCK_ITEM: usize = 14;
 
+/// Maps a `GARAGE` catalog index (`0..15`) to its assigned named driver/pilot/captain,
+/// matching `TB_HERO_DRV` (via `TB_ART`) in `src/phone_ui.html`.
+/// Solo/unassigned vehicles (Calder CB69, P-996 LAZER, or future items) return `None`.
+pub(crate) fn named_driver_for_garage_idx(idx: usize) -> Option<&'static str> {
+    match idx {
+        0 | 1 | 11 | 13 | 14 => Some("Carmen"),
+        2 => Some("Marco"),
+        3 | 7 | 10 | 12 => Some("Rico"),
+        4 => Some("Morales"),
+        5 | 6 | 8 | 9 => Some("Vega"),
+        _ => None,
+    }
+}
+
 /// v0.8.1: Whether the player owns the Heavy Semi Truck (unlocking Twin Semi-Truck Blockades!).
 pub(crate) fn owns_semi_truck(st: &ModState) -> bool {
     (st.garage & (1u32 << SEMI_TRUCK_ITEM)) != 0
@@ -265,11 +279,77 @@ pub(crate) const SPECIALIST_PILOT: SpecialistProfile = SpecialistProfile {
     female: false,
 };
 
+/// Optional user-supplied audio folder for Rico's Pen Drive (zero copyrighted audio bundled).
+pub(crate) const RICO_PENDRIVE_DIR: &str =
+    r"%LOCALAPPDATA%\VIper\mods\crime_syndicate\rico_pendrive\";
+/// Credit slot reserved for cleared indie tracks once producer confirmation arrives.
+#[allow(dead_code)]
+pub(crate) const RICO_PENDRIVE_CREDITS_SLOT: &str =
+    "Marcelinho MeteBala (clearance pending)";
+/// Supported audio extensions inside `RICO_PENDRIVE_DIR`.
+pub(crate) const RICO_PENDRIVE_EXTS: [&str; 2] = [".mp3", ".wav"];
+
+/// Returns `true` when `name` ends with `.mp3` or `.wav` (case-insensitive, `no_std`).
+#[allow(dead_code)]
+pub(crate) fn is_pendrive_track(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    RICO_PENDRIVE_EXTS.iter().any(|ext| {
+        let eb = ext.as_bytes();
+        bytes.len() > eb.len()
+            && bytes[bytes.len() - eb.len()..]
+                .iter()
+                .zip(eb.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    })
+}
+
+/// Filters directory entries down to playable `.mp3`/`.wav` track filenames (`no_std`).
+#[allow(dead_code)]
+pub(crate) fn filter_pendrive_tracks(entries: &[&str]) -> alloc::vec::Vec<alloc::string::String> {
+    let mut out: alloc::vec::Vec<alloc::string::String> = entries
+        .iter()
+        .copied()
+        .filter(|e| is_pendrive_track(e))
+        .map(alloc::string::String::from)
+        .collect();
+    out.sort();
+    out
+}
+
+/// Canonical dialogue line for Rico's Pen Drive relationship transitions.
+pub(crate) fn rico_pendrive_line(liked_now: bool, was_bad_boss: bool) -> &'static str {
+    if liked_now {
+        if was_bad_boss {
+            "Clean call back there. Fair enough — dash slot's open if you want the track back."
+        } else {
+            "Yeah? Keeps the wrist honest. Take the copy, beleza — good taste is rare up here."
+        }
+    } else {
+        "Your car. I'm here for the corner, not the check. Enjoy the silence."
+    }
+}
+
+/// Graceful non-blocking subtitle/toast status when toggling Rico's Pen Drive.
+/// Note: VIper `no_std` SDK does not expose arbitrary directory scanning or external MP3 playback;
+/// when no cleared tracks are mounted, this falls back silently without blocking the ride.
+pub(crate) fn pendrive_status_toast(enabled: bool, track_count: usize) -> alloc::string::String {
+    if !enabled {
+        alloc::string::String::from("Rico's Pen Drive: Off.")
+    } else if track_count == 0 {
+        alloc::format!(
+            "Rico's Pen Drive: On (silent fallback — drop .mp3/.wav in {})",
+            RICO_PENDRIVE_DIR
+        )
+    } else {
+        alloc::format!("Rico's Pen Drive: On ({track_count} local track(s) ready).")
+    }
+}
+
 pub(crate) const SPECIALIST_RACER: SpecialistProfile = SpecialistProfile {
     role: SpecialistRole::StreetWheelman,
     name: "Rico",
     title: "Street Wheelman",
-    model_hash: 0xBA94_58B2_C1AD_3E81,          // cs_lc_racer_01 (Liberty City Racer)
+    model_hash: 0x4CBC_EFED_00B8_E852,          // charcoal/white/gold motorsport jumpsuit, cap, dark shades (southern Brazil canon)
     fallback_model_hash: 0x2A46_C0F1_601B_77E7, // a_m_y_aa_motocrosscity_casual_mixed_mid_00
     female: false,
 };
@@ -394,7 +474,7 @@ pub(crate) fn mission_minutes_with(
 // Gang colour (pure)
 // -------------------------------------------------------------------------------------------------
 
-pub(crate) const GANG_COLOURS: [(&str, (u8, u8, u8)); 11] = [
+pub(crate) const GANG_COLOURS: [(&str, (u8, u8, u8)); 12] = [
     ("Stock paint", (0, 0, 0)),
     ("Red", (200, 16, 30)),
     ("Blue", (20, 60, 210)),
@@ -406,6 +486,7 @@ pub(crate) const GANG_COLOURS: [(&str, (u8, u8, u8)); 11] = [
     ("Teal", (0, 170, 170)),
     ("Black", (14, 14, 16)),
     ("White", (235, 235, 235)),
+    ("Brown", (92, 51, 23)),
 ];
 
 pub(crate) fn gang_colour(idx: u8) -> Option<(u8, u8, u8)> {
@@ -432,6 +513,7 @@ pub(crate) fn gang_colour_hex(idx: u8) -> &'static str {
         8 => "#14b8a6", // Teal
         9 => "#94a3b8", // Black -> crisp slate-steel UI accent so dark phone remains legible
         10 => "#f8fafc", // White
+        11 => "#5c3317", // Brown
         _ => "#ff2e63", // Stock paint -> default Syndicate crimson
     }
 }
@@ -449,6 +531,7 @@ pub(crate) fn gang_colour_rgb_css(idx: u8) -> &'static str {
         8 => "20, 184, 166",
         9 => "148, 163, 184",
         10 => "248, 250, 252",
+        11 => "92, 51, 23",
         _ => "255, 46, 99",
     }
 }
@@ -1400,13 +1483,15 @@ pub(crate) fn apply_owned_tracker_strip_diag(g: &Game<'_>, v: &Vehicle<'_>) -> (
         // SAFETY: each verified GTA VI 1.0.2.1 command takes (Vehicle, BOOL) -> void.
         unsafe { g.call_by_hash(hash, &a, 0) }.is_some()
     };
-    let can_be_stolen_ok = call_bool(CMD_SET_ENTITY_CAN_BE_STOLEN, false);
+    // Keep vehicles natively enterable (prevents Lazer arm-shake & called-SUV door hesitation!)
+    // while still stripping tracker, immobiliser, alarm, hotwire & wanted-influence flags.
+    let can_be_stolen_ok = call_bool(CMD_SET_ENTITY_CAN_BE_STOLEN, true);
     let immobiliser_b_ok = call_bool(CMD_CLEAR_IMMOBILISER_B, false);
     let _ = call_bool(CMD_SET_VEHICLE_IS_STOLEN, false);
     let _ = call_bool(CMD_SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, true);
     let _ = call_bool(CMD_SET_VEHICLE_IS_CONSIDERED_BY_PLAYER, true);
     let _ = call_bool(CMD_SET_VEHICLE_CAN_SAVE_IN_GARAGE, true);
-    let _ = call_bool(CMD_SET_VEHICLE_NOT_STEALABLE_AMBIENTLY, true);
+    let _ = call_bool(CMD_SET_VEHICLE_NOT_STEALABLE_AMBIENTLY, false);
     let _ = call_bool(CMD_SET_VEHICLE_INFLUENCES_WANTED_LEVEL, false);
     let _ = call_bool(CMD_SET_VEHICLE_ALARM, false);
     let _ = call_bool(CMD_SET_VEHICLE_NEEDS_TO_BE_HOTWIRED, false);
@@ -1423,6 +1508,26 @@ pub(crate) fn apply_owned_tracker_strip_diag(g: &Game<'_>, v: &Vehicle<'_>) -> (
 /// Quiet wrapper around [`apply_owned_tracker_strip_diag`] for steady-state ticks & spawn-settle.
 pub(crate) fn apply_owned_tracker_strip_quiet(g: &Game<'_>, v: &Vehicle<'_>) {
     let _ = apply_owned_tracker_strip_diag(g, v);
+}
+
+/// Clears `CAN_BE_STOLEN = false` / `NOT_STEALABLE_AMBIENTLY = true` and player lock flags on
+/// managed aircraft (Wild Hog Lazer & Skyfall Nimbus) while keeping tracker/alarm/hotwire disabled.
+pub(crate) fn allow_native_aircraft_entry(g: &Game<'_>, v: &Vehicle<'_>) {
+    let Ok(h) = v.handle() else { return };
+    let call_bool = |hash: u64, val: bool| -> bool {
+        let mut a = viper::commands::Args::new();
+        a.handle(h).bool(val);
+        unsafe { g.call_by_hash(hash, &a, 0) }.is_some()
+    };
+    let steal_ok = call_bool(CMD_SET_ENTITY_CAN_BE_STOLEN, true);
+    let ambient_ok = call_bool(CMD_SET_VEHICLE_NOT_STEALABLE_AMBIENTLY, false);
+    let all_pl_ok = call_bool(CMD_SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS, false);
+    let lock_ok = natives::set_vehicle_doors_locked(g, v, VEHICLE_UNLOCKED);
+    let pl_ok = natives::set_vehicle_doors_locked_for_player(g, v, false);
+    let has_drv = v.driver().ok().flatten().is_some();
+    viper::log!(
+        "crime-syndicate: aircraft entry unlocked (has_drv={has_drv}, steal={steal_ok}, ambient={ambient_ok}, all_pl={all_pl_ok}, lock={lock_ok}, pl={pl_ok})"
+    );
 }
 
 /// Makes a gang vehicle the boss's personal owned vehicle: doors & trunk unlocked for the player,
@@ -2526,11 +2631,24 @@ pub(crate) fn action_garage_row(g: &Game<'_>, state: &Rc<RefCell<ModState>>, idx
     }
     let fee_tag = if call_fee > 0 { format!(" ({})", fmt_money(call_fee as u64)) } else { String::new() };
     let mut d = Delivery::new(idx, model, stage, dest, now);
+    let drv_name = named_driver_for_garage_idx(idx);
     let msg = match item.class {
-        VehicleClass::Car => format!("A gang driver is bringing your {} ({}){}.", item.label.to_ascii_lowercase(), label, fee_tag),
-        VehicleClass::Boat => format!("Your speedboat ({}) is being brought to the water near you{}.", label, fee_tag),
-        VehicleClass::Heli => format!("A gang pilot is flying your helicopter ({}) in to land near you (green blip){}.", label, fee_tag),
-        VehicleClass::Seaplane => format!("Your seaplane ({}) is being moored on the water near you{}.", label, fee_tag),
+        VehicleClass::Car => match drv_name {
+            Some(n) => format!("{n} is bringing your {} ({}){}.", item.label.to_ascii_lowercase(), label, fee_tag),
+            None => format!("A gang driver is bringing your {} ({}){}.", item.label.to_ascii_lowercase(), label, fee_tag),
+        },
+        VehicleClass::Boat => match drv_name {
+            Some(n) => format!("{n} is bringing your speedboat ({}) to the water near you{}.", label, fee_tag),
+            None => format!("Your speedboat ({}) is being brought to the water near you{}.", label, fee_tag),
+        },
+        VehicleClass::Heli => match drv_name {
+            Some(n) => format!("{n} is flying your helicopter ({}) in to land near you (green blip){}.", label, fee_tag),
+            None => format!("A gang pilot is flying your helicopter ({}) in to land near you (green blip){}.", label, fee_tag),
+        },
+        VehicleClass::Seaplane => match drv_name {
+            Some(n) => format!("{n} is mooring your seaplane ({}) on the water near you{}.", label, fee_tag),
+            None => format!("Your seaplane ({}) is being moored on the water near you{}.", label, fee_tag),
+        },
         VehicleClass::Plane => {
             if let Ok(b) = g.add_blip(BlipType::LOCATION, dest) {
                 let _ = g.set_blip_style(b, BlipType::GREEN, true);
@@ -2998,6 +3116,11 @@ pub(crate) fn tick_owned_vehicle_theft_guard(g: &Game<'_>, st: &mut ModState) {
                 if let Some(v) = g.vehicle_from_handle(vh) {
                     if v.position().is_ok_and(|vp| vp.distance(mp) <= 18.0) {
                         apply_owned_tracker_strip_quiet(g, &v);
+                        if Some(vh) == st.lazer_world.vehicle
+                            || st.skyfall_kidnap.as_ref().and_then(|sk| sk.jet) == Some(vh)
+                        {
+                            allow_native_aircraft_entry(g, &v);
+                        }
                     }
                 }
             }
@@ -3305,7 +3428,8 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                 }
             }
             DeliveryStage::Waiting => {
-                if should_hold_waiting_full_stop(true, player_in_this, d.full_stop_hold) {
+                let boarding_this = st.pending_board.is_some_and(|(h, _, _)| d.vehicle == Some(h));
+                if !boarding_this && should_hold_waiting_full_stop(true, player_in_this, d.full_stop_hold) {
                     let spd = v.speed().unwrap_or(0.0);
                     hold_vehicle_full_stop(g, &v, d.driver, is_car, spd > 0.6 || d.full_stop_hold);
                 }
@@ -3334,7 +3458,8 @@ pub(crate) fn tick_pickup_braking(g: &Game<'_>, st: &mut ModState) {
                     }
                 }
                 crate::heist::MeetingStage::WaitingForBoss => {
-                    if should_hold_waiting_full_stop(true, player_in_this, false) {
+                    let boarding_this = st.pending_board.is_some_and(|(h, _, _)| m.vehicle == Some(h));
+                    if !boarding_this && should_hold_waiting_full_stop(true, player_in_this, false) {
                         let spd = v.speed().unwrap_or(0.0);
                         hold_vehicle_full_stop(g, &v, m.driver, true, spd > 0.6);
                     }
@@ -4358,7 +4483,6 @@ fn seat_at_wheel(g: &Game<'_>, vh: ScriptHandle, attempt: u32) -> Result<()> {
 /// Moves every delivery on, once a second.
 pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     let Ok(me) = g.player() else { return };
-    let Ok(me_pos) = me.position() else { return };
     let boss_car = me.vehicle().ok().flatten().map(|v| v.address());
     if boss_car.is_some() {
         st.boss_in_car_ms = now;
@@ -4366,6 +4490,7 @@ pub(crate) fn tick_deliveries(g: &Game<'_>, st: &mut ModState, now: u64) {
     if st.deliveries.is_empty() {
         return;
     }
+    let Ok(me_pos) = me.position() else { return };
     let mut deliveries = core::mem::take(&mut st.deliveries);
     let mut notes: Vec<String> = Vec::new();
     let mut talk = core::mem::take(&mut st.talk);
@@ -6019,7 +6144,7 @@ pub(crate) fn should_fallback_pending_board(
     if is_driver_seat {
         return elapsed_ms >= 1_200;
     }
-    if elapsed_ms >= 5_500 && !enter_task_active {
+    if elapsed_ms >= 2_500 && !enter_task_active {
         return true;
     }
     elapsed_ms >= 7_000
@@ -6098,7 +6223,15 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                             .ok()
                             .and_then(|mp| v.position().ok().map(|vp| mp.distance(vp)))
                             .unwrap_or(0.0);
-                        if pseat != Seat::Driver || near <= 7.5 {
+                        let is_managed_aircraft = {
+                            let st_r = state.borrow();
+                            Some(pvh) == st_r.lazer_world.vehicle
+                                || st_r.skyfall_kidnap.as_ref().and_then(|sk| sk.jet) == Some(pvh)
+                        };
+                        if is_managed_aircraft {
+                            // Never force-teleport Jason into the open-canopy Lazer or Skyfall Nimbus!
+                            viper::log!("crime-syndicate: skipping forced warp for aircraft (elapsed={elapsed}ms, active={enter_active})");
+                        } else if pseat != Seat::Driver || near <= 7.5 {
                             release_vehicle_full_stop(g, &v);
                             let res = me.put_in_vehicle(&v, pseat);
                             if pseat == Seat::Driver {
@@ -6374,8 +6507,11 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
                 }
             }
         }
-        viper::controls::disable_with_related(g, viper::controls::ENTER);
-        viper::controls::disable(g, viper::controls::Control::named("INPUT_VEH_EXIT"));
+        let boarding_this = state.borrow().pending_board.is_some_and(|(h, _, _)| h == vh);
+        if !boarding_this {
+            viper::controls::disable_with_related(g, viper::controls::ENTER);
+            viper::controls::disable(g, viper::controls::Control::named("INPUT_VEH_EXIT"));
+        }
 
         // Show crisp boarding prompt periodically while standing beside ANY occupied syndicate ride.
         let show_prompt = {
@@ -6516,48 +6652,10 @@ pub(crate) fn poll_boat_boarding(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(lazer_h) = near_owned_lazer {
         let ctrl_enter_just = viper::controls::just_pressed(g, viper::controls::ENTER);
         let ctrl_enter_down = viper::controls::pressed(g, viper::controls::ENTER);
-        viper::controls::disable_with_related(g, viper::controls::ENTER);
-        let show_prompt = {
-            let mut st = state.borrow_mut();
-            if now.saturating_sub(st.meeting_hint_ms) >= 4_500 {
-                st.meeting_hint_ms = now;
-                true
-            } else {
-                false
-            }
-        };
-        if show_prompt {
-            let btn = crate::prompt_style(g).enter();
-            let msg = format!("Press {btn} to board your P-996 LAZER");
-            let mut st = state.borrow_mut();
-            crate::cs_hint_help(g, &mut st, crate::HINT_RIDE, &msg, 4500);
-        }
-        let latched = crate::padlatch::take(viper_rt::pad::BTN_Y | crate::padlatch::KEY_F).unwrap_or(0) != 0;
-        let held_now = ctrl_enter_down
-            || (viper_rt::pad::read_game_pad(now).buttons & viper_rt::pad::BTN_Y != 0)
-            || viper_rt::pad::read_game_devices().is_some_and(|p| p.buttons & viper_rt::pad::BTN_Y != 0)
-            || viper_rt::keys::read_game_keyboard().vk_down(0x46);
-        let mut st = state.borrow_mut();
-        let was = st.ride_enter_down;
-        st.ride_enter_down = held_now;
-        let just_pressed = (held_now && !was) || latched || ctrl_enter_just;
-        if just_pressed {
-            st.boss_in_car_ms = now;
-            st.pending_board = Some((lazer_h, Seat::Driver, now));
-            register_owned_vehicle(&mut st, Some(lazer_h));
-            drop(st);
-            if let Some(lazer) = g.vehicle_from_handle(lazer_h) {
-                apply_owned_tracker_strip_quiet(g, &lazer);
-                let _ = natives::set_vehicle_doors_locked(g, &lazer, 1);
-                let _ = me.clear_tasks();
-                let res = me.enter_vehicle(&lazer, Seat::Driver, viper::Gait::Run, Some(8_000));
-                viper::log!("crime-syndicate: animated boarding into owned P-996 LAZER (1.2s canopy fallback armed) -> {res:?}");
-                if res.is_err() {
-                    let _ = seat_at_wheel(g, lazer_h, 0);
-                    state.borrow_mut().pending_board = None;
-                }
-            }
-        }
+        // Let GTA VI's native Triangle entry climb into the unlocked, open-canopy Lazer!
+        // Do NOT disable `ENTER`, do NOT re-apply `CAN_BE_STOLEN = false`, and do NOT issue
+        // a scripted `TaskKind(15)` `enter_vehicle` task (that caused the arm-shake refusal).
+        let _ = (ctrl_enter_down, ctrl_enter_just);
         return;
     }
 
@@ -6960,7 +7058,6 @@ pub(crate) fn board_as_passenger(g: &Game<'_>, state: &Rc<RefCell<ModState>>, vh
     // `TASK_ENTER_VEHICLE` into the open passenger seat (opening the door / climbing into chopper
     // / sitting down cleanly — ZERO instant teleporting!).
     let _ = me.clear_tasks();
-    secure_vehicle(g, &v, "board");
     let entering = me.enter_vehicle(&v, seat, viper::Gait::Run, Some(10_000));
     viper::log!("crime-syndicate: boss animated-boards waiting vehicle in seat {seat:?}: {entering:?}");
     if entering.is_err() {
@@ -7804,6 +7901,13 @@ fn run_scene(g: &Game<'_>, st: &mut ModState, scene: &mut LeadScene, me: &Ped<'_
 
 /// Led jobs: waits for the boss to arrive, runs the fight, and resolves it.
 pub(crate) fn tick_lead(g: &Game<'_>, state: &Rc<RefCell<ModState>>, now: u64) {
+    let has_lead_work = {
+        let st_ro = state.borrow();
+        st_ro.lead_scene.is_some() || st_ro.active_missions.iter().any(|m| m.led && m.target_xy.is_some())
+    };
+    if !has_lead_work {
+        return;
+    }
     let Ok(me) = g.player() else { return };
     let Ok(me_pos) = me.position() else { return };
     let boss_dead = !is_ped_living(&me);
@@ -8706,5 +8810,31 @@ mod land_watch_tests {
         let timid_chase = 0x1 | 0x2 | 0x10 | 0x80;
         assert_eq!(suv_chase.flags & timid_chase, 0);
         assert_eq!(race_chase.flags & timid_chase, 0);
+    }
+}
+
+#[cfg(test)]
+mod named_driver_tests {
+    use super::named_driver_for_garage_idx;
+
+    #[test]
+    fn named_driver_matches_tb_hero_drv() {
+        assert_eq!(named_driver_for_garage_idx(0), Some("Carmen"));  // Caracara 4x4 (art 1)
+        assert_eq!(named_driver_for_garage_idx(1), Some("Carmen"));  // Dominator GT (art 2)
+        assert_eq!(named_driver_for_garage_idx(2), Some("Marco"));   // Baller ST-D (art 3)
+        assert_eq!(named_driver_for_garage_idx(3), Some("Rico"));    // '96 Infernus (art 4)
+        assert_eq!(named_driver_for_garage_idx(4), Some("Morales")); // Speeder 700 GT (art 11)
+        assert_eq!(named_driver_for_garage_idx(5), Some("Vega"));    // SuperVolito (art 12)
+        assert_eq!(named_driver_for_garage_idx(6), Some("Vega"));    // Nimbus (art 14)
+        assert_eq!(named_driver_for_garage_idx(7), Some("Rico"));    // Emerus (art 5)
+        assert_eq!(named_driver_for_garage_idx(8), Some("Vega"));    // Mammoth Dodo (art 15)
+        assert_eq!(named_driver_for_garage_idx(9), Some("Vega"));    // Sea Sparrow (art 13)
+        assert_eq!(named_driver_for_garage_idx(10), Some("Rico"));   // Itali RSX (art 6)
+        assert_eq!(named_driver_for_garage_idx(11), Some("Carmen")); // Sanchez (art 8)
+        assert_eq!(named_driver_for_garage_idx(12), Some("Rico"));   // Double-T (art 9)
+        assert_eq!(named_driver_for_garage_idx(13), Some("Carmen")); // Sovereign 107 (art 10)
+        assert_eq!(named_driver_for_garage_idx(14), Some("Carmen")); // Phantom Custom (art 7)
+        assert_eq!(named_driver_for_garage_idx(15), None);           // Solo / fallback
+        assert_eq!(named_driver_for_garage_idx(99), None);           // Fallback
     }
 }

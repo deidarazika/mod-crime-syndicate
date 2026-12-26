@@ -18,7 +18,7 @@ const MAX_PHONE_ACTIVE_OPS: usize = 6;
 const MAX_PHONE_CHAT: usize = 14;
 
 /// Parsed action dispatched from `src/phone_ui.html` via `window.viper.send(...)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PhoneAction {
     Hello,
     Scan,
@@ -40,6 +40,17 @@ pub(crate) enum PhoneAction {
     ToggleFund,
     ThrowParty,
     CycleMission,
+    /// v1.0.0-beta.38 Snitch saved pins.
+    PinHere,
+    PinAt(i64, i64),
+    WaypointAt(i64, i64),
+    PinDelete(usize),
+    PinWaypoint(usize),
+    /// v1.0.0-beta.37 WashApp: wash at most this many dollars.
+    LaunderAmount(usize),
+    /// v1.0.0-beta.36 Gigslist: pick a mission type / squad size directly.
+    SetMission(usize),
+    SetSquadSize(usize),
     CycleTarget,
     CycleSquadSize,
     ToggleLead,
@@ -65,6 +76,16 @@ pub(crate) enum PhoneAction {
     YachtArmorySmall,
     MarkGangBase(usize),
     MarkMsgsRead,
+    /// v1.0.0-beta.35 Papergram: open a contact thread (`idx` >= thread count closes it).
+    UiOpenThread(usize),
+    /// Reply choice `id` (0 / 1) in thread `idx`.
+    /// (thread, reply index, squad).
+    ChatReply(usize, u32, usize),
+    PrisonAuto,
+    SetEliteArrest(usize),
+    /// "Change face" for soldier `id` / manager row `idx`.
+    SoldierFace(u32),
+    ManagerFace(usize),
     HireHacker,
     HireSoviet,
     TrackDirtyCop,
@@ -103,6 +124,13 @@ pub(crate) enum PhoneAction {
     GarageTune,
     PullOver,
     CycleColour,
+    /// v1.0.0-beta.40 Settings: pick a value directly (swatches / segmented controls).
+    SetColour(usize),
+    SetPrompts(usize),
+    SetHintMode(usize),
+    SetNotify(usize),
+    SetLethality(usize),
+    SetTextSize(usize),
     PaintCar,
     CycleTextSize,
     ToggleHighContrast,
@@ -117,6 +145,10 @@ pub(crate) enum PhoneAction {
     CyclePadChord,
     ToggleMarkers,
     ToggleHeistMasks,
+    RicoPendriveLike,
+    RicoPendriveOff,
+    RicoPendriveToggle,
+    SaveAppOrder(String),
     PropBuyCatalog(usize),
     PropBuyHere(usize),
     PropWaypoint(usize),
@@ -135,6 +167,9 @@ pub(crate) enum PhoneAction {
     PinPropertyHere(usize),
     ResetPropertyPin(usize),
     ExportLocations,
+    /// v1.0.0-beta.42: TestFright > Developer tools > Dump current vehicle.
+    DumpVehicle,
+    DumpVehicleMem,
     SkyfallScanLazers,
     SkyfallFlightRecToggle,
     SkyfallFlightRecMark,
@@ -171,9 +206,27 @@ pub(crate) enum PhoneAction {
     QaStart(usize),
     QaSelectTier(u8),
     QaToggleCheck(usize),
+    /// v1.0.0-beta.41: answer check `idx` with `id` (1 PASS, 2 ISSUE, 3 SKIP).
+    QaAnswer(usize, u32),
     QaFinish,
     QaSkip,
     QaAbandon,
+    Xmas102Claim,
+    Xmas102Dismiss,
+}
+
+/// v1.0.0-beta.45: Turbo's Ride Status line for a delivery stage (`None` = no longer a ride).
+pub(crate) fn turbo_stage_line(stage: DeliveryStage) -> Option<&'static str> {
+    match stage {
+        DeliveryStage::Loading | DeliveryStage::Seating => Some("Getting ready"),
+        DeliveryStage::Driving => Some("On the way"),
+        DeliveryStage::Waiting => Some("Here, waiting for you"),
+        DeliveryStage::Taxi => Some("Riding to your waypoint"),
+        DeliveryStage::Skipping => Some("Skipping ahead"),
+        DeliveryStage::AtAirstrip => Some("Waiting at the airfield"),
+        DeliveryStage::Parked => Some("Parked nearby"),
+        DeliveryStage::Arrived | DeliveryStage::Fled => None,
+    }
 }
 
 impl PhoneAction {
@@ -203,6 +256,14 @@ impl PhoneAction {
             "toggle_fund" => Some(Self::ToggleFund),
             "throw_party" => Some(Self::ThrowParty),
             "cycle_mission" => Some(Self::CycleMission),
+            "pin_here" => Some(Self::PinHere),
+            "pin_at" => Some(Self::PinAt(json_get_i64(msg, "x")?, json_get_i64(msg, "y")?)),
+            "waypoint_at" => Some(Self::WaypointAt(json_get_i64(msg, "x")?, json_get_i64(msg, "y")?)),
+            "pin_delete" => Some(Self::PinDelete(idx()?)),
+            "pin_waypoint" => Some(Self::PinWaypoint(idx()?)),
+            "launder_amount" => Some(Self::LaunderAmount(idx()?)),
+            "set_mission" => Some(Self::SetMission(idx()?)),
+            "set_squad_size" => Some(Self::SetSquadSize(idx()?)),
             "cycle_target" => Some(Self::CycleTarget),
             "cycle_squad_size" => Some(Self::CycleSquadSize),
             "toggle_lead" => Some(Self::ToggleLead),
@@ -228,6 +289,16 @@ impl PhoneAction {
             "armory_small" => Some(Self::YachtArmorySmall),
             "mark_gang_base" => Some(Self::MarkGangBase(idx()?)),
             "mark_msgs_read" => Some(Self::MarkMsgsRead),
+            "ui_open_thread" => Some(Self::UiOpenThread(idx()?)),
+            "chat_reply" => Some(Self::ChatReply(
+                idx()?,
+                id()?,
+                json_get_i64(msg, "sq").and_then(|v| usize::try_from(v).ok()).unwrap_or(0),
+            )),
+            "prison_auto" => Some(Self::PrisonAuto),
+            "set_elite_arrest" => Some(Self::SetEliteArrest(idx()?)),
+            "soldier_face" => Some(Self::SoldierFace(id()?)),
+            "mgr_face" => Some(Self::ManagerFace(idx()?)),
             "hire_hacker" => Some(Self::HireHacker),
             "hire_soviet" => Some(Self::HireSoviet),
             "track_dirty_cop" => Some(Self::TrackDirtyCop),
@@ -266,6 +337,12 @@ impl PhoneAction {
             "garage_tune" => Some(Self::GarageTune),
             "pull_over" => Some(Self::PullOver),
             "cycle_colour" => Some(Self::CycleColour),
+            "set_colour" => Some(Self::SetColour(idx()?)),
+            "set_prompts" => Some(Self::SetPrompts(idx()?)),
+            "set_hint_mode" => Some(Self::SetHintMode(idx()?)),
+            "set_notify" => Some(Self::SetNotify(idx()?)),
+            "set_lethality" => Some(Self::SetLethality(idx()?)),
+            "set_text_size" => Some(Self::SetTextSize(idx()?)),
             "paint_car" => Some(Self::PaintCar),
             "cycle_text_size" => Some(Self::CycleTextSize),
             "toggle_high_contrast" => Some(Self::ToggleHighContrast),
@@ -280,6 +357,10 @@ impl PhoneAction {
             "cycle_pad_chord" => Some(Self::CyclePadChord),
             "toggle_markers" => Some(Self::ToggleMarkers),
             "toggle_heist_masks" => Some(Self::ToggleHeistMasks),
+            "rico_pendrive_like" => Some(Self::RicoPendriveLike),
+            "rico_pendrive_off" => Some(Self::RicoPendriveOff),
+            "rico_pendrive_toggle" => Some(Self::RicoPendriveToggle),
+            "save_app_order" => Some(Self::SaveAppOrder(json_get_str(msg, "order").unwrap_or_default())),
             "prop_buy_cat" => Some(Self::PropBuyCatalog(idx()?)),
             "prop_buy_here" => Some(Self::PropBuyHere(idx()?)),
             "prop_wp" => Some(Self::PropWaypoint(idx()?)),
@@ -298,6 +379,8 @@ impl PhoneAction {
             "pin_prop" => Some(Self::PinPropertyHere(idx()?)),
             "reset_prop_pin" => Some(Self::ResetPropertyPin(idx()?)),
             "export_locs" => Some(Self::ExportLocations),
+            "dump_vehicle" => Some(Self::DumpVehicle),
+            "dump_vehicle_mem" => Some(Self::DumpVehicleMem),
             "skyfall_scan_lazers" => Some(Self::SkyfallScanLazers),
             "skyfall_rec_toggle" => Some(Self::SkyfallFlightRecToggle),
             "skyfall_rec_mark" => Some(Self::SkyfallFlightRecMark),
@@ -334,9 +417,12 @@ impl PhoneAction {
             "qa_start" => Some(Self::QaStart(idx()?)),
             "qa_tier" => Some(Self::QaSelectTier(idx()? as u8)),
             "qa_check" => Some(Self::QaToggleCheck(idx()?)),
+            "qa_answer" => Some(Self::QaAnswer(idx()?, id()?)),
             "qa_finish" => Some(Self::QaFinish),
             "qa_skip" => Some(Self::QaSkip),
             "qa_abandon" => Some(Self::QaAbandon),
+            "xmas_102_claim" => Some(Self::Xmas102Claim),
+            "xmas_102_dismiss" => Some(Self::Xmas102Dismiss),
             _ => None,
         }
     }
@@ -409,6 +495,7 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     let mut j = String::with_capacity(6144);
     j.push_str("{\"type\":\"state\"");
     j.push_str(&format!(",\"version\":\"{}\"", json_escape(MOD_VERSION)));
+    j.push_str(&format!(",\"xmas102Done\":{}", st.xmas_102_done));
     j.push_str(&format!(",\"clock\":\"{}\"", json_escape(&clock)));
     j.push_str(&format!(",\"rep\":{}", st.rep));
     let (align_num, align_lbl) = st.live_profile.unwrap_or((st.alignment, alignment_label(st.alignment)));
@@ -482,6 +569,22 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"nextPayroll\":{weekly_total}"));
     j.push_str(&format!(",\"nextPayrollLabel\":\"{}\"", json_escape(&fmt_money(weekly_total))));
     j.push_str(&format!(",\"nextPayrollEta\":\"{}\"", json_escape(&payroll_eta)));
+    // v1.0.0-beta.37 WashApp payroll breakdown and how far through the pay week we are.
+    {
+        let (_, s_n, m_n, sp_n) = specialists::weekly_payroll_amount(st);
+        let week_pct = if st.last_payroll_min == 0 {
+            0
+        } else {
+            (now_min.saturating_sub(st.last_payroll_min).min(specialists::WEEKLY_PAYROLL_MIN) * 100
+                / specialists::WEEKLY_PAYROLL_MIN.max(1)) as u32
+        };
+        j.push_str(&format!(
+            ",\"payroll\":{{\"crewN\":{s_n},\"crew\":\"{}\",\"mgrN\":{m_n},\"mgr\":\"{}\",\"specN\":{sp_n},\"spec\":\"{}\",\"weekPct\":{week_pct}}}",
+            json_escape(&fmt_money(s_n as u64 * specialists::WEEKLY_SOLDIER_SALARY)),
+            json_escape(&fmt_money(m_n as u64 * specialists::WEEKLY_MANAGER_SALARY)),
+            json_escape(&fmt_money(sp_n as u64 * specialists::WEEKLY_SPECIALIST_SALARY)),
+        ));
+    }
     j.push_str(&format!(",\"missedWeeks\":{}", st.missed_payroll_weeks));
     j.push_str(",\"fallenChoices\":[");
     for (i, f) in st.pending_fallen_choices.iter().take(6).enumerate() {
@@ -531,10 +634,50 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"phoneUiDefault\":{}", st.phone_ui_default));
     j.push_str(&format!(",\"crewMarkers\":{}", st.crew_markers));
     j.push_str(&format!(",\"heistMasks\":{}", st.heist_masks));
+    j.push_str(",\"appOrder\":[");
+    for (i, id) in st.app_order.split(',').filter(|s| !s.is_empty()).enumerate() {
+        if i > 0 { j.push(','); }
+        j.push('"'); j.push_str(id); j.push('"');
+    }
+    j.push(']');
+    j.push_str(&format!(
+        ",\"ricoPendrive\":{{\"liked\":{},\"badBoss\":{},\"enabled\":{}}}",
+        st.rico_pendrive_liked, st.rico_pendrive_bad_boss, st.rico_pendrive_enabled
+    ));
     j.push_str(&format!(",\"promptStyle\":\"{}\"", json_escape(st.prompt_style.label())));
     j.push_str(&format!(",\"resolvedPromptStyle\":\"{}\"", json_escape(st.resolved_style.label())));
     j.push_str(&format!(",\"padChord\":\"{}\"", json_escape(&pad_chord_label)));
     j.push_str(&format!(",\"colourName\":\"{}\"", json_escape(colour_name)));
+    // v1.0.0-beta.40 Settings: every choice of each setting, in index order, and the current index.
+    {
+        let list = |labels: &[&str]| -> String {
+            let parts: Vec<String> = labels.iter().map(|l| format!("\"{}\"", json_escape(l))).collect();
+            parts.join(",")
+        };
+        let colours: Vec<String> = (0..GANG_COLOURS.len())
+            .map(|i| format!("{{\"n\":\"{}\",\"hex\":\"{}\"}}", json_escape(GANG_COLOURS[i].0), empire::gang_colour_hex(i as u8)))
+            .collect();
+        let prompts: Vec<&str> = (0..4u8).map(|i| crate::prompts::PromptStyle::from_u8(i).label()).collect();
+        let hints: Vec<&str> = (0..3u8).map(|i| HintMode::from_u8(i).label()).collect();
+        let notifies: Vec<&str> = (0..3u8).map(|i| NotifyMode::from_u8(i).label()).collect();
+        let leth: Vec<&str> = (0..3u8).map(|i| LethalityDirective::from_u8(i).label()).collect();
+        let arrests: Vec<&str> = heist::ELITE_ARREST_CHOICES.iter().map(|c| c.1).collect();
+        let arrest_idx = heist::ELITE_ARREST_CHOICES.iter().position(|c| c.0 == st.elite_arrest_pct).unwrap_or(2);
+        j.push_str(&format!(
+            ",\"opts\":{{\"colours\":[{}],\"colour\":{},\"prompts\":[{}],\"prompt\":{},\"hints\":[{}],\"hint\":{},\"notifies\":[{}],\"notify\":{},\"leth\":[{}],\"lethIdx\":{},\"arrests\":[{}],\"arrestIdx\":{arrest_idx}}}",
+            colours.join(","),
+            st.colour,
+            list(&prompts),
+            st.prompt_style.to_u8(),
+            list(&hints),
+            st.hint_mode.to_u8(),
+            list(&notifies),
+            st.notify.to_u8(),
+            list(&leth),
+            st.lethality.to_u8(),
+            list(&arrests),
+        ));
+    }
     j.push_str(&format!(",\"colourHex\":\"{colour_hex}\""));
     j.push_str(&format!(",\"colourRgb\":\"{colour_rgb}\""));
     j.push_str(&format!(",\"wantedLevel\":{}", st.last_wanted_level));
@@ -610,6 +753,26 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"crewPct\":{}", crew_pct));
     j.push_str(&format!(",\"bossShare\":\"{}\"", json_escape(&fmt_money(boss_share as u64))));
     j.push_str(&format!(",\"fence\":\"{}\"", json_escape(&fence.label(loot))));
+    // v1.0.0-beta.36: the job board (every mission type the player can dispatch).
+    j.push_str(&format!(",\"missionIdx\":{},\"missions\":[", kind.to_u8()));
+    let n_kinds = if st.specialists.politician_perks_active() { 5 } else { 4 };
+    for i in 0..n_kinds {
+        let mk = MissionKind::from_u8(i);
+        let (lo, hi) = mk.base_payout_range();
+        if i > 0 {
+            j.push(',');
+        }
+        j.push_str(&format!(
+            "{{\"i\":{},\"name\":\"{}\",\"loot\":\"{}\",\"range\":\"{}-{}\",\"rep\":{}}}",
+            i,
+            json_escape(mk.label()),
+            json_escape(mk.loot_label()),
+            json_escape(&fmt_money(lo as u64)),
+            json_escape(&fmt_money(hi as u64)),
+            mk.rep_reward(),
+        ));
+    }
+    j.push(']');
     j.push('}');
 
     // Active regular operations (capped)
@@ -624,12 +787,16 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             remaining_label(op.complete_at_min, now_min)
         };
         j.push_str(&format!(
-            "{{\"kind\":\"{}\",\"target\":\"{}\",\"crew\":{},\"mgr\":{},\"eta\":\"{}\"}}",
+            "{{\"kind\":\"{}\",\"target\":\"{}\",\"crew\":{},\"mgr\":{},\"eta\":\"{}\",\"pct\":{}}}",
             json_escape(op.kind.label()),
             json_escape(&op.target_label),
             op.soldier_ids.len(),
             op.manager_id.is_some(),
             json_escape(&eta),
+            {
+                let span = op.complete_at_min.saturating_sub(op.started_min).max(1);
+                (now_min.saturating_sub(op.started_min).min(span) * 100 / span) as u32
+            },
         ));
     }
     j.push(']');
@@ -682,8 +849,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             SoldierStatus::Imprisoned { bail_cost } => ("jail", format!("Jail ${bail_cost}"), bail_cost),
         };
         j.push_str(&format!(
-            "{{\"id\":{},\"name\":\"{}\",\"elite\":{},\"spec\":{},\"state\":\"{}\",\"status\":\"{}\",\"cmb\":{},\"stl\":{},\"drv\":{},\"cut\":{},\"ops\":{},\"bail\":{}}}",
+            "{{\"id\":{},\"f\":{},\"name\":\"{}\",\"elite\":{},\"spec\":{},\"state\":\"{}\",\"status\":\"{}\",\"cmb\":{},\"stl\":{},\"drv\":{},\"cut\":{},\"ops\":{},\"bail\":{}}}",
             s.id,
+            crate::papergram::soldier_face(st, s.id, crate::is_female_model(s.model_hash).unwrap_or(false)),
             json_escape(&s.codename),
             s.elite,
             s.elite_ops,
@@ -733,7 +901,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             _ => String::from("ready"),
         };
         j.push_str(&format!(
-            "{{\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\",\"standingOrder\":\"{}\",\"ruthless\":{}}}",
+            "{{\"id\":{},\"f\":{},\"name\":\"{}\",\"order\":\"{}\",\"squad\":\"{}\",\"locked\":{},\"cut\":{},\"ops\":{},\"note\":\"{}\",\"standingOrder\":\"{}\",\"ruthless\":{}}}",
+            m.id,
+            crate::papergram::manager_face(st, m.id),
             json_escape(&m.codename),
             json_escape(m.order.label()),
             json_escape(sq),
@@ -799,16 +969,32 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
             String::from("Buy to unlock")
         };
         j.push_str(&format!(
-            "{{\"idx\":{},\"cat\":\"{}\",\"label\":\"{}\",\"owned\":{},\"sub\":\"{}\",\"detail\":\"{}\"}}",
+            "{{\"idx\":{},\"cat\":\"{}\",\"label\":\"{}\",\"owned\":{},\"sub\":\"{}\",\"detail\":\"{}\",\"price\":{},\"fee\":{},\"drv\":\"{}\"}}",
             i,
             it.category.key(),
             json_escape(it.label),
             owned,
             json_escape(&sub),
             json_escape(&detail),
+            it.price,
+            fee,
+            empire::specialist_for_garage_item(i).name,
         ));
     }
     j.push(']');
+    // v1.0.0-beta.45: Turbo's Ride Status card (the first delivery still under way).
+    j.push_str(",\"ride\":");
+    match st.deliveries.iter().find(|d| GARAGE.get(d.item).is_some() && turbo_stage_line(d.stage).is_some()) {
+        Some(d) => j.push_str(&format!(
+            "{{\"idx\":{},\"label\":\"{}\",\"stage\":\"{}\",\"waiting\":{},\"drv\":\"{}\"}}",
+            d.item,
+            json_escape(GARAGE[d.item].label),
+            turbo_stage_line(d.stage).unwrap_or(""),
+            d.stage == DeliveryStage::Waiting,
+            empire::specialist_for_garage_item(d.item).name,
+        )),
+        None => j.push_str("null"),
+    }
 
     if let Some(li) = st.last_called.filter(|&i| i < GARAGE.len() && garage_owned(st.garage, i)) {
         let fee = empire::effective_call_cost(li, st.debug_free_calls);
@@ -1035,6 +1221,9 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
     j.push_str(&format!(",\"bankPreps\":{}", st.heist.bank_preps_done()));
     j.push_str(&format!(",\"bankOdds\":{}", b_odds));
     j.push_str(&format!(",\"prisonAvail\":{}", st.heist.prison_break_available));
+    j.push_str(&format!(",\"urgentNote\":{}", crate::papergram::urgent_note(st)));
+    j.push_str(&format!(",\"penCount\":{}", crate::papergram::pen_count(st)));
+    j.push_str(&format!(",\"prisonBusy\":{}", crate::papergram::prison_busy(st)));
     j.push_str(&format!(",\"prisonDone\":{}", st.heist.prison_break_done));
     j.push_str(&format!(",\"prisonCaptive\":\"{}\"", json_escape(&st.heist.prison_break_captive_name)));
     j.push_str(&format!(",\"prisonHeliRig\":{}", st.heist.prison_break_heli_rig));
@@ -1124,24 +1313,8 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         json_escape(&sen_due),
         sp.politician_warn_stage,
     ));
-    j.push_str(",\"messages\":[");
-    for (i, msg) in st.inbox.iter().take(12).enumerate() {
-        if i > 0 {
-            j.push(',');
-        }
-        j.push_str(&format!(
-            "{{\"id\":{},\"sender\":\"{}\",\"role\":{},\"time\":\"{}\",\"body\":\"{}\",\"unread\":{},\"act\":\"{}\",\"btn\":\"{}\"}}",
-            msg.id,
-            json_escape(&msg.sender),
-            msg.role,
-            json_escape(&msg.time_str),
-            json_escape(&msg.body),
-            msg.unread,
-            msg.action.code(),
-            json_escape(msg.action.button_label()),
-        ));
-    }
-    j.push(']');
+    // v1.0.0-beta.35: Papergram threads (summaries) + the open thread's messages.
+    crate::papergram::push_json(&mut j, st);
 
     // v0.6.0 / v0.7.0: Nearest 12 curated Leonida Gang Bases for one-tap Mark on Map in Ops tab.
     // Quantize player position to a 500 m grid and distance to 0.5 km steps so driving in a car
@@ -1161,12 +1334,34 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
         }
         let km_half = ((dist_m + 250) / 500) as f32 * 0.5;
         j.push_str(&format!(
-            "{{\"idx\":{},\"name\":\"{}\",\"faction\":\"{}\",\"km\":\"{:.1}\"}}",
+            "{{\"idx\":{},\"name\":\"{}\",\"faction\":\"{}\",\"km\":\"{:.1}\",\"x\":{:.0},\"y\":{:.0}}}",
             orig_idx,
             json_escape(base.name),
             json_escape(base.faction),
             km_half,
+            base.xy.0,
+            base.xy.1,
         ));
+    }
+    j.push(']');
+    // v1.0.0-beta.38 Snitch: saved pins and the player's (500 m grid) position for the map.
+    j.push_str(",\"pins\":[");
+    for (i, p) in st.saved_pins.iter().enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        j.push_str(&format!("{{\"i\":{i},\"label\":\"{}\",\"x\":{:.0},\"y\":{:.0}}}", json_escape(&p.label), p.x, p.y));
+    }
+    j.push(']');
+    match q_pos {
+        Some((x, y)) => j.push_str(&format!(",\"me\":[{x:.0},{y:.0}]")),
+        None => j.push_str(",\"me\":null"),
+    }
+    // Clod v1: keep only discovered POI indices for Fog of War (ROADS_CURSOR/snDiag/liveMe/liveHeading removed).
+    j.push_str(",\"snitchVisited\":[");
+    for (vi, idx) in st.snitch_visited.iter().enumerate() {
+        if vi > 0 { j.push(','); }
+        j.push_str(&format!("{idx}"));
     }
     j.push(']');
 
@@ -1242,13 +1437,16 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
                 j.push(',');
             }
             j.push_str(&format!(
-                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"p\":\"{}\",\"o\":{},\"pin\":{}}}",
+                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"p\":\"{}\",\"o\":{},\"pin\":{},\"k\":{},\"d\":\"{}\"}}",
                 i,
                 json_escape(p.name),
                 json_escape(p.kind.short_tag()),
                 json_escape(&fmt_money(p.price as u64)),
                 pr.is_catalog_owned(i),
-                pr.is_catalog_pinned(i)
+                pr.is_catalog_pinned(i),
+                p.kind.to_u8(),
+                // v1.0.0-beta.46: Zillion shows the district without the "(Verified Enterable)" notes.
+                json_escape(p.district.split(" (").next().unwrap_or(p.district)),
             ));
         }
         j.push_str("],\"cust\":[");
@@ -1257,10 +1455,11 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
                 j.push(',');
             }
             j.push_str(&format!(
-                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\"}}",
+                "{{\"i\":{},\"n\":\"{}\",\"t\":\"{}\",\"k\":{}}}",
                 100 + i,
                 json_escape(&c.name),
-                json_escape(c.kind.short_tag())
+                json_escape(c.kind.short_tag()),
+                c.kind.to_u8()
             ));
         }
         j.push_str("]}");
@@ -1391,14 +1590,30 @@ pub(crate) fn build_phone_state_json(st: &ModState) -> String {
 
     // v0.9.0: Text-Only Leonida News Wire reacting to major heists & Operation Debt Ceiling.
     {
+        // v1.0.0-beta.39: saved stories first (with "Xh ago"), then the standing headlines.
         let headlines = crate::debt_ceiling::build_news_headlines(st);
         j.push_str(",\"news\":[");
-        for (i, item) in headlines.iter().enumerate() {
-            if i > 0 {
+        let mut first = true;
+        for n in st.news.iter().take(12) {
+            if !first {
                 j.push(',');
             }
+            first = false;
             j.push_str(&format!(
-                "{{\"tag\":\"{}\",\"headline\":\"{}\",\"body\":\"{}\"}}",
+                "{{\"tag\":\"{}\",\"headline\":\"{}\",\"body\":\"{}\",\"ago\":\"{}\"}}",
+                json_escape(&n.tag),
+                json_escape(&n.headline),
+                json_escape(&n.body),
+                crate::news::ago(now_min, n.min),
+            ));
+        }
+        for item in headlines.iter() {
+            if !first {
+                j.push(',');
+            }
+            first = false;
+            j.push_str(&format!(
+                "{{\"tag\":\"{}\",\"headline\":\"{}\",\"body\":\"{}\",\"ago\":\"\"}}",
                 json_escape(item.tag),
                 json_escape(&item.headline),
                 json_escape(&item.body),
@@ -1431,72 +1646,23 @@ pub(crate) struct SyndicatePhone {
     /// Ensures the persisted `phone_ui_default = false` preference hands off to Stock GTA Phone on
     /// first open without blocking the player from switching back to SYNDICATE OS with `Y / Tab`!
     synced_default_pref: bool,
+    /// The SYNDICATE OS boot screen shows on the first open in a game session.
+    boot_shown: bool,
 }
 
 impl SyndicatePhone {
-    pub(crate) fn new(state: Rc<RefCell<ModState>>) -> Self {
-        Self {
-            state,
-            last_push_ms: 0,
-            last_sent_json: String::new(),
-            synced_default_pref: false,
-        }
+    pub(crate) fn apply_companion_message(&mut self, g: &Game<'_>, msg: &str) -> bool {
+        if PhoneAction::parse(msg).is_none() { return false; }
+        self.handle_message(g, None, msg).is_ok()
     }
 
-    fn push_state(&mut self, g: &Game<'_>, phone: &mut PhoneSession, force: bool) {
-        self.last_push_ms = g.now_ms();
-        {
-            let mut st = self.state.borrow_mut();
-            st.last_waypoint = g.waypoint();
-            st.resolved_style = prompt_style(g);
-            st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
-            st.playtest.last_now_ms = self.last_push_ms;
-            crate::playtest_missions::load_progress_if_needed(g, &mut st);
-        }
-        let json = build_phone_state_json(&self.state.borrow());
-        // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
-        // unlocks (like Operation Skyfall!) NEVER keep yanking the user back to the Crew tab!
-        if self.state.borrow().auto_open_inbox {
-            self.state.borrow_mut().auto_open_inbox = false;
-        }
-        if !force && json == self.last_sent_json {
-            return;
-        }
-        phone.send_json(&json);
-        self.last_sent_json = json;
-    }
-}
-
-impl PhoneApp for SyndicatePhone {
-    fn info(&self) -> PhoneAppInfo {
-        PhoneAppInfo::new("crime_syndicate", format!("Crime Syndicate v{MOD_VERSION}"))
-    }
-
-    fn source(&self) -> PhoneSource {
-        PhoneSource::InlineHtml(PHONE_UI_HTML)
-    }
-
-    fn on_open(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
-        if !self.synced_default_pref {
-            self.synced_default_pref = true;
-            if !self.state.borrow().phone_ui_default {
-                phone.set_active(false);
-                viper::log!("crime-syndicate: 3D phone default set to Stock GTA Phone (Y/Tab opens SYNDICATE OS)");
-                return Ok(());
+    fn handle_message(&mut self, g: &Game<'_>, mut phone: Option<&mut PhoneSession>, msg: &str) -> Result<()> {
+        if msg.contains("\"action\":\"diag_log\"") {
+            if let Some(txt) = json_get_str(msg, "msg") {
+                viper::log!("[CS-DIAG] ui {}", txt);
             }
+            return Ok(());
         }
-        viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
-        self.state.borrow_mut().talk.phone_open = true;
-        // The framework resets back capture on close; ask the page (which may still be on a tab)
-        // to report its depth again.
-        phone.send_json(r#"{"type":"opened"}"#);
-        self.push_state(g, phone, true);
-        // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
-        self.state.borrow_mut().auto_open_inbox = false;
-        Ok(())
-    }
-
-    fn on_message(&mut self, g: &Game<'_>, phone: &mut PhoneSession, msg: &str) -> Result<()> {
         let Some(action) = PhoneAction::parse(msg) else {
             return Ok(());
         };
@@ -1610,6 +1776,18 @@ impl PhoneApp for SyndicatePhone {
                 let mut st = self.state.borrow_mut();
                 let intl = st.specialists.politician_perks_active();
                 st.selected_mission = st.selected_mission.cycle_with_international(intl);
+                Ok(())
+            }
+            PhoneAction::SetMission(idx) => {
+                let mut st = self.state.borrow_mut();
+                let intl = st.specialists.politician_perks_active();
+                if idx < 4 || (idx == 4 && intl) {
+                    st.selected_mission = MissionKind::from_u8(idx as u8);
+                }
+                Ok(())
+            }
+            PhoneAction::SetSquadSize(n) => {
+                self.state.borrow_mut().selected_squad_size = n.clamp(1, MAX_SQUAD_DISPATCH);
                 Ok(())
             }
             PhoneAction::CycleTarget => {
@@ -1766,6 +1944,12 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::HireAccountant => specialists::hire_accountant(g, &self.state),
             PhoneAction::HireLawyer => specialists::hire_lawyer(g, &self.state),
             PhoneAction::LaunderDirtyCash => specialists::action_launder_dirty_cash(g, &self.state),
+            PhoneAction::PinHere => crate::snitch::action_pin_here(g, &self.state),
+            PhoneAction::PinAt(x, y) => crate::snitch::action_pin_at(g, &self.state, x as f32, y as f32),
+            PhoneAction::WaypointAt(x, y) => crate::snitch::action_waypoint_at(g, &self.state, x as f32, y as f32),
+            PhoneAction::PinDelete(idx) => crate::snitch::action_pin_delete(g, &self.state, idx),
+            PhoneAction::PinWaypoint(idx) => crate::snitch::action_pin_waypoint(g, &self.state, idx),
+            PhoneAction::LaunderAmount(n) => specialists::action_launder_up_to(g, &self.state, Some(n as u64)),
             PhoneAction::EmergencyLaunder => specialists::action_emergency_launder(g, &self.state),
             PhoneAction::AssignManagerLaunder => crate::action_assign_manager_launder(g, &self.state),
             PhoneAction::FallenFamily(idx) => specialists::action_decide_fallen_cut(g, &self.state, idx, true),
@@ -1814,6 +1998,45 @@ impl PhoneApp for SyndicatePhone {
                 g.notify(&format!("Gang colour: {name} (Phone UI, vehicles & crew updated)."))
             }
             PhoneAction::PaintCar => empire::action_paint_current(g, &self.state),
+            PhoneAction::SetColour(i) if i < GANG_COLOURS.len() => {
+                let mut st = self.state.borrow_mut();
+                st.colour = i as u8;
+                empire::repaint_all_gang_assets(g, &mut st);
+                save_store(g, &st);
+                drop(st);
+                g.notify(&format!("Gang colour: {} (Phone UI, vehicles & crew updated).", GANG_COLOURS[i].0))
+            }
+            PhoneAction::SetColour(_) => Ok(()),
+            PhoneAction::SetPrompts(i) => {
+                let mut st = self.state.borrow_mut();
+                st.prompt_style = crate::prompts::PromptStyle::from_u8(i as u8);
+                PROMPT_STYLE.store(st.prompt_style.to_u8(), core::sync::atomic::Ordering::Relaxed);
+                st.resolved_style = prompt_style(g);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SetHintMode(i) => {
+                let mut st = self.state.borrow_mut();
+                st.hint_mode = HintMode::from_u8(i as u8);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SetNotify(i) => {
+                let mut st = self.state.borrow_mut();
+                st.notify = NotifyMode::from_u8(i as u8);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SetLethality(i) => {
+                let mut st = self.state.borrow_mut();
+                st.lethality = LethalityDirective::from_u8(i as u8);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SetTextSize(i) => {
+                self.state.borrow_mut().phone_text_size = (i as u8).min(2);
+                Ok(())
+            }
             PhoneAction::CycleTextSize => {
                 let mut st = self.state.borrow_mut();
                 st.phone_text_size = (st.phone_text_size + 1) % 3;
@@ -1856,7 +2079,7 @@ impl PhoneApp for SyndicatePhone {
                 save_store(g, &st);
                 drop(st);
                 if !on {
-                    phone.set_active(false);
+                    if let Some(p) = phone.as_mut() { p.set_active(false); }
                 }
                 g.notify(if on {
                     "Phone mode: Syndicate OS (press Y / Triangle / Tab anytime for Stock GTA Phone)."
@@ -1942,6 +2165,47 @@ impl PhoneApp for SyndicatePhone {
                 drop(st);
                 g.notify(if on { "Heist Crew Masks: ON." } else { "Heist Crew Masks: OFF." })
             }
+            PhoneAction::RicoPendriveLike => {
+                let mut st = self.state.borrow_mut();
+                let was_bad = st.rico_pendrive_bad_boss;
+                st.rico_pendrive_liked = true;
+                st.rico_pendrive_bad_boss = false;
+                st.rico_pendrive_enabled = true;
+                let line = empire::rico_pendrive_line(true, was_bad);
+                st.push_log(alloc::format!("[RICO] {line}"));
+                save_store(g, &st);
+                drop(st);
+                g.notify(&alloc::format!("Rico: \"{line}\""))
+            }
+            PhoneAction::RicoPendriveOff => {
+                let mut st = self.state.borrow_mut();
+                st.rico_pendrive_bad_boss = true;
+                st.rico_pendrive_enabled = false;
+                let line = empire::rico_pendrive_line(false, false);
+                st.push_log(alloc::format!("[RICO] {line}"));
+                save_store(g, &st);
+                drop(st);
+                g.notify(&alloc::format!("Rico: \"{line}\""))
+            }
+            PhoneAction::SaveAppOrder(order) => {
+                let mut st = self.state.borrow_mut();
+                st.app_order = order;
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::RicoPendriveToggle => {
+                let mut st = self.state.borrow_mut();
+                if !st.rico_pendrive_liked {
+                    drop(st);
+                    return g.notify("Unlock Rico's Pen Drive first (praise his mix during a ride).");
+                }
+                st.rico_pendrive_enabled = !st.rico_pendrive_enabled;
+                let on = st.rico_pendrive_enabled;
+                save_store(g, &st);
+                drop(st);
+                let msg = empire::pendrive_status_toast(on, 0);
+                g.notify(&msg)
+            }
             PhoneAction::PropBuyCatalog(idx) => properties::action_buy_catalog_property(g, &self.state, idx),
             PhoneAction::PropBuyHere(kind_idx) => {
                 if let Some(&kind) = properties::PropertyKind::BUY_HERE_KINDS.get(kind_idx) {
@@ -1972,6 +2236,8 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::PinPropertyHere(idx) => properties::action_pin_property_here(g, &self.state, idx),
             PhoneAction::ResetPropertyPin(idx) => properties::action_reset_property_pin(g, &self.state, idx),
             PhoneAction::ExportLocations => properties::action_export_locations(g, &self.state),
+            PhoneAction::DumpVehicle => crate::vehicle_dump::action_dump_vehicle(g, &self.state),
+            PhoneAction::DumpVehicleMem => crate::vehicle_dump::action_dump_vehicle_mem(g, &self.state),
             PhoneAction::SkyfallScanLazers => skyfall::action_scan_base_lazers(g, &self.state),
             PhoneAction::SkyfallFlightRecToggle => skyfall::action_flight_rec_toggle(g, &self.state),
             PhoneAction::SkyfallFlightRecMark => skyfall::action_flight_rec_mark(g, &self.state),
@@ -1987,17 +2253,92 @@ impl PhoneApp for SyndicatePhone {
             }
             PhoneAction::DivSandboxSaveToggle => crate::diversion_trainer::action_sandbox_save_toggle(g, &self.state),
             PhoneAction::DivSandboxCleanup => crate::diversion_trainer::action_cleanup_sandbox(g, &self.state),
+            PhoneAction::UiOpenThread(idx) => {
+                let mut st = self.state.borrow_mut();
+                st.open_thread = (idx < crate::papergram::THREADS.len()).then_some(idx);
+                if let Some(t) = st.open_thread {
+                    if crate::papergram::mark_thread_read(&mut st, t) {
+                        save_store(g, &st);
+                    }
+                }
+                Ok(())
+            }
+            PhoneAction::ChatReply(thread, choice, sq) => {
+                // v1.0.0-beta.43: the line is spent (unless used often), the action runs, then the
+                // contact answers from the game state.
+                let (act, ctx) = {
+                    let mut st = self.state.borrow_mut();
+                    if thread >= crate::papergram::THREADS.len() {
+                        return Ok(());
+                    }
+                    let ctx = crate::papergram::ReplyCtx::capture(&st);
+                    viper::log!("[CS-DIAG] chat_reply start thread={} choice={} sq={}", thread, choice, sq);
+                    let Some(act) = crate::papergram::apply_reply(&mut st, thread, choice as usize, sq) else {
+                        viper::log!("[CS-DIAG] chat_reply skipped_none thread={} choice={} sq={}", thread, choice, sq);
+                        return Ok(());
+                    };
+                    viper::log!("[CS-DIAG] chat_reply act={} thread={} sq={}", act, thread, sq);
+                    save_store(g, &st);
+                    (act, ctx)
+                };
+                if !act.is_empty() {
+                    self.state.borrow_mut().replying = true;
+                    if act == crate::papergram::ACT_DRIVER_SUMMON {
+                        let summon = crate::papergram::driver_owned_summon_idx(self.state.borrow().garage, sq);
+                        if let Some(gidx) = summon {
+                            let _ = self.handle_message(g, phone.as_mut().map(|p| &mut **p), &format!("{{\"action\":\"garage_call\",\"idx\":{gidx}}}"));
+                        }
+                    } else {
+                        let _ = self.handle_message(g, phone.as_mut().map(|p| &mut **p), &format!("{{\"action\":\"{act}\"}}"));
+                    }
+                }
+                let mut st = self.state.borrow_mut();
+                st.replying = false;
+                crate::papergram::answer(&mut st, thread, choice as usize, sq, &ctx);
+                viper::log!("[CS-DIAG] chat_reply answered thread={} choice={} sq={}", thread, choice, sq);
+                crate::papergram::mark_thread_read(&mut st, thread);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::PrisonAuto => heist::action_prison_auto(g, &self.state),
+            PhoneAction::SetEliteArrest(i) => {
+                let mut st = self.state.borrow_mut();
+                st.elite_arrest_pct = heist::ELITE_ARREST_CHOICES.get(i).map_or(heist::ELITE_CAPTURE_CHANCE_PCT as u8, |c| c.0);
+                save_store(g, &st);
+                Ok(())
+            }
+            PhoneAction::SoldierFace(id) => {
+                let mut st = self.state.borrow_mut();
+                let female = st
+                    .soldiers
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| crate::is_female_model(s.model_hash).unwrap_or(false));
+                if let Some(female) = female {
+                    crate::papergram::next_soldier_face(&mut st, id, female);
+                    save_store(g, &st);
+                }
+                Ok(())
+            }
+            PhoneAction::ManagerFace(idx) => {
+                let mut st = self.state.borrow_mut();
+                if let Some(id) = st.managers.get(idx).map(|m| m.id) {
+                    crate::papergram::next_manager_face(&mut st, id);
+                    save_store(g, &st);
+                }
+                Ok(())
+            }
             PhoneAction::UiNavDepth(depth) => {
-                // On a tab, B / Circle / Backspace / Esc go back to Home (nav::BACK to the page);
-                // on Home they close the phone.
-                phone.set_capture_back(depth > 0);
+                // Inside an app, B / Circle / Backspace / Esc go back a level, then Home
+                // (nav::BACK to the page); on Home they close the phone.
+                if let Some(p) = phone.as_mut() { p.set_capture_back(depth > 0); }
                 return Ok(());
             }
             PhoneAction::SkyfallRoute => {
-                let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
-                    skyfall::AirbaseRoute::FlyYourself
-                } else {
-                    skyfall::AirbaseRoute::TrainJetCrew
+                let next = match self.state.borrow().skyfall.part1_route {
+                    skyfall::AirbaseRoute::TrainJetCrew => skyfall::AirbaseRoute::FlyYourself,
+                    skyfall::AirbaseRoute::FlyYourself => skyfall::AirbaseRoute::WingmanCoop,
+                    _ => skyfall::AirbaseRoute::TrainJetCrew,
                 };
                 skyfall::action_select_airbase_route(g, &self.state, next)
             }
@@ -2045,7 +2386,7 @@ impl PhoneApp for SyndicatePhone {
                 crate::cs_notify(
                     g,
                     if enabled {
-                        "Playtest Bypass ON — All 5 Ops + Prison Break & Debt Ceiling unlocked and ready to launch!"
+                        "Playtest Bypass ON — All 5 Ops + Prison Break & Clear Sky unlocked and ready to launch!"
                     } else {
                         "Playtest Bypass OFF — Standard heist progression restored."
                     },
@@ -2063,13 +2404,92 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::QaStart(idx) => crate::playtest_missions::action_start_mission(g, &self.state, idx),
             PhoneAction::QaSelectTier(tier) => crate::playtest_missions::action_select_tier(g, &self.state, tier),
             PhoneAction::QaToggleCheck(qi) => crate::playtest_missions::action_toggle_check(g, &self.state, qi),
+            PhoneAction::QaAnswer(qi, a) => crate::playtest_missions::action_set_check(&self.state, qi, a),
             PhoneAction::QaFinish => crate::playtest_missions::action_finish_and_export(g, &self.state),
             PhoneAction::QaSkip => crate::playtest_missions::action_skip_mission(g, &self.state),
             PhoneAction::QaAbandon => crate::playtest_missions::action_abandon_mission(g, &self.state),
+            PhoneAction::Xmas102Claim => crate::action_xmas_102_claim(g, &self.state),
+            PhoneAction::Xmas102Dismiss => crate::action_xmas_102_dismiss(g, &self.state),
         };
-        self.push_state(g, phone, true);
+        if let Some(p) = phone.as_mut() { self.push_state(g, *p, true); }
         res
     }
+
+    pub(crate) fn new(state: Rc<RefCell<ModState>>) -> Self {
+        Self {
+            state,
+            last_push_ms: 0,
+            last_sent_json: String::new(),
+            synced_default_pref: false,
+            boot_shown: false,
+        }
+    }
+
+    fn push_state(&mut self, g: &Game<'_>, phone: &mut PhoneSession, force: bool) {
+        self.last_push_ms = g.now_ms();
+        {
+            let mut st = self.state.borrow_mut();
+            st.last_waypoint = g.waypoint();
+            st.resolved_style = prompt_style(g);
+            st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
+            st.playtest.last_now_ms = self.last_push_ms;
+            crate::playtest_missions::load_progress_if_needed(g, &mut st);
+            crate::snitch::sample_position_and_pois(g, &mut st, self.last_push_ms);
+        }
+        let mut json = build_phone_state_json(&self.state.borrow()); if let Some(pj) = get_cached_pairing_json(g, g.now_ms()) { if json.ends_with('}') { json.pop(); json.push_str(",\"companionPairing\":"); json.push_str(&pj); json.push('}'); } }
+        // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
+        // unlocks (like Operation Skyfall!) NEVER keep yanking the user back to the Crew tab!
+        if self.state.borrow().auto_open_inbox {
+            self.state.borrow_mut().auto_open_inbox = false;
+        }
+        if !force && json == self.last_sent_json {
+            return;
+        }
+        phone.send_json(&json);
+        self.last_sent_json = json;
+    }
+}
+
+impl PhoneApp for SyndicatePhone {
+    fn info(&self) -> PhoneAppInfo {
+        PhoneAppInfo::new("crime_syndicate", format!("Crime Syndicate v{MOD_VERSION}"))
+    }
+
+    fn source(&self) -> PhoneSource {
+        PhoneSource::InlineHtml(PHONE_UI_HTML)
+    }
+
+    fn on_open(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
+        if !self.synced_default_pref {
+            self.synced_default_pref = true;
+            if !self.state.borrow().phone_ui_default {
+                phone.set_active(false);
+                viper::log!("crime-syndicate: 3D phone default set to Stock GTA Phone (Y/Tab opens SYNDICATE OS)");
+                return Ok(());
+            }
+        }
+        viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
+        viper::log!("[CS-DIAG] build=diag1");
+        {
+            let mut st = self.state.borrow_mut();
+            st.talk.phone_open = true;
+            crate::snitch::sample_position_and_pois(g, &mut st, g.now_ms());
+        }
+        // The page goes back to Home (depth 0, matching the framework's back-capture reset on close)
+        // and shows the boot screen on the first open of the session.
+        if self.boot_shown {
+            phone.send_json(r#"{"type":"opened"}"#);
+        } else {
+            self.boot_shown = true;
+            phone.send_json(r#"{"type":"opened","boot":true}"#);
+        }
+        self.push_state(g, phone, true);
+        // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
+        self.state.borrow_mut().auto_open_inbox = false;
+        Ok(())
+    }
+
+    fn on_message(&mut self, g: &Game<'_>, phone: &mut PhoneSession, msg: &str) -> Result<()> { self.handle_message(g, Some(phone), msg) }
 
     fn on_tick(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
         let now = g.now_ms();
@@ -2079,8 +2499,12 @@ impl PhoneApp for SyndicatePhone {
         Ok(())
     }
 
-    fn on_close(&mut self, _g: &Game<'_>) -> Result<()> {
-        self.state.borrow_mut().talk.phone_open = false;
+    fn on_close(&mut self, g: &Game<'_>) -> Result<()> {
+        {
+            let mut st = self.state.borrow_mut();
+            st.talk.phone_open = false;
+            // Clod v1: Snitch road-CSV flushing removed.
+        }
         viper::log!("crime-syndicate: SYNDICATE OS 3D phone closed");
         Ok(())
     }
@@ -2153,10 +2577,18 @@ mod tests {
         assert!(json.contains("\"yachtOwned\":false"));
         assert!(json.contains("\"jetOwned\":false"));
         assert!(json.contains("\"garage\":["));
+        assert!(json.contains("\"ride\":null"));
+        assert!(json.contains("\"drv\":\"Rico\""), "Sports car comes with Rico");
+        assert_eq!(turbo_stage_line(DeliveryStage::Driving), Some("On the way"));
+        assert_eq!(turbo_stage_line(DeliveryStage::Fled), None);
         assert!(json.contains("\"upgrades\":["));
         assert!(json.contains("\"fences\":["));
         assert!(json.contains("\"heliCam\":true"));
         assert!(json.contains("\"meeting\":null"));
+        assert!(json.contains(r#""missions":[{"i":0,"name":"Gang Base Raid""#));
+        assert!(json.contains(r#""payroll":{"crewN":0,"crew":"$0""#));
+        assert!(json.contains(r#""opts":{"colours":[{"n":"Stock paint""#));
+        assert!(json.contains("\"missions\":[{\"i\":0,\"name\":\"Gang Base Raid\""));
     }
 
     #[test]
@@ -2231,6 +2663,7 @@ mod tests {
         for i in 0..MAX_OPS_LOG {
             st.ops_log.push(format!("[HIGH-RISK] Line #{i} with \"quotes\" & \\slash\\"));
         }
+        // Clod v1: RoadMap.segments removed.
 
         let json = build_phone_state_json(&st);
         assert_valid_json_structure(&json);
@@ -2298,6 +2731,8 @@ mod tests {
         assert_eq!(PhoneAction::parse(r#"{"action":"pin_prop","idx":2}"#), Some(PhoneAction::PinPropertyHere(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"reset_prop_pin","idx":2}"#), Some(PhoneAction::ResetPropertyPin(2)));
         assert_eq!(PhoneAction::parse(r#"{"action":"export_locs"}"#), Some(PhoneAction::ExportLocations));
+        assert_eq!(PhoneAction::parse(r#"{"action":"dump_vehicle"}"#), Some(PhoneAction::DumpVehicle));
+        assert_eq!(PhoneAction::parse(r#"{"action":"dump_vehicle_mem"}"#), Some(PhoneAction::DumpVehicleMem));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_scan_lazers"}"#), Some(PhoneAction::SkyfallScanLazers));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_toggle"}"#), Some(PhoneAction::SkyfallFlightRecToggle));
         assert_eq!(PhoneAction::parse(r#"{"action":"skyfall_rec_mark"}"#), Some(PhoneAction::SkyfallFlightRecMark));
@@ -2335,29 +2770,41 @@ mod tests {
         assert_eq!(PHONE_UI_HTML.matches(">Op 5:").count(), 1);
         assert!(PHONE_UI_HTML.contains("Op 3: Military Jet Heist"));
         assert!(PHONE_UI_HTML.contains("Op 4: Operation Skyfall"));
-        assert!(PHONE_UI_HTML.contains("Op 5: Operation Debt Ceiling"));
+        assert!(PHONE_UI_HTML.contains("Op 5: Operation Clear Sky"));
         assert!(PHONE_UI_HTML.contains("toggle_heist_bypass"));
         assert_eq!(PhoneAction::parse(r#"{"action":"unknown_xyz"}"#), None);
         assert_eq!(PhoneAction::parse(r#"{"action":"garage_call"}"#), None);
     }
 
     #[test]
-    fn phone_html_has_all_six_tabs_and_hints() {
-        assert!(PHONE_UI_HTML.contains("data-tab=\"hq\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"crew\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"ops\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"heists\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"garage\""));
-        assert!(PHONE_UI_HTML.contains("data-tab=\"comms\""));
-        // v0.6.2: Messages & unlocked Specialists folded cleanly into Crew tab (no separate Msgs tab,
-        // zero locked-hint spoilers, Cyberleek easter egg, and urgent autoOpenInbox support!).
-        assert!(!PHONE_UI_HTML.contains("data-tab=\"msgs\""));
-        assert!(PHONE_UI_HTML.contains("ui_open_inbox"));
-        assert!(PHONE_UI_HTML.contains("ui_close_inbox"));
-        assert!(PHONE_UI_HTML.contains("autoOpenInbox"));
+    fn phone_html_is_the_app_based_os() {
+        // SYNDICATE OS 2: Home grid with the ten apps in deidarazika's order, no bottom tab bar.
+        let order = [
+            "papergram", "turbo", "gigslist", "pinheist", "washapp", "zillion", "clod", "wire", "settings", "testfright",
+        ];
+        let mut last = 0;
+        for id in order {
+            let at = PHONE_UI_HTML.find(&format!("{{ id: \"{id}\"")).unwrap_or_else(|| panic!("app {id} missing"));
+            assert!(at > last, "app {id} out of order");
+            last = at;
+            assert!(PHONE_UI_HTML.contains(&format!(".ic-{id}{{background-image:url(data:image/webp;base64,")), "icon {id} not embedded");
+        }
+        assert!(PHONE_UI_HTML.contains("--wallpaper:url(data:image/webp;base64,"));
+        assert!(!PHONE_UI_HTML.contains("data-tab="));
+        assert!(!PHONE_UI_HTML.contains("class=\"tabs\""));
+        // Navigation: one router; B pops a page, an app's root goes Home, Home lets the framework
+        // close the phone. No double-tap shortcut.
+        assert!(PHONE_UI_HTML.contains("let navStack = [];"));
+        assert!(PHONE_UI_HTML.contains("const depth = navStack.length;"));
+        assert!(!PHONE_UI_HTML.contains("DOUBLE_BACK_MS"));
         // The page must send the depth as `send(action, extra)` so `PhoneAction::parse` sees
         // `{"action":"ui_nav_depth","idx":N}` (0.9.6 nested it, so B always closed the phone).
         assert!(PHONE_UI_HTML.contains(r#"send("ui_nav_depth", { idx: depth })"#));
+        // Boot screen on the first open of a session (the mod sends `boot: true` once).
+        assert!(PHONE_UI_HTML.contains("if (msg.boot) startBoot();"));
+        assert!(PHONE_UI_HTML.contains("SYNDICATE OS"));
+        assert!(PHONE_UI_HTML.contains(r#"send("ui_open_thread", { idx: k })"#));
+        assert!(PHONE_UI_HTML.contains("autoOpenInbox"));
         assert!(PHONE_UI_HTML.contains("C. Leek"));
         assert!(!PHONE_UI_HTML.contains("Yacht Win"));
         assert!(!PHONE_UI_HTML.contains("Jet Win"));
@@ -2366,25 +2813,20 @@ mod tests {
         assert!(PHONE_UI_HTML.contains("window.viper.oninput"));
         assert!(PHONE_UI_HTML.contains("window.viper.onmessage"));
         assert!(PHONE_UI_HTML.contains("viper-focus"));
-        // v0.5.2/v0.5.3: bottom tab buttons stay out of spatial D-Pad Up/Down, custom viper-nav
-        // handler prevents flickering/phantom outlines, and fonts are scaled up for 512x1024.
-        assert!(PHONE_UI_HTML.contains("class=\"tab\" tabindex=\"-1\" data-tab=\"garage\""));
         assert!(PHONE_UI_HTML.contains("ensureVisibleInView"));
-        assert!(PHONE_UI_HTML.contains("font-size: 18.5px"));
         assert!(PHONE_UI_HTML.contains("viper-nav"));
         assert!(PHONE_UI_HTML.contains("data-act=\"pull_over\""));
         assert!(PHONE_UI_HTML.contains("data-act=\"buy_upgrade\""));
-        // v0.5.5: tab switching goes exclusively through `viper-nav` (`prev`/`next`), never a
-        // duplicate `msg.type === "tab"` message that could skip 2 tabs at once.
+        assert!(PHONE_UI_HTML.contains("data-act=\"launch_diversion_auto\""));
+        // v0.5.5: no duplicate `msg.type === "tab"` message that could skip 2 tabs at once.
         assert!(!PHONE_UI_HTML.contains("msg.type === \"tab\""));
-        // v0.5.8: collapsible Managers & Squad dropdowns in the Crew tab.
         assert!(PHONE_UI_HTML.contains("ui_toggle_section"));
         // v0.9.3 [CRITICAL]: `renderHeists()` uses `state` (not `s`) — guard against ReferenceError
-        // that previously blocked switching to the Heists tab!
+        // that previously blocked opening the Heists screen!
         let heists_fn_start = PHONE_UI_HTML.find("function renderHeists()").expect("renderHeists missing");
         let heists_fn_end = PHONE_UI_HTML[heists_fn_start..]
-            .find("function renderGarage()")
-            .expect("renderGarage missing");
+            .find("// Turbo (deidarazika's S30-S34)")
+            .expect("Turbo section missing");
         let heists_body = &PHONE_UI_HTML[heists_fn_start..heists_fn_start + heists_fn_end];
         assert!(
             !heists_body.contains("s.debtCeiling"),
@@ -2393,6 +2835,74 @@ mod tests {
         assert!(heists_body.contains("state.debtCeiling"));
         assert!(PHONE_UI_HTML.contains("Alpha Squad"));
         assert!(PHONE_UI_HTML.contains("Foxtrot Squad"));
+        // beta.33 (deidarazika's S01 / S50-S56): round 76 px icons, and every heist launch asks first.
+        assert!(PHONE_UI_HTML.contains("width: 76px; height: 76px; border-radius: 50%;"));
+        assert!(PHONE_UI_HTML.contains("function phConfirmModal()"));
+        for act in ["prison_launch", "bank_launch", "yacht_launch", "jet_launch", "skyfall_launch_p1", "skyfall_launch_p2", "debt_launch"] {
+            assert!(PHONE_UI_HTML.contains(&format!("phLaunchAttrs(\"{act}\"")), "{act} must go through the launch confirmation");
+        }
+        // beta.34: one focus outline for every button (the launch pills had none), locked ops hidden.
+        assert!(PHONE_UI_HTML.contains("button.btn.focused { outline: 3px solid #fff !important;"));
+        assert!(PHONE_UI_HTML.contains("const visible = PH_OPS.filter(phUnlocked);"));
+        // beta.35 Papergram: per-contact chats (only the open one is sent), avatars from his sheets.
+        assert!(PHONE_UI_HTML.contains("function syncOpenThread()"));
+        assert!(PHONE_UI_HTML.contains(".av-s15{background-image:url(data:image/webp;base64,"));
+        assert!(PHONE_UI_HTML.contains(".av-m15{background-image:url(data:image/webp;base64,"));
+        assert!(PHONE_UI_HTML.contains(r#"data-act="chat_reply""#));
+        // v1.0.0-beta.43 (deidarazika): no "1 of N" over the urgent Open Chat button, squad
+        // replies carry their squad, the Launder dial keeps focus on Right, Gigslist uses icons,
+        // only the wallpaper is dimmed in apps.
+        assert!(!PHONE_UI_HTML.contains("stack-chip low"));
+        // v1.0.0-beta.45: Turbo pages and his art (17 renders, 5 drivers, 7 news, Snitch pins).
+        for k in 1..=10 {
+            assert!(PHONE_UI_HTML.contains(&format!("  {k}: [\"data:image/webp;base64,")), "TB_COLOR_ART {k}");
+        }
+        for k in 11..=17 {
+            assert!(PHONE_UI_HTML.contains(&format!(".tv-{k}{{background-image:url(data:image/webp;base64,")), "render {k}");
+        }
+        for d in ["vega", "rico", "marco", "morales", "carmen"] {
+            assert!(PHONE_UI_HTML.contains(&format!(".av-drv-{d}{{")));
+        }
+        assert!(PHONE_UI_HTML.contains(r#"data-act="ui_tb_page""#) && PHONE_UI_HTML.contains("Pull Over and Stop"));
+        // v1.0.0-beta.46: Zillion pages and his 17 property pictures.
+        for k in 1..=17 {
+            assert!(PHONE_UI_HTML.contains(&format!(".zp-{k}{{background-image:url(data:image/webp;base64,")), "property {k}");
+        }
+        assert!(PHONE_UI_HTML.contains(r#"data-act="ui_zl_page""#) && PHONE_UI_HTML.contains(r#"data-act="prop_wp""#));
+        assert!(PHONE_UI_HTML.contains("data-sq=\"${squadSel}\""));
+        assert!(PHONE_UI_HTML.contains(r#"data-sec="dial""#));
+        assert!(PHONE_UI_HTML.contains("${glIcon(m.name)}") && !PHONE_UI_HTML.contains(r#"<span class="tag-chip gold">${esc(m.name)}</span>"#));
+        assert!(PHONE_UI_HTML.contains(".os.in-app .dim { background: rgba(0, 0, 0, 0.15); }"));
+        assert_eq!(PhoneAction::parse(r#"{"action":"ui_open_thread","idx":3}"#), Some(PhoneAction::UiOpenThread(3)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"chat_reply","idx":3,"id":1}"#), Some(PhoneAction::ChatReply(3, 1, 0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"chat_reply","idx":1,"id":1,"sq":2}"#), Some(PhoneAction::ChatReply(1, 1, 2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"prison_auto"}"#), Some(PhoneAction::PrisonAuto));
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_elite_arrest","idx":0}"#), Some(PhoneAction::SetEliteArrest(0)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"soldier_face","id":7}"#), Some(PhoneAction::SoldierFace(7)));
+        // beta.36 Gigslist: board picks a mission type, planner pickers set values directly.
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_mission","idx":2}"#), Some(PhoneAction::SetMission(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_squad_size","idx":7}"#), Some(PhoneAction::SetSquadSize(7)));
+        assert!(PHONE_UI_HTML.contains("function renderGigslist()"));
+        assert!(!PHONE_UI_HTML.contains("data-act=\"launch_diversion_auto\">Quick Diversion") );
+        // beta.37 WashApp: wash a chosen amount.
+        assert_eq!(PhoneAction::parse(r#"{"action":"launder_amount","idx":6000}"#), Some(PhoneAction::LaunderAmount(6000)));
+        assert!(PHONE_UI_HTML.contains("function renderWashApp()"));
+        // beta.38 Snitch saved pins.
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_here"}"#), Some(PhoneAction::PinHere));
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_delete","idx":2}"#), Some(PhoneAction::PinDelete(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_waypoint","idx":0}"#), Some(PhoneAction::PinWaypoint(0)));
+        // beta.40 Settings: direct choices.
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_colour","idx":7}"#), Some(PhoneAction::SetColour(7)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_prompts","idx":2}"#), Some(PhoneAction::SetPrompts(2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"set_hint_mode","idx":0}"#), Some(PhoneAction::SetHintMode(0)));
+        // beta.41 TestFright report form.
+        assert_eq!(PhoneAction::parse(r#"{"action":"qa_answer","idx":1,"id":2}"#), Some(PhoneAction::QaAnswer(1, 2)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"pin_at","x":-1158,"y":-141}"#), Some(PhoneAction::PinAt(-1158, -141)));
+        assert_eq!(PhoneAction::parse(r#"{"action":"waypoint_at","x":-725,"y":-169}"#), Some(PhoneAction::WaypointAt(-725, -169)));
+        // Embedded art stays small (the page is written to disk and kept in the DLL).
+        // Raised to 3 MiB for deidarazika's 127/127 pre-rendered WebP vehicle icons (10x12 colors + 7 stock air/sea)
+        // and the Snitch <canvas> LiDAR map with 81 world POI coordinates.
+        assert!(PHONE_UI_HTML.len() <= 7_500_000, "phone page grew to {} bytes", PHONE_UI_HTML.len());
     }
 
     #[test]
@@ -2408,4 +2918,16 @@ mod tests {
         assert!(j1.contains("\"mgrReserve\":3"));
         assert!(j1.contains("\"emgRem\":50000"));
     }
+}
+
+static LAST_PAIRING_READ_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static mut CACHED_PAIRING_JSON: Option<String> = None;
+fn get_cached_pairing_json(g: &Game<'_>, now_ms: u64) -> Option<String> {
+    let last = LAST_PAIRING_READ_MS.load(core::sync::atomic::Ordering::Relaxed);
+    if now_ms.saturating_sub(last) >= 3000 || last == 0 {
+        LAST_PAIRING_READ_MS.store(now_ms, core::sync::atomic::Ordering::Relaxed);
+        let next = g.read_mod_file("companion_pairing.json").ok().and_then(|b| String::from_utf8(b).ok()).filter(|s| s.trim_start().starts_with('{'));
+        unsafe { CACHED_PAIRING_JSON = next; }
+    }
+    unsafe { CACHED_PAIRING_JSON.clone() }
 }

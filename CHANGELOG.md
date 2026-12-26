@@ -1,5 +1,236 @@
 # Changelog
 
+## v1.0.1
+
+- Snitch map rebuilt from scratch with a persistent canvas shell, 512 m x 512 m spatial road-breadcrumb tiles (LRU cap 128), single unified rAF loop with follow lerp, heading unwrap and damped zoom (75 m to 6000 m), guaranteed LB / RB zoom, local-only snitch_map.png hook, and 81 POIs with GTAVIMap / jeanropke credit.
+- Papergram fixes and Drivers group chat: fixed repeated replies being dropped by the 3-message dedupe, preserved group tab scroll positions, disabled sent reply pills until the contact replies again, and added a pinned Drivers chat (Carmen, Marco, Rico, Morales, Vega) with ownership gating and safe favorite-or-owned vehicle summoning.
+- Turbo and Driver Spotlight: transparent hero with 127 2x RGBA vehicle WebPs, 12 paint swatches, 5 Memoji busts, 5 upright driver cutouts, P-996 LAZER (tv-17), horizontal 44 px Driver pills, couch-readable Driver Spotlight, named delivery subtitles, and removed Rico Pen Drive UI from Turbo.
+- Home and UI fixes: isolated Pinheist / Live Activity Details and Wanted Call Ride focus keys, linear 10,000 = 360 deg WashApp dial, removed Rearrange Apps button, plus ongoing Skyfall / Debt Ceiling / Favours / Speech UI updates.
+
+## v1.0.0
+
+Crime Syndicate 1.0: SYNDICATE OS 2, the phone rebuilt from deidarazika's design (his layouts, wallpaper, pictures and faces; thank you!). The code is beta.46's; betas 1 to 30 already shipped in 0.9.3 to 0.9.7.
+
+- **New phone: apps on a Home screen**. A opens an app, B goes back a level and then to Home, B on Home puts the phone away. A boot screen plays the first time you take the phone out in a session, and Home's top card shows your most important notification.
+- **Papergram (messages)**: one chat per contact, every chat ends with two reply choices that can act (pay Kovacs or the Senator, clear wanted, break out an arrested Elite), each contact answers from what is actually happening, and each squad keeps its own chat history (Status report replaces Hold position). Soldiers and managers have faces.
+- **Pinheist (heists)**: a LIVE card while an operation runs, only the heists you unlocked, and every launch asks first with its odds, crew and time.
+- **Gigslist (jobs)**: every job type you can send a squad on, with icons, and Active Operations with crew, Auto Manager, time left and progress.
+- **WashApp (money)**: Dirty / Clean / Owed balances, launder the amount you choose with a dial, and this week's payroll split into crew, managers and specialists.
+- **Snitch (map)**: Quick Diversion on top, gang bases and up to 20 saved pins kept with your game.
+- **The Wire (news)** follows what you do (jewelry store hits, cleared gang hideouts, police cordons), with pictures.
+- **Turbo (vehicles)** and **Zillion (properties)** rebuilt with vehicle renders and property pictures.
+- **Settings** rebuilt (Look and Feel, Controls, Crew, ...), with a new setting for how often Elites get arrested (now 8% per job, was 16%); arrested Elites queue up (up to 3) and are broken out one at a time.
+- **TestFright (playtest missions)**: your total points with a progress bar, plus the developer tools (flight recorder, Lazer scan, Dump current vehicle).
+
+## v1.0.0-beta.46
+
+- Zillion rebuilt after deidarazika's Zillion screens, with his property pictures (thank you!):
+  Properties / Fronts / Investments tabs (LB / RB), each property with its picture, district and
+  an OWNED or FOR SALE price tag (owned first), fronts with what they launder a day and their perk.
+  A property page shows the picture, guards and pin status, its features, Set Waypoint, Fast Travel
+  or Buy, Pin My Position and Reset Pin; the HQ shows the Vice Tower helipad. Buy where you stand
+  has its own page. The on-site card (perk, Sleep & Save, Clear NPCs, Wardrobe, Guards, HQ
+  chopper) shows on top when you are at one of your properties.
+
+## v1.0.0-beta.45
+
+- Turbo rebuilt after deidarazika's Turbo screens, with his vehicle renders (thank you!):
+  Cars / Motorcycles / Boats / Aircraft tiles with how many you own, a list per category with each
+  vehicle's picture and its real make and model, a vehicle page with its driver (Rico, Vega,
+  Marco, Morales or Carmen, with their portraits), Call to Me or Buy, and a Ride Status page while a
+  vehicle is on its way (Pull Over and Stop, Skip ride, Take the Wheel). The renders take your gang
+  colour. Your yacht and the LAZER show up in Boats and Aircraft once you own them. The driver
+  tools (Ride to Waypoint, Take the Wheel, Skip the Trip, Shop, Colour, Paint) stay on Turbo's
+  first page.
+- The Wire uses deidarazika's news pictures (jewelry store, gang hideout, police cordon, port,
+  news helicopter, senator, office tower) for each story.
+- Snitch's map and lists use his pins: gang bases, your pins and you.
+
+## v1.0.0-beta.44
+
+More from deidarazika's playtest (thank you!):
+
+- Paying Sgt. Kovacs or Senator Armstrong with a Pay button now shows your message in their chat
+  ("Here's your money, Sergeant." / a cold reminder for the Senator of who keeps the receipts) and
+  they answer it.
+- Confirmed and tested for every squad (Alpha to Foxtrot): each keeps its own chat history, and
+  Status report shows your sent "Status report." first, then the squad leader's answer.
+
+## v1.0.0-beta.43
+
+Fixes and ideas from deidarazika's playtest (thank you!):
+
+- Papergram replies follow real conversation rules in every chat: a reply you used disappears
+  until that contact writes again, and only replies you use often stay (Get over here, Status
+  report, Clear my stars, Get my boys out, the breakout choices).
+- Every contact now answers you, from what is actually happening: Kovacs tells you why he can't
+  clear your stars (cops have eyes on you, six stars, he just did one, you're clean, no cash) or
+  what it cost and how his rate is climbing; Viktor answers Keep the crew sharp with a follow-up;
+  managers send real numbers; the Senator is menacing now, not scared.
+- Pay buttons (Kovacs, the Senator) show only on the newest demand and go away once paid (or once
+  you tell Kovacs to relax) until he asks again. Hire buttons go away once the specialist is hired.
+- Each squad keeps its own chat history. Hold position is replaced by Status report: the squad
+  leader answers with members, where they are and the current orders.
+- Arrested Elites queue up (up to 3): Send the boys to get them breaks them out one at a time
+  automatically, and Call my SUV lets you lead a raid at any point. The urgent notification leaves
+  once you choose and comes back only when that choice is over. The Operations Desk reports each
+  breakout.
+- Elite arrests are half as likely (8% per job, was 16%), with a new setting under Settings > Crew
+  > Elite Arrests: Off, Rare (4%), Normal (8%), Often (16%).
+- Home: the "1 of 2" chip over the urgent Open Chat button is gone (the Notifications button
+  already counts them).
+- Phone brightness: only the wallpaper behind an open app is dimmed (to 85%); Home and app content
+  are no longer darkened.
+- Gigslist: each job shows an icon (balaclava, diamond, armoured truck, money bag, globe) instead of
+  its name repeated in a yellow box.
+- WashApp Launder: Right on the dial raises the amount instead of jumping to the Launder button.
+- Snitch: the map draws in with a radar-sweep reveal the first time it opens, and the same screen
+  is ready as the building state for the upcoming map bake.
+
+## v1.0.0-beta.42
+
+- TestFright > Developer tools > Dump current vehicle: writes what the game lets mods read about
+  the vehicle you are in (model and its name, tint colour, every customisation item per slot and
+  which are fitted, part flags, tyres, doors, dirt, body health, engine power) to
+  vehicle_dump_<date>_<time>.json in the mod's folder and shows "Saved <file>". Dump a car, paint
+  it at a shop, dump it again and compare the two files. Fields GTA VI does not expose to mods yet
+  (colour indices, livery, mod kit, extras, tyre smoke, window tint, neon, plate) are listed in
+  each file under not_readable.
+
+## v1.0.0-beta.41
+
+- TestFright rebuilt after deidarazika's playtest screens: your total points with a progress bar,
+  the tier bar and each mission with its points and result. A mission page shows its steps as a
+  checklist you tick off with a timer, and the Report Form has Pass / Issue / Skip buttons for
+  every question and Send Report. The developer tools moved to their own page.
+
+## v1.0.0-beta.40
+
+- Settings rebuilt after deidarazika's settings screens: a list of Look and Feel, Controls, Crew,
+  Alerts and About, each a page of real settings. Gang colour is picked from colour swatches,
+  choices like button prompts, hint notifications, text size, lethality and notifications are
+  pick-one bars (Left / Right, A), and on/off settings are switches.
+
+## v1.0.0-beta.39
+
+- The Wire rebuilt after deidarazika's news screens: a big top story and a list of smaller ones,
+  each opening a full article page ("Leonida Daily").
+- New: the news now follows what you do. Squad jobs (a jewelry store hit, a gang hideout cleared, an
+  armored truck robbed, a kidnapping payout, or police stopping the job with arrests), every
+  high-risk heist, and an elite sent to the state pen make the paper, with how long ago it
+  happened. The last 30 stories are kept with your game. Pictures are placeholders until the news
+  art is ready.
+- Fixed: tall cards (like the Snitch map) could get squeezed instead of the page scrolling.
+
+## v1.0.0-beta.38
+
+- Snitch rebuilt after deidarazika's map screen: Quick Diversion on top (launch, or choose Aircraft /
+  Car / Boat / Jet crew / semi blockade), then Gang Bases | My Pins (LB / RB switch) with a map of
+  the gang bases, your pins and you (to scale; the map picture comes later), and the lists with
+  Set Waypoint.
+- New: saved pins. Pin Current Location saves where you stand (up to 20, kept with your game),
+  each pin can set your GPS or be deleted, and Export Coordinates now writes them into
+  syndicate_locations.txt with the other scouted spots.
+
+## v1.0.0-beta.37
+
+- WashApp rebuilt after deidarazika's money screens: big Dirty / Clean / Owed balances, the next
+  payroll, Launder and Withdraw.
+- New: launder the amount you choose. The Launder page has a dial: Left / Right change the amount
+  in steps, A or Launder washes exactly that much (same fee and crew-cut settlement as before),
+  with the fee and what you keep shown. Emergency Wash (22%) stays below it.
+- Payroll page: this week's payroll split into crew, managers and specialists with the total and
+  how far through the pay week you are, plus what is owed to families and unpaid crew cuts.
+
+## v1.0.0-beta.36
+
+- Gigslist rebuilt after deidarazika's job screens. The board lists every job type you can send a
+  squad on (pay range and Rep), the running jobs and your fences. Picking a job opens Plan Squad
+  Operation: Mission Type, Target Location, Squad Size and Lead It Yourself as rows you change with
+  A or Left / Right, then odds, duration and your share, and DISPATCH SQUAD NOW.
+- Active Operations lists every running job with its crew, Auto Manager, time left and a progress
+  bar, with a shortcut to your Real Estate & Fronts in Zillion.
+
+## v1.0.0-beta.35
+
+- Papergram rebuilt after deidarazika's chat screens. The chat list shows every contact you have
+  (Managers and Squads pinned, each specialist once unlocked, the Operations Desk while an arrest is
+  open) with avatar, last message, time and unread count. Every contact keeps its own chat history
+  (the last 30 messages, saved with your game).
+- Every chat ends with two reply choices instead of a text box; some also act (pay Kovacs, clear
+  your stars, pay the Senator, bail everyone out, call backup, send the strike crew or lead the
+  prison break yourself). The lines are drafts for deidarazika to rewrite.
+- Managers chat: a strip of your managers (LB / RB switch), the selected manager's card with
+  Squad / Role / Order, the idle reserve, Meet up (Call SUV) and Scan Nearby with recruits.
+- Squads chat: a strip of squads (LB / RB switch) with available / members, the squad card (Call
+  Backup, Send Home, Stand Down, family fund, party, bail all), and one card per soldier with their
+  stats, status and Call to Me / Send Home / Bail / Break Out. A soldier opens their profile
+  (stats bars, actions, Cut).
+- Faces: soldiers and managers get a face from deidarazika's 16-soldier and 16-manager sheets
+  (soldiers by gender), the same face every time; "Change face" picks another and remembers it.
+  The six specialists and the squad leader use their own portraits.
+- Specialist chats show their real terms pinned at the top (Kovacs' weekly bribe and Clear Wanted
+  price, Elena's laundering, Leek's and Viktor's perks, Mercer's bail terms, the Senator's payroll
+  and perks) with their buttons.
+- The arrest message now shows the Prison Break card and the two choices ("Send the boys to go get
+  him." / "Call my SUV. I'll do it myself."). After your first Reserve Bank win an unknown number
+  texts you.
+- Home: the top card now shows your most important notification (arrest, live heist, unread chat,
+  overdue payroll) with Open Chat; with two or more, a Notifications button lists them all.
+- Fixed: the "Open Heists" button in messages did nothing since beta.32.
+
+## v1.0.0-beta.34
+
+- SYNDICATE OS: the selected button now always shows a white outline, including the big Launch
+  buttons in Pinheist, the Strike Crew / Part 1 / Part 2 buttons and the prep tiles, which showed
+  no selection before (reported by deidarazika).
+- Pinheist lists only the heists you have unlocked (or own, or already finished); locked ones no
+  longer appear. With none unlocked it says what opens the first one.
+
+## v1.0.0-beta.33
+
+- Home screen matched to deidarazika's reference: round app icons at his size and spacing (4 per
+  row, the last row centered), lighter labels, the "All quiet" widget and the app name pill at his
+  size and position, and a red dot (no number) on apps that need you.
+- Pinheist rebuilt after his heist screens. The board shows a LIVE card while an operation runs,
+  the Emergency Op (Prison Break) card with its two preps and Strike Crew / Lead Break, then one
+  card per operation (Op 1 to Op 5) with its status. Each operation opens its own page: the
+  description, the Meet Managers card with Call SUV, one card per prep with its price and boost,
+  and a big Launch button. Skyfall shows the owned jet, Part 1 / Part 2 cards and the prep tiles;
+  Debt Ceiling shows its three preps as tiles and the Armstrong payment. A live panel shows the
+  running operation with its controls.
+- Every heist launch now asks first ("Launch Reserve Bank? 48% odds • 8 crew • ~6h. Real risk of
+  KIA and losses." Not yet / Launch); B is Not yet.
+- The flight recorder and Lazer scan tools left the Skyfall page; they are in TestFright.
+
+## v1.0.0-beta.32
+
+- SYNDICATE OS 2, phase 1 of the phone overhaul designed by deidarazika (his layout, wallpaper and
+  app icons): the phone is now a home screen of apps instead of one app with six tabs. Home has
+  his wallpaper, a status bar (clock, signal, 5G, battery) and the ten apps in his order:
+  Papergram, Turbo, Gigslist, Pinheist, WashApp, Zillion, Snitch, The Wire, Settings and
+  TestFright. A widget on top shows what matters now: the heat panel when you are wanted
+  (Diversion, Clear Wanted, Pull Over, Call Ride), a live heist, your ride, overdue payroll, or
+  "All quiet" with the next payroll. Papergram shows unread messages as a badge.
+- The old screens live in their apps, restyled after his heist screens: Papergram (messages,
+  specialists, managers, squads, ops log), Turbo (garage), Gigslist (squad jobs and fences),
+  Pinheist (heists), WashApp (money and laundering), Zillion (properties and investments), Snitch
+  (Quick Diversion, gang bases, coordinate export), The Wire (news), Settings, and TestFright
+  (Playtest Missions and the developer tools, in every version).
+- Navigation: A opens an app, B goes back a level, then to Home; B on Home puts the phone away.
+  There is no double-tap close. The phone always comes out on Home. LB / RB (Q / E) switch the
+  vehicle categories in Turbo and the tiers in TestFright, and do nothing elsewhere.
+- A SYNDICATE OS boot screen plays the first time you take the phone out in a game session.
+- Coming next: Papergram chats per contact with reply choices, notifications, and the new layouts
+  for each app. Missing pictures (vehicles, properties, map, news) use placeholders until then.
+
+## v1.0.0-beta.31
+
+- Beta channel catch-up with v0.9.7: B / Circle (Backspace / Esc on keyboard) on any SYNDICATE OS
+  tab goes back to the Home Screen instead of putting the phone away; B on the Home Screen closes
+  the phone. beta.30 still had the 0.9.6 page, which reported its screen in a form the mod could
+  not read, so the phone never knew it was on a tab. Thanks to deidarazika for the report.
+
 ## v0.9.7
 
 - SYNDICATE OS phone: B / Circle (and Backspace / Esc on keyboard) on any tab now goes back to the

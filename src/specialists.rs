@@ -35,7 +35,8 @@ pub(crate) const STORE_PAYROLL: &str = "syndicate.payroll";
 /// v0.7.0: persisted Emergency Instant Launder daily cap (`"day:used"`).
 pub(crate) const STORE_EMERGENCY_LAUNDER: &str = "syndicate.emg_launder";
 
-pub(crate) const MAX_INBOX: usize = 16;
+/// v1.0.0-beta.35: every Papergram thread keeps `papergram::THREAD_CAP` messages; this caps the total.
+pub(crate) const MAX_INBOX: usize = 240;
 
 /// Retainer / bribe / service fees.
 pub(crate) const COST_HIRE_HACKER: u32 = 250_000;
@@ -402,6 +403,8 @@ pub(crate) enum MsgAction {
     HireLawyer,
     PayKovacsBribe,
     PaySenatorPayroll,
+    /// v1.0.0-beta.35: the unknown number's "Open Turbo" button.
+    OpenGarage,
 }
 
 impl MsgAction {
@@ -418,6 +421,7 @@ impl MsgAction {
             Self::HireLawyer => 8,
             Self::PayKovacsBribe => 9,
             Self::PaySenatorPayroll => 10,
+            Self::OpenGarage => 11,
         }
     }
 
@@ -433,6 +437,7 @@ impl MsgAction {
             8 => Self::HireLawyer,
             9 => Self::PayKovacsBribe,
             10 => Self::PaySenatorPayroll,
+            11 => Self::OpenGarage,
             _ => Self::None,
         }
     }
@@ -450,6 +455,7 @@ impl MsgAction {
             Self::HireLawyer => "hire_lawyer",
             Self::PayKovacsBribe => "pay_kovacs_bribe",
             Self::PaySenatorPayroll => "pay_senator_payroll",
+            Self::OpenGarage => "ui_open_turbo",
         }
     }
 
@@ -466,6 +472,7 @@ impl MsgAction {
             Self::HireLawyer => "Hire Mercer ($200K)",
             Self::PayKovacsBribe => "Pay Weekly Bribe ($35K)",
             Self::PaySenatorPayroll => "Pay / Threaten Senator ($50K)",
+            Self::OpenGarage => "Open Turbo",
         }
     }
 }
@@ -481,6 +488,9 @@ pub(crate) struct InboxMessage {
     pub(crate) body: String,
     pub(crate) unread: bool,
     pub(crate) action: MsgAction,
+    /// v1.0.0-beta.43: the contact's answer to a boss reply (does not reopen spent replies).
+    /// Saved as bit 2 of the unread field.
+    pub(crate) answer: bool,
 }
 
 fn sanitize_field(s: &str) -> String {
@@ -504,7 +514,7 @@ pub(crate) fn encode_messages(msgs: &[InboxMessage]) -> String {
             sanitize_field(&m.sender),
             m.role,
             sanitize_field(&m.time_str),
-            if m.unread { 1 } else { 0 },
+            u8::from(m.unread) | (u8::from(m.answer) << 1),
             m.action.to_u8(),
             sanitize_field(&m.body),
         ));
@@ -523,10 +533,11 @@ pub(crate) fn decode_messages(raw: &str) -> Vec<InboxMessage> {
             let sender = String::from(it.next()?);
             let role = it.next()?.parse::<u8>().ok()?;
             let time_str = String::from(it.next()?);
-            let unread = it.next()? == "1";
+            let flags = it.next()?.parse::<u8>().unwrap_or(0);
+            let (unread, answer) = (flags & 1 != 0, flags & 2 != 0);
             let action = MsgAction::from_u8(it.next()?.parse::<u8>().ok()?);
             let body = String::from(it.next()?);
-            Some(InboxMessage { id, sender, role, time_str, body, unread, action })
+            Some(InboxMessage { id, sender, role, time_str, body, unread, action, answer })
         })
         .take(MAX_INBOX)
         .collect()
@@ -539,6 +550,27 @@ pub(crate) fn push_inbox(
     body: impl Into<String>,
     action: MsgAction,
 ) {
+    let body_s = body.into();
+    let probe = InboxMessage {
+        id: 0,
+        sender: String::from(sender),
+        role,
+        time_str: String::new(),
+        body: body_s.clone(),
+        unread: true,
+        action,
+        answer: false,
+    };
+    let probe_thread = crate::papergram::thread_of(&probe);
+    let dup = st
+        .inbox
+        .iter()
+        .filter(|m| crate::papergram::thread_of(m) == probe_thread)
+        .take(3)
+        .any(|m| m.sender == sender && m.body == body_s);
+    if dup {
+        return;
+    }
     let (hh, mm) = st.clock.last_hm.unwrap_or((12, 0));
     let id = st.next_msg_id.max(1);
     st.next_msg_id = id.saturating_add(1);
@@ -549,11 +581,14 @@ pub(crate) fn push_inbox(
             sender: String::from(sender),
             role,
             time_str: format!("{hh:02}:{mm:02}"),
-            body: body.into(),
+            body: body_s,
             unread: true,
             action,
+            answer: false,
         },
     );
+    let thread = crate::papergram::thread_of(&st.inbox[0]);
+    crate::papergram::cap_thread(&mut st.inbox, thread);
     if st.inbox.len() > MAX_INBOX {
         st.inbox.truncate(MAX_INBOX);
     }
@@ -892,7 +927,8 @@ pub(crate) fn trigger_dirty_cop_incident(
             fmt_money(COST_BRIBE_DIRTY_COP as u64)
         )
     };
-    push_inbox(st, soldier_name, 0, sms_body, MsgAction::TrackDirtyCop);
+    let role = crate::papergram::squad_role_for_soldier(st, soldier_name);
+    push_inbox(st, soldier_name, role, sms_body, MsgAction::TrackDirtyCop);
     st.push_log(format!(
         "[SPECIALIST] Dirty Cop {} at {spot_name} ({:.0},{:.0}) — {} hush money",
         if is_second_deal { "second-deal meet" } else { "back-road meet" },
@@ -1154,6 +1190,20 @@ pub(crate) fn kovacs_bribe_due_label(st: &ModState) -> String {
     }
 }
 
+/// v1.0.0-beta.43: Kovacs's answer after burying the stars (6 stars, repeat calls, the max rate).
+pub(crate) fn clear_wanted_answer(wanted: u32, uses_before: u32, cost: u32, next: u32) -> String {
+    let paid = fmt_money(cost as u64);
+    if wanted >= 6 {
+        format!("Six stars. That's feds, not county. Cost me favours I didn't have: {paid}. Don't make this a habit.")
+    } else if 2 + uses_before >= 10 {
+        format!("Done, {paid}. That's my top rate and you've hit it today. IA is counting my calls. Lay low.")
+    } else if uses_before >= 2 {
+        format!("Buried again ({paid}). Every call today costs more. Next one's about {}.", fmt_money(next as u64))
+    } else {
+        format!("Done. {wanted}-star APB buried, {paid} wired. Get off the main roads.")
+    }
+}
+
 /// Manual action: pays Sgt. Kovacs's hefty `$35,000` weekly bribe (Clean Vault -> BuckMe -> Wallet)
 /// and resets his 7-day timer & warnings.
 pub(crate) fn action_pay_kovacs_bribe(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
@@ -1163,6 +1213,7 @@ pub(crate) fn action_pay_kovacs_bribe(g: &Game<'_>, state: &RefCell<ModState>) -
         return crate::cs_notify(g, "Sgt. Kovacs is not currently on payroll.");
     }
     if let Err(msg) = empire::spend_clean_only(g, &mut st, DIRTY_COP_WEEKLY_BRIBE) {
+        st.npc_say = Some(String::from("Clean money. You know the rules. Dirty bills come back to both of us."));
         drop(st);
         return crate::cs_notify(
             g,
@@ -1172,6 +1223,14 @@ pub(crate) fn action_pay_kovacs_bribe(g: &Game<'_>, state: &RefCell<ModState>) -
     let now_min = st.clock.minutes;
     st.specialists.dirty_cop_bribe_due_min = now_min.saturating_add(WEEKLY_PAYROLL_MIN);
     st.specialists.dirty_cop_warn_stage = 0;
+    // v1.0.0-beta.43: paid, so his pay buttons go until the next demand.
+    crate::papergram::settle(&mut st, 3, MsgAction::PayKovacsBribe);
+    crate::papergram::paid_exchange(
+        &mut st,
+        3,
+        "Here's your money, Sergeant. All of it, clean.",
+        "Envelope received. Your file stays buried another week.",
+    );
     st.push_log(format!(
         "[SPECIALIST] Paid Sgt. Kovacs weekly bribe ({} clean) — good for 7 more days",
         fmt_money(DIRTY_COP_WEEKLY_BRIBE as u64)
@@ -1912,12 +1971,19 @@ pub(crate) fn compute_busted_refund(cash_before: u32, cash_after: u32, lawyer_hi
 /// Manual Gang Vault laundering action (always capped at `$10,000` boss net per in-game day;
 /// clears `owed_crew_cuts` first and deposits clean cash strictly into the **Clean Vault `st.safe`**!).
 pub(crate) fn action_launder_dirty_cash(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    action_launder_up_to(g, state, None)
+}
+
+/// v1.0.0-beta.36 WashApp: manual wash of at most `limit` dirty cash (None = as much as today's
+/// allowance takes), same fee and crew-cut settlement as the full wash.
+pub(crate) fn action_launder_up_to(g: &Game<'_>, state: &RefCell<ModState>, limit: Option<u64>) -> Result<()> {
     let mut st = state.borrow_mut();
     if st.dirty_cash == 0 {
         drop(st);
         return crate::cs_notify(g, "No Dirty Cash in the Vault to launder right now.");
     }
     let rem_cap = vault_daily_remaining(&mut st);
+    let rem_cap = limit.map_or(rem_cap, |l| rem_cap.min(l.max(1)));
     if rem_cap == 0 && st.owed_crew_cuts == 0 {
         drop(st);
         return crate::cs_notify(
@@ -2188,7 +2254,6 @@ pub(crate) fn has_police_los(g: &Game<'_>, me: &Ped<'_>, me_pos: Vec3) -> bool {
 /// raids (so he never shaves Skyfall's 4-star airbase defense heat or clears Debt Ceiling heat!).
 pub(crate) fn blocks_kovacs_for_op(st: &ModState) -> bool {
     crate::debt_ceiling::blocks_kovacs(st)
-        || st.skyfall_airbase.is_some()
         || st.skyfall_kidnap.is_some()
 }
 
@@ -2202,6 +2267,7 @@ pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Resu
 
     let mut st = state.borrow_mut();
     if blocks_kovacs_for_op(&st) {
+        st.npc_say = Some(String::from("Not during this op. The federal air-defense grid is live and my badge doesn't reach that high."));
         drop(st);
         return crate::cs_notify(
             g,
@@ -2215,6 +2281,17 @@ pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Resu
         now,
         st.specialists.last_clear_wanted_ms,
     ) {
+        st.npc_say = Some(String::from(if wanted == 0 {
+            "You're clean. Nothing on the board to bury. Don't burn my minutes."
+        } else if cop_los {
+            if wanted >= 6 {
+                "Six stars and they're looking right at you? Nobody can bury that. Break line of sight, then call me."
+            } else {
+                "They've got eyes on you right now. I can't erase what they're looking at. Break line of sight, then call."
+            }
+        } else {
+            "I just buried one. Dispatch notices when the board keeps going blank. Give it a minute."
+        }));
         drop(st);
         return crate::cs_notify(g, msg);
     }
@@ -2226,6 +2303,7 @@ pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Resu
     );
     let cost = compute_clear_wanted_cost(wanted, eff_uses);
     if let Err(msg) = empire::spend(g, &mut st, cost) {
+        st.npc_say = Some(format!("{} or no deal. My pension doesn't take IOUs.", fmt_money(cost as u64)));
         drop(st);
         return crate::cs_notify(g, &msg);
     }
@@ -2233,6 +2311,7 @@ pub(crate) fn call_clear_wanted(g: &Game<'_>, state: &RefCell<ModState>) -> Resu
     st.specialists.clear_wanted_uses = eff_uses.saturating_add(1);
     st.specialists.clear_wanted_last_day = cur_day;
     let next_est = compute_clear_wanted_cost(wanted, st.specialists.clear_wanted_uses);
+    st.npc_say = Some(clear_wanted_answer(wanted, eff_uses, cost, next_est));
     st.push_log(format!(
         "[SPECIALIST] Sgt. Kovacs wiped {wanted}-star wanted level ({}; next same-level call ~{})",
         fmt_money(cost as u64),
@@ -2285,8 +2364,8 @@ pub(crate) fn unlock_and_hire_politician(st: &mut ModState, now_min: u64) {
         st,
         "Senator Armstrong",
         2,
-        "Alright — I signed the federal directives. Your heat ceiling stays suppressed below max 5-star escalation, my international channels & customs shield are open, and NOOSE air units will drag their feet. Just wire my $50,000 clean weekly retainer on time... and KEEP THAT RECORDING AND HARD DRIVE LOCKED AWAY.",
-        MsgAction::PaySenatorPayroll,
+        "Directives are signed. Your heat stops at five stars, my channels and the customs shield are open, and air units will take the long way round. $50,000 clean, every week. You have your recording. I have the entire state. Don't confuse the two.",
+        MsgAction::None,
     );
 }
 
@@ -2356,28 +2435,38 @@ pub(crate) fn action_pay_or_threaten_senator(g: &Game<'_>, state: &RefCell<ModSt
     let was_flipped = match pay_or_threaten_senator_pure(&mut st, now_min) {
         Ok(f) => f,
         Err(msg) => {
+            st.npc_say = Some(String::from(
+                "A check that bounces is a confession. $50,000, clean, or I make one phone call and you find out how small Leonida is.",
+            ));
             drop(st);
             return crate::cs_notify(g, &msg);
         }
     };
     if was_flipped {
-        push_inbox(
+        crate::papergram::paid_exchange(
             &mut st,
-            "Senator Armstrong",
-            2,
-            "Jesus — alright, stop playing the cabin audio! Put C. Leek's terabyte drive back in the vault! I'm calling off the federal task force right now and reopening every channel. Just keep the $50K clean wires coming.",
-            MsgAction::PaySenatorPayroll,
+            8,
+            "Fifty thousand, clean. Pull a stunt like that again and the cockpit recording plays on every network in America by morning.",
+            "Fine. The task force stands down and the channels reopen. But hear me: I've buried men holding better leverage than a cockpit tape. Keep the wires clean and on time, and keep that drive in its vault.",
         );
         st.push_log(format!(
             "[POLITICIAN] Paid {} clean & re-threatened Senator Armstrong (flight recording + terabyte drive) — all 4 perks RESTORED!",
             fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
         ));
     } else {
+        crate::papergram::paid_exchange(
+            &mut st,
+            8,
+            "Your fifty thousand, Senator. Clean, on time, and every wire on record. Remember who keeps the receipts.",
+            "Received. Don't mistake this for friendship. The shield holds seven days, and so does my patience.",
+        );
         st.push_log(format!(
             "[POLITICIAN] Wired {} clean weekly payroll to Senator Armstrong (good for 7 in-game days)",
             fmt_money(POLITICIAN_WEEKLY_PAYROLL as u64)
         ));
     }
+    // v1.0.0-beta.43: paid, so his pay buttons go until the next demand.
+    crate::papergram::settle(&mut st, 8, MsgAction::PaySenatorPayroll);
     save_store(g, &st);
     drop(st);
 
@@ -2757,18 +2846,35 @@ pub(crate) fn tick_specialists(g: &Game<'_>, st: &mut ModState, now: u64) {
     // 1. Passive Police Misinformation (v0.7.1 balanced): when Dirty Cop is on payroll & player has
     //    1-3 stars out of LOS, feed dispatch ONE bogus sighting per wanted pursuit (resets ONLY after
     //    wanted level returns to 0 so he never drains a pursuit all the way down for free!).
+    //    PERF FIX: Only call expensive `has_police_los` (peds_near 240m + raycasts + nearby_vehicles)
+    //    when Kovacs is eligible AND player is actively wanted (1..=3 stars) AND cooldown is ready!
     {
         let wanted = me.wanted_level().unwrap_or(0);
         let cur_day = st.clock.minutes / GAME_DAY_MIN;
         let used_today = misinfo_uses_today(st);
+        let kovacs_active = st.specialists.dirty_cop_hired
+            && !st.specialists.dirty_cop_flipped
+            && !blocks_kovacs_for_op(st);
+        let passive_on = !st.specialists.dirty_cop_passive_disabled;
+        let cooldown_ready = now.saturating_sub(st.specialists.last_misinfo_ms) >= MISINFO_INTERVAL_MS;
+        let need_los = kovacs_active
+            && passive_on
+            && (1..=3).contains(&wanted)
+            && !st.specialists.misinfo_used_this_pursuit
+            && cooldown_ready;
+        let los = if need_los {
+            has_police_los(g, &me, me_pos)
+        } else {
+            true
+        };
         let (should_fire, reset_flag) = eval_dirty_cop_misinfo(
-            st.specialists.dirty_cop_hired && !st.specialists.dirty_cop_flipped && !blocks_kovacs_for_op(st),
-            !st.specialists.dirty_cop_passive_disabled,
+            kovacs_active,
+            passive_on,
             wanted,
             st.specialists.misinfo_used_this_pursuit,
             used_today,
-            now.saturating_sub(st.specialists.last_misinfo_ms) >= MISINFO_INTERVAL_MS,
-            has_police_los(g, &me, me_pos),
+            cooldown_ready,
+            los,
         );
         if reset_flag {
             st.specialists.misinfo_used_this_pursuit = false;

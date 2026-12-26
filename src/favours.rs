@@ -654,11 +654,24 @@ pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     let explicit = st.prompt_style != crate::prompts::PromptStyle::Auto;
     let style = crate::prompt_style(g);
     let bus_is_pad = g.input_device() == viper::button_prompt::InputDevice::Controller;
+    // Route two-option prompts cleanly through the Vice-City Vector Choice HUD (no stacked bottom help text!).
+    if let Some((yes, no)) = &labels {
+        let mut cd_txt = String::new();
+        let yes_clean: String = yes
+            .split_whitespace()
+            .filter(|tok| {
+                let b = tok.as_bytes();
+                let is_cd = b.len() >= 2 && b[b.len() - 1] == b's' && b[..b.len() - 1].iter().all(|c| c.is_ascii_digit());
+                if is_cd && cd_txt.is_empty() { cd_txt = String::from(*tok); }
+                !is_cd
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        crate::speech_ui::choice_show(style.is_controller(), no, &yes_clean, &cd_txt);
+    } else {
+        crate::speech_ui::choice_hide();
+    }
     if explicit && style.is_controller() != bus_is_pad {
-        if let Some((yes, no)) = &labels {
-            parts.push(format!("{} {yes}", style.prompt_token(style.yes(), "Y")));
-            parts.push(format!("{} {no}", style.prompt_token(style.no(), "N")));
-        }
         if let Some((name, left)) = chat {
             parts.push(format!("{} Ask {name} what's new ({left} left)", style.prompt_token(style.ask(), "K")));
         }
@@ -667,11 +680,21 @@ pub(crate) fn tick_prompts(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
     }
     let styled_line = parts.join("   ");
-    if styled_line != st.last_styled_prompt {
+    // CS_PROMPT_DEDUPE: strip countdown tokens (e.g. 60s / 5s / 0s) so VIper's subtitle queue never stacks.
+    let skip_zero = styled_line.contains(" 0s");
+    let prompt_key: String = styled_line
+        .split_whitespace()
+        .filter(|tok| {
+            let b = tok.as_bytes();
+            !(b.len() >= 2 && b[b.len() - 1] == b's' && b[..b.len() - 1].iter().all(|c| c.is_ascii_digit()))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !skip_zero && prompt_key != st.last_styled_prompt {
         if !styled_line.is_empty() {
-            crate::cs_help_text(g, &styled_line, 12_000);
+            crate::cs_help_text(g, &styled_line, 4_500);
         }
-        st.last_styled_prompt = styled_line;
+        st.last_styled_prompt = prompt_key;
     }
 }
 
@@ -818,6 +841,27 @@ fn say_back(g: &Game<'_>, st: &mut ModState, f: &Favour, lines: &[&'static str])
 }
 
 /// Yes: pays and does it. Err(message) when it can't be done (the request stays open).
+// UNIFIED-ACTIVE-PROMPT-START
+/// Unified two-option gameplay prompt kinds sharing poll_pad() + padlatch (D-pad Left/Right, Y/N).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActivePrompt {
+    Favour,
+    RicoPendrive,
+    ManagerMeeting,
+}
+
+/// Canonical D-pad Left/N and D-pad Right/Y labels (all <= 64 bytes pure ASCII).
+#[allow(dead_code)]
+pub(crate) fn active_prompt_labels(kind: ActivePrompt) -> (&'static str, &'static str) {
+    match kind {
+        ActivePrompt::Favour => ("Yes", "No"),
+        ActivePrompt::RicoPendrive => ("I like it. Turn it up.", "Turn that off."),
+        ActivePrompt::ManagerMeeting => ("Accept Plan", "Hold Off"),
+    }
+}
+// UNIFIED-ACTIVE-PROMPT-END
+
 pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<()> {
     let mut st = state.borrow_mut();
     if just_answered(&st, g.now_ms()) {
@@ -827,6 +871,7 @@ pub(crate) fn answer_yes(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<
         drop(st);
         return g.notify("Nobody is asking you for anything right now.");
     };
+    crate::speech_ui::choice_pick(g, 2);
     if f.kind == FavourKind::Recruit {
         let cap = max_soldiers_for_rep(st.rep);
         if st.soldiers.len() >= cap {
@@ -915,6 +960,7 @@ pub(crate) fn answer_no(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<(
         drop(st);
         return g.notify("Nobody is asking you for anything right now.");
     };
+    crate::speech_ui::choice_pick(g, 1);
     st.favour_answered_ms = g.now_ms();
     let (_, down) = f.kind.morale();
     talk::drop_request_lines(&mut st.talk);

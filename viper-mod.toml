@@ -2,7 +2,7 @@
 id = "crime-syndicate"
 dll = "viper_crime_syndicate.dll"
 name = "Crime Syndicate"
-description = "Run your own gang with the live 3D in-hand SYNDICATE OS phone UI (D-Pad Up / Up Arrow to open, LB/RB or Q/E for tabs, D-Pad/Arrows to navigate, A/Cross/Enter to act, Y/Triangle/Tab to toggle Stock GTA Phone, B/Circle/Backspace to close — classic mod menu also kept!). Recruit up to 96 soldiers, call backup, run High-Risk Ops (The Yacht Job & Military Jet Heist) with Luxury SUV Manager briefings, and earn an Owned Luxury Yacht & P-996 LAZER. Ideas & playtesting: deidara zika."
+description = "Run your own gang with the live 3D in-hand SYNDICATE OS phone UI (D-Pad Up / Up Arrow to open; ten apps on a home screen; D-Pad/Arrows to navigate, A/Cross/Enter to open and act, B/Circle/Backspace to go back to Home and again to put the phone away, Y/Triangle/Tab to toggle Stock GTA Phone; classic mod menu also kept!). Recruit up to 96 soldiers, call backup, run High-Risk Ops (The Yacht Job & Military Jet Heist) with Luxury SUV Manager briefings, and earn an Owned Luxury Yacht & P-996 LAZER. Ideas & playtesting: deidara zika."
 license = "GPL-3.0-or-later"
 abi = 2
 ui = "viper_crime_syndicate.ui.html"

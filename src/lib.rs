@@ -99,6 +99,9 @@ mod heist;
 mod phone;
 /// v0.6.0: SYNDICATE OS Messages Inbox & High-Profile Specialists (Hacker, Soviet, Dirty Cop).
 mod specialists;
+mod papergram;
+mod snitch;
+mod news;
 /// v0.6.5: Real wearable GTA VI Scuba Gear (catalog discovery + prior-outfit save/restore).
 mod scuba;
 /// v0.6.6: Empire Properties, Safehouses, Vice Tower HQ & Front Businesses.
@@ -113,6 +116,7 @@ mod baked_skyfall_path;
 mod flight_path;
 mod diversion_trainer;
 mod playtest_missions;
+mod vehicle_dump;
 /// v0.9.0: Operation Debt Ceiling (High-Altitude Lazer Orbital Strike + Option A Starry Stratosphere + News Wire).
 mod debt_ceiling;
 /// v0.8.1: Robbery Masks & Balaclavas for Syndicate Heist Crew NPCs (live GTA VI PIECES catalog).
@@ -140,6 +144,7 @@ const STORE_GAME_MINUTES: &str = "syndicate.game_minutes";
 const STORE_ACTIVE_OPS: &str = "syndicate.active_ops";
 const STORE_NEXT_ID: &str = "syndicate.next_id";
 const STORE_TOTAL_EARNED: &str = "syndicate.total_earned";
+const STORE_WEALTH_REP_TIER: &str = "syndicate.wealth_rep_tier";
 const STORE_TOTAL_OPS: &str = "syndicate.total_ops";
 const STORE_SOLDIERS: &str = "syndicate.soldiers";
 const STORE_MANAGERS: &str = "syndicate.managers";
@@ -174,6 +179,11 @@ const STORE_MANAGER_RESERVE: &str = "syndicate.mgr_reserve";
 const STORE_BAIL_ALL: &str = "syndicate.bail_all";
 /// v0.8.1: Heist Crew Robbery Masks toggle (`true` = On by default).
 const STORE_HEIST_MASKS: &str = "syndicate.heist_masks";
+/// Rico's Pen Drive state (`"<liked 0/1>,<bad_boss 0/1>,<enabled 0/1>"`, defaults `false,false,false`).
+const STORE_RICO_PENDRIVE: &str = "syndicate.rico_pendrive";
+/// Persisted home screen app icon order (CSV of app IDs; empty = default).
+const STORE_APP_ORDER: &str = "syndicate.app_order";
+const STORE_XMAS_102_DONE: &str = "syndicate.xmas_102_done";
 pub(crate) const DEFAULT_MANAGER_RESERVE: u8 = 3;
 pub(crate) const MAX_MANAGER_RESERVE: u8 = 6;
 /// Set once the player has seen which key opens the Crew menu (see `menu_key_hint`).
@@ -2786,6 +2796,7 @@ struct ModState {
     safe: u64,
     next_id: u32,
     total_earned: u64,
+    wealth_rep_tier: u8,
     total_ops: u32,
     soldiers: Vec<Soldier>,
     managers: Vec<OperationsManager>,
@@ -2962,6 +2973,27 @@ struct ModState {
     pub(crate) next_msg_id: u32,
     /// v0.6.2: when true, opening SYNDICATE OS jumps straight to `Crew > Messages` for urgent texts.
     pub(crate) auto_open_inbox: bool,
+    /// v1.0.0-beta.35: the Papergram thread open on the phone (its messages are sent in full).
+    pub(crate) open_thread: Option<usize>,
+    /// v1.0.0-beta.43: a phone action's contextual line for the contact to answer a Papergram reply
+    /// with (taken by `papergram::answer`).
+    pub(crate) npc_say: Option<String>,
+    /// v1.0.0-beta.44: a Papergram reply is running its action (the chat writes the boss's line).
+    pub(crate) replying: bool,
+    /// v1.0.0-beta.43: "Send the boys": strike crews break the pen captives out one at a time.
+    pub(crate) prison_auto: bool,
+    /// v1.0.0-beta.43: Elite arrest chance after a job, percent (Settings > Crew).
+    pub(crate) elite_arrest_pct: u8,
+    /// v1.0.0-beta.35: "Change face" choices (soldier id / manager id -> sheet tile), saved.
+    pub(crate) face_soldiers: Vec<(u32, u8)>,
+    pub(crate) face_managers: Vec<(u32, u8)>,
+    /// v1.0.0-beta.38: Snitch saved pins.
+    pub(crate) saved_pins: Vec<snitch::SavedPin>,
+    pub(crate) snitch_visited: Vec<u16>,
+    /// Snitch discovered road segments (player + nearby moving AI traffic).
+    pub(crate) road_map: snitch::RoadMap,
+    /// v1.0.0-beta.39: The Wire's saved stories (newest first).
+    pub(crate) news: Vec<news::NewsEvent>,
     /// v0.6.0: transient Dirty Cop roadside cruiser encounter.
     pub(crate) dirty_cop_encounter: Option<specialists::DirtyCopEncounter>,
     /// v0.6.7: Always-on Dirty Gang Cash in the Vault (all gang earnings land here; spendable
@@ -3032,6 +3064,13 @@ struct ModState {
     pub(crate) emergency_launder_used: u64,
     /// v0.8.1: Equip robbery masks/balaclavas on Prison Break strike crew, pilot & freed captive (default ON).
     pub(crate) heist_masks: bool,
+    /// Rico's Pen Drive relationship & unlocked radio toggle (safe defaults for old saves).
+    pub(crate) rico_pendrive_liked: bool,
+    pub(crate) rico_pendrive_bad_boss: bool,
+    pub(crate) rico_pendrive_enabled: bool,
+    /// Persisted custom home screen app order (CSV of app IDs).
+    pub(crate) app_order: String,
+    pub(crate) xmas_102_done: bool,
     /// v0.8.1: Tracks live GTA VI native friendly-fire aim-block (`SET_PED_FIRING_BLOCKED` bit 4).
     pub(crate) friendly_aim_blocked: bool,
     /// v0.8.1: In-vehicle passenger Hold Triangle/Y takeover & direct Square/X full-stop edge states.
@@ -3058,6 +3097,7 @@ impl Default for ModState {
             safe: 0,
             next_id: 1,
             total_earned: 0,
+            wealth_rep_tier: 0,
             total_ops: 0,
             soldiers: Vec::new(),
             managers: Vec::new(),
@@ -3165,6 +3205,17 @@ impl Default for ModState {
             inbox: Vec::new(),
             next_msg_id: 1,
             auto_open_inbox: false,
+            open_thread: None,
+            npc_say: None,
+            replying: false,
+            prison_auto: false,
+            elite_arrest_pct: heist::ELITE_CAPTURE_CHANCE_PCT as u8,
+            face_soldiers: Vec::new(),
+            face_managers: Vec::new(),
+            saved_pins: Vec::new(),
+            road_map: snitch::RoadMap::default(),
+            snitch_visited: Vec::new(),
+            news: Vec::new(),
             dirty_cop_encounter: None,
             dirty_cash: 0,
             owed_crew_cuts: 0,
@@ -3208,6 +3259,11 @@ impl Default for ModState {
             emergency_launder_day: 0,
             emergency_launder_used: 0,
             heist_masks: true,
+            rico_pendrive_liked: false,
+            rico_pendrive_bad_boss: false,
+            rico_pendrive_enabled: false,
+            app_order: String::new(),
+            xmas_102_done: false,
             friendly_aim_blocked: false,
             pass_hold_down: false,
             pass_hold_ms: 0,
@@ -3243,7 +3299,7 @@ impl ModState {
         } else if self.skyfall_kidnap.is_some() {
             "Skyfall Part 2"
         } else if self.debt_ceiling_scene.is_some() {
-            "Debt Ceiling"
+            "Clear Sky"
         } else if let Some(ref ls) = self.lead_scene {
             match ls.mode {
                 empire::LeadMissionMode::GangBaseRaid => "Lead: Gang Base Raid",
@@ -3582,6 +3638,7 @@ impl ModState {
         self.safe = 0;
         self.dirty_cash = 0;
         self.total_earned = 0;
+        self.wealth_rep_tier = 0;
         self.owed_crew_cuts = 0;
         self.owed_crew_since_min = 0;
         self.owed_last_warn_day = 0;
@@ -3683,7 +3740,7 @@ impl ModState {
 }
 
 /// Square root without libm (Newton steps; plenty for distances).
-fn sqrt_f32(v: f32) -> f32 {
+pub(crate) fn sqrt_f32(v: f32) -> f32 {
     if !(v > 0.0) || !v.is_finite() {
         return 0.0;
     }
@@ -3916,6 +3973,9 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_TOTAL_EARNED) {
         st.total_earned = v.max(0) as u64;
     }
+    if let Some(v) = store.get_i64(STORE_WEALTH_REP_TIER) {
+        st.wealth_rep_tier = v.clamp(0, 255) as u8;
+    }
     if let Some(v) = store.get_i64(STORE_TOTAL_OPS) {
         st.total_ops = v.max(0) as u32;
     }
@@ -4011,6 +4071,24 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(s) = store.get(specialists::STORE_SPECIALISTS) {
         st.specialists = specialists::SpecialistsState::decode(&s);
     }
+    if let Some(s) = store.get(news::STORE_NEWS) {
+        st.news = news::decode(&s);
+    }
+    if let Some(s) = store.get(snitch::STORE_PINS) {
+        st.saved_pins = snitch::decode_pins(&s);
+    }
+    if let Some(s) = store.get(snitch::STORE_SNITCH_VISITED) {
+        st.snitch_visited = snitch::decode_visited(&s);
+    }
+    if let Some(s) = store.get(papergram::STORE_FACES) {
+        papergram::decode_faces(&mut st, &s);
+    }
+    if let Some(v) = store.get_i64(heist::STORE_PRISON_AUTO) {
+        st.prison_auto = v != 0;
+    }
+    if let Some(v) = store.get_i64(heist::STORE_ELITE_ARREST) {
+        st.elite_arrest_pct = heist::elite_arrest_choice(v as u8);
+    }
     if let Some(s) = store.get(specialists::STORE_MESSAGES) {
         st.inbox = specialists::decode_messages(&s);
         st.next_msg_id = st.inbox.iter().map(|m| m.id).max().unwrap_or(0).saturating_add(1);
@@ -4058,6 +4136,18 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     if let Some(v) = store.get_i64(STORE_HEIST_MASKS) {
         st.heist_masks = v != 0;
     }
+    if let Some(s) = store.get(STORE_APP_ORDER) {
+        st.app_order = s;
+    }
+    if let Some(v) = store.get(STORE_XMAS_102_DONE) {
+        st.xmas_102_done = v == "1";
+    }
+    if let Some(s) = store.get(STORE_RICO_PENDRIVE) {
+        let mut it = s.split(',');
+        st.rico_pendrive_liked = it.next().map(|v| v == "1").unwrap_or(false);
+        st.rico_pendrive_bad_boss = it.next().map(|v| v == "1").unwrap_or(false);
+        st.rico_pendrive_enabled = it.next().map(|v| v == "1").unwrap_or(false);
+    }
     // v0.6.2 / v0.6.4: auto-unlock earned heist specialists for veteran saves (zero spoilers!).
     specialists::reconcile_unlocked_specialists(&mut st);
     // A soldier saved as away on a job that is not in the saved jobs (or the other way round)
@@ -4075,6 +4165,32 @@ fn load_store(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
     st.active_missions.retain(|m| !m.soldier_ids.is_empty());
 }
 
+/// One-time optional v1.0.2 Christmas apology bonus (+$150,000 -> Clean Safe, bypasses $20K wallet cap).
+/// Strictly guarded: if `st.xmas_102_done` is already `true`, returns immediately with zero payout.
+pub(crate) fn action_xmas_102_claim(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if st.xmas_102_done {
+        return Ok(());
+    }
+    st.xmas_102_done = true;
+    st.safe = st.safe.saturating_add(150_000);
+    st.push_log(String::from("[v1.0.2] Claimed optional $150,000 Christmas apology bonus -> Clean Safe"));
+    save_store(g, &st);
+    drop(st);
+    cs_notify(g, "Merry Christmas! +$150,000 added to your Clean Safe.")
+}
+
+/// Dismisses the one-time v1.0.2 Christmas apology card permanently without claiming cash.
+pub(crate) fn action_xmas_102_dismiss(g: &Game<'_>, state: &RefCell<ModState>) -> Result<()> {
+    let mut st = state.borrow_mut();
+    if st.xmas_102_done {
+        return Ok(());
+    }
+    st.xmas_102_done = true;
+    save_store(g, &st);
+    Ok(())
+}
+
 fn save_store(g: &Game<'_>, st: &ModState) {
     let store = g.store();
     let _ = store.set(STORE_REP, st.rep);
@@ -4087,6 +4203,7 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(STORE_ACTIVE_OPS, encode_active_missions(&st.active_missions));
     let _ = store.set(STORE_NEXT_ID, st.next_id);
     let _ = store.set(STORE_TOTAL_EARNED, st.total_earned);
+    let _ = store.set(STORE_WEALTH_REP_TIER, st.wealth_rep_tier);
     let _ = store.set(STORE_TOTAL_OPS, st.total_ops);
     let _ = store.set(STORE_SOLDIERS, encode_soldiers(&st.soldiers));
     let _ = store.set(STORE_MANAGERS, encode_managers(&st.managers));
@@ -4115,6 +4232,12 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(heist::STORE_HEIST, st.heist.encode());
     let _ = store.set(specialists::STORE_SPECIALISTS, st.specialists.encode());
     let _ = store.set(specialists::STORE_MESSAGES, specialists::encode_messages(&st.inbox));
+    let _ = store.set(papergram::STORE_FACES, papergram::encode_faces(st));
+    let _ = store.set(heist::STORE_PRISON_AUTO, u8::from(st.prison_auto));
+    let _ = store.set(heist::STORE_ELITE_ARREST, st.elite_arrest_pct);
+    let _ = store.set(snitch::STORE_PINS, snitch::encode_pins(&st.saved_pins));
+    let _ = store.set(snitch::STORE_SNITCH_VISITED, snitch::encode_visited(&st.snitch_visited));
+    let _ = store.set(news::STORE_NEWS, news::encode(&st.news));
     let _ = store.set(specialists::STORE_DIRTY_CASH, st.dirty_cash);
     let _ = store.set(
         specialists::STORE_DIRTY_LEDGER,
@@ -4140,6 +4263,17 @@ fn save_store(g: &Game<'_>, st: &ModState) {
     let _ = store.set(skyfall::STORE_SKYFALL, st.skyfall.encode());
     let _ = store.set(debt_ceiling::STORE_DEBT_CEILING, st.debt_ceiling.encode());
     let _ = store.set(STORE_HEIST_MASKS, st.heist_masks as u8);
+    let _ = store.set(STORE_APP_ORDER, st.app_order.clone());
+    let _ = store.set(STORE_XMAS_102_DONE, st.xmas_102_done as u8);
+    let _ = store.set(
+        STORE_RICO_PENDRIVE,
+        format!(
+            "{},{},{}",
+            st.rico_pendrive_liked as u8,
+            st.rico_pendrive_bad_boss as u8,
+            st.rico_pendrive_enabled as u8
+        ),
+    );
     let _ = store.save();
 }
 
@@ -6172,6 +6306,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             let bucket = heist::credit_heist_payout(&mut st, heist::BANK_REWARD_CASH as u64);
             st.total_earned = st.total_earned.saturating_add(heist::BANK_REWARD_CASH as u64);
             specialists::on_bank_heist_won(&mut st);
+            papergram::on_bank_heist_won(&mut st);
             format!(
                 "[Debug] Leonida Reserve Bank Heist completed! +{} {bucket} — check SYNDICATE OS > Crew > Messages!",
                 fmt_money(heist::BANK_REWARD_CASH as u64)
@@ -6242,7 +6377,7 @@ fn debug_action(g: &Game<'_>, state: &Rc<RefCell<ModState>>, row: usize) -> Resu
             }
             debt_ceiling::cleanup_stratosphere_fx(g, &mut st.strato_fx);
             st.reset_heists_and_ops();
-            String::from("[Debug] High-Risk Ops, Yacht, Military Jet, Skyfall, Debt Ceiling & active scenes reset.")
+            String::from("[Debug] High-Risk Ops, Yacht, Military Jet, Skyfall, Clear Sky & active scenes reset.")
         }
         ROW_DBG_RESET_FULL => {
             for b in st.backup_members.drain(..) {
@@ -6369,6 +6504,7 @@ fn update_heli_passenger_cam(g: &Game<'_>, st: &ModState) {
 
 fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
     let now = g.now_ms();
+    companion_wireup::tick_companion(g, state, now, |msg| { let mut sp = phone::SyndicatePhone::new(Rc::clone(state)); sp.apply_companion_message(g, msg) });
     {
         let mut st = state.borrow_mut();
         match g.player().ok().and_then(|p| p.position().ok()) {
@@ -6448,6 +6584,8 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         diversion::tick_diversion(g, &mut st, now);
         skyfall::tick_skyfall(g, &mut st, now);
         debt_ceiling::tick_debt_ceiling(g, &mut st, now);
+        snitch::sample_position_and_pois(g, &mut st, now);
+        tick_wealth_rep_milestones(g, &mut st);
     }
 
     // 1b2. v0.3.12: crew morale's daily drift and unanswered requests.
@@ -6483,7 +6621,6 @@ fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
         prune_backup(g, &mut st);
         release_lead_escort(g, &mut st, None);
         drive_followers(g, &mut st, now);
-        keep_crew_loyal(g, &mut st);
         keep_crew_looks(g, &mut st, now);
         befriend_partner(g, &mut st);
     }
@@ -6787,6 +6924,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
         // v0.3.12: morale, and at low morale someone may walk off.
         let walked = favours::after_job(&mut st, &mission.soldier_ids, true, 0, 0, seed);
 
+        news::on_job(&mut st, mission.kind.label(), &mission.target_label, true, 0, 0);
         st.push_log(format!(
             "{}SUCCESS {}: score {} ({}), crew {}, you {}{} (+{} Rep)",
             mgr_tag,
@@ -6925,6 +7063,7 @@ fn finish_mission(g: &Game<'_>, state: &Rc<RefCell<ModState>>, mission: ActiveMi
             summary_parts.join(" | ")
         };
 
+        news::on_job(&mut st, mission.kind.label(), &mission.target_label, false, jailed_names.len(), kia_names.len());
         st.push_log(format!("{}FAILED {}: {}", mgr_tag, mission.kind.label(), detail));
         if !loud {
             let d = digest_mut(&mut st, now);
@@ -7007,15 +7146,19 @@ fn tick_managers(g: &Game<'_>, state: &Rc<RefCell<ModState>>) {
         }
 
         for idx in 0..st.managers.len() {
-            let mgr = st.managers[idx].clone();
-            if mgr.order == ManagerOrder::Laundering {
-                if mgr.ready_at_min == 0 {
+            if st.managers[idx].order == ManagerOrder::Laundering {
+                if st.managers[idx].ready_at_min == 0 {
                     st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
                     continue;
                 }
-                if now_min < mgr.ready_at_min {
+                if now_min < st.managers[idx].ready_at_min {
                     continue;
                 }
+            } else if st.managers[idx].ready_at_min != 0 && now_min < st.managers[idx].ready_at_min {
+                continue;
+            }
+            let mgr = st.managers[idx].clone();
+            if mgr.order == ManagerOrder::Laundering {
                 st.managers[idx].ready_at_min = now_min + specialists::ACCOUNTANT_LAUNDER_INTERVAL_MIN;
                 let rem_cap = specialists::vault_daily_remaining(&mut st);
                 if st.dirty_cash > 0 && (rem_cap > 0 || st.owed_crew_cuts > 0) {
@@ -7613,10 +7756,10 @@ impl SyndicateMenu {
             Row::action("FULL MOD RESET (Fresh Start)")
                 .detail("Reset All")
                 .description("Resets ALL Crime Syndicate progression (Rep, Alignment, Crew, Managers, Specialists, Garage, Cash, Investments, Properties, Heists & Cooldowns) while keeping your Settings & pinned coords."),
-            Row::action("Debug: Unlock Operation Debt Ceiling")
+            Row::action("Debug: Unlock Operation Clear Sky")
                 .detail(if st.debt_ceiling.force_unlocked { "Unlocked" } else { "Normal" })
-                .description("Force-unlocks Operation Debt Ceiling (+Skyfall, Lazer, Viktor, Leek, Elena & permanent High-Altitude Lazer Upgrade)."),
-            Row::action("Debug: Complete Debt Ceiling Preps")
+                .description("Force-unlocks Operation Clear Sky (+Skyfall, Lazer, Viktor, Leek, Elena & permanent High-Altitude Lazer Upgrade)."),
+            Row::action("Debug: Complete Clear Sky Preps")
                 .detail(format!("{}/3", st.debt_ceiling.preps_done()))
                 .description("Completes all 3 Operation Debt Ceiling preps immediately so you can launch right away."),
             Row::action("Debug: Trigger Billionaire Hit Squad")
@@ -9998,10 +10141,10 @@ impl MenuHandler for SyndicateMenu {
                     heist::start_manager_meeting(g, &self.state, heist::HighRiskOp::Skyfall)?;
                 }
                 2 => {
-                    let next = if self.state.borrow().skyfall.part1_route == skyfall::AirbaseRoute::TrainJetCrew {
-                        skyfall::AirbaseRoute::FlyYourself
-                    } else {
-                        skyfall::AirbaseRoute::TrainJetCrew
+                    let next = match self.state.borrow().skyfall.part1_route {
+                        skyfall::AirbaseRoute::TrainJetCrew => skyfall::AirbaseRoute::FlyYourself,
+                        skyfall::AirbaseRoute::FlyYourself => skyfall::AirbaseRoute::WingmanCoop,
+                        _ => skyfall::AirbaseRoute::TrainJetCrew,
                     };
                     skyfall::action_select_airbase_route(g, &self.state, next)?;
                 }
@@ -14169,6 +14312,7 @@ fn register(m: &mut Mod) {
                     let mut talk = core::mem::take(&mut st_mut.talk);
                     talk::tick_speech_queue(g, &mut talk, on, now);
                     st_mut.talk = talk;
+                    snitch::sample_position_and_pois(g, &mut st_mut, now);
                 }
                 Ok(viper::Flow::Continue)
             });
@@ -14263,6 +14407,7 @@ fn register(m: &mut Mod) {
                         let _ = g.remove_blip(b);
                     }
                 }
+                // Clod v1: Snitch road-CSV flushing removed.
             }
             save_store(g, &st.borrow());
             viper::log!("crime-syndicate v{MOD_VERSION} unloaded cleanly");
@@ -15522,7 +15667,7 @@ mod tests {
         // 5. Skyfall defaults to "All Base Jets" (`part1_target_count == 0`).
         assert_eq!(skyfall::SkyfallState::default().part1_target_count, 0);
 
-        // 6. Kovacs lockout covers Skyfall Part 1/2 AND Debt Ceiling.
+        // 6. Kovacs is now ALLOWED during Skyfall Part 1 (locked only during Part 2 & Clear Sky).
         let mut st = ModState::default();
         assert!(!specialists::blocks_kovacs_for_op(&st));
         st.skyfall_airbase = Some(skyfall::AirbaseStrikeScene {
@@ -15543,8 +15688,18 @@ mod tests {
             escape_clear_since_ms: None,
             empty_base_since_ms: None,
             last_hud_ms: 0,
+            scramblers: Vec::new(),
+            scramblers_spawned: 0,
+            wingman_enabled: false,
+            wingman_veh: None,
+            wingman_pilot: None,
+            wingman_blip: None,
+            wingman_last_ai_ms: 0,
+            wingman_last_shot_ms: 0,
+            wingman_peel_off: false,
+            wingman_chatter: 0,
         });
-        assert!(specialists::blocks_kovacs_for_op(&st));
+        assert!(!specialists::blocks_kovacs_for_op(&st));
     }
 
     #[test]
@@ -15571,13 +15726,13 @@ mod tests {
         // 4. Race-car driving flags strip emergency reverse (`0x400`).
         assert_eq!(natives::ROAD_DRIVING_RACE & 0x400, 0);
 
-        // 5. Phone UI contains Gang Color theme hook, Vanilla Home Grid, Chase Mode, Text Size & Contrast.
+        // 5. Phone UI contains Gang Color theme hook, the Home screen with its heat widget, Text Size & Contrast.
         let html = include_str!("phone_ui.html");
         assert!(html.contains("applyGangTheme"));
-        assert!(html.contains("renderHomeGrid"));
-        assert!(html.contains("renderChaseMode"));
+        assert!(html.contains("function renderHome()"));
+        assert!(html.contains("widget heat"));
         assert!(html.contains("NAV_DEBOUNCE_MS"));
-        assert!(html.contains("cycle_text_size"));
+        assert!(html.contains("set_text_size"));
         assert!(html.contains("toggle_high_contrast"));
     }
 
@@ -15595,9 +15750,9 @@ mod tests {
             assert!(prof.speed_mps >= 34.0, "bike {idx} speed too low: {}", prof.speed_mps);
         }
 
-        // 3. Phone UI gamepad focus includes `.home-tile` and Debug is gated in collapsible drawer!
+        // 3. Phone UI gamepad focus includes the Home app icons and Debug is gated in collapsible drawer!
         let html = include_str!("phone_ui.html");
-        assert!(html.contains("button.home-tile:not(:disabled)"));
+        assert!(html.contains("button.btn:not(:disabled), button.app"));
         assert!(html.contains("debugDrawerOpen"));
         assert!(html.contains("ui_toggle_debug"));
     }
@@ -15630,6 +15785,16 @@ mod tests {
             escape_clear_since_ms: None,
             empty_base_since_ms: None,
             last_hud_ms: 0,
+            scramblers: Vec::new(),
+            scramblers_spawned: 0,
+            wingman_enabled: false,
+            wingman_veh: None,
+            wingman_pilot: None,
+            wingman_blip: None,
+            wingman_last_ai_ms: 0,
+            wingman_last_shot_ms: 0,
+            wingman_peel_off: false,
+            wingman_chatter: 0,
         });
         let a1 = st.playtest_audit();
         assert_eq!(a1.active_op, "Skyfall Part 1");
@@ -15688,12 +15853,12 @@ mod tests {
         let old_dc = debt_ceiling::DebtCeilingState::decode("");
         assert!(!old_dc.completed);
 
-        // 4. Device-matched footer prompts in Phone UI (DualSense / Xbox / KB+M).
+        // 4. Controls are listed in Settings (no footer hint bar in SYNDICATE OS 2); LB/RB only switch
+        // tabs inside apps that have them.
         let html = include_str!("phone_ui.html");
-        assert!(html.contains("renderHintBar"));
-        assert!(html.contains("L1/R1"));
-        assert!(html.contains("LB/RB"));
-        assert!(html.contains("Q/E"));
+        assert!(!html.contains("renderHintBar"));
+        assert!(html.contains("LB / RB (Q / E)"));
+        assert!(html.contains("function cycleAppTab(dir)"));
     }
 
     #[test]
@@ -15804,11 +15969,12 @@ mod tests {
         // Legacy 7-field manager save defaults cleanly to Clean. In and out.
         assert_eq!(decode_managers("7|Mgr X|12|2|3|0|0")[0].standing_order, StandingOrder::CleanInAndOut);
 
-        // 4. Phone UI has zero "◀ Home" button, double-back close (380ms), 2D spatial nav, and per-manager standing order toggle.
+        // 4. Phone UI has zero "◀ Home" button, no double-tap close (B goes back, then Home, then
+        // puts the phone away), 2D spatial nav, and per-manager standing order toggle.
         let html = include_str!("phone_ui.html");
-        assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all tabs");
-        assert!(html.contains("DOUBLE_BACK_MS"));
-        assert!(html.contains("Back · 2× Close"));
+        assert!(!html.contains("◀ Home"), "◀ Home button must be removed from all apps");
+        assert!(!html.contains("DOUBLE_BACK_MS"));
+        assert!(!html.contains("2× Close"));
         assert!(html.contains("mgr_standing_order"));
         assert!(html.contains("buildSpatialRows"));
         assert!(html.contains("preferredNavX"));
@@ -15935,3 +16101,33 @@ mod tests {
         assert!(lazer.distance(base) >= 30.0);
     }
 }
+
+/// One-time Rep milestones for cumulative/held empire wealth (`$50K` -> +50, `$250K` -> +100,
+/// `$1M` -> +200, `$5M` -> +350, `$10M` -> +500), persisted via `STORE_WEALTH_REP_TIER`.
+const WEALTH_REP_MILESTONES: &[(u64, u32, &str)] = &[
+    (50_000, 50, "$50K"),
+    (250_000, 100, "$250K"),
+    (1_000_000, 200, "$1M"),
+    (5_000_000, 350, "$5M"),
+    (10_000_000, 500, "$10M"),
+];
+
+fn tick_wealth_rep_milestones(g: &Game<'_>, st: &mut ModState) {
+    let wealth = st.total_earned.saturating_add(st.dirty_cash);
+    let mut awarded = false;
+    while (st.wealth_rep_tier as usize) < WEALTH_REP_MILESTONES.len() {
+        let idx = st.wealth_rep_tier as usize;
+        let (threshold, bonus_rep, label) = WEALTH_REP_MILESTONES[idx];
+        if wealth < threshold {
+            break;
+        }
+        st.wealth_rep_tier = st.wealth_rep_tier.saturating_add(1);
+        st.rep = st.rep.saturating_add(bonus_rep);
+        awarded = true;
+        let _ = crate::cs_notify(g, &format!("Wealth milestone {label} reached! +{bonus_rep} Rep"));
+    }
+    if awarded {
+        save_store(g, st);
+    }
+}
+mod companion_wireup;

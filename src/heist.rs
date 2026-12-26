@@ -59,7 +59,23 @@ pub(crate) const ELITE_OP_PRISON: u8 = 1 << 3;
 
 /// v0.6.4: Scripted Elite Prison Capture threshold & chance after completing ops.
 pub(crate) const ELITE_CAPTURE_MIN_OPS: u16 = 3;
-pub(crate) const ELITE_CAPTURE_CHANCE_PCT: u32 = 16;
+/// v1.0.0-beta.43: halved from 16 (deidarazika: long breakout queues). Settings > Crew > Elite Arrests.
+pub(crate) const ELITE_CAPTURE_CHANCE_PCT: u32 = 8;
+/// Settings > Crew > Elite Arrests: Off / Rare / Normal / Often (percent per finished job).
+pub(crate) const ELITE_ARREST_CHOICES: [(u8, &str); 4] = [(0, "Off"), (4, "Rare"), (8, "Normal"), (16, "Often")];
+/// At most this many Elites wait in the state pen at once.
+pub(crate) const PEN_MAX: usize = 3;
+pub(crate) const STORE_PRISON_AUTO: &str = "syndicate.prison_auto";
+pub(crate) const STORE_ELITE_ARREST: &str = "syndicate.elite_arrest_pct";
+
+/// A saved arrest chance, kept to one of the choices (Normal otherwise).
+pub(crate) fn elite_arrest_choice(pct: u8) -> u8 {
+    if ELITE_ARREST_CHOICES.iter().any(|(p, _)| *p == pct) {
+        pct
+    } else {
+        ELITE_CAPTURE_CHANCE_PCT as u8
+    }
+}
 
 /// Verified Leonida State Penitentiary coordinates (`prison-compound-facts.md`).
 pub(crate) const PRISON_COMPOUND: Vec3 = Vec3::new(-5155.0, 1690.0, 24.0);
@@ -348,7 +364,7 @@ impl HighRiskOp {
             Self::Bank => "Leonida Reserve Bank Heist",
             Self::PrisonBreak => "Prison Break Heist",
             Self::Skyfall => "Operation Skyfall (Senator Armstrong)",
-            Self::DebtCeiling => "Operation Debt Ceiling (Orbital Strike)",
+            Self::DebtCeiling => "Operation Clear Sky (Orbital Strike)",
         }
     }
 
@@ -359,7 +375,7 @@ impl HighRiskOp {
             Self::Bank => "Bank Heist",
             Self::PrisonBreak => "Prison Break",
             Self::Skyfall => "Op. Skyfall",
-            Self::DebtCeiling => "Debt Ceiling",
+            Self::DebtCeiling => "Clear Sky",
         }
     }
 
@@ -1114,7 +1130,8 @@ pub(crate) fn prison_break_odds_with(heist: &HeistState, upgrades: &Upgrades, mo
 /// v0.6.4: Pure check deciding whether a veteran Elite soldier (`>= 3` ops) gets captured & locked
 /// inside Leonida State Penitentiary after an operation (triggering the Prison Break Heist!).
 pub(crate) fn should_trigger_elite_prison_capture(st: &ModState, seed: u64) -> Option<u32> {
-    if st.heist.prison_break_available || st.prison_break_scene.is_some() {
+    // v1.0.0-beta.43: Elites queue up in the pen (up to `PEN_MAX`); not while the boss is inside.
+    if st.prison_break_scene.is_some() || crate::papergram::pen_count(st) >= PEN_MAX || st.elite_arrest_pct == 0 {
         return None;
     }
     if st.heist.active_op.as_ref().is_some_and(|a| a.op == HighRiskOp::PrisonBreak) {
@@ -1134,7 +1151,7 @@ pub(crate) fn should_trigger_elite_prison_capture(st: &ModState, seed: u64) -> O
         return None;
     }
     let roll = mix64(seed ^ 0x9121_504B) % 100;
-    if roll >= ELITE_CAPTURE_CHANCE_PCT as u64 {
+    if roll >= u64::from(st.elite_arrest_pct) {
         return None;
     }
     let pick = (mix64(seed ^ 0x5EED_B2EA) as usize) % eligible.len();
@@ -1147,6 +1164,23 @@ pub(crate) fn trigger_elite_prison_capture(st: &mut ModState, captive_id: u32) -
     let idx = st.soldiers.iter().position(|s| s.id == captive_id)?;
     let name = st.soldiers[idx].codename.clone();
     st.soldiers[idx].status = SoldierStatus::Imprisoned { bail_cost: 0 };
+    if st.heist.prison_break_available && st.heist.prison_break_captive_id.is_some() {
+        // v1.0.0-beta.43: joins the breakout queue behind the current captive.
+        let n = crate::papergram::pen_count(st);
+        specialists::push_inbox(
+            st,
+            "Operations Desk",
+            1,
+            format!(
+                "URGENT: Marshals grabbed your {} too. That's {n} of ours in Leonida State Penitentiary, no bail. Send the boys or lead it yourself.",
+                format_elite_name(&name)
+            ),
+            specialists::MsgAction::OpenHeists,
+        );
+        crate::news::on_elite_arrest(st, &name);
+        st.push_log(format!("[PRISON BREAK] {} also locked in Leonida State Penitentiary ({n} waiting).", format_elite_name(&name)));
+        return Some(name);
+    }
     st.heist.prison_break_available = true;
     st.heist.prison_break_captive_id = Some(captive_id);
     st.heist.prison_break_captive_name = name.clone();
@@ -1163,6 +1197,7 @@ pub(crate) fn trigger_elite_prison_capture(st: &mut ModState, captive_id: u32) -
         ),
         specialists::MsgAction::OpenHeists,
     );
+    crate::news::on_elite_arrest(st, &name);
     st.push_log(format!(
         "[PRISON BREAK] {} locked in Leonida State Penitentiary! Helicopter extraction heist unlocked.",
         format_elite_name(&name)
@@ -1254,6 +1289,12 @@ pub(crate) fn complete_prison_break_win(st: &mut ModState, cash_reward: u32, rep
     st.heist.prison_break_heli_rig = false;
     st.heist.prison_break_guard_intel = false;
     st.heist.prison_break_done = true;
+    // v1.0.0-beta.43: the next Elite in the pen becomes the captive (breakouts one at a time).
+    if let Some(next) = st.soldiers.iter().find(|s| matches!(s.status, SoldierStatus::Imprisoned { bail_cost: 0 })) {
+        st.heist.prison_break_captive_id = Some(next.id);
+        st.heist.prison_break_captive_name = next.codename.clone();
+        st.heist.prison_break_available = true;
+    }
 
     st.successful_ops = st.successful_ops.saturating_add(1);
     let bucket = credit_heist_payout(st, cash_reward as u64);
@@ -1530,7 +1571,7 @@ pub(crate) fn briefing_intro(op: HighRiskOp, beat: u8) -> &'static str {
         (HighRiskOp::MilitaryJet, 2) => "Twenty soldiers minimum, elite air-raid training, and expect losses even if we pull it off.",
         (HighRiskOp::MilitaryJet, _) => "If we pull it off, that fighter jet is ours at Wild Hog Airfield. Do we green-light the Military Jet?",
         (HighRiskOp::Skyfall, 0) => "Boss, we've got every piece on the board. Time to put Senator Armstrong permanently on our payroll.",
-        (HighRiskOp::Skyfall, 1) => "Part 1: Wipe out Mile Zero's fighters — train a permanent Soviet Jet Crew or fly the Lazer yourself (lose the Lazer here and ownership is revoked!).",
+        (HighRiskOp::Skyfall, 1) => "Part 1: Wipe out Mile Zero's fighters — Send a Soldier (trained pilot) or fly the Lazer yourself (lose the Lazer here and ownership is revoked!).",
         (HighRiskOp::Skyfall, 2) => "Part 2: Board our Private Jet to VCIA, snatch Senator Armstrong midair with a cabin sticky bomb & chutes, and make him fold at your Drop Zone!",
         (HighRiskOp::Skyfall, _) => "Pull off Operation Skyfall for $3M, 6-star immunity, and international ops. Ready to open the Skyfall board?",
         (HighRiskOp::DebtCeiling, 0) => "Boss, the Yacht Job billionaire put Leonida's debt servers in orbit with zero backups. Leek found the satellite.",
@@ -1766,10 +1807,10 @@ pub(crate) fn briefing_choices(op: HighRiskOp, beat: u8) -> &'static [DialogueCh
         ],
         (HighRiskOp::DebtCeiling, _) => &[
             DialogueChoice {
-                label: "ACCEPT: Open Operation Debt Ceiling",
+                label: "ACCEPT: Open Operation Clear Sky",
                 boss_jason: "Wipe Leonida's debt from the edge of space? Tell Viktor to strip the Lazer's ceiling and pull over.",
-                boss_lucia: "Blowing up a billionaire's satellite for the whole city? Open the Debt Ceiling board and pull over!",
-                mgr_reply: "Operation Debt Ceiling is live in Heists! Start Viktor's Lazer Upgrade, Elena's Shell Loans & Leek's Telemetry.",
+                boss_lucia: "Blowing up a billionaire's satellite for the whole city? Open the Clear Sky board and pull over!",
+                mgr_reply: "Operation Clear Sky is live in Heists! Start Viktor's Lazer Upgrade, Elena's Shell Loans & Leek's Telemetry.",
                 next_beat: 3,
                 action: DialogueAction::AcceptOp,
             },
@@ -1777,7 +1818,7 @@ pub(crate) fn briefing_choices(op: HighRiskOp, beat: u8) -> &'static [DialogueCh
                 label: "MAYBE LATER: Pull over",
                 boss_jason: "Let me check our bankroll first. Pull over.",
                 boss_lucia: "Hold the orbital window for now — pull over.",
-                mgr_reply: "Copy that, boss. Call the Manager SUV anytime to review Operation Debt Ceiling.",
+                mgr_reply: "Copy that, boss. Call the Manager SUV anytime to review Operation Clear Sky.",
                 next_beat: 3,
                 action: DialogueAction::DeferOp,
             },
@@ -2169,7 +2210,7 @@ pub(crate) fn start_manager_meeting(g: &Game<'_>, state: &core::cell::RefCell<Mo
                 crate::skyfall::evaluate_skyfall_prereqs(&st).missing_summary()
             ),
             HighRiskOp::DebtCeiling => format!(
-                "Operation Debt Ceiling locked! Missing: {}",
+                "Operation Clear Sky locked! Missing: {}",
                 crate::debt_ceiling::evaluate_prereqs(&st).missing_summary()
             ),
         };
@@ -2357,9 +2398,15 @@ pub(crate) fn tick_meeting(g: &Game<'_>, st: &mut ModState, now: u64) {
     if st.is_high_profile_heist_active() {
         return;
     }
-    let Ok(me) = g.player() else { return };
-    let Ok(me_pos) = me.position() else { return };
     let Some(mut m) = st.meeting.take() else { return };
+    let Ok(me) = g.player() else {
+        st.meeting = Some(m);
+        return;
+    };
+    let Ok(me_pos) = me.position() else {
+        st.meeting = Some(m);
+        return;
+    };
     let mut keep = true;
 
     match m.stage {
@@ -3254,14 +3301,19 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                     }
                 }
 
+                crate::news::on_heist(&mut st, act.op.label(), res.succeeded);
                 if res.succeeded {
                     let cas = if kia_names.is_empty() && res.jailed_ids.is_empty() {
                         String::from("Zero losses!")
                     } else {
                         format!("{} KIA, {} jailed.", kia_names.len(), res.jailed_ids.len())
                     };
-                    if act.op == HighRiskOp::PrisonBreak {
+                    if act.op == HighRiskOp::PrisonBreak && !st.heist.prison_break_available {
+                        // v1.0.0-beta.43: the boss got the last one out himself while the crew rolled.
+                        st.push_log(String::from("[PRISON BREAK] Strike crew found the cell empty: the boss already got everyone out."));
+                    } else if act.op == HighRiskOp::PrisonBreak {
                         let (freed_name, bucket) = complete_prison_break_win(&mut st, res.cash_reward, res.rep_reward);
+                        prison_desk_after_win(&mut st, &freed_name);
                         if paid_second_half_total > 0 {
                             let pay = st.dirty_cash.min(paid_second_half_total);
                             st.dirty_cash = st.dirty_cash.saturating_sub(pay);
@@ -3309,6 +3361,7 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                                 st.heist.bank_getaway_ready = false;
                                 st.heist.bank_elite_trained = count_specialty_elites(&st.soldiers, HighRiskOp::Bank) >= BANK_ELITE_TEAM_SIZE;
                                 specialists::on_bank_heist_won(&mut st);
+                                crate::papergram::on_bank_heist_won(&mut st);
                                 "RESERVE VAULT EMPTIED — hire The Accountant right away in Crew > Messages!"
                             }
                             HighRiskOp::MilitaryJet => {
@@ -3365,6 +3418,18 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
                             st.heist.prison_break_guard_intel = false;
                         }
                     }
+                    if act.op == HighRiskOp::PrisonBreak && st.heist.prison_break_available {
+                        // v1.0.0-beta.43: the choice is over; the urgent notification comes back.
+                        st.prison_auto = false;
+                        let who = format_elite_name(&st.heist.prison_break_captive_name);
+                        specialists::push_inbox(
+                            &mut st,
+                            "Operations Desk",
+                            1,
+                            format!("The breakout failed. {who} is still inside. Your call, boss."),
+                            specialists::MsgAction::None,
+                        );
+                    }
                     let q = elite_training_quote(act.op, surviving_elites);
                     let elite_note = if q.need_train == 0 {
                         String::from("All 12 Elite specialists survived (no retraining needed).")
@@ -3400,6 +3465,93 @@ pub(crate) fn tick_high_risk_ops(g: &Game<'_>, state: &core::cell::RefCell<ModSt
             crate::cs_notify_or_defer(g, &mut st, msg);
         }
     }
+    tick_prison_auto(g, state);
+}
+
+/// Operations Desk after a breakout frees someone: who is next, or everyone is home.
+pub(crate) fn prison_desk_after_win(st: &mut ModState, freed: &str) {
+    let freed = format_elite_name(freed);
+    let body = if st.heist.prison_break_available {
+        let next = format_elite_name(&st.heist.prison_break_captive_name);
+        let n = crate::papergram::pen_count(st);
+        if st.prison_auto {
+            format!("{freed} is out. Next crew is moving for {next} ({n} still inside).")
+        } else {
+            format!("{freed} is out. {next} is still inside ({n} waiting).")
+        }
+    } else {
+        st.prison_auto = false;
+        format!("{freed} is out. Everyone's home, boss.")
+    };
+    specialists::push_inbox(st, "Operations Desk", 1, body, specialists::MsgAction::None);
+}
+
+/// "Send the boys": launches the next strike crew whenever the High-Risk slot is free, until the
+/// pen is empty. A launch that cannot go (crew, cash) ends the choice.
+fn tick_prison_auto(g: &Game<'_>, state: &core::cell::RefCell<ModState>) {
+    let go = {
+        let mut st = state.borrow_mut();
+        if st.prison_auto && !st.heist.prison_break_available {
+            st.prison_auto = false;
+            save_store(g, &st);
+        }
+        st.prison_auto && st.heist.active_op.is_none() && st.prison_break_scene.is_none()
+    };
+    if !go {
+        return;
+    }
+    let _ = launch_high_risk_op(g, state, HighRiskOp::PrisonBreak);
+    let mut st = state.borrow_mut();
+    if st.heist.active_op.is_none() {
+        st.prison_auto = false;
+        specialists::push_inbox(
+            &mut st,
+            "Operations Desk",
+            1,
+            "Couldn't send the next crew: not enough free soldiers or cash. Your call, boss.",
+            specialists::MsgAction::None,
+        );
+        save_store(g, &st);
+    }
+}
+
+/// The "Send the boys" reply: strike crews go one at a time until every Elite is out.
+pub(crate) fn action_prison_auto(g: &Game<'_>, state: &core::cell::RefCell<ModState>) -> Result<()> {
+    let slot_busy = {
+        let mut st = state.borrow_mut();
+        if crate::papergram::pen_count(&st) == 0 {
+            st.npc_say = Some(String::from("Nobody's inside right now, boss."));
+            return Ok(());
+        }
+        st.prison_auto = true;
+        save_store(g, &st);
+        st.heist.active_op.as_ref().map(|a| a.op)
+    };
+    match slot_busy {
+        Some(HighRiskOp::PrisonBreak) => {}
+        Some(op) => {
+            state.borrow_mut().npc_say =
+                Some(format!("Crew's geared up. They move the minute {} wraps.", op.label()));
+        }
+        None => {
+            let _ = launch_high_risk_op(g, state, HighRiskOp::PrisonBreak);
+            let mut st = state.borrow_mut();
+            if st.heist.active_op.is_some() {
+                let who = format_elite_name(&st.heist.prison_break_captive_name);
+                let n = crate::papergram::pen_count(&st);
+                st.npc_say = Some(if n > 1 {
+                    format!("Strike crew is rolling for {who}. The rest go one at a time after that ({n} inside).")
+                } else {
+                    format!("Strike crew is rolling for {who}. Sit tight.")
+                });
+            } else {
+                st.prison_auto = false;
+                st.npc_say = Some(String::from("Can't send anyone yet: we need more free soldiers or cash for the advance."));
+            }
+            save_store(g, &st);
+        }
+    }
+    Ok(())
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -4826,17 +4978,17 @@ pub(crate) fn call_military_jet(g: &Game<'_>, state: &core::cell::RefCell<ModSta
     let mut st = state.borrow_mut();
     if !st.heist.jet_owned {
         drop(st);
-        return g.notify("Complete the Military Jet Heist in High-Risk Ops to own the P-996 LAZER.");
+        return crate::cs_notify(g, "Complete the Military Jet Heist in High-Risk Ops to own the P-996 LAZER.");
     }
     if crate::debt_ceiling::player_in_lazer_handle(g).is_some() {
         drop(st);
-        return g.notify("You're already flying your P-996 LAZER! ($0 charged)");
+        return crate::cs_notify(g, "You're already flying your P-996 LAZER! ($0 charged)");
     }
     let cost = if st.debug_free_calls { 0 } else { LAZER_CALL_COST };
     if cost > 0 {
         if let Err(msg) = empire::spend(g, &mut st, cost) {
             drop(st);
-            return g.notify(&format!("Need {} to scramble your Military Jet: {msg}", fmt_money(cost as u64)));
+            return crate::cs_notify(g, &format!("Need {} to scramble your Military Jet: {msg}", fmt_money(cost as u64)));
         }
         save_store(g, &st);
     }
@@ -4853,7 +5005,7 @@ pub(crate) fn call_military_jet(g: &Game<'_>, state: &core::cell::RefCell<ModSta
     let fee_tag = if cost > 0 { format!(" ({})", fmt_money(cost as u64)) } else { String::new() };
     st.push_log(format!("[HIGH-RISK] Scrambled Military Jet (P-996 LAZER) at Wild Hog Airfield{fee_tag}"));
     drop(st);
-    g.notify(&format!(
+    crate::cs_notify(g, &format!(
         "Your P-996 LAZER is ready at Wild Hog Airfield (green blip, waypoint set){fee_tag}."
     ))
 }
@@ -4863,11 +5015,11 @@ pub(crate) fn travel_to_military_jet(g: &Game<'_>, state: &core::cell::RefCell<M
         let st = state.borrow();
         if !st.heist.jet_owned {
             drop(st);
-            return g.notify("Complete the Military Jet Heist first to own the P-996 LAZER.");
+            return crate::cs_notify(g, "Complete the Military Jet Heist first to own the P-996 LAZER.");
         }
         if crate::debt_ceiling::player_in_lazer_handle(g).is_some() {
             drop(st);
-            return g.notify("You're already flying your P-996 LAZER! ($0 charged)");
+            return crate::cs_notify(g, "You're already flying your P-996 LAZER! ($0 charged)");
         }
         if !st.lazer_world.requested {
             drop(st);
@@ -4880,7 +5032,7 @@ pub(crate) fn travel_to_military_jet(g: &Game<'_>, state: &core::cell::RefCell<M
     if let Ok(me) = g.player() {
         let _ = me.teleport(spot);
     }
-    g.notify("Heading to Wild Hog Airfield for your P-996 LAZER...")
+    crate::cs_notify(g, "Heading to Wild Hog Airfield for your P-996 LAZER...")
 }
 
 pub(crate) fn cleanup_lazer_world(g: &Game<'_>, lw: &mut LazerWorld) {
@@ -4925,6 +5077,8 @@ pub(crate) fn tick_lazer_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             let _ = g.request_model(lm);
             if g.is_model_loaded(lm).unwrap_or(false) {
                 if let Ok(v) = g.spawn_vehicle(lm, dest + Vec3::new(0.0, 0.0, 1.0), AIRSTRIP_HEADING) {
+                    let canopy_ok = crate::natives::set_vehicle_door_open(g, &v, 0, false, false);
+                    viper::log!("crime-syndicate: owned military jet canopy door_open(0, loose=false, instant=false) -> {canopy_ok}");
                     if let Ok(vh) = v.handle() {
                         st.lazer_world.vehicle = Some(vh);
                         crate::empire::register_owned_vehicle(st, Some(vh));
@@ -4945,8 +5099,8 @@ pub(crate) fn tick_lazer_world(g: &Game<'_>, st: &mut ModState, now: u64) {
             if let Some(v) = g.vehicle_from_handle(vh) {
                 let _ = natives::on_ground_properly(g, &v);
                 crate::empire::apply_owned_tracker_strip_quiet(g, &v);
-                let _ = natives::set_vehicle_doors_locked(g, &v, 1);
                 secure_vehicle(g, &v, "owned-lazer");
+                crate::empire::allow_native_aircraft_entry(g, &v);
                 crate::empire::register_owned_vehicle(st, Some(vh));
                 if st.garage_tuned {
                     tune(&v, "P-996 LAZER");
@@ -5882,9 +6036,15 @@ pub(crate) fn prison_break_fail_reason(
 
 /// 1 Hz tick driving the full 5-phase cinematic Prison Break extraction sequence.
 pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64) {
-    let Ok(me) = g.player() else { return };
-    let Ok(me_pos) = me.position() else { return };
     let Some(mut sc) = st.prison_break_scene.take() else { return };
+    let Ok(me) = g.player() else {
+        st.prison_break_scene = Some(sc);
+        return;
+    };
+    let Ok(me_pos) = me.position() else {
+        st.prison_break_scene = Some(sc);
+        return;
+    };
 
     // v0.9.2 [CRITICAL B1]: Immediately fail & abort Prison Break if the player dies (`WASTED`),
     // the extraction chopper is destroyed mid-flight, or the captive is killed!
@@ -7156,6 +7316,7 @@ pub(crate) fn tick_prison_break_scene(g: &Game<'_>, st: &mut ModState, now: u64)
                 sc.reward_paid = true;
                 let reward = st.specialists.apply_payout_bonus(PRISON_REWARD_CASH);
                 let (freed, bucket) = complete_prison_break_win(st, reward, PRISON_REWARD_REP);
+                prison_desk_after_win(st, &freed);
                 st.push_log(format!(
                     "[PRISON BREAK WIN] Full extraction succeeded for {}! +{} {bucket}, +{} Rep (fallen: {})",
                     format_elite_name(&freed),
@@ -7588,7 +7749,7 @@ mod tests {
         let hits = (0..500u64)
             .filter(|&seed| should_trigger_elite_prison_capture(&st, seed) == Some(9))
             .count();
-        assert!((40..=140).contains(&hits), "expected ~16% capture trigger rate, got {hits}/500");
+        assert!((15..=75).contains(&hits), "expected ~8% capture trigger rate, got {hits}/500");
 
         let cap_name = trigger_elite_prison_capture(&mut st, 9).expect("capture triggers");
         assert_eq!(cap_name, "S9");

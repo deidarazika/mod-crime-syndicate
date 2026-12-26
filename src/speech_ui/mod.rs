@@ -208,6 +208,8 @@ struct CsSpeechState {
     last_spec: String,
     last_ms: u64,
     bubbles: Vec<ActiveBubble>,
+    choice: Option<ActiveChoice>,
+    last_choice_spec: String,
 }
 
 struct RenderItem {
@@ -329,7 +331,91 @@ static SPEECH_UI: SyncCell = SyncCell(RefCell::new(CsSpeechState {
     last_spec: String::new(),
     last_ms: 0,
     bubbles: Vec::new(),
+    choice: None,
+    last_choice_spec: String::new(),
 }));
+
+
+// Vice-City D-Pad / [N]/[Y] Choice HUD state (driven every frame alongside NPC speech bubbles).
+const CHOICE_FADE_IN_MS: f32 = 220.0;
+const CHOICE_FADE_OUT_MS: f32 = 450.0;
+const CHOICE_SHINE_MS: u64 = 1_000;
+
+struct ActiveChoice {
+    is_pad: bool,
+    left_label: String,
+    right_label: String,
+    countdown: String,
+    alpha: f32,
+    visible: bool,
+    picked_side: u8,
+    picked_ms: u64,
+}
+
+fn send_choice_spec(st: &mut CsSpeechState, g: &Game<'_>, spec: String) {
+    if spec == st.last_choice_spec {
+        return;
+    }
+    let Some(m) = &st.movie else {
+        st.last_choice_spec = spec;
+        return;
+    };
+    let _ = m.call(g, "root.choice_frame", &[MovieArg::Str(&spec)]);
+    st.last_choice_spec = spec;
+}
+
+/// Shows or updates the sleek Vice-City Vector D-Pad / [N]/[Y] Choice HUD.
+pub(crate) fn choice_show(is_pad: bool, left_label: &str, right_label: &str, countdown: &str) {
+    let mut st = SPEECH_UI.0.borrow_mut();
+    let l = sanitize_field(left_label.trim());
+    let r = sanitize_field(right_label.trim());
+    let cd = sanitize_field(countdown.trim());
+    match &mut st.choice {
+        Some(c) => {
+            c.is_pad = is_pad;
+            c.left_label = l;
+            c.right_label = r;
+            c.countdown = cd;
+            if c.picked_side == 0 {
+                c.visible = true;
+            }
+        }
+        None => {
+            st.choice = Some(ActiveChoice {
+                is_pad,
+                left_label: l,
+                right_label: r,
+                countdown: cd,
+                alpha: 0.0,
+                visible: true,
+                picked_side: 0,
+                picked_ms: 0,
+            });
+        }
+    }
+}
+
+/// Triggers the 1-second Vice-City neon shine tween on `side` (`1` = left/No, `2` = right/Yes).
+pub(crate) fn choice_pick(g: &Game<'_>, side: u8) {
+    let mut st = SPEECH_UI.0.borrow_mut();
+    let now = g.now_ms();
+    if let Some(c) = &mut st.choice {
+        c.picked_side = side;
+        c.picked_ms = now;
+        c.visible = false;
+    }
+    if let Some(m) = &st.movie {
+        let _ = m.call(g, "root.choice_pick", &[MovieArg::Int(side as i32)]);
+    }
+}
+
+/// Smoothly fades out the Choice HUD (waits for the 1-second shine tween if a side was picked).
+pub(crate) fn choice_hide() {
+    let mut st = SPEECH_UI.0.borrow_mut();
+    if let Some(c) = &mut st.choice {
+        c.visible = false;
+    }
+}
 
 fn ensure_movie(st: &mut CsSpeechState, g: &Game<'_>) -> bool {
     if st.failed {
@@ -437,9 +523,12 @@ pub(crate) fn step(g: &Game<'_>, phone_open: bool, wanted: u32) {
     st.last_ms = now;
 
     st.bubbles.retain(|b| now < b.end_ms);
-    if st.bubbles.is_empty() {
+    if st.bubbles.is_empty() && st.choice.is_none() {
         if st.shown && !st.last_spec.is_empty() {
             send_spec(&mut st, g, String::new());
+        }
+        if st.shown && !st.last_choice_spec.is_empty() {
+            send_choice_spec(&mut st, g, String::new());
         }
         return;
     }
@@ -454,6 +543,7 @@ pub(crate) fn step(g: &Game<'_>, phone_open: bool, wanted: u32) {
     let hidden = g.cutscene_active() || phone_open || !owns_pad;
     if hidden {
         send_spec(&mut st, g, String::new());
+        send_choice_spec(&mut st, g, String::new());
         return;
     }
 
@@ -530,6 +620,52 @@ pub(crate) fn step(g: &Game<'_>, phone_open: bool, wanted: u32) {
     unstack_items(&mut items);
     let spec = encode_frame(&items);
     send_spec(&mut st, g, spec);
+
+    let mut clear_choice = false;
+    let mut choice_spec = String::new();
+    if let Some(c) = &mut st.choice {
+        let shining = c.picked_side != 0 && now.saturating_sub(c.picked_ms) < CHOICE_SHINE_MS;
+        let target_a = if c.visible || shining { 1.0 } else { 0.0 };
+        let rate = if target_a > c.alpha { CHOICE_FADE_IN_MS } else { CHOICE_FADE_OUT_MS };
+        let step_c = (dt_ms as f32) / rate;
+        c.alpha = if c.alpha < target_a {
+            (c.alpha + step_c).min(target_a)
+        } else {
+            (c.alpha - step_c).max(target_a)
+        };
+        let shine_pct = if shining {
+            let elapsed = now.saturating_sub(c.picked_ms) as f32;
+            let t = (elapsed / CHOICE_SHINE_MS as f32).clamp(0.0, 1.0);
+            // Triangle pulse peaks brightly twice during the 1s hold, zero std::f32::sin needed.
+            let p = 1.0 - (t * 2.0 - 1.0).abs() * 0.45;
+            (p * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        if c.alpha <= 0.005 && !c.visible && !shining {
+            clear_choice = true;
+        } else {
+            let mode = if c.is_pad { "pad" } else { "key" };
+            let cx = ui_w * 0.5;
+            let cy = ui_h * 0.87;
+            let _ = write!(
+                choice_spec,
+                "{mode}\t{cx:.1}\t{cy:.1}\t{:.1}\t{:.1}\t{}\t{shine_pct:.1}\t{}\t{}\t{}",
+                (100.0 * ui_scale).clamp(25.0, 400.0),
+                (c.alpha * 100.0).clamp(0.0, 100.0),
+                c.picked_side,
+                c.left_label,
+                c.right_label,
+                c.countdown
+            );
+        }
+    }
+    if clear_choice {
+        st.choice = None;
+        send_choice_spec(&mut st, g, String::new());
+    } else if !choice_spec.is_empty() {
+        send_choice_spec(&mut st, g, choice_spec);
+    }
 }
 
 /// Releases the embedded Scaleform movie cleanly on mod hot-reload / shutdown.
