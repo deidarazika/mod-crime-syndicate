@@ -1,0 +1,28 @@
+# Standalone workspace so Cargo never inherits parent mod-crime-syndicate workspace settings.
+[workspace]
+
+[package]
+name = "syndicate-companion"
+version = "1.2.0"
+edition = "2021"
+description = "Zero-flag LAN HTTP + WebSocket bridge for Crime Syndicate (VIper ABI v2 atomic file drop)"
+license = "MIT"
+
+[[bin]]
+name = "SyndicateCompanion"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+futures-util = "0.3"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "signal"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

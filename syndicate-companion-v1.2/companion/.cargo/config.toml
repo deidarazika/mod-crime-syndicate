@@ -1,0 +1,9 @@
+# Local override for Syndicate Companion PC Bridge (standard Windows/desktop binary).
+# Clears inherited `no_std` / DLL linker flags (`/NOENTRY`, `/NODEFAULTLIB`) from
+# the parent `mod-crime-syndicate` repo so `cargo build --release` works cleanly.
+
+[build]
+rustflags = []
+
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = []

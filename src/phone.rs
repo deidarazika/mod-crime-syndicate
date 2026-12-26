@@ -1651,81 +1651,12 @@ pub(crate) struct SyndicatePhone {
 }
 
 impl SyndicatePhone {
-    pub(crate) fn new(state: Rc<RefCell<ModState>>) -> Self {
-        Self {
-            state,
-            last_push_ms: 0,
-            last_sent_json: String::new(),
-            synced_default_pref: false,
-            boot_shown: false,
-        }
+    pub(crate) fn apply_companion_message(&mut self, g: &Game<'_>, msg: &str) -> bool {
+        if PhoneAction::parse(msg).is_none() { return false; }
+        self.handle_message(g, None, msg).is_ok()
     }
 
-    fn push_state(&mut self, g: &Game<'_>, phone: &mut PhoneSession, force: bool) {
-        self.last_push_ms = g.now_ms();
-        {
-            let mut st = self.state.borrow_mut();
-            st.last_waypoint = g.waypoint();
-            st.resolved_style = prompt_style(g);
-            st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
-            st.playtest.last_now_ms = self.last_push_ms;
-            crate::playtest_missions::load_progress_if_needed(g, &mut st);
-            crate::snitch::sample_position_and_pois(g, &mut st, self.last_push_ms);
-        }
-        let json = build_phone_state_json(&self.state.borrow());
-        // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
-        // unlocks (like Operation Skyfall!) NEVER keep yanking the user back to the Crew tab!
-        if self.state.borrow().auto_open_inbox {
-            self.state.borrow_mut().auto_open_inbox = false;
-        }
-        if !force && json == self.last_sent_json {
-            return;
-        }
-        phone.send_json(&json);
-        self.last_sent_json = json;
-    }
-}
-
-impl PhoneApp for SyndicatePhone {
-    fn info(&self) -> PhoneAppInfo {
-        PhoneAppInfo::new("crime_syndicate", format!("Crime Syndicate v{MOD_VERSION}"))
-    }
-
-    fn source(&self) -> PhoneSource {
-        PhoneSource::InlineHtml(PHONE_UI_HTML)
-    }
-
-    fn on_open(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
-        if !self.synced_default_pref {
-            self.synced_default_pref = true;
-            if !self.state.borrow().phone_ui_default {
-                phone.set_active(false);
-                viper::log!("crime-syndicate: 3D phone default set to Stock GTA Phone (Y/Tab opens SYNDICATE OS)");
-                return Ok(());
-            }
-        }
-        viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
-        viper::log!("[CS-DIAG] build=diag1");
-        {
-            let mut st = self.state.borrow_mut();
-            st.talk.phone_open = true;
-            crate::snitch::sample_position_and_pois(g, &mut st, g.now_ms());
-        }
-        // The page goes back to Home (depth 0, matching the framework's back-capture reset on close)
-        // and shows the boot screen on the first open of the session.
-        if self.boot_shown {
-            phone.send_json(r#"{"type":"opened"}"#);
-        } else {
-            self.boot_shown = true;
-            phone.send_json(r#"{"type":"opened","boot":true}"#);
-        }
-        self.push_state(g, phone, true);
-        // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
-        self.state.borrow_mut().auto_open_inbox = false;
-        Ok(())
-    }
-
-    fn on_message(&mut self, g: &Game<'_>, phone: &mut PhoneSession, msg: &str) -> Result<()> {
+    fn handle_message(&mut self, g: &Game<'_>, mut phone: Option<&mut PhoneSession>, msg: &str) -> Result<()> {
         if msg.contains("\"action\":\"diag_log\"") {
             if let Some(txt) = json_get_str(msg, "msg") {
                 viper::log!("[CS-DIAG] ui {}", txt);
@@ -2148,7 +2079,7 @@ impl PhoneApp for SyndicatePhone {
                 save_store(g, &st);
                 drop(st);
                 if !on {
-                    phone.set_active(false);
+                    if let Some(p) = phone.as_mut() { p.set_active(false); }
                 }
                 g.notify(if on {
                     "Phone mode: Syndicate OS (press Y / Triangle / Tab anytime for Stock GTA Phone)."
@@ -2355,10 +2286,10 @@ impl PhoneApp for SyndicatePhone {
                     if act == crate::papergram::ACT_DRIVER_SUMMON {
                         let summon = crate::papergram::driver_owned_summon_idx(self.state.borrow().garage, sq);
                         if let Some(gidx) = summon {
-                            let _ = self.on_message(g, phone, &format!("{{\"action\":\"garage_call\",\"idx\":{gidx}}}"));
+                            let _ = self.handle_message(g, phone.as_mut().map(|p| &mut **p), &format!("{{\"action\":\"garage_call\",\"idx\":{gidx}}}"));
                         }
                     } else {
-                        let _ = self.on_message(g, phone, &format!("{{\"action\":\"{act}\"}}"));
+                        let _ = self.handle_message(g, phone.as_mut().map(|p| &mut **p), &format!("{{\"action\":\"{act}\"}}"));
                     }
                 }
                 let mut st = self.state.borrow_mut();
@@ -2400,7 +2331,7 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::UiNavDepth(depth) => {
                 // Inside an app, B / Circle / Backspace / Esc go back a level, then Home
                 // (nav::BACK to the page); on Home they close the phone.
-                phone.set_capture_back(depth > 0);
+                if let Some(p) = phone.as_mut() { p.set_capture_back(depth > 0); }
                 return Ok(());
             }
             PhoneAction::SkyfallRoute => {
@@ -2480,9 +2411,85 @@ impl PhoneApp for SyndicatePhone {
             PhoneAction::Xmas102Claim => crate::action_xmas_102_claim(g, &self.state),
             PhoneAction::Xmas102Dismiss => crate::action_xmas_102_dismiss(g, &self.state),
         };
-        self.push_state(g, phone, true);
+        if let Some(p) = phone.as_mut() { self.push_state(g, *p, true); }
         res
     }
+
+    pub(crate) fn new(state: Rc<RefCell<ModState>>) -> Self {
+        Self {
+            state,
+            last_push_ms: 0,
+            last_sent_json: String::new(),
+            synced_default_pref: false,
+            boot_shown: false,
+        }
+    }
+
+    fn push_state(&mut self, g: &Game<'_>, phone: &mut PhoneSession, force: bool) {
+        self.last_push_ms = g.now_ms();
+        {
+            let mut st = self.state.borrow_mut();
+            st.last_waypoint = g.waypoint();
+            st.resolved_style = prompt_style(g);
+            st.live_profile = crate::natives::read_story_temperament(g).map(|(sc, _b, lbl)| (sc as i32, lbl));
+            st.playtest.last_now_ms = self.last_push_ms;
+            crate::playtest_missions::load_progress_if_needed(g, &mut st);
+            crate::snitch::sample_position_and_pois(g, &mut st, self.last_push_ms);
+        }
+        let mut json = build_phone_state_json(&self.state.borrow()); if let Some(pj) = get_cached_pairing_json(g, g.now_ms()) { if json.ends_with('}') { json.pop(); json.push_str(",\"companionPairing\":"); json.push_str(&pj); json.push('}'); } }
+        // v1.0.0-beta.13: Consume one-shot `auto_open_inbox` immediately on push so background
+        // unlocks (like Operation Skyfall!) NEVER keep yanking the user back to the Crew tab!
+        if self.state.borrow().auto_open_inbox {
+            self.state.borrow_mut().auto_open_inbox = false;
+        }
+        if !force && json == self.last_sent_json {
+            return;
+        }
+        phone.send_json(&json);
+        self.last_sent_json = json;
+    }
+}
+
+impl PhoneApp for SyndicatePhone {
+    fn info(&self) -> PhoneAppInfo {
+        PhoneAppInfo::new("crime_syndicate", format!("Crime Syndicate v{MOD_VERSION}"))
+    }
+
+    fn source(&self) -> PhoneSource {
+        PhoneSource::InlineHtml(PHONE_UI_HTML)
+    }
+
+    fn on_open(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
+        if !self.synced_default_pref {
+            self.synced_default_pref = true;
+            if !self.state.borrow().phone_ui_default {
+                phone.set_active(false);
+                viper::log!("crime-syndicate: 3D phone default set to Stock GTA Phone (Y/Tab opens SYNDICATE OS)");
+                return Ok(());
+            }
+        }
+        viper::log!("crime-syndicate: SYNDICATE OS 3D phone opened");
+        viper::log!("[CS-DIAG] build=diag1");
+        {
+            let mut st = self.state.borrow_mut();
+            st.talk.phone_open = true;
+            crate::snitch::sample_position_and_pois(g, &mut st, g.now_ms());
+        }
+        // The page goes back to Home (depth 0, matching the framework's back-capture reset on close)
+        // and shows the boot screen on the first open of the session.
+        if self.boot_shown {
+            phone.send_json(r#"{"type":"opened"}"#);
+        } else {
+            self.boot_shown = true;
+            phone.send_json(r#"{"type":"opened","boot":true}"#);
+        }
+        self.push_state(g, phone, true);
+        // Consume one-shot urgent inbox auto-open flag after delivering the opening state.
+        self.state.borrow_mut().auto_open_inbox = false;
+        Ok(())
+    }
+
+    fn on_message(&mut self, g: &Game<'_>, phone: &mut PhoneSession, msg: &str) -> Result<()> { self.handle_message(g, Some(phone), msg) }
 
     fn on_tick(&mut self, g: &Game<'_>, phone: &mut PhoneSession) -> Result<()> {
         let now = g.now_ms();
@@ -2911,4 +2918,16 @@ mod tests {
         assert!(j1.contains("\"mgrReserve\":3"));
         assert!(j1.contains("\"emgRem\":50000"));
     }
+}
+
+static LAST_PAIRING_READ_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static mut CACHED_PAIRING_JSON: Option<String> = None;
+fn get_cached_pairing_json(g: &Game<'_>, now_ms: u64) -> Option<String> {
+    let last = LAST_PAIRING_READ_MS.load(core::sync::atomic::Ordering::Relaxed);
+    if now_ms.saturating_sub(last) >= 3000 || last == 0 {
+        LAST_PAIRING_READ_MS.store(now_ms, core::sync::atomic::Ordering::Relaxed);
+        let next = g.read_mod_file("companion_pairing.json").ok().and_then(|b| String::from_utf8(b).ok()).filter(|s| s.trim_start().starts_with('{'));
+        unsafe { CACHED_PAIRING_JSON = next; }
+    }
+    unsafe { CACHED_PAIRING_JSON.clone() }
 }

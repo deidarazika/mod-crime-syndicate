@@ -6504,6 +6504,7 @@ fn update_heli_passenger_cam(g: &Game<'_>, st: &ModState) {
 
 fn on_tick(g: &Game<'_>, state: &Rc<RefCell<ModState>>) -> Result<viper::Flow> {
     let now = g.now_ms();
+    companion_wireup::tick_companion(g, state, now, |msg| { let mut sp = phone::SyndicatePhone::new(Rc::clone(state)); sp.apply_companion_message(g, msg) });
     {
         let mut st = state.borrow_mut();
         match g.player().ok().and_then(|p| p.position().ok()) {
@@ -16129,3 +16130,4 @@ fn tick_wealth_rep_milestones(g: &Game<'_>, st: &mut ModState) {
         save_store(g, st);
     }
 }
+mod companion_wireup;
